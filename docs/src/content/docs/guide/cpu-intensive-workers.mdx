@@ -57,19 +57,19 @@ async function computeHeavy(items: WorkItem[]) {
 - **Size lease and stall windows as a safety margin:** If a bounded native call still blocks briefly, set `lockDuration` and `stallInterval` comfortably above the worst measured uninterrupted block, keeping `heartbeatInterval` well below both ([Stall Detection Configuration](/guide/worker/reliability/#stall-detection-configuration)).
 - **Keep handlers idempotent and test `SIGKILL`:** Delivery is at-least-once after any lease expiry; always bound offloaded tasks with an explicit timeout.
 
-## Experimental SandboxedWorker
+## SandboxedWorker
 
-:::danger[Experimental, not recommended for production]
-`SandboxedWorker` runs your processor in worker threads (Bun Workers on Bun; `worker_threads` on Node.js/Deno) while polling and heartbeats stay on the parent thread. It is **not a security sandbox** and does not enforce hard memory limits (`maxMemory <= 64` only enables Bun's `smol` mode). Prefer `Worker` plus a supervised process pool in production.
-:::
+`SandboxedWorker` runs your processor module off the main event loop while keeping TCP polling, `PULLB`/`ACKB` batching, lease heartbeats, and broker registration (`bunqueue top` / Dashboard / Prometheus) on the parent thread. Choose between lightweight worker threads (`isolation: 'thread'`, default) or full OS child processes (`isolation: 'process'`) with `SIGTERM` to `SIGKILL` escalation and a hard OS RSS `maxMemory` watchdog.
 
 ```typescript
 import { SandboxedWorker } from 'bunqueue/client';
 
 const worker = new SandboxedWorker('cpu-intensive', {
-  processor: './processor.ts', // exports default async (job) => result
+  processor: './processor.ts', // string path or file: URL exporting default async (job, { signal }) => result
+  isolation: 'process', // 'process' for full OS/FFI/RSS isolation, or 'thread' (default) for fast JS/TS threads
   concurrency: 4,
-  timeout: 60_000, // kills stuck thread (0 = disabled)
+  maxMemory: 512, // hard OS RSS cap in 'process' mode (MB); 'smol' hint in 'thread' mode
+  timeout: 60_000, // kills stuck worker (0 = disabled)
   connection: { host: '127.0.0.1', port: 6789 }, // omit for embedded Bun
 });
 
@@ -78,20 +78,26 @@ const stats = worker.getStats(); // { total, busy, idle, recycled, restarts }
 await worker.stop(); // graceful drain (pass true to force)
 ```
 
-The processor exports `default async (job)` receiving `{ id, name, data, queue, attempts, parentId?, progress, log, fail }`.
+The processor exports `default async (job, { signal })` (returning a value, `Promise`, or `Observable`) with full BullMQ `Job` properties (`queueName`, `attemptsMade`, `opts`, `token`, `priority`, `processedBy`, `parent`, `stacktrace`) and bidirectional IPC RPC methods (`updateProgress`, `log`, `stream` returning `JobStreamReceipt`, `updateData`, `extendLock`, `getState`/`is*`, `getChildrenValues`, `getDependencies`, `moveToDelayed`, `moveToWait`, `moveToWaitingChildren`, `moveToCompleted`, `moveToFailed`, `discard`, `retry`, `changeDelay`, `changePriority`, `promote`, `remove`, `clearLogs`, `toJSON`, `asJSON`). `UnrecoverableError`, `DelayedError`, `RateLimitError`, `WaitingError`, and `WaitingChildrenError` route across IPC identically to `Worker`.
 
 | Option | Default | Description |
 | --- | --- | --- |
-| `processor` | (required) | Path to processor module |
-| `concurrency` | `1` | Parallel worker threads (`>= 1`) |
-| `timeout` | `30000` | Per-job thread kill timeout in ms (`<= 0` disables) |
-| `heartbeatInterval` | `5000` (embedded) / `10000` (TCP) | Parent-thread heartbeat interval in ms |
-| `autoRestart` / `maxRestarts` | `true` / `10` | Restart crashed threads before retiring a slot |
-| `idleRecycleMs` / `idleTimeout` | `30000` / `0` | Recycle spare idle threads / stop pool after idle ms |
+| `processor` | (required) | Path or `file:` URL to processor module exporting a default function |
+| `isolation` | `'thread'` | `'thread'` (worker threads) or `'process'` (isolated OS child processes with `SIGKILL` + RSS watchdog) |
+| `concurrency` | `1` | Parallel workers (`>= 1`, supports dynamic `worker.concurrency = n` scaling) |
+| `maxMemory` | `256` | Hard OS RSS watchdog limit in MB (`'process'` mode); V8/Bun `smol` hint (`'thread'` mode) |
+| `memoryCheckInterval` | `250` | OS RSS watchdog poll interval in ms for `'process'` mode (`<= 0` disables) |
+| `killGraceMs` | `250` | Grace window in ms between `SIGTERM` and `SIGKILL` on stop in `'process'` mode |
+| `timeout` | `30000` | Per-job kill timeout in ms (`<= 0` disables; also honors smaller per-job `job.timeout`) |
+| `heartbeatInterval` / `lockRenewTime` | `5000` (embedded) / `10000` (TCP) | Parent-thread lease renewal interval in ms |
+| `lockDuration` / `useLocks` / `skipLockRenewal` | broker `30000` / `true` / `false` | Lease TTL and lock-renewal controls matching `Worker` |
+| `autoRestart` / `maxRestarts` | `true` / `10` | Restart crashed workers (consecutive crash budget resets on healthy completions; timeouts do not exhaust it) |
+| `idleRecycleMs` / `idleTimeout` | `30000` / `0` | Recycle spare idle workers / stop pool after idle ms |
 | `autoStart` / `autoStartPollMs` | `false` / `5000` | Auto-restart idle-stopped pool when new jobs arrive |
-| `maxMemory` | `256` | Hint (`<= 64` enables Bun `smol` mode; no hard MB cap) |
+| `limiter` / `group` / `tags` / `minWaitMs` / `minWaiting` | `undefined` | Client rate limiter, FIFO group options, capability tag routing, and overflow predicates |
+| `removeOnComplete` / `removeOnFail` / `prefixKey` / `dataPath` / `embedded` | `undefined` | Retention policies, queue prefix, embedded SQLite path, and explicit transport override |
 | `connection` / `manager` | embedded shared | TCP connection or custom embedded manager |
 
-Emits 8 local events (`ready`, `active`, `completed`, `failed`, `progress`, `log`, `error`, `closed`) and is TypeScript-only (unavailable in Cloudflare Workers).
+Emits all 16 `Worker` events (`ready`, `active`, `completed`, `failed`, `progress`, `log`, `stalled`, `drained`, `paused`, `resumed`, `cancelled`, `closing`, `closed`, `error`, `lockRenewalFailed`, `locksRenewed`) with typed `on`/`once`/`off` overloads, and runs on Bun, Node.js, and Deno (unavailable in Cloudflare Workers).
 
 **Next:** [Reliability & Stalls](/guide/worker/reliability/) · [Worker API](/guide/worker/)

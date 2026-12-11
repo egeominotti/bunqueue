@@ -58,7 +58,7 @@ Check these five differences before cutting over:
 1. **Jittered backoff:** numeric shorthand (`backoff: 1000`) and object forms both work, with automatic jitter (`0.5x-1.5x` exponential, 1h default cap; `0.8x-1.2x` fixed).
 2. **Repeatable jobs use `pattern`:** rename legacy `repeat.cron` to `repeat.pattern`. Standard 5-field, leading-seconds 6-field, and `@shortcut` expressions are supported.
 3. **Boolean cleanup flags:** only `removeOnComplete: true` and `removeOnFail: true` auto-delete at runtime; object rules (`{ age, count }`) compile for compatibility but act as `false`. Use booleans plus periodic `await queue.cleanAsync(graceMs, limit, 'completed')`.
-4. **Inline async processors:** replace file-path sandboxed processors with an inline async `Worker` function (see [CPU-Intensive Workers](/guide/cpu-intensive-workers/) for CPU isolation).
+4. **Sandboxed processors:** pass a file path or `file:` URL directly to `new Worker(name, './processor.ts')` or use `new SandboxedWorker(name, { processor, isolation: 'process' })` for full OS process isolation and hard RSS limits (see [CPU-Intensive Workers](/guide/cpu-intensive-workers/)).
 5. **Queue-wide rate limits:** `WorkerOptions.limiter` caps each worker independently (and `limiter.groupKey` caps per-group concurrency). Use `queue.setGlobalRateLimitAsync()` for a shared limit across all workers.
 
 ```typescript

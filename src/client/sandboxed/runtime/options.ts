@@ -11,10 +11,11 @@
  * (NaN included) is disabled, and a finite `concurrency` is rounded up, at least 1.
  */
 
+import { fileURLToPath } from 'node:url';
 import { assertDuration, describeValue } from '../../../shared/durations';
 import { validateKeepJobs } from '../../../domain/types/jobs/retention';
 import { ceilAtLeast, coerceNumericString, isFiniteNumber } from '../../tcp/numeric';
-import type { SandboxedWorkerOptions } from '../types';
+import type { SandboxedIsolationMode, SandboxedWorkerOptions } from '../types';
 
 /** Resolved durations in ms; 0 means disabled where the option allows it. */
 export interface SandboxedDurations {
@@ -72,10 +73,39 @@ export function resolveConcurrency(raw: number | undefined): number {
 }
 
 export function resolveProcessorPath(raw: unknown): string {
-  if (typeof raw !== 'string' || raw.trim().length === 0) {
-    throw new TypeError(`${OWNER}: processor must be a non-empty file path string`);
+  if (raw instanceof URL) {
+    if (raw.protocol !== 'file:') {
+      throw new TypeError(`${OWNER}: processor URL must use file: protocol (got ${raw.protocol})`);
+    }
+    return fileURLToPath(raw);
   }
+  if (typeof raw !== 'string' || raw.trim().length === 0) {
+    throw new TypeError(`${OWNER}: processor must be a non-empty file path string or file: URL`);
+  }
+  if (raw.startsWith('file://')) return fileURLToPath(raw);
   return raw;
+}
+
+export function resolveIsolation(raw: unknown): SandboxedIsolationMode {
+  if (raw === undefined) return 'thread';
+  if (raw === 'thread' || raw === 'process') return raw;
+  throw new TypeError(
+    `${OWNER}: isolation must be 'thread' or 'process' (got ${describeValue(raw)})`
+  );
+}
+
+export function resolveMemoryCheckInterval(raw: unknown): number {
+  if (raw === undefined) return 250;
+  const value = coerceNumericString(raw);
+  if (typeof value === 'number' && value <= 0) return 0;
+  return assertDuration(value, `${OWNER}: memoryCheckInterval`, { min: 1 });
+}
+
+export function resolveKillGraceMs(raw: unknown): number {
+  if (raw === undefined) return 250;
+  const value = coerceNumericString(raw);
+  if (typeof value === 'number' && value === 0) return 0;
+  return assertDuration(value, `${OWNER}: killGraceMs`, { min: 0 });
 }
 
 export function resolveMaxMemory(raw: unknown): number {

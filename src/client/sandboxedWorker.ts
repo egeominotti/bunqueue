@@ -3,5 +3,5 @@
  * @deprecated Import from './sandboxed' instead
  */
 
-export type { SandboxedWorkerOptions } from './sandboxed';
+export type { SandboxedIsolationMode, SandboxedWorkerOptions } from './sandboxed';
 export { SandboxedWorker } from './sandboxed';

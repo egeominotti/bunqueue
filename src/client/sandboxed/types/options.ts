@@ -6,6 +6,9 @@ import type {
   RateLimiterOptions,
 } from '../../types';
 
+/** Execution isolation backend for SandboxedWorker. */
+export type SandboxedIsolationMode = 'thread' | 'process';
+
 /**
  * Duration options are milliseconds, validated by the constructor: an invalid one
  * throws a TypeError or RangeError naming it. Long values, above 2^31 - 1 ms too,
@@ -14,9 +17,21 @@ import type {
 export interface SandboxedWorkerOptions {
   /** Optional worker display name (trimmed, 1..256 chars). */
   name?: string;
-  processor: string;
+  /** Path or `file:` URL to the processor module exporting a default function. */
+  processor: string | URL;
+  /**
+   * Execution isolation backend:
+   * - `'thread'` (default): lightweight worker thread (fast startup, shared OS process).
+   * - `'process'`: isolated OS child process with `SIGTERM`/`SIGKILL` termination and
+   *   hard OS RSS `maxMemory` watchdog (immune to native/FFI crashes and thread-termination bugs).
+   */
+  isolation?: SandboxedIsolationMode;
   concurrency?: number;
   maxMemory?: number;
+  /** RSS watchdog poll interval in ms for `isolation: 'process'`. Default 250; <= 0 disables. */
+  memoryCheckInterval?: number;
+  /** Grace window in ms between `SIGTERM` and `SIGKILL` on graceful stop in `'process'` mode. Default 250. */
+  killGraceMs?: number;
   /** Per-job timeout. Default 30000; `0` or `Infinity` disables it. */
   timeout?: number;
   autoRestart?: boolean;
@@ -68,8 +83,11 @@ export interface SandboxedWorkerOptions {
 
 export interface RequiredSandboxedWorkerOptions {
   processor: string;
+  isolation: SandboxedIsolationMode;
   concurrency: number;
   maxMemory: number;
+  memoryCheckInterval: number;
+  killGraceMs: number;
   timeout: number;
   autoRestart: boolean;
   maxRestarts: number;

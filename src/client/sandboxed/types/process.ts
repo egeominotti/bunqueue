@@ -8,7 +8,7 @@ import type { SafeTimer } from '../../../shared/timers';
  */
 export interface SandboxThread {
   postMessage(message: unknown): void;
-  terminate(): unknown;
+  terminate(force?: boolean): unknown;
 }
 
 export type SandboxManualOutcome =

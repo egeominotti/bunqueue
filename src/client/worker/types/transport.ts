@@ -5,6 +5,7 @@ export interface PendingAck {
   result: unknown;
   token?: string;
   removeOnComplete?: KeepJobsPolicy;
+  shouldAbandon?: () => boolean;
   resolve: (applied: boolean) => void;
   reject: (error: Error) => void;
 }

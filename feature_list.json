@@ -1139,6 +1139,18 @@
       "issue": null
     },
     {
+      "id": "sandboxed-worker-phase3-process-isolation-ga",
+      "name": "SandboxedWorker Production-Grade Phase 3 (OS process isolation, RSS watchdog, PULLB/ACKB throughput, hardened wrappers, GA docs promotion)",
+      "description": "Complete SandboxedWorker production-grade GA with zero breaking changes and zero schema migrations: true OS child-process isolation mode (isolation: 'process' | 'thread' via fork() advanced IPC, SIGTERM->SIGKILL escalation, hard OS RSS maxMemory watchdog solving Issue #52); immediate wakePullLoop() on job finish, PULLB batch pulls, and TCP AckBatcher (ACKB); hardened wrapper temp files (0o700 dir, O_EXCL 0o600 file, crypto.randomUUID(), string|URL processor support, await terminate() before unlink, process exit cleanup); full chaos/PG HA/forced-termination stress suites; and removal of Experimental banners across all user/internal/agent docs.",
+      "dependencies": [
+        "sandboxed-worker-phase2-api-parity"
+      ],
+      "status": "in-progress",
+      "branch": "feat-sandboxed-worker-phase3",
+      "evidence": "2026-12-11, base 26869a0c, gated tree 98a25855e7ff745a35103a8f8884f019774e026b (0 files under sdk/): Code Skeptic R3 PASS (0 SEVERE, 0 MEDIUM, 0 MINOR, all 24 modified/new src/ <= 297 lines); bun run typecheck PASS (1,062 src + 2,583 test files); bun run format:check PASS (2,741 files); bun run check:client-parity PASS (538 shared modules, 120 client + 55 workflow exports, 0 diffs); cd sdk/typescript && bun run check PASS (611 + 70 files); bun run test:core-e2e PASS (724/0); bun run check:docs-data + docs build (371 pages) + validate:discovery PASS; BUNQUEUE_EMBEDDED=1 bun test test/sandboxed-phase3-process-isolation.test.ts PASS (13/0); Proxmox clean Debian 13 KVM VM 240 (destroyed+purged rc=0, qm list empty): bun run test:sandbox PASS in 5.18 min (unit 12,851/0/570, tcp 553/0/0, embedded 349/0/0, anomalies none; artifacts/test-sandbox/2026-12-11T22-45-28.439Z/summary.md), stock PostgreSQL 19.0 PASS (PG_SMOKE_RC=0, PG_SW_RC=0 incl. test/repro-postgres-sandboxed-phase3.test.ts 0.90s + phase2 1.50s + phase1 2.75s + lock-renewal-failed 0.49s); ./init.sh GREEN (183/0). Also Phase 2 CI run 48887223575 on 26869a0c GREEN (attempt 2).",
+      "issue": null
+    },
+    {
       "id": "sdk-comprehensive-audit",
       "name": "Comprehensive production audit and hardening across all four official SDKs (TypeScript, Python, Go, Rust) and conformance drivers",
       "description": "Audit and fix all confirmed production defects RED->GREEN across sdk/typescript/, sdk/python/, sdk/go/, sdk/rust/, and sdk/conformance/drivers/ without touching core src/ (isolated from the 24h soak branch), covering silent error swallowing, MessagePack ext-0/null/BigInt/frame-size safety, connection Auth barriers and generation-scoped teardowns, Worker graceful drain heartbeats/ACK/FAIL transient retries/delivery-token tracking/panic safety, option parity (groupMaxSize, cron options), file size limits, TLA+/TLC concurrency verification, conformance drivers, and full test:sandbox:sdk + test:sandbox gates.",

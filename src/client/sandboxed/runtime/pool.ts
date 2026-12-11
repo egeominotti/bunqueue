@@ -8,7 +8,15 @@ import type { IPCResponse, WorkerProcess } from '../types';
 import { SandboxedControl } from './control';
 import { failUndispatchedJob } from './dispatchHelpers';
 import { log } from './log';
-import { spawnSandboxThread } from './spawn';
+import {
+  createWorkerSlotRecord,
+  dispatchPulledBatch,
+  findRecyclableSlot,
+  isSlotIdle,
+  isSlotLoading,
+  recycleSpareIdleSlots,
+} from './poolHelpers';
+import { spawnSandboxWorker } from './spawn';
 import { READY_TIMEOUT_MS, type ThreadEvents, watchThread } from './thread';
 
 /** Where a pull-loop pass failed, and the job it had pulled but not dispatched. */
@@ -18,18 +26,9 @@ interface PullStep {
   token: string | null;
 }
 
-/** Running and still loading its processor: posts `ready` (or dies) next. */
-function isLoading(worker: WorkerProcess): boolean {
-  return worker.loading === true && !worker.terminated && !worker.excess;
-}
-/** Running, loaded and without a job: the only thread a job may be posted to. */
-function isIdle(worker: WorkerProcess): boolean {
-  return !worker.busy && !worker.terminated && !worker.excess && worker.loading !== true;
-}
-
 export abstract class SandboxedPool<T = unknown> extends SandboxedControl<T> {
   /** The pull loop's pending wait (pollInterval or an error backoff), if any. */
-  private pollWait: { timer: SafeTimer; resume: () => void } | null = null;
+  private pollWait: { timer: SafeTimer; resume: () => void; isBackoff: boolean } | null = null;
   /** Consecutive failed passes of the pull loop; an answered pull resets it. */
   private pullErrors = 0;
   /** Rate limit of the console line for pull failures nobody listens to. */
@@ -43,28 +42,22 @@ export abstract class SandboxedPool<T = unknown> extends SandboxedControl<T> {
       prev.terminated = true;
       prev.worker.terminate();
     }
-    const { maxMemory } = this.options;
-    const worker = spawnSandboxThread(this.wrapperPath, { smol: maxMemory <= 64, maxMemory });
-    const workerProcess: WorkerProcess = {
-      worker,
-      busy: false,
-      currentJob: null,
-      currentToken: null,
-      restarts: prev?.restarts ?? 0,
-      consecutiveCrashes: prev?.consecutiveCrashes ?? 0,
-      timeoutId: null,
-      lastIdleAt: Date.now(),
-      terminated: false,
-      crashed: false,
-      retired: false,
-      loading: true,
-    };
+    const { isolation, maxMemory, memoryCheckInterval, killGraceMs } = this.options;
+    const worker = spawnSandboxWorker(this.wrapperPath, {
+      isolation,
+      smol: maxMemory <= 64,
+      maxMemory,
+      memoryCheckInterval,
+      killGraceMs,
+    });
+    const workerProcess = createWorkerSlotRecord(worker, prev);
     if (prev) this.workers[index] = workerProcess;
     else this.workers.push(workerProcess);
     return watchThread(worker as unknown as ThreadEvents, workerProcess, {
       workerIndex: index,
       onMessage: (message) => this.handleMessage(workerProcess, message),
       onDeath: (reason) => this.handleCrash(workerProcess, reason),
+      onReady: () => this.wakePullLoop(false),
     });
   }
 
@@ -91,9 +84,14 @@ export abstract class SandboxedPool<T = unknown> extends SandboxedControl<T> {
       await this.waitPull(Math.max(1, rateWait));
       return false;
     }
-    const idle = this.liveIdleThread();
-    if (!idle) return this.awaitThread();
+    const idleSlots = this.workers.filter((w) => isSlotIdle(w));
+    if (idleSlots.length === 0) return this.awaitThread();
 
+    if (idleSlots.length > 1 && this.ops.pullBatch && !this.rateLimiter.getRateLimiterInfo()) {
+      return this.pullBatchOnce(Math.min(idleSlots.length, 1000), step);
+    }
+
+    const idle = idleSlots[0];
     step.stage = 'pull';
     const pulled = await this.ops
       .pull(this.queueKey, this.workerId, 1000, {
@@ -129,14 +127,39 @@ export abstract class SandboxedPool<T = unknown> extends SandboxedControl<T> {
     return false;
   }
 
-  /** An idle thread that is running and has loaded its processor, to pull a job for. */
-  private liveIdleThread(): WorkerProcess | undefined {
-    return this.workers.find((worker) => isIdle(worker));
+  private async pullBatchOnce(count: number, step: PullStep): Promise<boolean> {
+    step.stage = 'pull';
+    const pulled = await this.ops.pullBatch!(this.queueKey, this.workerId, count, 1000, {
+      lockTtl: this.options.lockDuration,
+      useLocks: this.options.useLocks,
+      signal: this.pullAbort?.signal,
+    }).catch(quietPullOrThrow);
+    this.pullErrors = 0;
+    if (pulled === QUIET_PULL || !Array.isArray(pulled)) {
+      if (!this.running || this.afterEmptyPull()) return true;
+      await this.waitPull(this.options.pollInterval);
+      return false;
+    }
+    if (pulled.length === 0) return !this.running || this.afterEmptyPull();
+    await dispatchPulledBatch(pulled, {
+      findIdle: () => this.liveIdleThread(),
+      canDispatch: () => this.running && !this.paused && !this.rateLimiter.isRateLimited(),
+      isForceStopping: () => this.isForceStopping(),
+      release: (id, token) => releasePulledJob(this.ops, id, token),
+      dispatch: (slot, job, token) => {
+        this.rateLimiter.recordJobForLimiter(job.weight ?? 1);
+        this.dispatch(slot, job, token);
+      },
+    });
+    return !this.running;
   }
 
-  /** No thread can take a job now: respawn a recycled slot, stop if exhausted, or wait. */
+  private liveIdleThread(): WorkerProcess | undefined {
+    return this.workers.find((worker) => isSlotIdle(worker));
+  }
+
   private async awaitThread(): Promise<boolean> {
-    const recycled = this.recyclableSlot();
+    const recycled = findRecyclableSlot(this.workers);
     if (recycled) {
       await this.respawn(recycled);
       return false;
@@ -149,37 +172,29 @@ export abstract class SandboxedPool<T = unknown> extends SandboxedControl<T> {
     return false;
   }
 
-  /** A recycled slot that may be respawned: never retired, excess, or still settling. */
-  private recyclableSlot(): WorkerProcess | undefined {
-    return this.workers.find((w) => w.terminated && !w.retired && !w.excess && !w.busy);
-  }
-
-  /** Find a live loaded thread for a pulled job, or null when scaled down / stopping. */
   private async threadForJob(preferred: WorkerProcess): Promise<WorkerProcess | null> {
-    if (isIdle(preferred)) return preferred;
+    if (isSlotIdle(preferred)) return preferred;
     const deadline = Date.now() + READY_TIMEOUT_MS;
     for (;;) {
       if (!this.running) return null;
       const other = this.liveIdleThread();
       if (other) return other;
-      const slot = this.recyclableSlot();
+      const slot = findRecyclableSlot(this.workers);
       if (slot) {
         await this.respawn(slot);
         continue;
       }
       const remaining = deadline - Date.now();
-      if (remaining <= 0 || !this.workers.some((worker) => isLoading(worker))) break;
+      if (remaining <= 0 || !this.workers.some((worker) => isSlotLoading(worker))) break;
       await this.waitPull(Math.min(this.options.pollInterval, remaining));
     }
     if (this.workers.some((w) => !w.terminated && !w.retired && !w.excess)) return null;
     throw new Error('no live sandbox thread to run it');
   }
 
-  /** Start a new thread in `worker`'s slot; it takes jobs once its processor loaded. */
   private respawn(worker: WorkerProcess): Promise<void> {
     const index = this.workers.indexOf(worker);
-    if (index === -1) return Promise.resolve();
-    return this.spawnWorker(index);
+    return index === -1 ? Promise.resolve() : this.spawnWorker(index);
   }
   /** Recycle spare threads, emit edge-triggered `drained`, and apply `idleTimeout`. */
   private afterEmptyPull(): boolean {
@@ -227,7 +242,7 @@ export abstract class SandboxedPool<T = unknown> extends SandboxedControl<T> {
       WORKER_CONSTANTS.MAX_BACKOFF_MS
     );
     // Arm the retry before reporting, so no report can end the loop.
-    const retry = this.waitPull(backoff);
+    const retry = this.waitPull(backoff, true);
     this.reportLoopError(
       Object.assign(error, {
         queue: this.queueName,
@@ -239,7 +254,6 @@ export abstract class SandboxedPool<T = unknown> extends SandboxedControl<T> {
     await retry;
   }
 
-  /** Report a failed pass through PullFailureLog (pull) or safeEmitError (spawn). */
   private reportLoopError(error: Error, stage: PullStep['stage']): void {
     if (stage === 'pull') {
       this.pullFailureLog.report(`SandboxedWorker "${this.queueName}"`, this, error);
@@ -254,37 +268,25 @@ export abstract class SandboxedPool<T = unknown> extends SandboxedControl<T> {
     }
   }
 
-  /** Wait `ms` before the next pass; wakePullLoop() cancels it early. */
-  private waitPull(ms: number): Promise<void> {
+  private waitPull(ms: number, isBackoff = false): Promise<void> {
     return new Promise((resolve) => {
       const resume = (): void => {
         this.pollWait = null;
         resolve();
       };
-      this.pollWait = { timer: safeTimeout(resume, ms), resume };
+      this.pollWait = { timer: safeTimeout(resume, ms), resume, isBackoff };
     });
   }
 
-  protected wakePullLoop(): void {
+  protected wakePullLoop(cancelBackoff = true): void {
     const wait = this.pollWait;
-    if (!wait) return;
+    if (!wait || (wait.isBackoff && !cancelBackoff)) return;
     wait.timer.clear();
     wait.resume();
   }
+
   protected recycleIdleWorkers(): void {
-    if (this.idleRecycleMs <= 0) return;
-    const now = Date.now();
-    let aliveIdleCount = 0;
-    for (const w of this.workers) if (isIdle(w)) aliveIdleCount++;
-    for (const w of this.workers) {
-      if (!isIdle(w)) continue;
-      if (aliveIdleCount <= 1) break;
-      if (w.lastIdleAt > 0 && now - w.lastIdleAt >= this.idleRecycleMs) {
-        w.worker.terminate();
-        w.terminated = true;
-        aliveIdleCount--;
-      }
-    }
+    recycleSpareIdleSlots(this.workers, this.idleRecycleMs);
   }
 
   protected abstract dispatch(worker: WorkerProcess, job: DomainJob, token: string | null): void;

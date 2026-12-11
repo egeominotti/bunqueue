@@ -154,21 +154,32 @@ export function trimExcessSlots(workers: WorkerProcess[], target: number): void 
 export function terminateAllWorkerSlots(
   workers: WorkerProcess[],
   settlingWorkers: Set<WorkerProcess>,
-  resetWorkerState: (worker: WorkerProcess) => void
-): void {
-  for (const worker of [...workers]) {
-    if (!worker.terminated) {
-      worker.terminated = true;
-      worker.worker.terminate();
+  resetWorkerState: (worker: WorkerProcess) => void,
+  force = false
+): Promise<unknown>[] {
+  const pending: Promise<unknown>[] = [];
+  const terminateOne = (worker: WorkerProcess): void => {
+    worker.terminated = true;
+    try {
+      const res = worker.worker.terminate(force);
+      if (res && typeof (res as Promise<unknown>).then === 'function') {
+        pending.push(res as Promise<unknown>);
+      }
+    } catch {
+      // Slot may already be fully terminated.
     }
+  };
+  for (const worker of [...workers]) {
+    terminateOne(worker);
     resetWorkerState(worker);
   }
   for (const worker of [...settlingWorkers]) {
-    worker.terminated = true;
+    terminateOne(worker);
     resetWorkerState(worker);
   }
   settlingWorkers.clear();
   workers.length = 0;
+  return pending;
 }
 
 /** Handle legacy fire-and-forget IPC frames (`progress`, `log`, `stream`). */

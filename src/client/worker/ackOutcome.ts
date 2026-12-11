@@ -1,6 +1,7 @@
 import { jobId } from '../../domain/types/job';
 import { hasActiveKeepJobs, type KeepJobsPolicy } from '../../domain/types/jobs/retention';
 import { getSharedManager } from '../manager';
+import { isClientClosedError } from '../tcp/errors';
 import type { PendingAck, TcpConnection } from './types';
 
 interface AckEntry {
@@ -65,8 +66,24 @@ export function outcomeWasApplied(data: unknown): boolean {
   throw new Error('Invalid ACK response data');
 }
 
+/** Resolve abandoned ACKs to `false` and return only deliveries still eligible to ACK. */
+export function partitionActiveAcks(batch: PendingAck[]): PendingAck[] {
+  const active: PendingAck[] = [];
+  for (const ack of batch) {
+    if (ack.shouldAbandon?.()) ack.resolve(false);
+    else active.push(ack);
+  }
+  return active;
+}
+
+function errorMessage(error: unknown): string {
+  return typeof error === 'string' ? error : error instanceof Error ? error.message : String(error);
+}
+
 /** Connection-wide permanent rejections affect every item in the batch identically. */
-export function isConnectionPermanentAckError(message: string): boolean {
+export function isConnectionPermanentAckError(error: unknown): boolean {
+  if (isClientClosedError(error)) return true;
+  const message = errorMessage(error);
   return (
     message.includes('AckBatcher stopped') ||
     message.includes('Not authenticated') ||
@@ -87,8 +104,8 @@ export function isItemPermanentAckError(message: string): boolean {
 }
 
 /** Ownership/terminal rejections will not succeed on retry and must fail fast. */
-export function isPermanentAckError(message: string): boolean {
-  return isConnectionPermanentAckError(message) || isItemPermanentAckError(message);
+export function isPermanentAckError(error: unknown): boolean {
+  return isConnectionPermanentAckError(error) || isItemPermanentAckError(errorMessage(error));
 }
 
 /** Execute one batch ACK request over embedded or TCP transport and return ignored indices. */
@@ -157,6 +174,10 @@ export async function sendSingleAckWithRetry(
 ): Promise<Error | null> {
   let lastError: Error | null = null;
   for (let attempt = 0; attempt <= deps.maxRetries; attempt++) {
+    if (ack.shouldAbandon?.()) {
+      ack.resolve(false);
+      return null;
+    }
     if (deps.isStopped()) {
       const stopErr = new Error('AckBatcher stopped');
       ack.reject(stopErr);
@@ -189,12 +210,16 @@ export async function sendSingleAckWithRetry(
       return null;
     } catch (err) {
       lastError = err instanceof Error ? err : new Error(String(err));
-      if (isPermanentAckError(lastError.message)) break;
+      if (isPermanentAckError(lastError)) break;
       if (attempt < deps.maxRetries) {
         const delay = Math.min(deps.baseDelay * Math.pow(2, attempt), deps.maxRetryDelayMs);
         await deps.sleepRetry(delay);
       }
     }
+  }
+  if (ack.shouldAbandon?.()) {
+    ack.resolve(false);
+    return null;
   }
   const finalErr = deps.isStopped()
     ? new Error('AckBatcher stopped')

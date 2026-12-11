@@ -38,7 +38,7 @@
     { "source": "/guide/worker/events/", "destination": "/guide/worker/errors/#worker-events", "permanent": true },
     { "source": "/guide/worker/lifecycle/", "destination": "/guide/worker/reliability/#graceful-shutdown-and-cancellation", "permanent": true },
     { "source": "/guide/worker/stalls/", "destination": "/guide/worker/reliability/#heartbeats-and-lock-leases", "permanent": true },
-    { "source": "/guide/worker/sandboxed/", "destination": "/guide/cpu-intensive-workers/#experimental-sandboxedworker", "permanent": true },
+    { "source": "/guide/worker/sandboxed/", "destination": "/guide/cpu-intensive-workers/#sandboxedworker", "permanent": true },
     { "source": "/guide/cron/recipes/", "destination": "/guide/cron/#cron-patterns-intervals-and-timezones", "permanent": true },
     { "source": "/guide/cron/reference/", "destination": "/guide/cron/#cron-and-repeat-options", "permanent": true },
     { "source": "/guide/dlq/operations/", "destination": "/guide/dlq/#inspecting-and-filtering-dlq-jobs", "permanent": true },

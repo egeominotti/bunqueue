@@ -273,7 +273,7 @@ Worker events: `ready`, `active(job)`, `completed(job, result)`, `failed(job, er
 
 ### SandboxedWorker
 
-`new SandboxedWorker(queue, {processor, concurrency=1, maxMemory=256, timeout=30000, autoRestart=true, maxRestarts=10, pollInterval=10, heartbeatInterval, idleTimeout=0, idleRecycleMs=30000, autoStart=false, autoStartPollMs=5000, manager?, connection?})`: runs the processor module in Bun Worker threads; a crashed or timed-out thread fails its job and restarts (budget `maxRestarts`). `start()`, `stop(force?)`, `isRunning()`, `getStats()` (`{total, busy, idle, recycled, restarts}`). The module's default export receives `{id, name, data, queue, attempts, parentId, progress(v), log(msg), fail(err)}`. Errors cross the thread as strings, so `UnrecoverableError`/`DelayedError` become ordinary failures there.
+`new SandboxedWorker(queue, {processor, isolation='thread'|'process', concurrency=1, maxMemory=256, memoryCheckInterval=250, killGraceMs=250, timeout=30000, autoRestart=true, maxRestarts=10, pollInterval=10, heartbeatInterval, lockRenewTime, lockDuration, useLocks=true, skipLockRenewal=false, skipStalledCheck=false, removeOnComplete, removeOnFail, limiter, group, tags, minWaitMs, minWaiting, prefixKey, dataPath, embedded, idleTimeout=0, idleRecycleMs=30000, autoStart=false, autoStartPollMs=5000, manager?, connection?})`: runs the processor module (string path or `file:` URL) in worker threads (`'thread'`) or isolated OS child processes (`'process'` with `SIGTERM`/`SIGKILL` and hard OS RSS `maxMemory` watchdog). Full BullMQ `Job` properties, bidirectional IPC RPC (`updateProgress`, `stream`, `updateData`, `extendLock`, `getState`/`is*`, `getChildrenValues`, `moveTo*`, `discard`, `retry`, etc.), `{ signal }` cancellation, `Observable` returns, typed control-flow errors (`UnrecoverableError`, `DelayedError`, `RateLimitError`, `WaitingError`, `WaitingChildrenError`), broker registration (`RegisterWorker`/`Heartbeat`), `PULLB`/`ACKB` batching, and all 16 `Worker` events.
 
 ### Simple mode (`Bunqueue`)
 
@@ -410,5 +410,4 @@ No auth: `OPTIONS`, `/health`, `/healthz`, `/live`, `/ready` (`/prometheus` only
 - `QueueGroup` sync methods (`pauseAll`, `drainAll`, …) never reach a TCP server; use the `…Async` forms.
 - Over TCP, `getDeduplicationJobId` / `removeDeduplicationKey` read `response.data` without checking `ok`.
 - In simple mode, a job `timeout`, `app.worker.cancelJob()` and `cancelAllJobs()` abort `app.getSignal(job.id)`; when the processor honours that abort, the rejection counts as a failure for the circuit breaker, as `app.cancel()` already did.
-- In a `SandboxedWorker`, `UnrecoverableError` and `DelayedError` become ordinary failures.
 - The CLI `rate-limit set` sends no `duration`, so the server default window applies.

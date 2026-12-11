@@ -3,12 +3,72 @@
  * Creates the wrapper script that loads processor in worker process
  */
 
-import { mkdir, unlink, realpath } from 'node:fs/promises';
-import { closeSync, fsyncSync, openSync, writeSync } from 'node:fs';
+import { chmod, mkdir, mkdtemp, unlink, realpath } from 'node:fs/promises';
+import { closeSync, fsyncSync, lstatSync, openSync, unlinkSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, normalize } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import type { SandboxedIsolationMode } from './types';
 import { buildWrapperCode } from './wrapperTemplate';
+
+const ACTIVE_WRAPPERS = new Set<string>();
+let wrapperExitHookRegistered = false;
+
+const PROCESS_IPC_BRIDGE = `
+// Child Process IPC Bridge (Bun / Node / Deno)
+globalThis.self = globalThis;
+globalThis.postMessage = (message) => {
+  if (process.connected && typeof process.send === 'function') process.send(message);
+};
+const __reportFatal = (err) => {
+  const message = err instanceof Error ? err.message : String(err);
+  if (process.connected && typeof process.send === 'function') {
+    try { process.send({ type: '__fatal_error__', message }, undefined, undefined, () => process.exit(1)); return; } catch {}
+  }
+  process.exit(1);
+};
+process.on('uncaughtException', __reportFatal);
+process.on('unhandledRejection', __reportFatal);
+process.on('message', (data) => {
+  if (data && typeof data === 'object' && data.type === '__mem_check__') {
+    const rss = typeof process.memoryUsage === 'function' ? process.memoryUsage().rss : 0;
+    if (process.connected && typeof process.send === 'function') {
+      try { process.send({ type: '__mem_report__', rss }, undefined, undefined, () => undefined); } catch {}
+    }
+    return;
+  }
+  Promise.resolve()
+    .then(() => globalThis.onmessage?.({ data }))
+    .catch((error) => {
+      queueMicrotask(() => { throw error; });
+    });
+});
+`;
+
+function ensureWrapperExitCleanup(): void {
+  if (wrapperExitHookRegistered) return;
+  wrapperExitHookRegistered = true;
+  process.once('exit', () => {
+    for (const filePath of ACTIVE_WRAPPERS) {
+      try {
+        unlinkSync(filePath);
+      } catch {
+        // File may already be unlinked.
+      }
+    }
+    ACTIVE_WRAPPERS.clear();
+  });
+}
+
+function normalizeProcessorSpecifier(processorPath: string | URL): string {
+  if (processorPath instanceof URL) {
+    if (processorPath.protocol !== 'file:') {
+      throw new TypeError(`Processor URL must use file: protocol (got ${processorPath.protocol})`);
+    }
+    return fileURLToPath(processorPath);
+  }
+  return processorPath.startsWith('file://') ? fileURLToPath(processorPath) : processorPath;
+}
 
 /**
  * Serialize a filesystem path into a safe JS string literal for dynamic import().
@@ -20,14 +80,38 @@ function serializeImportSpecifier(str: string): string {
     .replace(/\u2029/g, '\\u2029');
 }
 
-/** Create wrapper script file that loads the processor. */
+/** Ensure an owner-only, non-symlink wrapper directory (multi-user safe). */
+async function ensureSafeWrapperDir(): Promise<string> {
+  const baseTmp = Bun.env.TMPDIR || tmpdir();
+  const uid = typeof process.getuid === 'function' ? process.getuid() : null;
+  const candidates = [join(baseTmp, 'bunqueue-workers')];
+  if (uid !== null) candidates.push(join(baseTmp, `bunqueue-workers-${uid}`));
+
+  for (const dir of candidates) {
+    try {
+      await mkdir(dir, { recursive: true, mode: 0o700 });
+      const st = lstatSync(dir);
+      if (st.isSymbolicLink() || !st.isDirectory()) continue;
+      if (uid !== null && st.uid !== uid) continue;
+      await chmod(dir, 0o700).catch(() => undefined);
+      return dir;
+    } catch {
+      // Try next candidate or private mkdtemp fallback.
+    }
+  }
+  const fallback = await mkdtemp(join(baseTmp, 'bunqueue-workers-'));
+  await chmod(fallback, 0o700).catch(() => undefined);
+  return fallback;
+}
+
+/** Create hardened wrapper script file (`0o700` dir, `O_EXCL` `0o600` file, CSPRNG name). */
 export async function createWrapperScript(
   queueName: string,
-  processorPath: string
+  processorPath: string | URL,
+  isolation: SandboxedIsolationMode = 'thread'
 ): Promise<string> {
-  const normalized = normalize(
-    isAbsolute(processorPath) ? processorPath : join(process.cwd(), processorPath)
-  );
+  const rawPath = normalizeProcessorSpecifier(processorPath);
+  const normalized = normalize(isAbsolute(rawPath) ? rawPath : join(process.cwd(), rawPath));
 
   // Poll briefly so files freshly written via Bun.write are visible on macOS.
   let processorVisible = false;
@@ -50,24 +134,27 @@ export async function createWrapperScript(
   }
 
   const serializedPath = serializeImportSpecifier(pathToFileURL(fullPath).href);
-  const wrapperCode = buildWrapperCode(serializedPath);
+  const coreCode = buildWrapperCode(serializedPath);
+  const wrapperCode = isolation === 'process' ? PROCESS_IPC_BRIDGE + coreCode : coreCode;
 
-  const tempDir = join(Bun.env.TMPDIR ?? tmpdir(), 'bunqueue-workers');
-  await mkdir(tempDir, { recursive: true });
+  const tempDir = await ensureSafeWrapperDir();
 
   const safeQueueName = queueName.replace(/[^a-zA-Z0-9._-]+/g, '_').slice(0, 64) || 'queue';
+  const ext = isolation === 'process' ? 'mjs' : 'ts';
   const wrapperPath = join(
     tempDir,
-    `worker-${safeQueueName}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}.ts`
+    `worker-${safeQueueName}-${Date.now()}-${crypto.randomUUID()}.${ext}`
   );
 
-  const fd = openSync(wrapperPath, 'w');
+  const fd = openSync(wrapperPath, 'wx', 0o600);
   try {
     writeSync(fd, wrapperCode);
     fsyncSync(fd);
   } finally {
     closeSync(fd);
   }
+  ensureWrapperExitCleanup();
+  ACTIVE_WRAPPERS.add(wrapperPath);
 
   // Confirm wrapper visibility on disk before spawning Worker threads (prevents macOS ModuleNotFound).
   for (let i = 0; i < 10; i++) {
@@ -78,9 +165,10 @@ export async function createWrapperScript(
   return wrapperPath;
 }
 
-/** Clean up wrapper script file. */
+/** Clean up wrapper script file and deregister from process-exit cleanup set. */
 export async function cleanupWrapperScript(wrapperPath: string | null): Promise<void> {
   if (!wrapperPath) return;
+  ACTIVE_WRAPPERS.delete(wrapperPath);
   try {
     await unlink(wrapperPath);
   } catch {

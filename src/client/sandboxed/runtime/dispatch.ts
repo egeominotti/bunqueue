@@ -196,7 +196,7 @@ export abstract class SandboxedDispatch<T = unknown> extends SandboxedPool<T> {
     if (worker.currentJob !== job || worker.settling) return;
     worker.ipcCancelled = true;
     worker.terminated = true;
-    worker.worker.terminate();
+    worker.worker.terminate(true);
     const errorMessage = `Job timed out after ${timeoutMs}ms`;
     try {
       await this.runSettlement(

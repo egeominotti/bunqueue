@@ -36,6 +36,8 @@ export interface ThreadHandlers {
   onMessage(message: IPCResponse): void;
   /** The thread died on its own; `reason` describes how. */
   onDeath(reason: string): void;
+  /** Called once the thread/process has loaded its processor and posted `ready`. */
+  onReady?(): void;
 }
 
 /**
@@ -68,6 +70,7 @@ export function watchThread(
       if (event.data.type === 'ready') {
         slot.loading = false;
         settle();
+        handlers.onReady?.();
         return;
       }
       handlers.onMessage(event.data);

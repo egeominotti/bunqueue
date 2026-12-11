@@ -1,9 +1,8 @@
 /**
- * Executable proof for /guide/worker/sandboxed/
- * ("SandboxedWorker: Isolated Job Processing").
+ * Executable proof for /guide/cpu-intensive-workers/#sandboxedworker
+ * ("SandboxedWorker").
  *
- * The page documents an experimental Bun-only feature; every example here runs
- * a real Bun Worker thread against a real broker.
+ * Every example here runs a real sandboxed worker against a real broker.
  */
 
 import { afterEach, describe, expect, test } from 'bun:test';

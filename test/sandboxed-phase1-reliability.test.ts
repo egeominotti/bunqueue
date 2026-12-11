@@ -667,10 +667,15 @@ describe('SandboxedWorker Phase 1: targeted durability, fencing, and custom mana
       for (const hb of hbBatch) {
         expect('tokens' in hb).toBe(false);
       }
-      const acks = sentCmds.filter((c) => c.cmd === 'ACK');
-      expect(acks.length).toBeGreaterThanOrEqual(2);
+      const acks = sentCmds.filter((c) => c.cmd === 'ACK' || c.cmd === 'ACKB');
+      const totalAcked = acks.reduce(
+        (sum, c) => sum + (c.cmd === 'ACKB' ? ((c.ids as string[])?.length ?? 0) : 1),
+        0
+      );
+      expect(totalAcked).toBeGreaterThanOrEqual(2);
       for (const ack of acks) {
         expect('removeOnComplete' in ack).toBe(false);
+        expect('removeOnCompletes' in ack).toBe(false);
       }
 
       // UnrecoverableError thrown in sandbox skips retries and preserves error.name

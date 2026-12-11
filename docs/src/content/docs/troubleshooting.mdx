@@ -26,7 +26,7 @@ Run `bunqueue doctor --deep` first to verify TCP connectivity, auth, TLS, and st
 | `Job is not active` | `updateProgress()` after completion/stall | [Treat as lost ownership](#job-is-not-active-on-updateprogress) |
 | `Job not found` | `removeOnComplete` or retention cleanup | Check `removeOnComplete` / `removedResultRetentionMs` |
 | Throughput drops to `0`, `active=0` | Half-open TCP socket behind NAT/LB | [Tighten ping & command timeout](#half-open-tcp-connections-throughput-drops-to-0) |
-| `Segmentation fault` | Experimental `SandboxedWorker` termination | [Switch to standard `Worker`](#sandboxedworker-segmentation-faults) |
+| `Segmentation fault` | Worker-thread termination under native/FFI or Bun thread bugs | [Enable `isolation: 'process'`](#sandboxedworker-segmentation-faults) |
 
 <OpsIsoDiagram
   variant="troubleshooting-triage"
@@ -103,7 +103,7 @@ await queue.purgeDlqAsync();
 
 ### `SandboxedWorker` segmentation faults
 
-`SandboxedWorker` uses Bun's experimental `Worker` threads, which can segfault on forced termination ([#52](https://github.com/egeominotti/bunqueue/issues/52)). Use standard `Worker` or see [CPU-Intensive Workers](/guide/cpu-intensive-workers/).
+In default `isolation: 'thread'` mode, native/FFI crashes or forced Bun `Worker` thread termination ([#52](https://github.com/egeominotti/bunqueue/issues/52)) can affect the host process. Set `isolation: 'process'` to run processors in isolated OS child processes with `SIGTERM` to `SIGKILL` termination and a hard OS RSS `maxMemory` watchdog; see [CPU-Intensive Workers](/guide/cpu-intensive-workers/#sandboxedworker).
 
 ## Connections and auth
 

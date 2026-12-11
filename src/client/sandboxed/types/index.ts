@@ -1,4 +1,8 @@
-export type { RequiredSandboxedWorkerOptions, SandboxedWorkerOptions } from './options';
+export type {
+  RequiredSandboxedWorkerOptions,
+  SandboxedIsolationMode,
+  SandboxedWorkerOptions,
+} from './options';
 export type {
   IPCRequest,
   IPCResponse,

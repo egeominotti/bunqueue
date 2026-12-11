@@ -4,6 +4,7 @@
  */
 
 export type {
+  SandboxedIsolationMode,
   SandboxedWorkerOptions,
   RequiredSandboxedWorkerOptions,
   WorkerProcess,

@@ -12,9 +12,9 @@ import type { SharedManager } from '../manager';
 import type { JobStreamReceipt, KeepJobs } from '../types';
 import { progressUpdate } from '../queue/commandArgs';
 import { computeStackLines } from '../worker/processorHandlers';
-import { racePullWithAbort } from './tcpQueueOps';
+import { racePullBatchWithAbort, racePullWithAbort } from './tcpQueueOps';
 
-export { createTcpOps } from './tcpQueueOps';
+export { createTcpOps, type TcpAckBatchingOptions } from './tcpQueueOps';
 
 export interface SandboxedPullOptions {
   readonly lockTtl?: number;
@@ -49,7 +49,18 @@ export interface QueueOps {
     timeout: number,
     opts?: SandboxedPullOptions
   ): Promise<{ job: DomainJob | null; token: string | null }>;
+  pullBatch?(
+    queue: string,
+    workerId: string,
+    count: number,
+    timeout: number,
+    opts?: SandboxedPullOptions
+  ): Promise<Array<{ job: DomainJob; token: string | null }>>;
   ack(id: JobId, result: unknown, token?: string, opts?: SandboxedAckOptions): Promise<boolean>;
+  flushAcks?(): Promise<void>;
+  stopAcks?(): void;
+  resetAcks?(): void;
+  notifyAckCapacity?(): void;
   fail(id: JobId, error: string, token?: string, opts?: SandboxedFailOptions): Promise<boolean>;
   moveToDelayed(
     id: JobId,
@@ -109,6 +120,35 @@ export function createEmbeddedOps(
         void release(id, token ?? undefined).catch(() => undefined);
       });
     },
+    ...(typeof manager.pullBatchWithLock === 'function' && typeof manager.pullBatch === 'function'
+      ? {
+          pullBatch: (queue, workerId, count, timeout, opts) => {
+            const useLocks = opts?.useLocks !== false;
+            const batchPromise = useLocks
+              ? manager
+                  .pullBatchWithLock(
+                    queue,
+                    count,
+                    workerId,
+                    timeout,
+                    opts?.lockTtl,
+                    opts?.signal,
+                    group,
+                    pullFilter,
+                    workerName
+                  )
+                  .then(({ jobs, tokens }) =>
+                    jobs.map((job, i) => ({ job, token: tokens[i] || null }))
+                  )
+              : manager
+                  .pullBatch(queue, count, timeout, opts?.signal, group, pullFilter, workerName)
+                  .then((jobs) => jobs.map((job) => ({ job, token: null })));
+            return racePullBatchWithAbort(batchPromise, opts?.signal, (id, token) => {
+              void release(id, token ?? undefined).catch(() => undefined);
+            });
+          },
+        }
+      : {}),
     ack: async (id, result, token, opts) => {
       if (opts?.shouldAbandon?.()) return false;
       const removeOnComplete =

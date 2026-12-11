@@ -22,8 +22,11 @@ import type {
 } from '../types';
 import {
   resolveConcurrency,
+  resolveIsolation,
+  resolveKillGraceMs,
   resolveMaxMemory,
   resolveMaxRestarts,
+  resolveMemoryCheckInterval,
   resolveProcessorPath,
   resolveSandboxedDurations,
 } from './options';
@@ -131,9 +134,12 @@ export abstract class SandboxedState<T = unknown> extends EventEmitter {
       useEmbedded || options.manager !== undefined
     );
     const processor = resolveProcessorPath(options.processor);
+    const isolation = resolveIsolation(options.isolation);
     const durations = resolveSandboxedDurations(options, !useEmbedded);
     const concurrency = resolveConcurrency(options.concurrency);
     const maxMemory = resolveMaxMemory(options.maxMemory);
+    const memoryCheckInterval = resolveMemoryCheckInterval(options.memoryCheckInterval);
+    const killGraceMs = resolveKillGraceMs(options.killGraceMs);
     const maxRestarts = resolveMaxRestarts(options.maxRestarts);
     this.workerName = resolveWorkerName(options.name, 'SandboxedWorker');
     const minWaitMs = assertPullFilterField(options.minWaitMs, 'minWaitMs', 'SandboxedWorker: ');
@@ -156,7 +162,7 @@ export abstract class SandboxedState<T = unknown> extends EventEmitter {
     if (this.connection) {
       this.tcp = getSharedPool(this.connection);
       this.holdsPool = true;
-      this.ops = createTcpOps(this.tcp, this.pullFilter, this.workerName, this.group);
+      this.ops = this.buildTcpOps(this.tcp);
     } else {
       this.customManager =
         options.manager ?? (options.dataPath ? getSharedManager(options.dataPath) : null);
@@ -171,8 +177,11 @@ export abstract class SandboxedState<T = unknown> extends EventEmitter {
     this.autoStartPollMs = durations.autoStartPollMs;
     this.options = {
       processor,
+      isolation,
       concurrency,
       maxMemory,
+      memoryCheckInterval,
+      killGraceMs,
       timeout: durations.timeout,
       autoRestart: options.autoRestart ?? true,
       maxRestarts,
@@ -203,6 +212,22 @@ export abstract class SandboxedState<T = unknown> extends EventEmitter {
       isStopping: () => !this.running,
       onError: (err) => this.safeEmitError(err),
     });
+  }
+
+  protected buildTcpOps(tcp: TcpConnectionPool): QueueOps {
+    return createTcpOps(tcp, this.pullFilter, this.workerName, this.group, {
+      getMaxBatchSize: () => this.activeOrSettlingCount(),
+      onThresholdError: (err) => this.safeEmitError(err),
+    });
+  }
+
+  protected activeOrSettlingCount(): number {
+    const seen = new Set<WorkerProcess>();
+    for (const w of this.workers) {
+      if ((w.busy && !w.terminated) || w.settling) seen.add(w);
+    }
+    for (const w of this.settlingWorkers) seen.add(w);
+    return Math.max(1, seen.size);
   }
 
   /** Track an in-flight outcome settlement on the current run so graceful stop waits for it. */

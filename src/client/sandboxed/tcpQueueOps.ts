@@ -3,105 +3,72 @@
  * Provides durable outcome retries, lock TTL propagation, and abortable pulls over TCP.
  */
 
-import type { Job as DomainJob, JobId } from '../../domain/types/job';
+import type { JobId } from '../../domain/types/job';
 import type { GroupPullOptions } from '../../domain/types/group';
 import { hasActiveKeepJobs, normalizeKeepJobs } from '../../domain/types/jobs/retention';
 import type { PullFilterOptions } from '../../domain/types/pullFilter';
 import type { TcpConnectionPool } from '../tcpPool';
-import { parseJobFromResponse } from '../worker/jobParser';
 import { assertProgressUpdated, progressUpdate } from '../queue/commandArgs';
+import { AckBatcher } from '../worker/ackBatcher';
 import { computeStackLines } from '../worker/processorHandlers';
 import { outcomeWasApplied } from '../worker/ackOutcome';
 import { isDefinitiveLeaseRejection } from '../worker/heartbeatFence';
 import { sendTcpOutcomeWithRetry } from '../worker/outcomeRetry';
 import { parseBatchStaleIds } from '../worker/workerHeartbeat';
-import { PullRefusedError } from '../worker/workerPull';
 import type { QueueOps } from './queueOps';
+import { createTcpPullOps } from './tcpPullOps';
 
-/**
- * Race an in-flight pull promise against an AbortSignal so `stop(true)` exits
- * immediately instead of stalling up to `timeout` ms, releasing any late delivery.
- */
-export function racePullWithAbort(
-  pullPromise: Promise<{ job: DomainJob | null; token: string | null }>,
-  signal: AbortSignal | undefined,
-  onLateJob: (id: JobId, token: string | null) => void
-): Promise<{ job: DomainJob | null; token: string | null }> {
-  if (!signal) return pullPromise;
-  if (signal.aborted) {
-    pullPromise.then(
-      ({ job, token }) => {
-        if (job) onLateJob(job.id, token);
-      },
-      () => undefined
-    );
-    return Promise.resolve({ job: null, token: null });
-  }
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    const onAbort = () => {
-      if (settled) return;
-      settled = true;
-      resolve({ job: null, token: null });
-    };
-    signal.addEventListener('abort', onAbort, { once: true });
-    pullPromise.then(
-      (result) => {
-        signal.removeEventListener('abort', onAbort);
-        if (settled) {
-          if (result.job) onLateJob(result.job.id, result.token);
-          return;
-        }
-        settled = true;
-        resolve(result);
-      },
-      (err) => {
-        signal.removeEventListener('abort', onAbort);
-        if (settled) return;
-        settled = true;
-        reject(err);
-      }
-    );
-  });
+export { racePullBatchWithAbort, racePullWithAbort } from './tcpPullOps';
+
+export interface TcpAckBatchingOptions {
+  readonly getMaxBatchSize: () => number;
+  readonly onThresholdError?: (error: Error) => void;
 }
 
-/** Create TCP mode operations using connection pool with durable outcome retries */
+/** Create TCP mode operations using connection pool with durable outcome retries and ACKB batching. */
 export function createTcpOps(
   tcp: TcpConnectionPool,
   pullFilter?: PullFilterOptions,
   workerName?: string,
-  group?: GroupPullOptions
+  group?: GroupPullOptions,
+  ackBatching?: TcpAckBatchingOptions
 ): QueueOps {
   const release = async (id: JobId, token?: string) => {
     await tcp.send({ cmd: 'MoveToWait', id: String(id), ...(token ? { token } : {}) });
   };
+  const makeAckBatcher = (): AckBatcher | null => {
+    if (!ackBatching) return null;
+    const batcher = new AckBatcher({
+      batchSize: 10,
+      interval: 10,
+      embedded: false,
+      maxBatchSize: ackBatching.getMaxBatchSize,
+      onThresholdError: ackBatching.onThresholdError,
+    });
+    batcher.setTcp(tcp);
+    return batcher;
+  };
+  let ackBatcher = makeAckBatcher();
+  const pullOps = createTcpPullOps(tcp, release, pullFilter, workerName, group);
+
   return {
-    pull(queue, workerId, timeout, opts) {
-      const sendOpts = timeout > 0 ? { minTimeout: timeout + 10_000 } : undefined;
-      const useLocks = opts?.useLocks !== false;
-      const cmd: Record<string, unknown> = { cmd: 'PULL', queue, timeout };
-      if (useLocks) cmd.owner = workerId;
-      if (useLocks && opts?.lockTtl !== undefined) cmd.lockTtl = opts.lockTtl;
-      if (workerName) cmd.workerName = workerName;
-      if (group) cmd.group = group;
-      if (pullFilter?.minWaitMs) cmd.minWaitMs = pullFilter.minWaitMs;
-      if (pullFilter?.minWaiting) cmd.minWaiting = pullFilter.minWaiting;
-      if (pullFilter?.tags?.length) cmd.tags = pullFilter.tags;
-      const pullPromise = tcp.send(cmd, sendOpts).then((res) => {
-        if (res.ok !== true) throw new PullRefusedError('PULL', res);
-        if (!res.job) return { job: null, token: null };
-        return {
-          job: parseJobFromResponse(res.job as Record<string, unknown>, queue),
-          token: (res.token as string | null | undefined) ?? null,
-        };
-      });
-      return racePullWithAbort(pullPromise, opts?.signal, (id, token) => {
-        void release(id, token ?? undefined).catch(() => undefined);
-      });
-    },
+    pull: pullOps.pull,
+    pullBatch: pullOps.pullBatch,
     async ack(id, result, token, opts) {
+      if (opts?.shouldAbandon?.()) return false;
       const removeOnComplete =
         opts?.removeOnComplete !== undefined ? normalizeKeepJobs(opts.removeOnComplete) : undefined;
+      const activeKeep = hasActiveKeepJobs(removeOnComplete) ? removeOnComplete : undefined;
+      if (ackBatcher && ackBatching && ackBatching.getMaxBatchSize() > 1) {
+        return await ackBatcher.queue(
+          String(id),
+          result,
+          token,
+          activeKeep,
+          undefined,
+          opts?.shouldAbandon
+        );
+      }
       const outcome = await sendTcpOutcomeWithRetry(
         tcp,
         {
@@ -109,7 +76,7 @@ export function createTcpOps(
           id: String(id),
           result,
           ...(token !== undefined && { token }),
-          ...(hasActiveKeepJobs(removeOnComplete) && { removeOnComplete }),
+          ...(activeKeep && { removeOnComplete: activeKeep }),
         },
         'ACK failed',
         {
@@ -119,6 +86,19 @@ export function createTcpOps(
       );
       if (outcome.abandoned) return false;
       return outcomeWasApplied(outcome.response.data);
+    },
+    async flushAcks() {
+      if (ackBatcher) await ackBatcher.flush();
+    },
+    stopAcks() {
+      ackBatcher?.stop();
+    },
+    resetAcks() {
+      ackBatcher?.stop();
+      ackBatcher = makeAckBatcher();
+    },
+    notifyAckCapacity() {
+      ackBatcher?.notifyCapacityChanged();
     },
     async fail(id, error, token, opts) {
       const removeOnFail =

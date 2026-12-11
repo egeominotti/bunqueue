@@ -41,7 +41,7 @@ Key facts:
 - [Job Streaming & SSE](https://bunqueue.dev/guide/streaming/): Incremental worker-to-client token streaming (`job.stream()`, `queue.streamJob()`, `GET /jobs/:id/stream` SSE, `Last-Event-ID` replay, PostgreSQL v27 multi-broker fan-out)
 - [Errors, Retries & Events](https://bunqueue.dev/guide/worker/errors/): Retry backoff, `DelayedError`, `UnrecoverableError`, `RateLimitError`, and worker events
 - [Heartbeats, Locks & Stalls](https://bunqueue.dev/guide/worker/reliability/): Graceful shutdown, `AbortSignal`, lock leases, stall recovery, and timeout controls
-- [CPU-Intensive Workers](https://bunqueue.dev/guide/cpu-intensive-workers/): Offloading heavy work, cooperative yielding, lease sizing, and experimental `SandboxedWorker`
+- [CPU-Intensive Workers](https://bunqueue.dev/guide/cpu-intensive-workers/): Offloading heavy work, cooperative yielding, lease sizing, and production-grade `SandboxedWorker` (`thread` or OS `process` isolation)
 - [Cron & Repeating Jobs](https://bunqueue.dev/guide/cron/): `upsertJobScheduler`, cron expressions, intervals, timezones, and repeat-after-completion
 - [Dead Letter Queue (DLQ)](https://bunqueue.dev/guide/dlq/): Inspect, filter, retry, purge, automatic exponential retry, retention, and failure reasons
 - [Flow Producer (DAGs)](https://bunqueue.dev/guide/flow/): Parent-child job trees (`add`, `addChain`, `addBulkThen`, `addTree`), child failure policies, and `getFlow`

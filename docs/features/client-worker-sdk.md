@@ -244,14 +244,30 @@ when `useLocks: false`, `batchSize` under native `batch`) are skipped. All timer
 - **`rateLimitGroup(job, duration)`:** commits a broker-authoritative group cooldown before
   returning the active job to waiting with its lease token.
 
-### SandboxedWorker threads (`sandboxed/runtime/`)
+### SandboxedWorker threads & child processes (`sandboxed/runtime/`)
 
-- **Lifecycle:** unique wrapper filenames (`worker-<sanitizedQueue>-<ts>-<rand>.ts` in
-  `$TMPDIR/bunqueue-workers/`, JSON-escaped processor path). A monotonic lifecycle epoch
+- **Isolation backends (`spawn.ts`, `processAdapter.ts`, `processUtils.ts`):** supports
+  `isolation: 'thread'` (default lightweight Bun `Worker` / Node `worker_threads`) and
+  `isolation: 'process'` (true OS child processes via lazy-loaded `node:child_process`
+  `fork()` with `serialization: 'advanced'`, `--smol` / `--max-old-space-size`, `SIGTERM`
+  -> `SIGKILL` escalation on `killGraceMs`, instant `SIGKILL` on job timeouts or force
+  stop, hard OS RSS `maxMemory` watchdog via Linux `/proc/<pid>/status` (`VmRSS:`) and
+  async macOS IPC + `ps` fallback, and `process.once('exit')` zero-orphan cleanup).
+- **Lifecycle & hardened wrappers (`wrapper.ts`, `lifecycle.ts`, `poolHelpers.ts`):**
+  accepts `string | URL` (`file:`) processor specifiers, creates `$TMPDIR/bunqueue-workers`
+  with `0o700`, writes exclusive `O_EXCL` (`'wx'`, `0o600`) wrapper files with CSPRNG
+  `crypto.randomUUID()` names (`.ts` in `'thread'` mode, `.mjs` in `'process'` mode),
+  tracks active wrappers for `process.once('exit')` sync cleanup, and awaits pending
+  thread/process terminations before unlinking the wrapper. A monotonic lifecycle epoch
   ensures user `stop()` wins over idle-stop/auto-start races. Holds at most one shared TCP
   pool reference (`stopAndWatch()` retains it; terminal stops release it once).
   `autoStart` chains one-shot `Count` checks (exponential backoff up to `30 s` on failed
   restart). `closed` fires once per start/stop cycle.
+- **Throughput & batching (`pool.ts`, `tcpPullOps.ts`, `tcpQueueOps.ts`):**
+  `resetWorkerState()` immediately calls `wakePullLoop()` when a slot becomes idle (removing
+  the `pollInterval` throughput ceiling) and `notifyAckCapacity()`. Multi-slot pools pull
+  up to `idleCount` jobs per round trip via `PULLB` (`pullBatch`) and coalesce concurrent
+  TCP completions via `AckBatcher` (`ACKB`) with dynamic active/settling frontier flushing.
 - **Thread readiness, crashes & timeouts (`thread.ts`, `dispatch.ts`, `recovery.ts`):** new
   threads start `loading`, validate `typeof default === 'function'` before posting `ready`
   (awaited up to `READY_TIMEOUT_MS = 5 s`), and serialize non-cloneable results outside the

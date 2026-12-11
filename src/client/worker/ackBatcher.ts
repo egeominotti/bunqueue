@@ -10,6 +10,7 @@ import {
   executeAckBatchRequest,
   isItemPermanentAckError,
   isPermanentAckError,
+  partitionActiveAcks,
   sendSingleAckWithRetry,
 } from './ackOutcome';
 
@@ -58,7 +59,8 @@ export class AckBatcher {
     result: unknown,
     token?: string,
     removeOnComplete?: KeepJobsPolicy,
-    onQueued?: () => void
+    onQueued?: () => void,
+    shouldAbandon?: () => boolean
   ): Promise<boolean> {
     if (this.stopped) return Promise.reject(new Error('AckBatcher stopped'));
 
@@ -93,6 +95,7 @@ export class AckBatcher {
         result,
         token,
         removeOnComplete,
+        shouldAbandon,
         resolve,
         reject,
       });
@@ -131,6 +134,8 @@ export class AckBatcher {
     let attempts = 0;
 
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      batch = partitionActiveAcks(batch);
+      if (batch.length === 0) return;
       if (this.stopped) {
         // If stopped, don't retry - just fail remaining
         const error = new Error('AckBatcher stopped');
@@ -153,18 +158,16 @@ export class AckBatcher {
           await this.sendItemsIndividually(batch, maxRetries, baseDelay);
           return;
         }
-        if (isPermanentAckError(lastError.message)) {
-          break;
-        }
-
+        if (isPermanentAckError(lastError)) break;
         if (attempt < maxRetries) {
-          // Capped exponential backoff bridges multi-second broker/DB failovers.
           const delay = Math.min(baseDelay * Math.pow(2, attempt), MAX_RETRY_DELAY_MS);
           await this.sleepRetry(delay);
         }
       }
     }
 
+    batch = partitionActiveAcks(batch);
+    if (batch.length === 0) return;
     if (this.stopped) {
       const error = new Error('AckBatcher stopped');
       for (const ack of batch) ack.reject(error);
@@ -197,6 +200,10 @@ export class AckBatcher {
     };
     let fatalError: Error | null = null;
     for (const ack of batch) {
+      if (ack.shouldAbandon?.()) {
+        ack.resolve(false);
+        continue;
+      }
       if (fatalError) {
         ack.reject(fatalError);
         continue;
