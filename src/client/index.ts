@@ -24,6 +24,8 @@ import '../require-bun';
 
 export { defineConfig } from '../config/types';
 export type { BunqueueConfig } from '../config/types';
+export { Backoffs } from './backoffs';
+export { MetricsTime } from './types/metricsTime';
 export { Job } from './job';
 export type { JobQueueLike, JobQueueMethods } from './job';
 export { Queue } from './queue';
@@ -50,11 +52,16 @@ export { SandboxedWorker } from './sandboxedWorker';
 export { Forwarder } from './forwarder';
 export type { ForwardOptions, ForwardedInfo } from './forwarder';
 export { QueueEvents } from './events';
+export { QueueEventsProducer } from './queueEventsProducer';
+export type { QueueEventsProducerOptions } from './queueEventsProducer';
 export { QueuePro, WorkerPro, QueueEventsPro } from './pro';
 export type { JobPro } from './pro';
 export type {
   ActiveEvent,
+  AddedEvent,
+  CleanedEvent,
   CompletedEvent,
+  DeduplicatedEvent,
   DelayedEvent,
   DrainedEvent,
   DuplicatedEvent,
@@ -64,6 +71,7 @@ export type {
   QueueEventType,
   RemovedEvent,
   RetriedEvent,
+  RetriesExhaustedEvent,
   StalledEvent,
   WaitingChildrenEvent,
   WaitingEvent,

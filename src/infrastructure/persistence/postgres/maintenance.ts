@@ -162,7 +162,18 @@ export async function cleanPostgresQueue(
     } else {
       return [];
     }
-    return await deleteRows(tx, ctx, rows);
+    const deleted = await deleteRows(tx, ctx, rows);
+    if (deleted.length > 0) {
+      const now = await databaseNow(tx);
+      await recordPostgresEvent(tx, ctx, {
+        queue,
+        type: 'cleaned',
+        jobId: jobId(`__queue__:${queue}`),
+        occurredAt: now,
+        result: { count: deleted.length },
+      });
+    }
+    return deleted;
   });
 }
 

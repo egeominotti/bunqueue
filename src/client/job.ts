@@ -9,6 +9,8 @@ import type {
   JobQueueLike,
   JobQueueMethods,
   JobStateType,
+  RemoveJobOpts,
+  RetryJobOpts,
 } from './types/job';
 import type { JobOptions } from './types/options';
 import { buildBaseJobJson, buildBaseJobJsonRaw, parseJobJsonFields } from './jobJson';
@@ -152,10 +154,10 @@ export class Job<T = unknown, R = unknown, N extends string = string> {
   getState(): Promise<JobStateType> {
     return queueFor(this)?.getJobState?.(this.id) ?? Promise.resolve('unknown');
   }
-  remove(): Promise<void> {
+  remove(_opts?: RemoveJobOpts): Promise<void> {
     return queueFor(this)?.removeAsync?.(this.id) ?? Promise.resolve();
   }
-  retry(): Promise<void> {
+  retry(_state?: 'completed' | 'failed', _opts?: RetryJobOpts): Promise<void> {
     return queueFor(this)?.retryJob?.(this.id) ?? Promise.resolve();
   }
   getChildrenValues<ChildR = unknown>(): Promise<Record<string, ChildR>> {

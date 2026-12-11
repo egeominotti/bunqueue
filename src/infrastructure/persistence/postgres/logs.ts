@@ -24,6 +24,13 @@ export async function addPostgresJobLog(
       RETURNING id
     `;
     if (!rows[0]) return false;
+    if (maxLogs <= 0) {
+      await tx`
+        DELETE FROM bunqueue_job_logs
+        WHERE namespace = ${ctx.config.namespace} AND job_id = ${String(id)}
+      `;
+      return true;
+    }
     await tx`
       DELETE FROM bunqueue_job_logs
       WHERE namespace = ${ctx.config.namespace} AND job_id = ${String(id)}
@@ -31,7 +38,7 @@ export async function addPostgresJobLog(
           SELECT id FROM bunqueue_job_logs
           WHERE namespace = ${ctx.config.namespace} AND job_id = ${String(id)}
           ORDER BY id DESC
-          LIMIT ${Math.max(1, maxLogs)}
+          LIMIT ${Math.floor(maxLogs)}
         )
     `;
     return true;

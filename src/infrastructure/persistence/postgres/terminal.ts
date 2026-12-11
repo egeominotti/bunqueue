@@ -1,6 +1,8 @@
 import type { TransactionSQL } from 'bun';
 import { createDlqEntry, FailureReason } from '../../../domain/types/dlq';
 import type { JobId } from '../../../domain/types/job';
+import { admitPostgresJob } from './admission';
+import { admitPostgresDedupNextJobPostCommit } from './deduplication';
 import { decodePostgresJob, encodePostgresValue } from './codec';
 import {
   databaseNow,
@@ -162,6 +164,9 @@ export async function discardPostgresJob(
       return null;
     }
     const job = decodePostgresJob(row).job;
+    const dedupNextInput =
+      row.state === 'active' && row.unique_key ? job.deduplicationNextJob : undefined;
+    delete job.deduplicationNextJob;
     job.completedAt = now;
     const { dlq } = await getPostgresQueuePolicies(tx, ctx, job.queue);
     const entry = createDlqEntry(job, FailureReason.Unknown, null, dlq, now);
@@ -187,12 +192,24 @@ export async function discardPostgresJob(
       dlqEntry: entry,
       dlqRetryState: null,
     });
-    return { queue: job.queue, maxEntries: dlq.maxEntries };
+    return {
+      queue: job.queue,
+      maxEntries: dlq.maxEntries,
+      dedupNext: dedupNextInput ? { queue: job.queue, input: dedupNextInput } : null,
+    };
   });
   if (!request) return false;
   await runPostgresPostCommitMaintenance(ctx, `dlq-limit:${request.queue}`, () =>
     enforcePostgresDlqLimit(ctx, request.queue, request.maxEntries)
   );
+  if (request.dedupNext) {
+    await admitPostgresDedupNextJobPostCommit(
+      ctx,
+      request.dedupNext.queue,
+      request.dedupNext.input,
+      admitPostgresJob
+    );
+  }
   return true;
 }
 

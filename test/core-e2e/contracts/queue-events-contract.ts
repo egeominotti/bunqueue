@@ -1,4 +1,4 @@
-import { QueueEvents } from '../../../src/client';
+import { QueueEvents, QueueEventsProducer } from '../../../src/client';
 import { CoreE2eHarness, type CoreE2eMode } from '../support/harness';
 import { CoverageTracker, ensure, eventually } from '../support/tracker';
 
@@ -11,12 +11,11 @@ export async function runQueueEventsContract(mode: CoreE2eMode): Promise<Coverag
     const events = new QueueEvents<number>(queue.name, harness.queueOptions());
     harness.addCleanup(() => events.close());
     let observedErrors = 0;
-    tracker.call('QueueEvents', 'on', () =>
-      events.on('error', (error) => {
-        ensure(error.message === 'public event error', 'QueueEvents changed the error payload');
-        observedErrors++;
-      })
-    );
+    const onError = (error: Error) => {
+      ensure(error.message === 'public event error', 'QueueEvents changed the error payload');
+      observedErrors++;
+    };
+    tracker.call('QueueEvents', 'on', () => events.on('error', onError));
     tracker.call('QueueEvents', 'once', () =>
       events.once('error', () => {
         observedErrors++;
@@ -27,6 +26,30 @@ export async function runQueueEventsContract(mode: CoreE2eMode): Promise<Coverag
       events.emitError(new Error('public event error'))
     );
     ensure(observedErrors === 2, 'QueueEvents on/once listeners did not both receive emitError');
+    tracker.call('QueueEvents', 'off', () => events.off('error', onError));
+
+    const manualEvents = new QueueEvents(queue.name, { ...harness.queueOptions(), autorun: false });
+    harness.addCleanup(() => manualEvents.close());
+    await tracker.invoke('QueueEvents', 'run', () => manualEvents.run());
+    let customReceived = false;
+    manualEvents.once('custom-e2e', () => {
+      customReceived = true;
+    });
+    const producer = new QueueEventsProducer(queue.name, harness.queueOptions());
+    harness.addCleanup(() => producer.close());
+    await tracker.invoke('QueueEventsProducer', 'publishEvent', () =>
+      producer.publishEvent({ eventName: 'custom-e2e', ok: true })
+    );
+    await eventually(
+      () => customReceived,
+      (ok) => ok === true,
+      `${mode} custom QueueEventsProducer event was not delivered`
+    );
+    await tracker.invoke('QueueEventsProducer', 'close', () => producer.close());
+    const disconnectingProducer = new QueueEventsProducer(queue.name, harness.queueOptions());
+    await tracker.invoke('QueueEventsProducer', 'disconnect', () =>
+      disconnectingProducer.disconnect()
+    );
 
     let waitingId = '';
     events.once('waiting', ({ jobId }) => {

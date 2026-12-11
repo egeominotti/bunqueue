@@ -156,3 +156,12 @@ export function keepLogsArgument(keepLogs: unknown): number | undefined {
   // Infinity keeps every entry, as any count above the entries does (a SQL LIMIT needs a number).
   return value > 0 ? Math.min(Math.floor(value), Number.MAX_SAFE_INTEGER) : 0;
 }
+
+/** Strict non-negative finite keepLogs bound for AddLog (parity across embedded, TCP, and PG). */
+export function addLogKeepLogsArgument(keepLogs?: number): number | undefined {
+  if (keepLogs === undefined) return undefined;
+  if (typeof keepLogs !== 'number' || !Number.isFinite(keepLogs) || keepLogs < 0) {
+    throw new Error('keepLogs must be a non-negative finite number');
+  }
+  return Math.floor(keepLogs);
+}

@@ -117,12 +117,12 @@ export class QueueControl<T = unknown, R = unknown, N extends string = string> e
     safeEmitQueueEvent(this, 'progress', id, progress);
   }
 
-  getJobLogs(id: string, start?: number, end?: number, _asc?: boolean) {
-    return managementOps.getJobLogs(this.ctx, id, start, end);
+  getJobLogs(id: string, start?: number, end?: number, asc?: boolean) {
+    return managementOps.getJobLogs(this.ctx, id, start, end, asc);
   }
 
-  addJobLog(id: string, logRow: string, _keepLogs?: number) {
-    return managementOps.addJobLog(this.ctx, id, logRow);
+  addJobLog(id: string, logRow: string, keepLogs?: number) {
+    return managementOps.addJobLog(this.ctx, id, logRow, keepLogs);
   }
 
   clearJobLogs(id: string, keepLogs?: number) {

@@ -1,6 +1,6 @@
 # FlowProducer and Job Dependencies
 
-> **Category:** Orchestration · **Source:** `src/client/{flow,flowPlan,flowAtomic,flowReader,flowResults,flowJobCoreMethods,flowJobMoveMethods}.ts`, `src/application/operations/{flowPush,pushBatchReconcile,removeUnprocessedChildren,flowValidation,flowTopologyValidation}.ts`, `src/application/{flowFailureRecovery,flowChildFailure,flowFailureRepair}.ts`, `src/domain/job/{flowFailureRepair,flowFailureMessage}.ts`, `src/infrastructure/persistence/postgres/{flowFailures,flowFailurePropagation,flowFailureRepair,flowFailureRepairEdges,flowFailureMaintenance}.ts`
+> **Category:** Orchestration · **Source:** `src/client/{flow,flowOptions,flowPlan,flowNodeBuilder,flowAtomic,flowReader,flowResults,flowJobCoreMethods,flowJobMoveMethods}.ts`, `src/application/operations/{flowPush,pushBatchReconcile,removeUnprocessedChildren,flowValidation,flowTopologyValidation,parentLink}.ts`, `src/application/{flowFailureRecovery,flowChildFailure,flowFailureRepair}.ts`, `src/domain/job/{flowFailureRepair,flowFailureMessage}.ts`, `src/infrastructure/persistence/postgres/{flowFailures,flowFailurePropagation,flowFailureRepair,flowFailureRepairEdges,flowFailureMaintenance}.ts`
 
 ## Purpose & Contract
 
@@ -13,7 +13,7 @@
 - Any ID owned by live or retained state (job/DLQ row, completion/timeout tombstone, retained result, or unresolved dependency) rejects the entire request without rewriting existing topology.
 - Target queues are reference-counted before registration and lock waits (released in `finally`) so empty-queue cleanup cannot drop an earlier queue during flow admission.
 
-Standalone `Queue.add()` / `Queue.addBulk()` also accept `parent: { id, queue }` to link children to an existing pending parent atomically (cross-queue and concurrent sibling links supported; missing or non-pending parents reject).
+Standalone `Queue.add()` / `Queue.addBulk()` also accept `parent: { id, queue }` to link children to an existing pending **or active** parent atomically (cross-queue and concurrent sibling links supported; missing or terminal parents reject). Active parents stay in `active` state with their lease intact until the processor calls `job.moveToWaitingChildren(token, opts?)`, which atomically transitions the parent into `waitingDeps` (or returns `false` if all attached children already completed, keeping the parent active).
 
 ## Public API
 
@@ -36,21 +36,22 @@ waitUntilReady(): Promise<void>; closing: Promise<void> | null; close(): Promise
 
 ## Creation Pipeline
 
-### 1. Client Planning (`flowPlan.ts`)
+### 1. Client Planning (`flowPlan.ts`, `flowOptions.ts`, `flowNodeBuilder.ts`)
 
 `planFlows` walks all roots before any I/O:
-- Preallocates every node ID (no placeholder parent IDs); rejects `jobId` inside `FlowOpts.queuesOptions` and merges remaining queue defaults below node options.
+- Applies `FlowProducerOptions` (`prefix`/`prefixKey`, `dataPath`, `defaultJobOptions` merged below `FlowOpts.queuesOptions` and `node.opts`, rejecting `jobId` in `defaultJobOptions` and `queuesOptions`).
+- Preallocates every node ID (no placeholder parent IDs) and allows root-node `deduplication` (without `replace: true` or `keepLastIfActive: true`) and `debounce` while rejecting `deduplication`/`debounce` on child nodes.
 - Stores `name` separately from payload and injects engine-owned `__parentId`, `__parentQueue`, and `__childrenIds` (plus legacy `__flowParentId` for chain/tree planners) with symmetric `parentId`/`childrenIds` and `dependsOn` edges.
-- Rejects cycles, shared node objects, duplicate IDs, caller keys starting with `__`, depth > 100 edges below root (root = depth 0), > 10,000 jobs, empty/`jobId` containing `:`, and unsupported atomic-flow options (`repeat`, deduplication, debounce, explicit `opts.parent`). Maps and validates group `id`, `priority`, and `maxSize`.
+- Rejects cycles, shared node objects, duplicate IDs, caller keys starting with `__`, depth > 100 edges below root (root = depth 0), > 10,000 jobs, empty/`jobId` containing `:`, and unsupported atomic-flow options (`repeat`, child deduplication/debounce, root `deduplication.replace: true` or `deduplication.keepLastIfActive: true`, explicit `opts.parent`). Maps and validates group `id`, `priority`, and `maxSize`.
 
 ### 2. Broker Validation (`flowValidation.ts`, `flowTopologyValidation.ts`)
 
-Re-validates wire payloads independently in linear time (ID map): strict types, shared `validateJobOptions` rules ([Job Options Validation](./job-options-validation.md); object `backoff` without `delay` defaults to 1000 ms, `maxDelay` in `0..86_400_000` ms), JSON string length limits (`10 MiB` chars per job, `64 MiB` chars per graph), unique IDs, no duplicate edges or cycles, symmetric back-references, and mutually exclusive failure policies.
+Re-validates wire payloads independently in linear time (ID map): strict types, shared `validateJobOptions` rules ([Job Options Validation](./job-options-validation.md); object `backoff` without `delay` defaults to 1000 ms, `maxDelay` in `0..86_400_000` ms), JSON string length limits (`10 MiB` chars per job, `64 MiB` chars per graph), unique IDs, no duplicate edges or cycles, symmetric back-references, root-only non-replacing deduplication, and mutually exclusive failure policies.
 
 ### 3. Atomic Commit
 
-- **Memory / SQLite (`flowPush.ts`):** acquires `customIdLock` (if any custom ID exists) then all touched `shardLocks` in ascending order; rechecks in-memory and SQLite ownership (including DLQ); commits `insertFlowJobsBatch(jobs)` (clearing stale `flow_failures` for reused IDs) in one immediate transaction before publishing to `waitingDeps`, heaps, counters, reverse indexes, `jobIndex`, and `customIdMap` (no `await` inside publication). Emits post-commit `pushed` events via one ordered `broadcastBatch` call after lock release.
-- **PostgreSQL (`PostgresQueueStore.insertFlow`):** runs one retried transaction locking queue, dependency-completion, parent, and admission-key domains in canonical order, retiring conflicting completions, and committing jobs, edges, and events together. Post-commit refreshes only affected job IDs via `refreshJobs()` (no full queue reload).
+- **Memory / SQLite (`flowPush.ts`):** acquires `customIdLock` (if any custom ID exists) then all touched `shardLocks` in ascending order; checks root `uniqueKey` deduplication before inserting any children (suppressing the whole graph with 0 duplicate children inserted, honoring `extend` TTL, broadcasting `duplicated`/`deduplicated`, and returning the existing root snapshot); rechecks in-memory and SQLite ownership (including DLQ); commits `insertFlowJobsBatch(jobs)` (clearing stale `flow_failures` for reused IDs) in one immediate transaction before publishing to `waitingDeps`, heaps, counters, unique keys, reverse indexes, `jobIndex`, and `customIdMap` (no `await` inside publication). Emits post-commit `pushed` events via one ordered `broadcastBatch` call after lock release.
+- **PostgreSQL (`PostgresQueueStore.insertFlow`):** runs one retried transaction locking queue, dependency-completion, parent, and admission-key domains in canonical order, checking root `uniqueKey` deduplication before inserting any children, retiring conflicting completions, and committing jobs, edges, unique keys, and events together. Post-commit refreshes only affected job IDs via `refreshJobs()` (no full queue reload).
 - **Legacy `UpdateParent` compatibility:** if the parent already declares the child in `childrenIds`, only replaces the child's legacy `pending` marker (accepting queued, active, completed, DLQ, or `removeOnComplete`-proof children, re-keying pending `flow_failures` atomically, and applying already-failed child policies idempotently). Adding a new edge requires a queued parent.
 
 ## Dependency Lifecycle

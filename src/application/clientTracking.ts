@@ -4,6 +4,7 @@
  */
 
 import { isProtectedCronJob } from '../domain/types/cron';
+import { shouldPreserveDedupKeyOnRequeue } from './operations/dedupLifecycle';
 import type { Job, JobId } from '../domain/types/job';
 import { shardIndex } from '../shared/hash';
 import { withWriteLock } from '../shared/lock';
@@ -206,8 +207,9 @@ function releaseJobToQueue(opts: ReleaseJobOptions): number {
   ctx.jobLocks.delete(jobId);
   detachClientJob(jobId, ctx);
 
-  // Release all job resources (concurrency, uniqueKey, groupId)
-  shard.releaseJobResources(job.queue, job.uniqueKey, job.groupId, job.id);
+  // Release all job resources (concurrency, uniqueKey, groupId), preserving keepLastIfActive keys
+  const releaseKey = shouldPreserveDedupKeyOnRequeue(job, shard) ? null : job.uniqueKey;
+  shard.releaseJobResources(job.queue, releaseKey, job.groupId, job.id);
 
   // Discard cron jobs with preventOverlap instead of re-queuing (#73).
   // The cron scheduler will re-create them at the next scheduled tick.

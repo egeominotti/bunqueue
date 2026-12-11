@@ -13,13 +13,13 @@ Neither mechanism guarantees permanent business deduplication across terminal st
 ## Interfaces & Wire Mapping
 
 - **`UniqueKeyManager` (`uniqueKeyManager.ts`):** `isAvailable`, `getEntry` (both lazy-expire when `expiresAt !== null && expiresAt <= now`), `register`, `registerWithTtl`, `extendTtl`, `release`, `releaseIfOwned(queue, key, ownerId)`, `cleanExpired`, `clearQueue`.
-- **Strategy precedence (`deduplication.ts`):** `getDeduplicationStrategy` resolves `replace` > `extend` > `reject`; omitted `ttl` -> `expiresAt = null` (never expires).
+- **Strategy precedence (`deduplication.ts`):** `getDeduplicationStrategy` resolves `keepLastIfActive` (when owner is active) > `replace` > `extend` > `reject`; omitted `ttl` (or `keepLastIfActive: true`) -> `expiresAt = null` (never expires).
 - **Client & TCP introspection:**
-  - `Queue.getDeduplicationJobId(id)` -> `GetDeduplicationJobId` (`{ data: { jobId } }`)
-  - `Queue.removeDeduplicationKey(id)` -> `RemoveDeduplicationKey` (`{ data: { count } }`, `1` only if released)
-  - `Job.removeDeduplicationKey()` -> `RemoveJobDeduplicationKey` (`{ data: { removed } }`, owner-checked so an older job cannot clear a replacement's key; also clears SQLite `jobs.unique_key`)
+  - `Queue.getDeduplicationJobId(id)` / deprecated `Queue.getDebounceJobId(id)` -> `GetDeduplicationJobId` (`{ data: { jobId } }`)
+  - `Queue.removeDeduplicationKey(id)` / deprecated `Queue.removeDebounceKey(id)` -> `RemoveDeduplicationKey` (`{ data: { count } }`, `1` only if released; also clears any pending `keepLastIfActive` successor)
+  - `Job.removeDeduplicationKey()` -> `RemoveJobDeduplicationKey` (`{ data: { removed } }`, owner-checked so an older job cannot clear a replacement's key; also clears SQLite `jobs.unique_key` and any pending `keepLastIfActive` successor)
 - **Wire mapping (`operations/add/payload.ts`):** `uniqueKey = deduplication?.id`, `customId = jobId` (explicit only — `deduplication.id` is never mirrored into `customId`, otherwise `handleCustomId` would short-circuit `replace`/`extend`). Polyglot SDKs apply the same split.
-- **Events:** `EventType.Duplicated` (`'duplicated'`) on default reject; dashboard `job:deduplicated` and `batch:pushed` (`duplicates` count).
+- **Events:** `EventType.Duplicated` (`'duplicated'` and BullMQ `'deduplicated'` alias carrying `deduplicationId` and `deduplicatedJobId`) on reject/extend/keepLastIfActive; dashboard `job:deduplicated` and `batch:pushed` (`duplicates` count).
 - **Helper consumers:** `Forwarder` assigns `fwd:<source.queueKey>:<localJobId>` as `jobId` ([Store-and-Forward](./store-and-forward.md)); Simple Mode `DedupDebounceMerger` auto-injects `deduplication.id = "${name}:${JSON.stringify(data)}"` (default TTL `3_600_000` ms).
 
 ## Admission Flows
@@ -36,9 +36,10 @@ Both checks run inside `withPushWriteLocks` (`customIdLock` when `customId` or `
 
 ### 2. Unique-Key Deduplication (`pushDeduplication.ts`)
 
-1. **`replace`:** rejects if `DependencyResultTracker` reports any live consumer of the owner (`Cannot replace deduplicated job <id> because live jobs depend on it`). For pending owners, atomically deletes the old SQLite row and inserts the successor in one transaction (bypassing `WriteBuffer` even when non-durable), then retires heap/wait-set/counters/indexes and publishes the successor (in-batch same-key replacements collapse to the final survivor). Active owners are never removed: one SQLite transaction clears the active row's `unique_key` and inserts the successor, transferring key ownership so the predecessor's later ACK/FAIL cannot release the successor's key.
-2. **`extend` (requires `dedup.extend && dedup.ttl`):** extends TTL and skips when owner is queued; throws `Duplicate unique_key (extended TTL)` if the owner vanished.
-3. **`reject` (default):** skips and broadcasts `duplicated` while the owner is queued or active in `jobIndex`; allows new admission once the owner is terminal.
+1. **`keepLastIfActive`:** when the current owner is `active`, ignores `ttl`, keeps the active owner running, overwrites the pending successor payload (`shard.pendingDedupNextJobs` + `activeJob.deduplicationNextJob`, persisted in SQLite `extended_options` BLOB and PostgreSQL `bunqueue_jobs.payload` with zero schema migrations), keeps `uniqueKey` alive across intermediate retries, and enqueues the latest stored successor automatically once the active owner finishes (terminal completion, batch completion, or terminal failure). Manually releasing the key (`removeDeduplicationKey`, `removeJobDeduplicationKey`, `obliterate`, or `replace` transfer) discards any pending successor.
+2. **`replace`:** rejects if `DependencyResultTracker` reports any live consumer of the owner (`Cannot replace deduplicated job <id> because live jobs depend on it`). For pending owners, atomically deletes the old SQLite row and inserts the successor in one transaction (bypassing `WriteBuffer` even when non-durable), then retires heap/wait-set/counters/indexes and publishes the successor (in-batch same-key replacements collapse to the final survivor). Active owners are never removed: one SQLite transaction clears the active row's `unique_key` and inserts the successor, transferring key ownership (and clearing any `keepLastIfActive` successor) so the predecessor's later ACK/FAIL cannot release the successor's key.
+3. **`extend` (requires `dedup.extend && dedup.ttl`, ignored when `keepLastIfActive: true`):** extends TTL and skips when owner is queued; throws `Duplicate unique_key (extended TTL)` if the owner vanished.
+4. **`reject` (default):** skips and broadcasts `duplicated` while the owner is queued or active in `jobIndex`; allows new admission once the owner is terminal.
 
 ### 3. Batch Push (`pushBatch.ts`) & PostgreSQL
 

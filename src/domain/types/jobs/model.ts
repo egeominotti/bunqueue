@@ -88,6 +88,9 @@ export interface Job {
   readonly deduplicationTtl: number | null;
   readonly deduplicationExtend: boolean;
   readonly deduplicationReplace: boolean;
+  readonly deduplicationKeepLastIfActive?: boolean;
+  /** Latest deduplicated successor stored while this job is active (`keepLastIfActive`). */
+  deduplicationNextJob?: JobInput;
   readonly debounceId: string | null;
   readonly debounceTtl: number | null;
   /** Optional rate-limit cost/weight (positive safe integer; omitted when default 1). */
@@ -96,6 +99,8 @@ export interface Job {
   readonly durable?: boolean;
   /** A manual wait can persist even when all previously linked children completed. */
   manuallyParked?: boolean;
+  /** Active execution startedAt generation during which a dynamic child was linked. */
+  dynamicChildStartedAt?: number;
   /** Worker name or ID that claimed this job on active transition. */
   processedBy?: string;
   timeline: JobTimelineEntry[];
@@ -136,7 +141,7 @@ export interface JobInput {
     offset?: number;
     jobId?: string;
   };
-  dedup?: { ttl?: number; extend?: boolean; replace?: boolean };
+  dedup?: { ttl?: number; extend?: boolean; replace?: boolean; keepLastIfActive?: boolean };
   durable?: boolean;
   stackTraceLimit?: number;
   keepLogs?: number;

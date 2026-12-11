@@ -144,7 +144,9 @@ function applyNonDefaultOptions(job: CompactJob, input: JobInput): void {
     (job as { ignoreDependencyOnFailure: boolean }).ignoreDependencyOnFailure = true;
   }
   if (input.dedup) {
-    if (input.dedup.ttl !== undefined && input.dedup.ttl !== null) {
+    if (input.dedup.keepLastIfActive === true) {
+      (job as { deduplicationKeepLastIfActive?: boolean }).deduplicationKeepLastIfActive = true;
+    } else if (input.dedup.ttl !== undefined && input.dedup.ttl !== null) {
       (job as { deduplicationTtl: number | null }).deduplicationTtl = input.dedup.ttl;
     }
     if (input.dedup.extend === true) {

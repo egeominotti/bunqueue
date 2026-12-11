@@ -84,6 +84,8 @@ export const JOB_KEYS = {
   deduplicationTtl: encKey('deduplicationTtl'),
   deduplicationExtend: encKey('deduplicationExtend'),
   deduplicationReplace: encKey('deduplicationReplace'),
+  deduplicationKeepLastIfActive: encKey('deduplicationKeepLastIfActive'),
+  deduplicationNextJob: encKey('deduplicationNextJob'),
   debounceId: encKey('debounceId'),
   debounceTtl: encKey('debounceTtl'),
   weight: encKey('weight'),

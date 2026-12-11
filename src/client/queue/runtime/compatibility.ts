@@ -1,5 +1,6 @@
 import type { Job } from '../../types';
 import * as bullmqCompatOps from '../bullmqCompat';
+import { exportQueuePrometheusMetrics } from '../prometheus';
 import * as workersOps from '../workers';
 import { QueueScheduling } from './scheduling';
 
@@ -55,5 +56,9 @@ export class QueueCompatibility<
 
   getMetrics(type: 'completed' | 'failed', start?: number, end?: number) {
     return workersOps.getMetrics(this.ctx, type, start, end);
+  }
+
+  exportPrometheusMetrics(globalVariables?: Record<string, string>): Promise<string> {
+    return exportQueuePrometheusMetrics(this, globalVariables);
   }
 }

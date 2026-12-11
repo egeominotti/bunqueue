@@ -83,10 +83,13 @@ export async function ackJobBatch(
     batchContext
   );
   const byQueueShard = groupByQueueShard(extractedJobs);
-  await releaseResources(byQueueShard, batchContext);
+  const dedupNextJobs = await releaseResources(byQueueShard, batchContext);
   for (const [index, jobs] of byQueueShard) notifyReleasedQueues(ctx.shards[index], jobs);
   const ownedJobs = retainOwnedProcessing(extractedJobs, ctx);
   finalizeBatchAck(ownedJobs, ctx, false);
+  if (ctx.onDedupNextJob) {
+    for (const next of dedupNextJobs) await ctx.onDedupNextJob(next.queue, next.input);
+  }
   throwFirstUnretiredConflict(conflicts, isRetired);
   return alignApplied(
     jobIds,
@@ -128,10 +131,13 @@ export async function ackJobBatchWithResults(
     batchContext
   );
   const byQueueShard = groupByQueueShard(extractedJobs);
-  await releaseResources(byQueueShard, batchContext);
+  const dedupNextJobs = await releaseResources(byQueueShard, batchContext);
   for (const [index, jobs] of byQueueShard) notifyReleasedQueues(ctx.shards[index], jobs);
   const ownedJobs = retainOwnedProcessing(extractedJobs, ctx);
   finalizeBatchAck(ownedJobs, ctx, true);
+  if (ctx.onDedupNextJob) {
+    for (const next of dedupNextJobs) await ctx.onDedupNextJob(next.queue, next.input);
+  }
   throwFirstUnretiredConflict(conflicts, isRetired);
   return alignApplied(
     items.map((item) => item.id),

@@ -3,7 +3,7 @@ import { jobId } from '../../domain/types/job';
 import type { JobLogEntry } from '../../domain/types/worker';
 import type { StallConfig } from '../../domain/types/stall';
 import type { DlqConfig } from '../../domain/types/dlq';
-import { shardIndex } from '../../shared/hash';
+import { processingShardIndex, shardIndex } from '../../shared/hash';
 import { withWriteLock } from '../../shared/lock';
 import { QueueManagerLimits } from './limits';
 
@@ -12,15 +12,27 @@ export class QueueManagerConfiguration extends QueueManagerLimits {
     return this.shards[shardIndex(queue)].getUniqueKeyEntry(queue, key)?.jobId ?? null;
   }
 
+  private clearActiveDedupNextJob(ownerId: JobId): void {
+    const active = this.processingShards[processingShardIndex(ownerId)].get(ownerId);
+    if (active?.deduplicationNextJob !== undefined) {
+      delete active.deduplicationNextJob;
+      this.storage?.updateJobOptions(active);
+    }
+  }
+
   async removeDeduplicationKey(queue: string, key: string): Promise<number> {
     const index = shardIndex(queue);
-    return withWriteLock(this.shardLocks[index], () => {
+    const owner = await withWriteLock(this.shardLocks[index], () => {
       const shard = this.shards[index];
-      const owner = shard.getUniqueKeyEntry(queue, key)?.jobId;
-      if (!owner || !shard.releaseUniqueKeyIfOwned(queue, key, owner)) return 0;
-      this.storage?.clearJobUniqueKey(owner);
-      return 1;
+      const currentOwner = shard.getUniqueKeyEntry(queue, key)?.jobId;
+      if (!currentOwner || !shard.releaseUniqueKeyIfOwned(queue, key, currentOwner)) return null;
+      shard.clearPendingDedupNextJob(currentOwner);
+      this.storage?.clearJobUniqueKey(currentOwner);
+      return currentOwner;
     });
+    if (!owner) return 0;
+    this.clearActiveDedupNextJob(owner);
+    return 1;
   }
 
   async removeJobDeduplicationKey(id: string): Promise<boolean> {
@@ -29,11 +41,17 @@ export class QueueManagerConfiguration extends QueueManagerLimits {
     if (!job?.uniqueKey) return false;
     const uniqueKey = job.uniqueKey;
     const index = shardIndex(job.queue);
-    return withWriteLock(this.shardLocks[index], () => {
-      const removed = this.shards[index].releaseUniqueKeyIfOwned(job.queue, uniqueKey, targetId);
-      if (removed) this.storage?.clearJobUniqueKey(targetId);
-      return removed;
+    const removed = await withWriteLock(this.shardLocks[index], () => {
+      const shard = this.shards[index];
+      const ok = shard.releaseUniqueKeyIfOwned(job.queue, uniqueKey, targetId);
+      if (ok) {
+        shard.clearPendingDedupNextJob(targetId);
+        this.storage?.clearJobUniqueKey(targetId);
+      }
+      return ok;
     });
+    if (removed) this.clearActiveDedupNextJob(targetId);
+    return removed;
   }
 
   getAllJobResults(): Map<JobId, unknown> {

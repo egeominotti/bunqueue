@@ -88,14 +88,15 @@ export function createDlqJobMethods(ctx: DlqJobContext): PublicJobMethodContext 
       }
     },
     changePriority: async (id, options) => {
-      if (ctx.embedded) await manager().changePriority(jobId(id), options.priority, options.lifo);
+      const priority = options.priority ?? 0;
+      if (ctx.embedded) await manager().changePriority(jobId(id), priority, options.lifo);
       else {
         if (!ctx.tcp) throw new Error('ChangePriority: no connection');
         assertPriorityChanged(
           await ctx.tcp.send({
             cmd: 'ChangePriority',
             id,
-            priority: options.priority,
+            priority,
             lifo: options.lifo,
           })
         );
@@ -154,13 +155,18 @@ export function createDlqJobMethods(ctx: DlqJobContext): PublicJobMethodContext 
         );
       }
     },
-    moveToWaitingChildren: async (id, token) => {
-      if (ctx.embedded) return manager().moveToWaitingChildren(jobId(id), token);
-      await send(
-        { cmd: 'MoveToWaitingChildren', id, ...(token === undefined ? {} : { token }) },
+    moveToWaitingChildren: async (id, token, opts) => {
+      if (ctx.embedded) return manager().moveToWaitingChildren(jobId(id), token, opts);
+      const response = await send(
+        {
+          cmd: 'MoveToWaitingChildren',
+          id,
+          ...(token === undefined ? {} : { token }),
+          ...(opts?.child ? { child: opts.child } : {}),
+        },
         'MoveToWaitingChildren'
       );
-      return true;
+      return (response.data as { moved?: boolean } | undefined)?.moved ?? true;
     },
     waitUntilFinished: (id, queueEvents, ttl) => waitJobUntilFinished(ctx, id, queueEvents, ttl),
     discard: (id) => {

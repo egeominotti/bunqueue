@@ -189,6 +189,28 @@ export async function runQueueQueryContract(mode: CoreE2eMode): Promise<Coverage
       stateQueue.getJobCountsAsync()
     );
     ensure(asyncCounts.active === 1, 'getJobCountsAsync missed active job');
+    const byTypes = await tracker.invoke('Queue', 'getJobCountByTypes', () =>
+      stateQueue.getJobCountByTypes('active', 'completed', 'failed')
+    );
+    ensure(byTypes >= 3, `getJobCountByTypes returned ${byTypes}`);
+    const prom = await tracker.invoke('Queue', 'exportPrometheusMetrics', () =>
+      stateQueue.exportPrometheusMetrics({ env: 'e2e' })
+    );
+    ensure(prom.includes('bullmq_job_count'), 'exportPrometheusMetrics missing metric');
+    const debJob = await queryQueue.add(
+      'deb',
+      { kind: 'deb' },
+      { deduplication: { id: 'e2e-deb' } }
+    );
+    const debId = await tracker.invoke('Queue', 'getDebounceJobId', () =>
+      queryQueue.getDebounceJobId('e2e-deb')
+    );
+    ensure(debId === debJob.id, 'getDebounceJobId mismatch');
+    const debRemoved = await tracker.invoke('Queue', 'removeDebounceKey', () =>
+      queryQueue.removeDebounceKey('e2e-deb')
+    );
+    ensure(debRemoved === 1, 'removeDebounceKey did not remove key');
+    await queryQueue.removeAsync(debJob.id);
 
     if (mode === 'embedded') {
       const count = tracker.call('Queue', 'count', () => queryQueue.count());

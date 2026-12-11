@@ -89,10 +89,13 @@ class TcpJobProxy<T, R = unknown, N extends string = string> extends Job<T, R, N
   getState() {
     return this.#ctx.getJobState(this.id);
   }
-  remove() {
+  remove(_opts?: { removeChildren?: boolean }) {
     return this.#ctx.removeAsync(this.id);
   }
-  retry() {
+  retry(
+    _state?: 'completed' | 'failed',
+    _opts?: { resetAttemptsMade?: boolean; resetAttemptsStarted?: boolean }
+  ) {
     return this.#ctx.retryJob(this.id);
   }
   override getChildrenValues<ChildR = unknown>() {
@@ -122,6 +125,7 @@ class TcpJobProxy<T, R = unknown, N extends string = string> extends Job<T, R, N
       await this.#ctx.tcp.send({ cmd: 'Update', id: this.id, data: newData }),
       'Update'
     );
+    this.data = newData;
   }
 
   async promote(): Promise<void> {
@@ -134,11 +138,12 @@ class TcpJobProxy<T, R = unknown, N extends string = string> extends Job<T, R, N
   }
 
   async changePriority(opts: ChangePriorityOpts): Promise<void> {
+    const priority = opts.priority ?? 0;
     assertPriorityChanged(
       await this.#ctx.tcp.send({
         cmd: 'ChangePriority',
         id: this.id,
-        priority: opts.priority,
+        priority,
         lifo: opts.lifo,
       })
     );
@@ -210,16 +215,23 @@ class TcpJobProxy<T, R = unknown, N extends string = string> extends Job<T, R, N
       'MoveToDelayed'
     );
   }
-  override async moveToWaitingChildren(token?: string): Promise<boolean> {
+  override async moveToWaitingChildren(
+    token?: string,
+    opts?: { child?: { id: string; queue: string } }
+  ): Promise<boolean> {
     const response = await this.#ctx.tcp.send({
       cmd: 'MoveToWaitingChildren',
       id: this.id,
       ...(token === undefined ? {} : { token }),
+      ...(opts?.child ? { child: opts.child } : {}),
     });
-    if (response.ok === false && /token/i.test(String(response.error))) {
-      assertFlowTcpOk(response, 'MoveToWaitingChildren');
+    if (response.ok !== true) {
+      if (typeof response.error === 'string' && response.error !== 'Job is not active') {
+        assertFlowTcpOk(response, 'MoveToWaitingChildren');
+      }
+      return false;
     }
-    return response.ok === true;
+    return (response.data as { moved?: boolean } | undefined)?.moved ?? true;
   }
   override waitUntilFinished(
     queueEvents: Parameters<Job<T, R, N>['waitUntilFinished']>[0],

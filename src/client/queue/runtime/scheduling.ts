@@ -50,6 +50,16 @@ export class QueueScheduling<
     return deduplicationOps.removeDeduplicationKey(this.ctx, deduplicationId);
   }
 
+  /** @deprecated Use `getDeduplicationJobId` instead (BullMQ v5 alias). */
+  getDebounceJobId(debounceId: string) {
+    return this.getDeduplicationJobId(debounceId);
+  }
+
+  /** @deprecated Use `removeDeduplicationKey` instead (BullMQ v5 alias). */
+  removeDebounceKey(debounceId: string) {
+    return this.removeDeduplicationKey(debounceId);
+  }
+
   moveJobToCompleted(id: string, returnValue: unknown, token?: string) {
     return jobMoveOps.moveJobToCompleted(this.moveCtx, id, returnValue, token);
   }

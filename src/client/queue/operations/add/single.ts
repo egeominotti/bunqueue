@@ -56,6 +56,7 @@ export async function add<T>(
             ttl: merged.deduplication.ttl,
             extend: merged.deduplication.extend,
             replace: merged.deduplication.replace,
+            keepLastIfActive: merged.deduplication.keepLastIfActive,
           }
         : undefined,
       lifo: merged.lifo,

@@ -149,22 +149,37 @@ export class QueueQueries<T = unknown, R = unknown, N extends string = string> e
     return jobStreamOps.streamJob(this.ctx, this.opts.connection, id, opts);
   }
 
-  getJobs(opts?: {
-    state?: string | string[];
-    start?: number;
-    end?: number;
-    asc?: boolean;
-  }): Job<T, R, N>[] {
-    return queryOps.getJobs(this.queryCtx, opts) as Job<T, R, N>[];
+  getJobs(opts?: queryOps.GetJobsOptions): Job<T, R, N>[];
+  getJobs(types?: string | string[], start?: number, end?: number, asc?: boolean): Job<T, R, N>[];
+  getJobs(
+    optsOrTypes?: queryOps.GetJobsOptions | string | string[],
+    start?: number,
+    end?: number,
+    asc?: boolean
+  ): Job<T, R, N>[] {
+    return queryOps.getJobs(
+      this.queryCtx,
+      queryStateOps.normalizeGetJobsOptions(optsOrTypes, start, end, asc)
+    ) as Job<T, R, N>[];
   }
 
-  getJobsAsync(opts?: {
-    state?: string | string[];
-    start?: number;
-    end?: number;
-    asc?: boolean;
-  }): Promise<Job<T, R, N>[]> {
-    return queryOps.getJobsAsync(this.queryCtx, opts) as Promise<Job<T, R, N>[]>;
+  getJobsAsync(opts?: queryOps.GetJobsOptions): Promise<Job<T, R, N>[]>;
+  getJobsAsync(
+    types?: string | string[],
+    start?: number,
+    end?: number,
+    asc?: boolean
+  ): Promise<Job<T, R, N>[]>;
+  getJobsAsync(
+    optsOrTypes?: queryOps.GetJobsOptions | string | string[],
+    start?: number,
+    end?: number,
+    asc?: boolean
+  ): Promise<Job<T, R, N>[]> {
+    return queryOps.getJobsAsync(
+      this.queryCtx,
+      queryStateOps.normalizeGetJobsOptions(optsOrTypes, start, end, asc)
+    ) as Promise<Job<T, R, N>[]>;
   }
 
   getWaiting(start?: number, end?: number): Job<T, R, N>[] {
@@ -207,12 +222,33 @@ export class QueueQueries<T = unknown, R = unknown, N extends string = string> e
     return queryStateOps.getFailedAsync<T>(this.queryCtx, start, end) as Promise<Job<T, R, N>[]>;
   }
 
-  getJobCounts() {
-    return countsOps.getJobCounts(this.ctx);
+  getJobCounts(): countsOps.JobCounts | Promise<countsOps.JobCounts>;
+  getJobCounts(
+    ...types: countsOps.JobCountType[]
+  ): Record<string, number> | Promise<Record<string, number>>;
+  getJobCounts(
+    ...types: countsOps.JobCountType[]
+  ):
+    | countsOps.JobCounts
+    | Record<string, number>
+    | Promise<countsOps.JobCounts | Record<string, number>> {
+    return types.length > 0
+      ? countsOps.getJobCounts(this.ctx, ...types)
+      : countsOps.getJobCounts(this.ctx);
   }
 
-  getJobCountsAsync() {
-    return countsOps.getJobCountsAsync(this.ctx);
+  getJobCountsAsync(): Promise<countsOps.JobCounts>;
+  getJobCountsAsync(...types: countsOps.JobCountType[]): Promise<Record<string, number>>;
+  getJobCountsAsync(
+    ...types: countsOps.JobCountType[]
+  ): Promise<countsOps.JobCounts | Record<string, number>> {
+    return types.length > 0
+      ? countsOps.getJobCountsAsync(this.ctx, ...types)
+      : countsOps.getJobCountsAsync(this.ctx);
+  }
+
+  getJobCountByTypes(...types: countsOps.JobCountType[]): Promise<number> {
+    return countsOps.getJobCountByTypes(this.ctx, ...types);
   }
 
   getWaitingCount() {

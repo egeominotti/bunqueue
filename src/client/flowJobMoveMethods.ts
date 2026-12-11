@@ -58,16 +58,20 @@ export function buildFlowJobMoveMethods(runtime: FlowJobRuntime) {
         'MoveToDelayed'
       );
     },
-    moveToWaitingChildren: async (token?: string) => {
-      if (embedded) return getSharedManager().moveToWaitingChildren(jobId(id), token);
+    moveToWaitingChildren: async (
+      token?: string,
+      opts?: { child?: { id: string; queue: string } }
+    ) => {
+      if (embedded) return getSharedManager().moveToWaitingChildren(jobId(id), token, opts);
       if (!tcp) return false;
       const response = await tcp.send({
         cmd: 'MoveToWaitingChildren',
         id,
         ...(token === undefined ? {} : { token }),
+        ...(opts?.child ? { child: opts.child } : {}),
       });
       assertFlowTcpOk(response, 'MoveToWaitingChildren');
-      return true;
+      return (response.data as { moved?: boolean } | undefined)?.moved ?? true;
     },
     waitUntilFinished: (queueEvents: unknown, ttl?: number) =>
       waitJobUntilFinished(runtime, id, queueEvents, ttl),

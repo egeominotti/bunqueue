@@ -20,6 +20,8 @@ export interface DeduplicationOptions {
   extend?: boolean;
   /** When true, replace job data on duplicate instead of rejecting */
   replace?: boolean;
+  /** When true, keep the latest duplicate while active and enqueue it when the active job finishes */
+  keepLastIfActive?: boolean;
 }
 
 /**

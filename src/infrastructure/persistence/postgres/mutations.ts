@@ -13,6 +13,11 @@ import { updatePostgresRepeatSuccessorData } from './repeatMutations';
 import type { PostgresJobRow, PostgresJobState, PostgresStoredJob } from './types';
 import { postgresPriorityColumn } from './priorityColumn';
 
+export {
+  movePostgresJobToWaitingChildren,
+  movePostgresJobToWaitingChildrenOutcome,
+} from './waitingChildren';
+
 async function lockJob(
   tx: TransactionSQL,
   ctx: PostgresContext,
@@ -183,43 +188,13 @@ export async function promotePostgresJob(ctx: PostgresContext, id: JobId): Promi
   return await changePostgresDelay(ctx, id, await databaseNow(ctx.sql));
 }
 
-export async function movePostgresJobToWaitingChildren(
-  ctx: PostgresContext,
-  id: JobId,
-  token?: string
-): Promise<boolean> {
-  return await ctx.sql.begin(async (tx) => {
-    const row = await lockJob(tx, ctx, id);
-    if (!row || !['waiting', 'prioritized', 'delayed', 'active'].includes(row.state)) return false;
-    const now = await databaseNow(tx);
-    if (
-      row.state === 'active' &&
-      (row.lease_token !== token || Number(row.lease_until ?? 0) <= now)
-    ) {
-      return false;
-    }
-    const job = decodePostgresJob(row).job;
-    job.startedAt = null;
-    job.manuallyParked = true;
-    if (job.timeline.length < MAX_TIMELINE_ENTRIES) {
-      job.timeline.push({ state: 'waiting-children', timestamp: now });
-    }
-    await saveJob(tx, ctx, {
-      job,
-      state: 'waiting-children',
-      eventType: 'waiting-children',
-      now,
-    });
-    return true;
-  });
-}
-
 export async function clearPostgresJobUniqueKey(ctx: PostgresContext, id: JobId): Promise<boolean> {
   return await ctx.sql.begin(async (tx) => {
     const row = await lockJob(tx, ctx, id);
     if (!row?.unique_key) return false;
     const job = decodePostgresJob(row).job;
-    const updated = { ...job, uniqueKey: null };
+    const updated: Job = { ...job, uniqueKey: null };
+    delete updated.deduplicationNextJob;
     const now = await databaseNow(tx);
     await tx`
       UPDATE bunqueue_jobs

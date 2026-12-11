@@ -58,6 +58,7 @@ export function drainQueue(queue: string, ctx: QueueControlContext): number {
   // safeDeleteJob also clears the pending write-buffer entry, so a buffered
   // (not-yet-flushed) add cannot land on disk after the drain.
   for (const jobId of jobIds) {
+    ctx.shards[idx].clearPendingDedupNextJob(jobId);
     ctx.jobIndex.delete(jobId);
     ctx.dependencyResults.releaseConsumer(jobId);
     ctx.jobStreamStore?.delete(String(jobId));
@@ -73,6 +74,7 @@ export function drainQueue(queue: string, ctx: QueueControlContext): number {
 /** Remove all queue data */
 export function obliterateQueue(queue: string, ctx: QueueControlContext): JobId[] {
   const idx = shardIndex(queue);
+  ctx.shards[idx].clearPendingDedupNextJobsForQueue(queue);
   return ctx.shards[idx].obliterate(queue);
 }
 
@@ -138,6 +140,7 @@ function cleanWaitingLike(
       const job = q.remove(jobId);
       if (!job) continue;
       shard.decrementQueued(jobId);
+      shard.clearPendingDedupNextJob(job.id);
       if (job.uniqueKey) shard.releaseUniqueKeyIfOwned(queue, job.uniqueKey, job.id);
       if (job.customId && ctx.customIdMap?.get(job.customId) === job.id) {
         ctx.customIdMap.delete(job.customId);

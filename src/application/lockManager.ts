@@ -4,7 +4,7 @@
  */
 
 import { isProtectedCronJob } from '../domain/types/cron';
-import type { Job, JobId, JobLock } from '../domain/types/job';
+import type { Job, JobId, JobInput, JobLock } from '../domain/types/job';
 import { isLeaseFromEarlierGeneration, isLockExpired } from '../domain/types/job';
 import { FailureReason, recordJobFailureAttempt } from '../domain/types/dlq';
 import { StallAction } from '../domain/types/stall';
@@ -20,9 +20,12 @@ import {
   flowFailureRecord,
 } from './flowChildFailure';
 import { getExpiredJobLocks, getStallRetryTokens } from './operations/jobClaim';
+import {
+  shouldPreserveDedupKeyOnRequeue,
+  takeOwnedDedupNextJob,
+} from './operations/dedupLifecycle';
 import type { LockContext } from './types';
 
-// Re-export lock operations
 export {
   createLock,
   verifyLock,
@@ -31,8 +34,6 @@ export {
   releaseLock,
   getLockInfo,
 } from './lockOperations';
-
-// Re-export client tracking
 export {
   detachEndedClientJob,
   registerClientJob,
@@ -96,6 +97,7 @@ export async function checkExpiredLocks(ctx: LockContext): Promise<void> {
 
   // Phase 3: Process with correct lock hierarchy: shardLock -> processingLock.
   const failedFlowChildren: FailedFlowChild[] = [];
+  const dedupNextJobs: Array<{ queue: string; input: JobInput }> = [];
   try {
     for (const [shardIdx, procMap] of byShard) {
       await withWriteLock(ctx.shardLocks[shardIdx], async () => {
@@ -113,7 +115,7 @@ export async function checkExpiredLocks(ctx: LockContext): Promise<void> {
               ) {
                 continue;
               }
-              const failed = processExpiredLockInner(
+              const outcome = processExpiredLockInner(
                 jobId,
                 lock,
                 job,
@@ -122,7 +124,8 @@ export async function checkExpiredLocks(ctx: LockContext): Promise<void> {
                 ctx,
                 lockedNow
               );
-              if (failed) failedFlowChildren.push(failed);
+              if (outcome.flow) failedFlowChildren.push(outcome.flow);
+              if (outcome.dedupNext) dedupNextJobs.push(outcome.dedupNext);
             }
           });
         }
@@ -132,19 +135,21 @@ export async function checkExpiredLocks(ctx: LockContext): Promise<void> {
     for (const { job, error } of failedFlowChildren) {
       await applyRecoveredChildFailurePolicy(job, error, ctx);
     }
+    for (const next of dedupNextJobs) {
+      await ctx.onDedupNextJob?.(next.queue, next.input);
+    }
   }
 }
 
-/** A flow child the sweep failed terminally, whose policy still has to reach its parent. */
 interface FailedFlowChild {
   job: Job;
   error: string;
 }
+interface ExpiredLockOutcome {
+  flow: FailedFlowChild | null;
+  dedupNext?: { queue: string; input: JobInput };
+}
 
-/**
- * Process a single expired lock (called with both locks already held)
- * Lock hierarchy already satisfied: shardLock -> processingLock held by caller
- */
 function processExpiredLockInner(
   jobId: JobId,
   lock: JobLock,
@@ -153,18 +158,17 @@ function processExpiredLockInner(
   procIdx: number,
   ctx: LockContext,
   now: number
-): FailedFlowChild | null {
+): ExpiredLockOutcome {
   const shard = ctx.shards[shardIdx];
   const queue = shard.getQueue(job.queue);
 
-  // Remove from processing; the delivery ends, and so does its client ownership.
   ctx.processingShards[procIdx].delete(jobId);
   ctx.timeoutScheduler.cancel(jobId);
   detachClientJob(jobId, ctx);
 
-  // Retire the scheduler's lost delivery (#75). Its next tick supplies fresh work.
   if (isProtectedCronJob(job)) {
     ctx.retiredCronLeaseTokens.set(jobId, lock.token);
+    shard.clearPendingDedupNextJob(job.id);
     shard.releaseJobResources(job.queue, job.uniqueKey, job.groupId, job.id);
     ctx.jobIndex.delete(jobId);
     ctx.jobLocks.delete(jobId);
@@ -173,21 +177,19 @@ function processExpiredLockInner(
     ctx.storage?.deleteJob(jobId);
     ctx.dependencyResults?.releaseConsumer(jobId);
     ctx.clearFlowFailures?.(jobId);
-    return null;
+    return { flow: null };
   }
 
-  // Increment attempts and reset state
   job.attempts++;
   job.lastHeartbeat = now;
   job.stallCount++;
 
-  // A lost lock consumes both retry budgets. Never requeue beyond either bound.
   const stallConfig = shard.getStallConfig(job.queue);
   const attemptsExhausted = job.attempts >= job.maxAttempts;
   const stallsExhausted = stallConfig.maxStalls > 0 && job.stallCount >= stallConfig.maxStalls;
-  let failedFlowChild: FailedFlowChild | null = null;
+  let outcome: ExpiredLockOutcome = { flow: null };
   if (attemptsExhausted || stallsExhausted) {
-    failedFlowChild = handleRecoveryBoundExceeded({
+    outcome = handleRecoveryBoundExceeded({
       jobId,
       job,
       lock,
@@ -202,7 +204,6 @@ function processExpiredLockInner(
     getStallRetryTokens(ctx.jobLocks).set(jobId, lock.token);
   }
 
-  // Remove the expired lock from both active and expired tracking maps.
   ctx.jobLocks.delete(jobId);
   getExpiredJobLocks(ctx.jobLocks).delete(jobId);
 
@@ -211,10 +212,9 @@ function processExpiredLockInner(
     queue: job.queue,
     renewalCount: lock.renewalCount,
   });
-  return failedFlowChild;
+  return outcome;
 }
 
-/** Move job to DLQ when either crash-recovery budget is exhausted. */
 function handleRecoveryBoundExceeded(opts: {
   jobId: JobId;
   job: Job;
@@ -223,8 +223,9 @@ function handleRecoveryBoundExceeded(opts: {
   ctx: LockContext;
   now: number;
   attemptsExhausted: boolean;
-}): FailedFlowChild | null {
+}): ExpiredLockOutcome {
   const { jobId, job, lock, shard, ctx, now, attemptsExhausted } = opts;
+  const dedupNextInput = takeOwnedDedupNextJob(job, shard);
   shard.releaseJobResources(job.queue, job.uniqueKey, job.groupId, job.id);
   shard.notify(job.queue);
   const error = attemptsExhausted
@@ -260,11 +261,14 @@ function handleRecoveryBoundExceeded(opts: {
     error: attemptsExhausted
       ? 'Lock expired (max attempts reached)'
       : 'Lock expired (max stalls reached)',
+    attemptsMade: job.attempts,
   });
-  return flowFailure ? { job, error } : null;
+  return {
+    flow: flowFailure ? { job, error } : null,
+    ...(dedupNextInput && { dedupNext: { queue: job.queue, input: dedupNextInput } }),
+  };
 }
 
-/** Requeue job for retry. */
 function requeueExpiredJob(opts: {
   jobId: JobId;
   job: Job;
@@ -278,7 +282,8 @@ function requeueExpiredJob(opts: {
   const shard = ctx.shards[idx];
   recordJobFailureAttempt(job, FailureReason.Stalled, 'Lock expired', now);
   job.startedAt = null;
-  shard.releaseJobResources(job.queue, job.uniqueKey, job.groupId, job.id);
+  const releaseKey = shouldPreserveDedupKeyOnRequeue(job, shard) ? null : job.uniqueKey;
+  shard.releaseJobResources(job.queue, releaseKey, job.groupId, job.id);
   queue.push(job);
   const isDelayed = job.runAt > now;
   shard.incrementQueued(jobId, isDelayed, job.createdAt, job.queue, job.runAt);

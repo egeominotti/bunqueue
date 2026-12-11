@@ -5,12 +5,14 @@ export interface AddLogCommand extends BaseCommand {
   readonly id: string;
   readonly message: string;
   readonly level?: 'info' | 'warn' | 'error';
+  readonly keepLogs?: number;
 }
 export interface GetLogsCommand extends BaseCommand {
   readonly cmd: 'GetLogs';
   readonly id: string;
   readonly start?: number;
   readonly end?: number;
+  readonly asc?: boolean;
 }
 export interface StreamChunkCommand extends BaseCommand {
   readonly cmd: 'StreamChunk';
@@ -54,6 +56,13 @@ export interface TrimEventsCommand extends BaseCommand {
   readonly cmd: 'TrimEvents';
   readonly queue: string;
   readonly maxLength: number;
+}
+export interface PublishEventCommand extends BaseCommand {
+  readonly cmd: 'PublishEvent';
+  readonly queue: string;
+  readonly eventName: string;
+  readonly payload: Record<string, unknown>;
+  readonly maxEvents?: number;
 }
 export interface PrometheusCommand extends BaseCommand {
   readonly cmd: 'Prometheus';

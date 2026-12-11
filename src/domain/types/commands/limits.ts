@@ -23,6 +23,7 @@ export interface MoveToWaitingChildrenCommand extends BaseCommand {
   readonly cmd: 'MoveToWaitingChildren';
   readonly id: string;
   readonly token?: string;
+  readonly child?: { readonly id: string; readonly queue: string };
 }
 export interface RateLimitCommand extends BaseCommand {
   readonly cmd: 'RateLimit';

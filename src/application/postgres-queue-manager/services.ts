@@ -1,6 +1,7 @@
-import { keepLogsArgument } from '../../domain/job/mutations';
+import { addLogKeepLogsArgument, keepLogsArgument } from '../../domain/job/mutations';
 import type { CronJob, CronJobInput } from '../../domain/types/cron';
 import type { JobId } from '../../domain/types/job';
+import { publishPostgresCustomEvent } from '../../infrastructure/persistence/postgres/control';
 import type { QueueMetrics, QueueMetricType } from '../../domain/types/metrics';
 import type { CreateWorkerOptions, Worker } from '../../domain/types/worker';
 import type {
@@ -29,12 +30,10 @@ export class PostgresQueueManagerServices extends PostgresQueueManagerControl {
     if (!this.pgJobStreamHub) {
       const hub = new PostgresJobStreamHub(this.postgresStore.context);
       this.pgJobStreamHub = hub;
-      this.pgStreamEventsUnsub = this.eventsManager.subscribe((event) => {
-        hub.onLifecycleEvent(event);
-      });
-      this.pgStreamInvalidationUnsub = this.postgresStore.onInvalidation(() => {
-        hub.onQueueInvalidated();
-      });
+      this.pgStreamEventsUnsub = this.eventsManager.subscribe((e) => hub.onLifecycleEvent(e));
+      this.pgStreamInvalidationUnsub = this.postgresStore.onInvalidation(() =>
+        hub.onQueueInvalidated()
+      );
     }
     return this.pgJobStreamHub;
   }
@@ -54,9 +53,7 @@ export class PostgresQueueManagerServices extends PostgresQueueManagerControl {
   private ensureWorkerRemovalHook(): void {
     if (this.workerRemovalHooked) return;
     this.workerRemovalHooked = true;
-    this.workerManager?.onRemove?.((id) => {
-      this.workerRegistrationSeq.delete(id);
-    });
+    this.workerManager?.onRemove?.((id) => this.workerRegistrationSeq.delete(id));
   }
 
   override registerWorker(
@@ -166,7 +163,6 @@ export class PostgresQueueManagerServices extends PostgresQueueManagerControl {
   async listWorkersDurable(): Promise<Worker[]> {
     return await this.runReadyOp(() => this.postgresStore.listWorkers());
   }
-
   async findMissingDependenciesDurable(ids: readonly JobId[]): Promise<JobId[]> {
     return await this.runReadyOp(() => this.postgresStore.findMissingDependencies(ids));
   }
@@ -214,7 +210,6 @@ export class PostgresQueueManagerServices extends PostgresQueueManagerControl {
   async getCronDurable(name: string): Promise<CronJob | undefined> {
     return await this.runReadyOp(() => this.postgresStore.getCron(name));
   }
-
   async listCronsDurable(): Promise<CronJob[]> {
     return await this.runReadyOp(() => this.postgresStore.listCrons());
   }
@@ -222,9 +217,14 @@ export class PostgresQueueManagerServices extends PostgresQueueManagerControl {
   async addLogDurable(
     id: JobId,
     message: string,
-    level: 'info' | 'warn' | 'error' = 'info'
+    level: 'info' | 'warn' | 'error' = 'info',
+    keepLogs?: number
   ): Promise<boolean> {
-    return await this.runReadyOp(() => this.postgresStore.addLog(id, message, level), 'critical');
+    const keep = addLogKeepLogsArgument(keepLogs);
+    return await this.runReadyOp(
+      () => this.postgresStore.addLog(id, message, level, keep),
+      'critical'
+    );
   }
 
   async getLogsDurable(id: JobId) {
@@ -248,6 +248,16 @@ export class PostgresQueueManagerServices extends PostgresQueueManagerControl {
 
   async trimQueueEventsDurable(queue: string, maxLength: number): Promise<number> {
     return await this.runReadyOp(() => this.postgresStore.trimQueueEvents(queue, maxLength));
+  }
+
+  async publishCustomEventDurable(
+    queue: string,
+    payload: { eventName: string; [key: string]: unknown }
+  ): Promise<void> {
+    await this.runReadyOp(
+      () => publishPostgresCustomEvent(this.postgresStore.context, queue, payload),
+      'critical'
+    );
   }
 
   override async streamJobChunkAsync(

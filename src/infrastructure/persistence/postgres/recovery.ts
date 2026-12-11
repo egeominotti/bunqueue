@@ -13,6 +13,8 @@ import {
   getDlqRetryState,
   recordJobFailureAttempt,
 } from '../../../domain/types/dlq';
+import { admitPostgresJob } from './admission';
+import { admitPostgresDedupNextJobPostCommit } from './deduplication';
 import { decodePostgresJob, encodePostgresValue } from './codec';
 import { databaseNow, recordPostgresEvent, type PostgresContext } from './context';
 import { recordPostgresMetricAdditions, type PostgresMetricAddition } from './metricWrites';
@@ -135,6 +137,8 @@ export async function recoverExpiredPostgresLeases(
 ): Promise<number> {
   const result = await runPostgresTransactionWithRetry(ctx, async (tx) => {
     const propagations: PostgresDlqLimitRequest['propagation'][] = [];
+    const dedupNextJobs: Array<{ queue: string; input: NonNullable<Job['deduplicationNextJob']> }> =
+      [];
     const failedMetrics: PostgresMetricAddition[] = [];
     const now = await databaseNow(tx);
     const initialCandidates = await tx<Array<{ id: string }>>`
@@ -151,6 +155,7 @@ export async function recoverExpiredPostgresLeases(
         dlqLimits: new Map<string, number>(),
         failRetentions: [] as Array<{ queue: string; retention: ResolvedKeepJobs }>,
         propagations,
+        dedupNextJobs,
       };
     }
     await lockPostgresDependencyCompletions(
@@ -183,6 +188,7 @@ export async function recoverExpiredPostgresLeases(
         dlqLimits: new Map<string, number>(),
         failRetentions: [] as Array<{ queue: string; retention: ResolvedKeepJobs }>,
         propagations,
+        dedupNextJobs,
       };
     }
     const rows = await tx<PostgresJobRow[]>`
@@ -228,6 +234,9 @@ export async function recoverExpiredPostgresLeases(
       const stallsExhausted = !timedOut && stall.maxStalls > 0 && job.stallCount >= stall.maxStalls;
       if (!attemptsExhausted && !stallsExhausted) await retryExpiredLease(tx, ctx, failure);
       else {
+        const dedupNextInput = row.unique_key ? job.deduplicationNextJob : undefined;
+        delete job.deduplicationNextJob;
+        if (dedupNextInput) dedupNextJobs.push({ queue: job.queue, input: dedupNextInput });
         const { maxEntries, failRetention } = await failExpiredLease(tx, ctx, failure);
         failedMetrics.push({ queue: job.queue, count: 1 });
         await clearPostgresParentFlowFailures(tx, ctx, job.id);
@@ -237,6 +246,7 @@ export async function recoverExpiredPostgresLeases(
         if (request) {
           dlqLimits.set(request.queue, request.maxEntries);
           failedMetrics.push({ queue: request.queue, count: 1 });
+          if (request.dedupNext) dedupNextJobs.push(request.dedupNext);
         }
         propagations.push(request?.propagation);
       }
@@ -244,7 +254,7 @@ export async function recoverExpiredPostgresLeases(
     if (failedMetrics.length > 0) {
       await recordPostgresMetricAdditions(tx, ctx, 'failed', failedMetrics, now);
     }
-    return { count: rows.length, dlqLimits, failRetentions, propagations };
+    return { count: rows.length, dlqLimits, failRetentions, propagations, dedupNextJobs };
   });
   for (const [queue, maxEntries] of [...result.dlqLimits].sort(([left], [right]) =>
     left.localeCompare(right)
@@ -255,5 +265,8 @@ export async function recoverExpiredPostgresLeases(
     await enforcePostgresFailedRetention(ctx, queue, retention);
   }
   await propagatePostgresFlowFailures(ctx, result.propagations);
+  for (const next of result.dedupNextJobs) {
+    await admitPostgresDedupNextJobPostCommit(ctx, next.queue, next.input, admitPostgresJob);
+  }
   return result.count;
 }

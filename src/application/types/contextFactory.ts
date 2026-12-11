@@ -2,7 +2,7 @@ import type { JobStreamStore } from '../../domain/queue/jobStreamStore';
 import type { Shard } from '../../domain/queue/shard';
 import type { ClientJobOwner } from '../clientOwnership';
 import type { FailureReason } from '../../domain/types/dlq';
-import type { Job, JobId, JobLock } from '../../domain/types/job';
+import type { Job, JobId, JobInput, JobLock } from '../../domain/types/job';
 import type { JobLocation } from '../../domain/types/queue';
 import type { JobLogEntry } from '../../domain/types/worker';
 import type { SqliteStorage } from '../../infrastructure/persistence/sqlite';
@@ -78,6 +78,7 @@ export interface ContextCallbacks {
   hasFlowFailures?: () => boolean;
   hasPendingDeps: () => boolean;
   onRepeat: (job: Job) => void;
+  onDedupNextJob?: (queue: string, nextInput: JobInput) => Promise<void> | void;
   emitDashboardEvent?: (event: string, data: Record<string, unknown>) => void;
   onChildTerminalFailure?: (childJob: Job, error: string | undefined) => Promise<void>;
   onChildDependencyOption?: (childJob: Job, error: string | undefined) => Promise<void>;

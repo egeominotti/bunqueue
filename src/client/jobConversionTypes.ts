@@ -7,7 +7,6 @@ import type { Job as InternalJob } from '../domain/types/job';
 import type { JobStreamReceipt, StreamChunkOptions } from '../domain/types/jobStream';
 import type {
   JobStateType,
-  ChangePriorityOpts,
   GetDependenciesOpts,
   JobDependencies,
   JobDependenciesCount,
@@ -28,7 +27,7 @@ export interface CreatePublicJobOptions {
   updateData?: (id: string, data: unknown) => Promise<void>;
   promote?: (id: string) => Promise<void>;
   changeDelay?: (id: string, delay: number) => Promise<void>;
-  changePriority?: (id: string, opts: ChangePriorityOpts) => Promise<void>;
+  changePriority?: (id: string, opts: { priority: number; lifo?: boolean }) => Promise<void>;
   extendLock?: (id: string, token: string, duration: number) => Promise<number>;
   clearLogs?: (id: string, keepLogs?: number) => Promise<void>;
   getDependencies?: (id: string, opts?: GetDependenciesOpts) => Promise<JobDependencies>;
@@ -82,7 +81,7 @@ export interface ToPublicJobOptions {
   updateData?: (id: string, data: unknown) => Promise<void>;
   promote?: (id: string) => Promise<void>;
   changeDelay?: (id: string, delay: number) => Promise<void>;
-  changePriority?: (id: string, opts: ChangePriorityOpts) => Promise<void>;
+  changePriority?: (id: string, opts: { priority: number; lifo?: boolean }) => Promise<void>;
   extendLock?: (id: string, token: string, duration: number) => Promise<number>;
   clearLogs?: (id: string, keepLogs?: number) => Promise<void>;
   getDependencies?: (id: string, opts?: GetDependenciesOpts) => Promise<JobDependencies>;

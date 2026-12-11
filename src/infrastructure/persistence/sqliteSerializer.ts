@@ -231,6 +231,10 @@ export function rowToJob(row: DbJob): Job {
     deduplicationTtl: extended.deduplicationTtl,
     deduplicationExtend: extended.deduplicationExtend,
     deduplicationReplace: extended.deduplicationReplace,
+    ...(extended.deduplicationKeepLastIfActive && { deduplicationKeepLastIfActive: true }),
+    ...(extended.deduplicationNextJob !== undefined && {
+      deduplicationNextJob: extended.deduplicationNextJob,
+    }),
     debounceId: extended.debounceId,
     debounceTtl: extended.debounceTtl,
     ...(extended.weight !== undefined && { weight: extended.weight }),

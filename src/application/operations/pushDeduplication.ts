@@ -42,6 +42,53 @@ function findPendingOwner(
   return undefined;
 }
 
+function buildDedupNextJobInput(job: Job, input: JobInput, uniqueKey: string): JobInput {
+  return {
+    ...input,
+    name: job.name,
+    data: job.data,
+    uniqueKey,
+    dedup: {
+      ...(input.dedup ?? {}),
+      keepLastIfActive: true,
+      ttl: undefined,
+    },
+  };
+}
+
+function storeKeepLastIfActiveNextJob(
+  ownerId: JobId,
+  job: Job,
+  input: JobInput,
+  queue: string,
+  shard: Shard,
+  ctx: PushContext
+): void {
+  const uniqueKey = job.uniqueKey!;
+  const nextInput = buildDedupNextJobInput(job, input, uniqueKey);
+  shard.setPendingDedupNextJob(ownerId, queue, nextInput);
+  // Persist the dedup key without expiry while the active job is running.
+  shard.registerUniqueKey(queue, uniqueKey, ownerId);
+  const activeJob = ctx.getActiveJob?.(ownerId);
+  if (activeJob) {
+    activeJob.deduplicationNextJob = nextInput;
+    ctx.storage?.updateJobOptions(activeJob);
+  }
+  ctx.broadcast({
+    eventType: EventType.Duplicated,
+    queue,
+    jobId: ownerId,
+    timestamp: Date.now(),
+    deduplicationId: uniqueKey,
+    deduplicatedJobId: String(job.id),
+  });
+  ctx.dashboardEmit?.('job:deduplicated', {
+    queue,
+    jobId: String(ownerId),
+    strategy: 'keepLastIfActive',
+  });
+}
+
 /** Inspect dedup state while deferring destructive replacement mutations. */
 export function handleDeduplication(
   job: Job,
@@ -54,6 +101,12 @@ export function handleDeduplication(
 
   const existingEntry = shard.getUniqueKeyEntry(queue, job.uniqueKey);
   if (!existingEntry) return { skip: false };
+
+  const existingIsActive = ctx.jobIndex.get(existingEntry.jobId)?.type === 'processing';
+  if (input.dedup?.keepLastIfActive && existingIsActive) {
+    storeKeepLastIfActiveNextJob(existingEntry.jobId, job, input, queue, shard, ctx);
+    return { skip: true, existingId: existingEntry.jobId };
+  }
 
   if (input.dedup?.replace) {
     if (
@@ -69,7 +122,7 @@ export function handleDeduplication(
     const replacement = findPendingOwner(shard, queue, existingEntry.jobId);
     if (replacement) return { skip: false, replacement };
 
-    if (ctx.jobIndex.get(existingEntry.jobId)?.type === 'processing') {
+    if (existingIsActive) {
       return { skip: false, activeOwnerId: existingEntry.jobId };
     }
 
@@ -77,9 +130,17 @@ export function handleDeduplication(
   }
 
   const queued = shard.getQueue(queue).find(existingEntry.jobId);
-  if (input.dedup?.extend && input.dedup.ttl) {
+  if (input.dedup?.extend && input.dedup.ttl && !input.dedup.keepLastIfActive) {
     shard.extendUniqueKeyTtl(queue, job.uniqueKey, input.dedup.ttl);
     if (queued) {
+      ctx.broadcast({
+        eventType: EventType.Duplicated,
+        queue,
+        jobId: existingEntry.jobId,
+        timestamp: Date.now(),
+        deduplicationId: job.uniqueKey,
+        deduplicatedJobId: String(job.id),
+      });
       ctx.dashboardEmit?.('job:deduplicated', {
         queue,
         jobId: String(existingEntry.jobId),
@@ -96,6 +157,8 @@ export function handleDeduplication(
       queue,
       jobId: existingEntry.jobId,
       timestamp: Date.now(),
+      deduplicationId: job.uniqueKey,
+      deduplicatedJobId: String(job.id),
     });
     ctx.dashboardEmit?.('job:deduplicated', {
       queue,
@@ -137,6 +200,8 @@ export function commitDedupReplacement(
   if (oldJob.customId && ctx.customIdMap.get(oldJob.customId) === oldJob.id) {
     ctx.customIdMap.delete(oldJob.customId);
   }
+  shard.clearPendingDedupNextJob(oldJob.id);
+  delete oldJob.deduplicationNextJob;
   if (oldJob.uniqueKey) {
     shard.releaseUniqueKeyIfOwned(queue, oldJob.uniqueKey, oldJob.id);
   }
@@ -193,6 +258,12 @@ export function replaceActiveDedupJob(
   else ctx.storage?.transferActiveDedupJob(activeOwnerId, newJob, input.durable, admission);
 
   commitCustomIdAdmission(input, customId, ctx);
+  target.shard.clearPendingDedupNextJob(activeOwnerId);
+  const activeJob = ctx.getActiveJob?.(activeOwnerId);
+  if (activeJob?.deduplicationNextJob !== undefined) {
+    delete activeJob.deduplicationNextJob;
+    ctx.storage?.updateJobOptions(activeJob);
+  }
   if (newJob.uniqueKey) {
     target.shard.releaseUniqueKeyIfOwned(target.queue, newJob.uniqueKey, activeOwnerId);
     target.shard.registerUniqueKeyWithTtl(

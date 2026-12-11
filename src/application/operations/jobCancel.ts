@@ -34,6 +34,7 @@ async function cancelPendingJob(
       // Update running counters for O(1) stats
       shard.decrementQueued(jobId);
       shard.removeFromTemporalIndex(jobId);
+      shard.clearPendingDedupNextJob(job.id);
       if (job.uniqueKey) {
         shard.releaseUniqueKeyIfOwned(location.queueName, job.uniqueKey, job.id);
       }
@@ -53,6 +54,10 @@ async function cancelPendingJob(
     const parked = shard.waitingChildren.get(jobId);
     if (parked) {
       shard.waitingChildren.delete(jobId);
+      shard.clearPendingDedupNextJob(parked.id);
+      if (parked.uniqueKey) {
+        shard.releaseUniqueKeyIfOwned(location.queueName, parked.uniqueKey, parked.id);
+      }
       if (parked.customId && ctx.customIdMap.get(parked.customId) === jobId) {
         ctx.customIdMap.delete(parked.customId);
       }
@@ -72,6 +77,7 @@ async function cancelPendingJob(
     if (waiting) {
       shard.waitingDeps.delete(jobId);
       shard.unregisterDependencies(jobId, waiting.dependsOn);
+      shard.clearPendingDedupNextJob(waiting.id);
       if (waiting.uniqueKey) {
         shard.releaseUniqueKeyIfOwned(location.queueName, waiting.uniqueKey, waiting.id);
       }

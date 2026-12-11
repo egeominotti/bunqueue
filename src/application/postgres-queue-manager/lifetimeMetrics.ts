@@ -31,6 +31,8 @@ export function postgresEventType(value: string): EventType | null {
     case EventType.Drained:
     case EventType.Paused:
     case EventType.Resumed:
+    case EventType.Cleaned:
+    case EventType.Custom:
       return value;
     default:
       return null;
@@ -78,13 +80,30 @@ export function applyPostgresEventMetrics(
 }
 
 export function buildPostgresBroadcastEvent(event: PostgresStoreEvent, mapped: EventType) {
+  const resultObj =
+    event.result && typeof event.result === 'object' && !Array.isArray(event.result)
+      ? (event.result as Record<string, unknown>)
+      : null;
+  const dedupId =
+    mapped === EventType.Duplicated
+      ? (event.job?.uniqueKey ?? event.job?.debounceId ?? undefined)
+      : undefined;
   return {
     eventType: mapped,
     queue: event.queue,
     jobId: event.jobId,
     timestamp: event.occurredAt,
+    ...(event.job?.name !== undefined && { name: event.job.name }),
     ...(Object.hasOwn(event, 'result') && { data: event.result }),
     ...(event.error !== undefined && { error: event.error }),
-    ...(mapped === 'failed' && { terminal: event.state === 'failed' }),
+    ...(mapped === EventType.Failed && {
+      terminal: event.state === 'failed',
+      ...(event.job && { attemptsMade: event.job.attempts }),
+    }),
+    ...(dedupId !== undefined && { deduplicationId: dedupId }),
+    ...(mapped === EventType.Cleaned &&
+      typeof resultObj?.count === 'number' && { count: resultObj.count }),
+    ...(mapped === EventType.Custom &&
+      typeof resultObj?.eventName === 'string' && { customEventName: resultObj.eventName }),
   };
 }

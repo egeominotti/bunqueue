@@ -3,6 +3,7 @@ import {
   validateKeepJobs,
   type BackoffConfig,
   type Job,
+  type JobInput,
   type KeepJobsPolicy,
   type RepeatConfig,
 } from '../../domain/types/job';
@@ -25,6 +26,8 @@ export interface StoredJobOptions {
   deduplicationTtl: number | null;
   deduplicationExtend: boolean;
   deduplicationReplace: boolean;
+  deduplicationKeepLastIfActive?: boolean;
+  deduplicationNextJob?: JobInput;
   debounceId: string | null;
   debounceTtl: number | null;
   durable: boolean;
@@ -67,6 +70,10 @@ export function encodeJobOptions(job: Job): Uint8Array {
     deduplicationTtl: job.deduplicationTtl,
     deduplicationExtend: job.deduplicationExtend,
     deduplicationReplace: job.deduplicationReplace,
+    ...(job.deduplicationKeepLastIfActive && { deduplicationKeepLastIfActive: true }),
+    ...(job.deduplicationNextJob !== undefined && {
+      deduplicationNextJob: job.deduplicationNextJob,
+    }),
     debounceId: job.debounceId,
     debounceTtl: job.debounceTtl,
     durable: job.durable ?? false,
@@ -108,6 +115,14 @@ export function decodeJobOptions(blob: Uint8Array | null, context: string): Stor
       deduplicationTtl: decoded.deduplicationTtl ?? null,
       deduplicationExtend: decoded.deduplicationExtend ?? false,
       deduplicationReplace: decoded.deduplicationReplace ?? false,
+      ...(decoded.deduplicationKeepLastIfActive === true && {
+        deduplicationKeepLastIfActive: true,
+      }),
+      ...(decoded.deduplicationNextJob !== undefined &&
+        typeof decoded.deduplicationNextJob === 'object' &&
+        decoded.deduplicationNextJob !== null && {
+          deduplicationNextJob: decoded.deduplicationNextJob,
+        }),
       debounceId: decoded.debounceId ?? null,
       debounceTtl: decoded.debounceTtl ?? null,
       durable: decoded.durable ?? false,

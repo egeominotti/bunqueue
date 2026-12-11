@@ -2,10 +2,19 @@ import type { DlqEntry } from '../../../domain/types/dlq';
 import type { FlowFailureRecord } from '../../../domain/types/flow';
 import type { Job, JobId } from '../../../domain/types/job';
 import { pack, reconstructDlqEntry, unpack } from '../sqliteSerializer';
+import { encodeJobOptions } from '../jobOptionsBlob';
 import { SqliteJobLifecycle } from './jobLifecycle';
 
 /** DLQ persistence layered on buffered job lifecycle writes. */
 export abstract class SqliteJobs extends SqliteJobLifecycle {
+  updateJobOptions(job: Job): void {
+    this.flushIfBuffered(job.id);
+    this.safeWrite(() => {
+      this.db
+        .query('UPDATE jobs SET extended_options = ? WHERE id = ?')
+        .run(encodeJobOptions(job), job.id);
+    });
+  }
   markFailed(job: Job, error: string | null): void {
     this.flushIfBuffered(job.id);
     this.safeWrite(() => {

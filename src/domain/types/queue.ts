@@ -166,6 +166,8 @@ export const enum EventType {
   Drained = 'drained',
   Paused = 'paused',
   Resumed = 'resumed',
+  Cleaned = 'cleaned',
+  Custom = 'custom',
 }
 
 /** Job event for subscribers */
@@ -174,6 +176,7 @@ export interface JobEvent {
   readonly queue: string;
   readonly jobId: string;
   readonly timestamp: number;
+  readonly name?: string;
   readonly data?: unknown;
   readonly error?: string;
   readonly progress?: number;
@@ -181,6 +184,15 @@ export interface JobEvent {
   readonly prev?: string;
   /** Delay in ms (for delayed event) */
   readonly delay?: number;
+  /** Cleaned count (for cleaned event) */
+  readonly count?: number;
+  /** Deduplication metadata (for deduplicated/debounced events) */
+  readonly deduplicationId?: string;
+  readonly deduplicatedJobId?: string;
+  /** Attempts made at failure (for retries-exhausted event) */
+  readonly attemptsMade?: number;
+  /** Custom event name published by QueueEventsProducer */
+  readonly customEventName?: string;
   /** Internal marker used to exclude retry-attempt failures from terminal metrics. */
   readonly terminal?: boolean;
 }

@@ -241,6 +241,15 @@ export class QueueManagerControl extends QueueManagerQueries {
     for (let i = 0; i < removed.length; i++) {
       this.jobStreamStore.delete(String(removed[i]));
     }
+    if (removed.length > 0) {
+      this.eventsManager.broadcast({
+        eventType: 'cleaned' as import('../../domain/types/queue').EventType,
+        queue,
+        jobId: '0' as JobId,
+        timestamp: Date.now(),
+        count: removed.length,
+      });
+    }
     return removed;
   }
 

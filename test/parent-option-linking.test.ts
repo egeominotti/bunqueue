@@ -191,7 +191,7 @@ for (const mode of MODES) {
       expect(await queue.countAsync()).toBe(0);
     });
 
-    test('an active parent rejects the child without leaving an orphan', async () => {
+    test('an active parent links dynamically while a completed parent rejects without leaving an orphan', async () => {
       harness = await startHarness('parent-active-race', mode);
       const parents = harness.queue('parents');
       const children = harness.queue('children');
@@ -205,25 +205,37 @@ for (const mode of MODES) {
       });
       const parent = await parents.add('parent', {}, { durable: true });
       await waitForState(parents, parent.id, 'active', 10_000);
-      const childId = `active-parent-child-${crypto.randomUUID()}`;
+      const activeChildId = `active-parent-child-${crypto.randomUUID()}`;
 
       try {
-        await expect(
-          children.add(
-            'child',
-            {},
-            {
-              jobId: childId,
-              parent: { id: parent.id, queue: parents.name },
-              durable: true,
-            }
-          )
-        ).rejects.toThrow(/not linkable|changed state/);
-        expect(await children.getJob(childId)).toBeNull();
-        expect(await children.countAsync()).toBe(0);
+        const linked = await children.add(
+          'child',
+          {},
+          {
+            jobId: activeChildId,
+            parent: { id: parent.id, queue: parents.name },
+            durable: true,
+          }
+        );
+        expect(linked.id).toBe(activeChildId);
       } finally {
         releaseParent();
       }
+      await waitForState(parents, parent.id, 'completed', 10_000);
+
+      const completedChildId = `completed-parent-child-${crypto.randomUUID()}`;
+      await expect(
+        children.add(
+          'child-after-complete',
+          {},
+          {
+            jobId: completedChildId,
+            parent: { id: parent.id, queue: parents.name },
+            durable: true,
+          }
+        )
+      ).rejects.toThrow(/not linkable|changed state/);
+      expect(await children.getJob(completedChildId)).toBeNull();
     }, 20_000);
   });
 }

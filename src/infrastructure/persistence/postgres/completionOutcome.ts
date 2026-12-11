@@ -11,6 +11,7 @@ import {
 import { admitPostgresJob } from './admission';
 import { decodePostgresJob, encodePostgresValue } from './codec';
 import { databaseNow, recordPostgresEvent, type PostgresContext } from './context';
+import { admitPostgresDedupNextJobPostCommit } from './deduplication';
 import { planPostgresDependencyCompletion } from './dependencyPromotion';
 import { clearPostgresParentFlowFailures } from './flowFailures';
 import type { PostgresJobRow, PostgresTransitionResult } from './types';
@@ -61,7 +62,7 @@ export async function completePostgresJob(
   result: unknown,
   removeOnComplete: KeepJobsPolicy = false
 ): Promise<PostgresTransitionResult> {
-  return await runPostgresTransactionWithRetry(ctx, async (tx) => {
+  const outcome = await runPostgresTransactionWithRetry(ctx, async (tx) => {
     const dependencyCompletion = await planPostgresDependencyCompletion(tx, ctx, [id]);
     const row = await lockActiveJob(tx, ctx, id);
     const now = await databaseNow(tx);
@@ -70,9 +71,11 @@ export async function completePostgresJob(
       row.lease_token !== token ||
       Number(row.lease_until ?? 0) <= now
     ) {
-      return notApplied(row);
+      return { transition: notApplied(row), dedupNext: null };
     }
     const job = decodePostgresJob(row).job;
+    const dedupNextInput = row.unique_key ? job.deduplicationNextJob : undefined;
+    delete job.deduplicationNextJob;
     job.completedAt = now;
     job.progress = 100;
     if (job.timeline.length < MAX_TIMELINE_ENTRIES) {
@@ -135,13 +138,25 @@ export async function completePostgresJob(
       repeatSuccessorId = admitted.job.id;
     }
     return {
-      applied: true,
-      alreadyFinalized: false,
-      job,
-      state: 'completed',
-      removed,
-      eventId,
-      ...(repeatSuccessorId && { repeatSuccessorId }),
+      transition: {
+        applied: true,
+        alreadyFinalized: false,
+        job,
+        state: 'completed' as const,
+        removed,
+        eventId,
+        ...(repeatSuccessorId && { repeatSuccessorId }),
+      },
+      dedupNext: dedupNextInput ? { queue: job.queue, input: dedupNextInput } : null,
     };
   });
+  if (outcome.dedupNext) {
+    await admitPostgresDedupNextJobPostCommit(
+      ctx,
+      outcome.dedupNext.queue,
+      outcome.dedupNext.input,
+      admitPostgresJob
+    );
+  }
+  return outcome.transition;
 }

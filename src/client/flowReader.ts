@@ -9,6 +9,8 @@ import type { TcpConnectionPool } from './tcpPool';
 export interface FlowReaderContext {
   embedded: boolean;
   tcp: TcpConnectionPool | null;
+  dataPath?: string;
+  prefixKey?: string;
   buildCallbacks: (queueName: string) => FlowJobCallbacks;
 }
 
@@ -90,7 +92,7 @@ async function buildEmbeddedNode<T>(
     maxChildren === Infinity ? job.childrenIds : job.childrenIds.slice(0, maxChildren);
   const children: JobNode<T>[] = [];
   for (const childId of childIds) {
-    const child = await getSharedManager().getJob(childId);
+    const child = await getSharedManager(context.dataPath).getJob(childId);
     if (!child) throw new Error(`Flow child job ${String(childId)} not found`);
     children.push(
       await buildEmbeddedNode(context, child, {
@@ -172,9 +174,10 @@ export async function readFlow<T>(
 ): Promise<JobNode<T> | null> {
   const depth = traversalLimit(opts.depth, 'depth');
   const maxChildren = traversalLimit(opts.maxChildren, 'maxChildren');
+  const expectedQueue = (context.prefixKey ?? '') + opts.queueName;
   if (context.embedded) {
-    const job = await getSharedManager().getJob(jobId(opts.id));
-    if (!job || job.queue !== opts.queueName) return null;
+    const job = await getSharedManager(context.dataPath).getJob(jobId(opts.id));
+    if (!job || job.queue !== expectedQueue) return null;
     return buildEmbeddedNode(context, job, {
       depth,
       maxChildren,
@@ -184,7 +187,7 @@ export async function readFlow<T>(
   }
   if (!context.tcp) throw new Error('TCP connection not initialized');
   const job = await getTcpJob(context.tcp, opts.id, true);
-  if (!job || job.queue !== opts.queueName) return null;
+  if (!job || job.queue !== expectedQueue) return null;
   return buildTcpNode(context, job, {
     depth,
     maxChildren,

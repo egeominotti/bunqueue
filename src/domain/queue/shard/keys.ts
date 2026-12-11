@@ -1,5 +1,5 @@
 import type { UniqueKeyEntry } from '../../types/deduplication';
-import type { JobId } from '../../types/job';
+import type { JobId, JobInput } from '../../types/job';
 import { ShardState } from './state';
 
 /** Deduplication keys and per-job group slot ownership. */
@@ -24,6 +24,26 @@ export class ShardKeys extends ShardState {
   }
   releaseUniqueKeyIfOwned(queue: string, key: string, ownerId: JobId): boolean {
     return this.uniqueKeyManager.releaseIfOwned(queue, key, ownerId);
+  }
+  setPendingDedupNextJob(ownerId: JobId, queue: string, input: JobInput): void {
+    this.pendingDedupNextJobs.set(ownerId, { queue, input });
+  }
+  hasPendingDedupNextJob(ownerId: JobId): boolean {
+    return this.pendingDedupNextJobs.has(ownerId);
+  }
+  takePendingDedupNextJob(ownerId: JobId): JobInput | undefined {
+    const entry = this.pendingDedupNextJobs.get(ownerId);
+    if (!entry) return undefined;
+    this.pendingDedupNextJobs.delete(ownerId);
+    return entry.input;
+  }
+  clearPendingDedupNextJob(ownerId: JobId): void {
+    this.pendingDedupNextJobs.delete(ownerId);
+  }
+  clearPendingDedupNextJobsForQueue(queue: string): void {
+    for (const [id, entry] of this.pendingDedupNextJobs) {
+      if (entry.queue === queue) this.pendingDedupNextJobs.delete(id);
+    }
   }
   cleanExpiredUniqueKeys(): number {
     return this.uniqueKeyManager.cleanExpired();

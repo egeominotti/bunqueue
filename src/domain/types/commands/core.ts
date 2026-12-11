@@ -47,7 +47,12 @@ export interface PushCommand extends BaseCommand {
   readonly stackTraceLimit?: number;
   readonly keepLogs?: number;
   readonly sizeLimit?: number;
-  readonly dedup?: { ttl?: number; extend?: boolean; replace?: boolean };
+  readonly dedup?: {
+    ttl?: number;
+    extend?: boolean;
+    replace?: boolean;
+    keepLastIfActive?: boolean;
+  };
   readonly debounceId?: string;
   readonly debounceTtl?: number;
   readonly weight?: number;

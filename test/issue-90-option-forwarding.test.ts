@@ -167,27 +167,40 @@ describe('#3 FlowProducer forwards graph-safe options and rejects independent li
     expect(stored!.sizeLimit).toBe(555);
   });
 
-  test('repeat, deduplication, and debounce reject atomically in embedded and TCP modes', async () => {
-    const unsupported = [
+  test('repeat, child deduplication/debounce, and root replace/keepLastIfActive reject atomically in embedded and TCP modes', async () => {
+    const unsupportedRoot = [
       {
         label: 'repeat',
         opts: { repeat: { every: 5000 } },
         message: 'repeat is not supported inside an atomic flow',
       },
       {
-        label: 'deduplication',
-        opts: { deduplication: { id: 'flow-dedup-key', ttl: 60000 } },
-        message: 'deduplication is not supported inside an atomic flow',
+        label: 'deduplication-replace',
+        opts: { deduplication: { id: 'flow-dedup-key', ttl: 60000, replace: true } },
+        message: 'deduplication.replace is not supported inside an atomic flow',
       },
       {
-        label: 'debounce',
-        opts: { debounce: { id: 'flow-debounce-key', ttl: 1000 } },
-        message: 'debounce is not supported inside an atomic flow',
+        label: 'deduplication-keepLastIfActive',
+        opts: { deduplication: { id: 'flow-dedup-key', keepLastIfActive: true } },
+        message: 'deduplication.keepLastIfActive is not supported inside an atomic flow',
+      },
+    ] satisfies Array<{ label: string; opts: JobOptions; message: string }>;
+
+    const unsupportedChild = [
+      {
+        label: 'child-deduplication',
+        opts: { deduplication: { id: 'flow-child-dedup-key', ttl: 60000 } },
+        message: 'deduplication is only supported on the root node of an atomic flow',
+      },
+      {
+        label: 'child-debounce',
+        opts: { debounce: { id: 'flow-child-debounce-key', ttl: 1000 } },
+        message: 'debounce is only supported on the root node of an atomic flow',
       },
     ] satisfies Array<{ label: string; opts: JobOptions; message: string }>;
 
     for (const embedded of [true, false]) {
-      for (const entry of unsupported) {
+      for (const entry of unsupportedRoot) {
         const queueName = `issue90-flow-unsupported-${embedded ? 'embedded' : 'tcp'}-${entry.label}`;
         const queue = embedded ? freshEmb(queueName) : freshTcp(queueName);
         const flow = new FlowProducer(
@@ -207,6 +220,27 @@ describe('#3 FlowProducer forwards graph-safe options and rejects independent li
         ).rejects.toThrow(entry.message);
         expect(await queue.countAsync()).toBe(0);
       }
+
+      for (const entry of unsupportedChild) {
+        const queueName = `issue90-flow-unsupported-${embedded ? 'embedded' : 'tcp'}-${entry.label}`;
+        const queue = embedded ? freshEmb(queueName) : freshTcp(queueName);
+        const flow = new FlowProducer(
+          embedded
+            ? { embedded: true }
+            : { embedded: false, connection: { host: '127.0.0.1', port: PORT } }
+        );
+        open.push(flow);
+
+        await expect(
+          flow.add({
+            name: 'root',
+            queueName,
+            data: { v: 1 },
+            children: [{ name: 'child', queueName, data: { v: 2 }, opts: entry.opts }],
+          })
+        ).rejects.toThrow(entry.message);
+        expect(await queue.countAsync()).toBe(0);
+      }
     }
 
     const plannedId = jobId('issue90-flow-manual-dedup');
@@ -219,12 +253,12 @@ describe('#3 FlowProducer forwards graph-safe options and rejects independent li
             input: {
               data: { name: 'root' },
               uniqueKey: 'manual-dedup-key',
-              dedup: { ttl: 60000 },
+              dedup: { ttl: 60000, replace: true },
             },
           },
         ],
       })
-    ).rejects.toThrow('deduplication is not supported inside an atomic flow');
+    ).rejects.toThrow('deduplication.replace is not supported inside an atomic flow');
     expect(await qm.getJob(plannedId)).toBeNull();
   });
 });

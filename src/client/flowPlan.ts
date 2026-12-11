@@ -1,16 +1,23 @@
 import { generateJobId, jobId, type JobId } from '../domain/types/job';
 import type { AtomicFlowBatchInput, AtomicFlowJobInput } from '../domain/types/flow';
 import type { FlowJob, FlowOpts } from './flowTypes';
+import type { JobOptions } from './types';
 import { flowJobInput } from './flowOptions';
 
 const MAX_FLOW_DEPTH = 100;
 const MAX_FLOW_JOBS = 10_000;
+
+export interface FlowPlanDefaults {
+  readonly prefixKey?: string;
+  readonly defaultJobOptions?: Omit<Partial<JobOptions>, 'jobId'>;
+}
 
 export interface PlannedFlowNode<T> {
   readonly id: JobId;
   readonly name: string;
   readonly queueName: string;
   readonly data: T | undefined;
+  readonly dedupKey?: string;
   readonly children?: PlannedFlowNode<T>[];
 }
 
@@ -52,7 +59,13 @@ function plannedId(node: FlowJob<unknown>): JobId {
   return jobId(custom);
 }
 
-function validateQueueDefaults(options: FlowOpts | undefined): void {
+function validateQueueDefaults(
+  options: FlowOpts | undefined,
+  flowDefaults?: FlowPlanDefaults
+): void {
+  if ((flowDefaults?.defaultJobOptions as { jobId?: unknown } | undefined)?.jobId !== undefined) {
+    throw new Error('jobId cannot be a defaultJobOptions field');
+  }
   for (const defaults of Object.values(options?.queuesOptions ?? {})) {
     if ((defaults as { jobId?: unknown }).jobId !== undefined) {
       throw new Error('jobId cannot be a queue default');
@@ -61,8 +74,14 @@ function validateQueueDefaults(options: FlowOpts | undefined): void {
 }
 
 /** Compile one or more trees into a fully-resolved graph before contacting the broker. */
-export function planFlows<T>(flows: FlowJob<T>[], options?: FlowOpts): FlowPlan<T> {
-  validateQueueDefaults(options);
+export function planFlows<T>(
+  flows: FlowJob<T>[],
+  options?: FlowOpts,
+  flowDefaults?: FlowPlanDefaults
+): FlowPlan<T> {
+  validateQueueDefaults(options, flowDefaults);
+  const prefixKey = flowDefaults?.prefixKey ?? '';
+  const producerDefaults = flowDefaults?.defaultJobOptions;
   const jobs: AtomicFlowJobInput[] = [];
   const ids = new Set<string>();
   const seen = new WeakSet<object>();
@@ -85,12 +104,16 @@ export function planFlows<T>(flows: FlowJob<T>[], options?: FlowOpts): FlowPlan<
     if (ids.has(String(id))) throw new Error(`duplicate flow job id: ${String(id)}`);
     ids.add(String(id));
 
+    const queueKey = prefixKey + node.queueName;
     const children = (node.children ?? []).map((child) =>
-      visit(child, { id, queue: node.queueName }, depth + 1)
+      visit(child, { id, queue: queueKey }, depth + 1)
     );
     const childIds = children.map((child) => child.id);
-    const defaults = options?.queuesOptions?.[node.queueName];
-    const opts = defaults ? { ...defaults, ...node.opts } : (node.opts ?? {});
+    const queueDefaults = options?.queuesOptions?.[node.queueName];
+    const opts: JobOptions =
+      producerDefaults || queueDefaults
+        ? { ...producerDefaults, ...queueDefaults, ...node.opts }
+        : (node.opts ?? {});
     const internalData: Record<string, unknown> = {
       ...(node.data as object | undefined),
     };
@@ -102,18 +125,20 @@ export function planFlows<T>(flows: FlowJob<T>[], options?: FlowOpts): FlowPlan<
 
     jobs.push({
       id,
-      queue: node.queueName,
+      queue: queueKey,
       input: flowJobInput(node.name, internalData, opts, {
         parentId: parent?.id,
         dependsOn: childIds.length > 0 ? childIds : undefined,
         childrenIds: childIds.length > 0 ? childIds : undefined,
       }),
     });
+    const dedupKey = parent ? undefined : (opts.deduplication?.id ?? opts.debounce?.id);
     return {
       id,
       name: node.name,
-      queueName: node.queueName,
+      queueName: queueKey,
       data: node.data,
+      ...(dedupKey !== undefined && { dedupKey }),
       children: children.length > 0 ? children : undefined,
     };
   };

@@ -19,7 +19,8 @@ import type {
   GetFlowOpts,
   FlowOpts,
 } from './flowTypes';
-import { createFlowJobObject, type FlowJobCallbacks } from './flowJobFactory';
+import type { FlowJobCallbacks } from './flowJobFactory';
+import { buildPlannedFlowNode } from './flowNodeBuilder';
 import type { PushContext } from './flowPush';
 import * as managementOps from './queue/operations/management';
 import { commitFlow } from './flowAtomic';
@@ -75,13 +76,20 @@ export class FlowProducer extends EventEmitter {
   private readonly embedded: boolean;
   private readonly tcp: TcpConnectionPool | null;
   private readonly useSharedPool: boolean;
+  private readonly dataPath?: string;
+  private readonly prefixKey: string;
+  private readonly defaultJobOptions?: FlowProducerOptions['defaultJobOptions'];
 
   constructor(opts: FlowProducerOptions = {}) {
     super();
     this.embedded = opts.embedded ?? FORCE_EMBEDDED;
+    this.dataPath = opts.dataPath;
+    this.prefixKey = opts.prefixKey ?? opts.prefix ?? '';
+    this.defaultJobOptions = opts.defaultJobOptions;
     rejectLegacyConnectionOptions('FlowProducer', opts, this.embedded);
 
     if (this.embedded) {
+      if (this.dataPath !== undefined) getSharedManager(this.dataPath);
       this.tcp = null;
       this.useSharedPool = false;
     } else {
@@ -134,9 +142,12 @@ export class FlowProducer extends EventEmitter {
     }
   }
 
-  /** Get push context for helper functions */
-  private get pushCtx(): PushContext {
-    return { embedded: this.embedded, tcp: this.tcp };
+  private get pushCtx(): PushContext & { dataPath?: string } {
+    return { embedded: this.embedded, tcp: this.tcp, dataPath: this.dataPath };
+  }
+
+  private get planDefaults() {
+    return { prefixKey: this.prefixKey, defaultJobOptions: this.defaultJobOptions };
   }
 
   /** Close the connection pool (only if using dedicated pool) */
@@ -163,23 +174,29 @@ export class FlowProducer extends EventEmitter {
     flow: FlowJob<T, N>,
     opts?: FlowOpts
   ): Promise<JobNode<T, R, N>> {
-    const plan = planFlows([flow], opts);
+    const plan = planFlows([flow], opts, this.planDefaults);
     const snapshots = await commitFlow(this.pushCtx, plan.batch);
-    return this.buildPlannedNode<T, R, N>(plan.roots[0], this.indexSnapshots(snapshots));
+    return this.buildPlannedNode<T, R, N>(plan.roots[0], this.indexSnapshots(snapshots), snapshots);
   }
   async addBulk<T = unknown, R = unknown, N extends string = string>(
     flows: FlowJob<T, N>[]
   ): Promise<JobNode<T, R, N>[]> {
-    const plan = planFlows(flows);
+    const plan = planFlows(flows, undefined, this.planDefaults);
     const snapshots = await commitFlow(this.pushCtx, plan.batch);
     const snapshotsById = this.indexSnapshots(snapshots);
-    return plan.roots.map((root) => this.buildPlannedNode<T, R, N>(root, snapshotsById));
+    return plan.roots.map((root) => this.buildPlannedNode<T, R, N>(root, snapshotsById, snapshots));
   }
   async getFlow<T = unknown, R = unknown, N extends string = string>(
     opts: GetFlowOpts
   ): Promise<JobNode<T, R, N> | null> {
     return readFlow<T>(
-      { embedded: this.embedded, tcp: this.tcp, buildCallbacks: (q) => this.buildCallbacks(q) },
+      {
+        embedded: this.embedded,
+        tcp: this.tcp,
+        dataPath: this.dataPath,
+        prefixKey: this.prefixKey,
+        buildCallbacks: (q) => this.buildCallbacks(q),
+      },
       opts
     ) as Promise<JobNode<T, R, N> | null>;
   }
@@ -267,23 +284,12 @@ export class FlowProducer extends EventEmitter {
 
   private buildPlannedNode<T, R = unknown, N extends string = string>(
     node: PlannedFlowNode<T>,
-    snapshots: ReadonlyMap<string, DomainJob>
+    snapshots: ReadonlyMap<string, DomainJob>,
+    allSnapshots: readonly DomainJob[]
   ): JobNode<T, R, N> {
-    const snapshot = snapshots.get(String(node.id));
-    if (!snapshot) throw new Error(`Committed flow snapshot missing for ${String(node.id)}`);
-    const children = node.children?.map((child) =>
-      this.buildPlannedNode<T, R, N>(child, snapshots)
+    return buildPlannedFlowNode<T, R, N>(node, snapshots, allSnapshots, (q) =>
+      this.buildCallbacks(q)
     );
-    return {
-      job: createFlowJobObject<T, R, N>(
-        String(node.id),
-        node.name as N,
-        node.data as T,
-        node.queueName,
-        { callbacks: this.buildCallbacks(node.queueName), snapshot }
-      ),
-      children: children && children.length > 0 ? children : undefined,
-    };
   }
 
   private indexSnapshots(snapshots: DomainJob[]): Map<string, DomainJob> {

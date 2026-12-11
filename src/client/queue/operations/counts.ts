@@ -24,15 +24,62 @@ export interface JobCounts {
   'waiting-children': number;
 }
 
+export type JobCountType = keyof JobCounts | 'wait';
+
+const ALL_JOB_COUNT_TYPES: ReadonlyArray<keyof JobCounts> = [
+  'active',
+  'completed',
+  'delayed',
+  'failed',
+  'paused',
+  'prioritized',
+  'waiting',
+  'waiting-children',
+];
+
+function sanitizeCountTypes(types: readonly JobCountType[]): Array<keyof JobCounts> {
+  if (types.length === 0) return [...ALL_JOB_COUNT_TYPES];
+  const result: Array<keyof JobCounts> = [];
+  const seen = new Set<keyof JobCounts>();
+  for (const raw of types) {
+    const mapped: keyof JobCounts = raw === 'wait' ? 'waiting' : raw;
+    if (!seen.has(mapped)) {
+      seen.add(mapped);
+      result.push(mapped);
+    }
+    if (mapped === 'waiting' && !seen.has('paused')) {
+      seen.add('paused');
+      result.push('paused');
+    }
+  }
+  return result;
+}
+
+function pickJobCounts(counts: JobCounts, types: readonly JobCountType[]): Record<string, number> {
+  const result: Record<string, number> = {};
+  for (const type of sanitizeCountTypes(types)) {
+    result[type] = counts[type] ?? 0;
+  }
+  return result;
+}
+
 /**
  * Get job counts.
  * Embedded mode returns synchronously. TCP mode delegates to the async path so
  * callers receive the REAL server-side counts (awaitable Promise) instead of
  * hardcoded zeros — defect: getjobcounts-tcp-zero.
  */
-export function getJobCounts(ctx: CountsContext): JobCounts | Promise<JobCounts> {
+export function getJobCounts(ctx: CountsContext): JobCounts | Promise<JobCounts>;
+export function getJobCounts(
+  ctx: CountsContext,
+  ...types: JobCountType[]
+): Record<string, number> | Promise<Record<string, number>>;
+export function getJobCounts(
+  ctx: CountsContext,
+  ...types: JobCountType[]
+): JobCounts | Record<string, number> | Promise<JobCounts | Record<string, number>> {
   if (!ctx.embedded) {
-    return getJobCountsAsync(ctx);
+    return types.length > 0 ? getJobCountsAsync(ctx, ...types) : getJobCountsAsync(ctx);
   }
 
   const manager = getSharedManager();
@@ -42,7 +89,7 @@ export function getJobCounts(ctx: CountsContext): JobCounts | Promise<JobCounts>
   // When paused, ready jobs (waiting + prioritized) are reported under `paused` —
   // not in their own buckets, which would double-count (#92, BullMQ semantics).
   const pv = pausedView(counts.waiting, counts.prioritized, isPaused);
-  return {
+  const all: JobCounts = {
     waiting: pv.waiting,
     prioritized: pv.prioritized,
     active: counts.active,
@@ -52,16 +99,27 @@ export function getJobCounts(ctx: CountsContext): JobCounts | Promise<JobCounts>
     paused: pv.paused,
     'waiting-children': counts['waiting-children'],
   };
+  return types.length > 0 ? pickJobCounts(all, types) : all;
 }
 
 /** Get job counts (async, works with TCP) */
-export async function getJobCountsAsync(ctx: CountsContext): Promise<JobCounts> {
-  if (ctx.embedded) return getJobCounts(ctx);
+export function getJobCountsAsync(ctx: CountsContext): Promise<JobCounts>;
+export function getJobCountsAsync(
+  ctx: CountsContext,
+  ...types: JobCountType[]
+): Promise<Record<string, number>>;
+export async function getJobCountsAsync(
+  ctx: CountsContext,
+  ...types: JobCountType[]
+): Promise<JobCounts | Record<string, number>> {
+  if (ctx.embedded) {
+    return types.length > 0 ? getJobCounts(ctx, ...types) : getJobCounts(ctx);
+  }
 
   // Use GetJobCounts for queue-specific counts
   const response = await ctx.tcp!.send({ cmd: 'GetJobCounts', queue: ctx.name });
   if (!response.ok) {
-    return {
+    const empty: JobCounts = {
       waiting: 0,
       prioritized: 0,
       active: 0,
@@ -71,6 +129,7 @@ export async function getJobCountsAsync(ctx: CountsContext): Promise<JobCounts> 
       paused: 0,
       'waiting-children': 0,
     };
+    return types.length > 0 ? pickJobCounts(empty, types) : empty;
   }
 
   const counts = response.counts as
@@ -86,7 +145,7 @@ export async function getJobCountsAsync(ctx: CountsContext): Promise<JobCounts> 
       }
     | undefined;
 
-  return {
+  const all: JobCounts = {
     waiting: counts?.waiting ?? 0,
     prioritized: counts?.prioritized ?? 0,
     active: counts?.active ?? 0,
@@ -96,6 +155,17 @@ export async function getJobCountsAsync(ctx: CountsContext): Promise<JobCounts> 
     paused: counts?.paused ?? 0,
     'waiting-children': counts?.['waiting-children'] ?? 0,
   };
+  return types.length > 0 ? pickJobCounts(all, types) : all;
+}
+
+/** Sum job counts across the requested types (BullMQ v5 `getJobCountByTypes`). */
+export async function getJobCountByTypes(
+  ctx: CountsContext,
+  ...types: JobCountType[]
+): Promise<number> {
+  const counts =
+    types.length > 0 ? await getJobCountsAsync(ctx, ...types) : await getJobCountsAsync(ctx);
+  return Object.values(counts).reduce((sum, count) => sum + count, 0);
 }
 
 /** Get waiting job count */

@@ -67,6 +67,9 @@ function applyCommonWireOptions(
       ttl: options.deduplication.ttl,
       extend: options.deduplication.extend,
       replace: options.deduplication.replace,
+      ...(options.deduplication.keepLastIfActive !== undefined && {
+        keepLastIfActive: options.deduplication.keepLastIfActive,
+      }),
     };
   }
   if (options.dependsOn !== undefined) {

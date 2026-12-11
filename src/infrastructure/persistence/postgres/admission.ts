@@ -9,6 +9,7 @@ import {
   clearPostgresDeduplication,
   extendPostgresDeduplication,
   recordPostgresDeduplicationRemoval,
+  storePostgresDedupNextJob,
 } from './deduplication';
 import { updatePostgresJobParentInTransaction } from './relationships';
 import {
@@ -72,29 +73,23 @@ async function deleteTerminalGeneration(
   id: string
 ): Promise<void> {
   await tx`
-    DELETE FROM bunqueue_job_logs
-    WHERE namespace = ${ctx.config.namespace} AND job_id = ${id}
+    DELETE FROM bunqueue_job_logs WHERE namespace = ${ctx.config.namespace} AND job_id = ${id}
   `;
   await tx`
     DELETE FROM bunqueue_repeat_links
-    WHERE namespace = ${ctx.config.namespace}
-      AND (original_id = ${id} OR successor_id = ${id})
+    WHERE namespace = ${ctx.config.namespace} AND (original_id = ${id} OR successor_id = ${id})
   `;
   await tx`
-    DELETE FROM bunqueue_flow_failures
-    WHERE namespace = ${ctx.config.namespace} AND parent_id = ${id}
+    DELETE FROM bunqueue_flow_failures WHERE namespace = ${ctx.config.namespace} AND parent_id = ${id}
   `;
   await tx`
-    DELETE FROM bunqueue_dependencies
-    WHERE namespace = ${ctx.config.namespace} AND job_id = ${id}
+    DELETE FROM bunqueue_dependencies WHERE namespace = ${ctx.config.namespace} AND job_id = ${id}
   `;
   await tx`
-    DELETE FROM bunqueue_completions
-    WHERE namespace = ${ctx.config.namespace} AND job_id = ${id}
+    DELETE FROM bunqueue_completions WHERE namespace = ${ctx.config.namespace} AND job_id = ${id}
   `;
   await tx`
-    DELETE FROM bunqueue_jobs
-    WHERE namespace = ${ctx.config.namespace} AND id = ${id}
+    DELETE FROM bunqueue_jobs WHERE namespace = ${ctx.config.namespace} AND id = ${id}
   `;
 }
 
@@ -129,7 +124,7 @@ async function insertRow(
       ${state}, ${postgresPriorityColumn(job.priority)}, ${job.lifo}, ${job.runAt}, ${job.createdAt},
       ${job.startedAt}, ${job.completedAt}, ${job.attempts}, ${job.maxAttempts}, ${job.ttl},
       ${job.timeout}, ${job.uniqueKey},
-      ${job.uniqueKey && job.deduplicationTtl !== null ? now + job.deduplicationTtl : null},
+      ${job.uniqueKey && !job.deduplicationKeepLastIfActive && job.deduplicationTtl !== null ? now + job.deduplicationTtl : null},
       ${job.customId}, ${job.groupId},
       CASE WHEN CAST(${job.groupId} AS TEXT) IS NULL
         THEN NULL ELSE nextval('bunqueue_group_order_seq') END,
@@ -194,6 +189,10 @@ export async function admitPostgresJob(
   }
   if (existingByKeyRow) {
     let existingByKey = decodePostgresJob(existingByKeyRow);
+    if (job.deduplicationKeepLastIfActive && existingByKeyRow.state === 'active') {
+      existingByKey = await storePostgresDedupNextJob(tx, ctx, existingByKeyRow, job, now);
+      return { job: existingByKey.job, inserted: false, state: existingByKey.state };
+    }
     if (job.deduplicationReplace) {
       if (existingByKeyRow.state === 'active') {
         await clearPostgresDeduplication(tx, ctx, existingByKeyRow, now);

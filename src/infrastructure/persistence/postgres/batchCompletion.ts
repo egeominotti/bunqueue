@@ -10,6 +10,7 @@ import { buildRepeatSuccessor } from '../../../application/repeatJobs';
 import { decodePostgresJob, encodePostgresValue } from './codec';
 import { databaseNow, type PostgresContext } from './context';
 import { admitPostgresJob } from './admission';
+import { admitPostgresDedupNextJobPostCommit } from './deduplication';
 import { recordPostgresCompletionEvents } from './completionEvents';
 import { planPostgresDependencyCompletion } from './dependencyPromotion';
 import type {
@@ -23,6 +24,7 @@ import { tryLockPostgresRepeatQueues } from './queueLifecycle';
 interface AppliedCompletion {
   readonly input: PostgresCompletionInput;
   readonly job: ReturnType<typeof decodePostgresJob>['job'];
+  readonly dedupNextInput?: ReturnType<typeof decodePostgresJob>['job']['deduplicationNextJob'];
   readonly payload: Uint8Array;
   readonly resultPayload: Uint8Array;
   readonly removed: boolean;
@@ -59,6 +61,8 @@ function prepareCompletions(
       throw invalidToken(String(input.id));
     }
     const job = decodePostgresJob(row).job;
+    const dedupNextInput = row.unique_key ? job.deduplicationNextJob : undefined;
+    delete job.deduplicationNextJob;
     job.completedAt = now;
     job.progress = 100;
     if (job.timeline.length < MAX_TIMELINE_ENTRIES) {
@@ -68,6 +72,7 @@ function prepareCompletions(
     applied.push({
       input,
       job,
+      dedupNextInput,
       payload: encodePostgresValue(job),
       resultPayload: encodePostgresValue(input.result),
       removed,
@@ -223,7 +228,7 @@ export async function completePostgresJobs(
   if (new Set(inputs.map((input) => String(input.id))).size !== inputs.length) {
     throw new Error('PostgreSQL batch completion requires unique job IDs');
   }
-  return await runPostgresTransactionWithRetry(ctx, async (tx) => {
+  const outcome = await runPostgresTransactionWithRetry(ctx, async (tx) => {
     const now = await databaseNow(tx);
     const dependencyCompletion = await planPostgresDependencyCompletion(
       tx,
@@ -232,7 +237,7 @@ export async function completePostgresJobs(
     );
     const rows = await lockRows(tx, ctx, inputs);
     const { applied, results } = prepareCompletions(rows, inputs, now);
-    if (applied.length === 0) return results;
+    if (applied.length === 0) return { results, dedupNextJobs: [] };
     const repeatQueues = applied.flatMap(({ job }) => {
       const repeats =
         job.repeat !== null &&
@@ -262,15 +267,25 @@ export async function completePostgresJobs(
     );
     await dependencyCompletion.promote(now);
     const successors = await createRepeatSuccessors(tx, ctx, applied, now);
-    return results.map((result) => {
-      const eventId = result.job ? eventIdByJobId.get(result.job.id) : undefined;
-      const repeatSuccessorId = result.job ? successors.get(result.job.id) : undefined;
-      if (eventId === undefined && !repeatSuccessorId) return result;
-      return {
-        ...result,
-        ...(eventId !== undefined && { eventId }),
-        ...(repeatSuccessorId && { repeatSuccessorId }),
-      };
-    });
+    const dedupNextJobs = applied.flatMap(({ job, dedupNextInput }) =>
+      dedupNextInput ? [{ queue: job.queue, input: dedupNextInput }] : []
+    );
+    return {
+      results: results.map((result) => {
+        const eventId = result.job ? eventIdByJobId.get(result.job.id) : undefined;
+        const repeatSuccessorId = result.job ? successors.get(result.job.id) : undefined;
+        if (eventId === undefined && !repeatSuccessorId) return result;
+        return {
+          ...result,
+          ...(eventId !== undefined && { eventId }),
+          ...(repeatSuccessorId && { repeatSuccessorId }),
+        };
+      }),
+      dedupNextJobs,
+    };
   });
+  for (const next of outcome.dedupNextJobs) {
+    await admitPostgresDedupNextJobPostCommit(ctx, next.queue, next.input, admitPostgresJob);
+  }
+  return outcome.results;
 }

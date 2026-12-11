@@ -2,6 +2,7 @@ import type {
   BackoffConfig,
   Job,
   JobId,
+  JobInput,
   JobTimelineEntry,
   RepeatConfig,
 } from '../types/jobs/model';
@@ -87,11 +88,14 @@ export class CompactJob {
   declare readonly deduplicationTtl: number | null;
   declare readonly deduplicationExtend: boolean;
   declare readonly deduplicationReplace: boolean;
+  declare readonly deduplicationKeepLastIfActive?: boolean;
+  declare deduplicationNextJob?: JobInput;
   declare readonly debounceId: string | null;
   declare readonly debounceTtl: number | null;
   declare readonly weight?: number;
   declare readonly durable?: boolean;
   declare manuallyParked?: boolean;
+  declare dynamicChildStartedAt?: number;
   declare processedBy?: string;
 
   constructor(
@@ -246,6 +250,10 @@ function materializeJobInternal(job: Job, mutableEmptyArrays: boolean): Job {
     deduplicationTtl: job.deduplicationTtl,
     deduplicationExtend: job.deduplicationExtend,
     deduplicationReplace: job.deduplicationReplace,
+    ...(job.deduplicationKeepLastIfActive && { deduplicationKeepLastIfActive: true }),
+    ...(job.deduplicationNextJob !== undefined && {
+      deduplicationNextJob: job.deduplicationNextJob,
+    }),
     debounceId: job.debounceId,
     debounceTtl: job.debounceTtl,
     ...(job.weight !== undefined && job.weight > 1 && { weight: job.weight }),

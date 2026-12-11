@@ -1,7 +1,9 @@
 import type { TransactionSQL } from 'bun';
 import type { Job, JobId } from '../../../domain/types/job';
+import { admitPostgresJob } from './admission';
 import { decodePostgresJob, encodePostgresValue } from './codec';
 import { databaseNow, recordPostgresEvent, type PostgresContext } from './context';
+import { admitPostgresDedupNextJobPostCommit } from './deduplication';
 import { enforcePostgresDlqLimit } from './dlqLifecycle';
 import { propagatePostgresFlowFailures } from './flowFailurePropagation';
 import {
@@ -122,7 +124,7 @@ export async function updatePostgresJobParentInTransaction(
   const parentRow = rows.get(String(parentId));
   if (!childRow) throw new Error(`Child job not found: ${String(childId)}`);
   if (!parentRow) throw new Error(`Parent job not found: ${String(parentId)}`);
-  if (['active', 'completed', 'failed'].includes(parentRow.state)) {
+  if (['completed', 'failed'].includes(parentRow.state)) {
     throw new Error(`Parent job ${String(parentId)} is not linkable`);
   }
   const child = decodePostgresJob(childRow).job;
@@ -145,13 +147,18 @@ export async function updatePostgresJobParentInTransaction(
     ON CONFLICT DO NOTHING
   `;
   const now = await databaseNow(tx);
-  const unresolved = await unresolvedCount(tx, ctx, parentId);
+  const parentActive = parentRow.state === 'active';
+  if (parentActive) linkedParent.dynamicChildStartedAt = parent.startedAt ?? 1;
+  const unresolved = parentActive ? 0 : await unresolvedCount(tx, ctx, parentId);
   const keepManualPark =
     parentRow.state === 'waiting-children' && Boolean(parent.manuallyParked) && unresolved === 0;
   if (keepManualPark) linkedParent.manuallyParked = true;
   else delete linkedParent.manuallyParked;
-  const state =
-    unresolved > 0 || keepManualPark ? 'waiting-children' : readyState(linkedParent, now);
+  const state: PostgresJobState = parentActive
+    ? 'active'
+    : unresolved > 0 || keepManualPark
+      ? 'waiting-children'
+      : readyState(linkedParent, now);
   await tx`
     UPDATE bunqueue_jobs
     SET payload = ${encodePostgresValue(linkedChild)}, parent_id = ${String(parentId)},
@@ -165,7 +172,7 @@ export async function updatePostgresJobParentInTransaction(
   `;
   await recordPostgresEvent(tx, ctx, {
     queue: parent.queue,
-    type: state === 'waiting-children' ? 'waiting-children' : 'retried',
+    type: parentActive ? 'updated' : state === 'waiting-children' ? 'waiting-children' : 'retried',
     jobId: parentId,
     occurredAt: now,
     job: linkedParent,
@@ -187,6 +194,14 @@ export async function updatePostgresJobParent(
   );
   if (request) await enforcePostgresDlqLimit(ctx, request.queue, request.maxEntries);
   await propagatePostgresFlowFailures(ctx, [request?.propagation]);
+  if (request?.dedupNext) {
+    await admitPostgresDedupNextJobPostCommit(
+      ctx,
+      request.dedupNext.queue,
+      request.dedupNext.input,
+      admitPostgresJob
+    );
+  }
 }
 
 /** Detach a child and promote the parent when no unresolved edge remains. */

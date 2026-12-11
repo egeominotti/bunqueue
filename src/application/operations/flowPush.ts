@@ -1,4 +1,8 @@
-import type { AtomicFlowBatchInput, AtomicFlowBatchResult } from '../../domain/types/flow';
+import type {
+  AtomicFlowBatchInput,
+  AtomicFlowBatchResult,
+  AtomicFlowJobInput,
+} from '../../domain/types/flow';
 import { recordInitialTimeline } from '../../domain/job/compactJob';
 import { createCompactJob } from '../../domain/job/create';
 import type { Job, JobId } from '../../domain/types/job';
@@ -49,20 +53,109 @@ function prepareJobs(batch: AtomicFlowBatchInput, ctx: PushContext, now: number)
   });
 }
 
+function findExistingLiveJob(id: JobId, queue: string, ctx: PushContext): Job | null {
+  const shard = ctx.shards[shardIndex(queue)];
+  const inShard =
+    shard.getQueue(queue).find(id) ?? shard.waitingDeps.get(id) ?? shard.waitingChildren.get(id);
+  if (inShard) return inShard;
+  return ctx.getActiveJob?.(id) ?? null;
+}
+
+function resolveFlowRootDeduplication(
+  batch: AtomicFlowBatchInput,
+  ctx: PushContext
+): {
+  admittedInputs: AtomicFlowJobInput[];
+  deduplicatedSnapshots: Job[];
+  dedupEvents: Array<{ queue: string; jobId: JobId; dedupId: string; incomingId: JobId }>;
+} {
+  const parentOf = new Map<string, string | undefined>();
+  for (const planned of batch.jobs) {
+    parentOf.set(
+      String(planned.id),
+      planned.input.parentId ? String(planned.input.parentId) : undefined
+    );
+  }
+  const rootOf = (id: string): string => {
+    let cur = id;
+    while (parentOf.get(cur) !== undefined) cur = parentOf.get(cur)!;
+    return cur;
+  };
+  const skippedRoots = new Set<string>();
+  const deduplicatedSnapshots: Job[] = [];
+  const dedupEvents: Array<{ queue: string; jobId: JobId; dedupId: string; incomingId: JobId }> =
+    [];
+  const seenDedupKeys = new Map<string, Job>();
+  for (const planned of batch.jobs) {
+    if (planned.input.parentId !== undefined) continue;
+    const key = planned.input.uniqueKey ?? planned.input.debounceId;
+    if (!key) continue;
+    const shard = ctx.shards[shardIndex(planned.queue)];
+    const existingEntry = shard.getUniqueKeyEntry(planned.queue, key);
+    const existingLoc = existingEntry ? ctx.jobIndex.get(existingEntry.jobId) : undefined;
+    const live =
+      existingEntry !== undefined &&
+      (existingLoc?.type === 'queue' || existingLoc?.type === 'processing');
+    if (existingEntry && live) {
+      if (
+        planned.input.dedup?.extend &&
+        planned.input.dedup.ttl &&
+        !planned.input.dedup.keepLastIfActive
+      ) {
+        shard.extendUniqueKeyTtl(planned.queue, key, planned.input.dedup.ttl);
+      }
+      const existing = findExistingLiveJob(existingEntry.jobId, planned.queue, ctx);
+      if (existing) {
+        skippedRoots.add(String(planned.id));
+        deduplicatedSnapshots.push(existing);
+        dedupEvents.push({
+          queue: planned.queue,
+          jobId: existing.id,
+          dedupId: key,
+          incomingId: planned.id,
+        });
+        continue;
+      }
+    }
+    const batchKey = `${planned.queue}\0${key}`;
+    if (seenDedupKeys.has(batchKey)) {
+      const prior = seenDedupKeys.get(batchKey)!;
+      skippedRoots.add(String(planned.id));
+      deduplicatedSnapshots.push(prior);
+      dedupEvents.push({
+        queue: planned.queue,
+        jobId: prior.id,
+        dedupId: key,
+        incomingId: planned.id,
+      });
+    } else {
+      seenDedupKeys.set(batchKey, createCompactJob(planned.id, planned.queue, planned.input));
+    }
+  }
+  const admittedInputs =
+    skippedRoots.size === 0
+      ? [...batch.jobs]
+      : batch.jobs.filter((planned) => !skippedRoots.has(rootOf(String(planned.id))));
+  return { admittedInputs, deduplicatedSnapshots, dedupEvents };
+}
+
 function publishJobs(jobs: Job[], ctx: PushContext): Map<string, number> {
   const notifications = new Map<string, number>();
   for (const job of jobs) {
     const idx = shardIndex(job.queue);
+    const shard = ctx.shards[idx];
     // Every dependency belongs to this just-committed graph; none has an earlier completion to pin.
-    insertPreparedJobToShard(
-      job,
-      { queue: job.queue, shard: ctx.shards[idx], shardIdx: idx },
-      ctx,
-      {
-        state: initialJobState(job, ctx),
-        completionPins: [],
-      }
-    );
+    insertPreparedJobToShard(job, { queue: job.queue, shard, shardIdx: idx }, ctx, {
+      state: initialJobState(job, ctx),
+      completionPins: [],
+    });
+    const dedupKey = job.uniqueKey ?? job.debounceId;
+    if (dedupKey) {
+      const ttl = job.deduplicationKeepLastIfActive
+        ? undefined
+        : (job.deduplicationTtl ?? job.debounceTtl ?? undefined);
+      shard.registerUniqueKeyWithTtl(job.queue, dedupKey, job.id, ttl);
+    }
     if (job.customId) ctx.customIdMap.set(job.customId, job.id);
     // A new generation under the ID of a job removed on completion: drop its result.
     ctx.removedResults?.forget(job.id);
@@ -130,40 +223,62 @@ export async function pushFlowBatch(
     ctx,
     async () => {
       const guards = await acquireFlowLocks(batch, ctx);
-      let jobs: Job[];
-      let notifications: Map<string, number>;
+      let jobs: Job[] = [];
+      let deduplicatedSnapshots: Job[] = [];
+      let dedupEvents: Array<{ queue: string; jobId: JobId; dedupId: string; incomingId: JobId }> =
+        [];
+      let notifications = new Map<string, number>();
       try {
-        assertIdsAvailable(batch, ctx);
-        const now = Date.now();
-        jobs = prepareJobs(batch, ctx, now);
-        assertGroupCapacity(batch, jobs, ctx);
-        ctx.storage?.insertFlowJobsBatch(jobs);
-        notifications = publishJobs(jobs, ctx);
+        const dedupPlan = resolveFlowRootDeduplication(batch, ctx);
+        deduplicatedSnapshots = dedupPlan.deduplicatedSnapshots;
+        dedupEvents = dedupPlan.dedupEvents;
+        if (dedupPlan.admittedInputs.length > 0) {
+          const filteredBatch: AtomicFlowBatchInput = { jobs: dedupPlan.admittedInputs };
+          assertIdsAvailable(filteredBatch, ctx);
+          const now = Date.now();
+          jobs = prepareJobs(filteredBatch, ctx, now);
+          assertGroupCapacity(filteredBatch, jobs, ctx);
+          ctx.storage?.insertFlowJobsBatch(jobs);
+          notifications = publishJobs(jobs, ctx);
+        }
       } finally {
         for (let index = guards.length - 1; index >= 0; index--) guards[index].release();
       }
 
-      for (const [queue, count] of notifications) {
-        ctx.shards[shardIndex(queue)].notifyBatch(queue, count);
-      }
-      ctx.totalPushed.value += BigInt(jobs.length);
-      throughputTracker.pushRate.increment(jobs.length);
       const timestamp = Date.now();
-      const events = jobs.map((job) => ({
-        eventType: EventType.Pushed,
-        queue: job.queue,
-        jobId: job.id,
-        timestamp,
-      }));
-      if (ctx.broadcastBatch) ctx.broadcastBatch(events);
-      else for (const event of events) ctx.broadcast(event);
-      ctx.dashboardEmit?.('flow:pushed', {
-        jobs: jobs.length,
-        queues: notifications.size,
-      });
+      for (const dedupEv of dedupEvents) {
+        ctx.broadcast({
+          eventType: EventType.Duplicated,
+          queue: dedupEv.queue,
+          jobId: dedupEv.jobId,
+          timestamp,
+          deduplicationId: dedupEv.dedupId,
+          deduplicatedJobId: String(dedupEv.incomingId),
+        });
+      }
+      if (jobs.length > 0) {
+        for (const [queue, count] of notifications) {
+          ctx.shards[shardIndex(queue)].notifyBatch(queue, count);
+        }
+        ctx.totalPushed.value += BigInt(jobs.length);
+        throughputTracker.pushRate.increment(jobs.length);
+        const events = jobs.map((job) => ({
+          eventType: EventType.Pushed,
+          queue: job.queue,
+          jobId: job.id,
+          name: job.name,
+          timestamp,
+        }));
+        if (ctx.broadcastBatch) ctx.broadcastBatch(events);
+        else for (const event of events) ctx.broadcast(event);
+        ctx.dashboardEmit?.('flow:pushed', {
+          jobs: jobs.length,
+          queues: notifications.size,
+        });
+        for (const job of jobs) emitWaitingChildrenAdmission(job, ctx);
+      }
       latencyTracker.push.observe((Bun.nanoseconds() - startNs) / 1e6);
-      for (const job of jobs) emitWaitingChildrenAdmission(job, ctx);
-      return { jobs };
+      return { jobs: [...jobs, ...deduplicatedSnapshots] };
     }
   );
 }

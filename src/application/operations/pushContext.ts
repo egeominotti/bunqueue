@@ -4,7 +4,7 @@ import type { JobLocation } from '../../domain/types/queue';
 import type { JobLogEntry } from '../../domain/types/worker';
 import { type EventType, type JobEvent } from '../../domain/types/queue';
 import type { SqliteStorage } from '../../infrastructure/persistence/sqlite';
-import type { RWLock } from '../../shared/lock';
+import type { LockGuard, RWLock } from '../../shared/lock';
 import type { MapLike, SetLike } from '../../shared/lru';
 import type { DependencyCompletionTracker } from '../dependencyCompletions';
 import type { DependencyResultTracker } from '../dependencyResultTracker';
@@ -16,6 +16,8 @@ export interface PushContext {
   storage: SqliteStorage | null;
   shards: Shard[];
   shardLocks: RWLock[];
+  getActiveJob?: (id: JobId) => Job | undefined;
+  acquireActiveLock?: (procIndex: number) => Promise<LockGuard>;
   customIdLock: RWLock;
   completedJobs: SetLike<JobId>;
   completedJobsData: MapLike<JobId, Job>;
@@ -41,6 +43,9 @@ export interface PushContext {
     queue: string;
     jobId: JobId;
     timestamp: number;
+    name?: string;
+    deduplicationId?: string;
+    deduplicatedJobId?: string;
   }) => void;
   broadcastBatch?: (events: readonly JobEvent[]) => void;
   dashboardEmit?: (event: string, data: Record<string, unknown>) => void;

@@ -1,6 +1,6 @@
 import type { ContextCallbacks, ContextDependencies } from '../contextFactory';
 import type { QueueManagerRuntime, QueueManagerStateView } from '../types';
-import { handleRepeat } from './repeat';
+import { handleDedupNextJob, handleRepeat } from './repeat';
 
 export function managerRuntime(value: unknown): QueueManagerRuntime {
   return value as QueueManagerRuntime;
@@ -66,6 +66,7 @@ export function createContextCallbacks(runtime: QueueManagerRuntime): ContextCal
     hasFlowFailures: () => runtime.hasFlowFailures(),
     hasPendingDeps: () => runtime.hasPendingDeps(),
     onRepeat: (job) => handleRepeat(runtime, job),
+    onDedupNextJob: (queue, nextInput) => handleDedupNextJob(runtime, queue, nextInput),
     emitDashboardEvent: (event, data) => runtime.emitDashboardEvent(event, data),
     onChildTerminalFailure: (job, error) => runtime.failParentOnChildFailure(job, error),
     onChildDependencyOption: (job, error) => runtime.onChildDependencyOption(job, error),

@@ -226,8 +226,13 @@ export class PostgresQueueStore extends PostgresLeaseStore {
     getPostgresFlowFailureValues(this.context, id, 'continue');
   getIgnoredChildrenFailures = (id: JobId) =>
     getPostgresFlowFailureValues(this.context, id, 'ignore');
-  addLog = (id: JobId, message: string, level: 'info' | 'warn' | 'error') =>
-    addPostgresJobLog(this.context, id, message, level);
+  addLog = (id: JobId, message: string, level: 'info' | 'warn' | 'error', keepLogs?: number) => {
+    const cap =
+      keepLogs !== undefined && Number.isFinite(keepLogs)
+        ? Math.min(10_000, Math.max(0, Math.floor(keepLogs)))
+        : 100;
+    return addPostgresJobLog(this.context, id, message, level, cap);
+  };
   getLogs = (id: JobId) => getPostgresJobLogs(this.context, id);
   clearLogs = (id: JobId, keepLogs?: number) => clearPostgresJobLogs(this.context, id, keepLogs);
   appendJobStream = (id: JobId, data: unknown, event?: string, token?: string) =>

@@ -13,6 +13,7 @@ import {
   getStallRetryTokens,
   releaseClaimedJobOwnership,
 } from './jobClaim';
+import { shouldPreserveDedupKeyOnRequeue, takeOwnedDedupNextJob } from './dedupLifecycle';
 import type { JobManagementContext } from './jobManagement';
 
 /** Move active job back to delayed. */
@@ -42,7 +43,8 @@ export async function moveJobToDelayed(
 
   const moved = await withWriteLock(ctx.shardLocks[idx], () => {
     const shard = ctx.shards[idx];
-    shard.releaseJobResources(job.queue, job.uniqueKey, job.groupId, job.id);
+    const releaseKey = shouldPreserveDedupKeyOnRequeue(job, shard) ? null : job.uniqueKey;
+    shard.releaseJobResources(job.queue, releaseKey, job.groupId, job.id);
     const current = ctx.jobIndex.get(jobId);
     if (current?.type !== 'processing' || current.queueName !== job.queue) {
       if (shard.queues.has(job.queue)) shard.notify(job.queue);
@@ -128,6 +130,8 @@ export async function discardJob(
       clearJobLeaseTracking(jobId, ctx.jobLocks);
       shard.decrementQueued(jobId);
       shard.removeFromTemporalIndex(jobId);
+      shard.clearPendingDedupNextJob(removed.id);
+      delete removed.deduplicationNextJob;
       if (removed.uniqueKey) {
         shard.releaseUniqueKeyIfOwned(removed.queue, removed.uniqueKey, removed.id);
       }
@@ -151,16 +155,23 @@ export async function discardJob(
 
   if (!job) return false;
   const idx = shardIndex(job.queue);
-  return withWriteLock(ctx.shardLocks[idx], () => {
+  let dedupNextInput: Job['deduplicationNextJob'];
+  const discarded = await withWriteLock(ctx.shardLocks[idx], () => {
     const shard = ctx.shards[idx];
-    shard.releaseJobResources(job.queue, job.uniqueKey, job.groupId, job.id);
     const current = ctx.jobIndex.get(jobId);
     if (current?.type !== 'processing' || current.queueName !== job.queue) {
+      shard.releaseJobResources(job.queue, job.uniqueKey, job.groupId, job.id);
       if (shard.queues.has(job.queue)) shard.notify(job.queue);
       return false;
     }
+    dedupNextInput = takeOwnedDedupNextJob(job, shard);
+    shard.releaseJobResources(job.queue, job.uniqueKey, job.groupId, job.id);
     shard.notify(job.queue);
     commitDiscardToDlq(job, jobId, shard, ctx);
     return true;
   });
+  if (discarded && dedupNextInput && ctx.onDedupNextJob) {
+    await ctx.onDedupNextJob(job.queue, dedupNextInput);
+  }
+  return discarded;
 }

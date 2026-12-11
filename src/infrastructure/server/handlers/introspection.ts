@@ -3,6 +3,8 @@
 import type { Command } from '../../../domain/types/command';
 import type { Response } from '../../../domain/types/response';
 import * as resp from '../../../domain/types/response';
+import { sanitizeServerError } from '../errors';
+import { validateQueueName } from '../protocol';
 import type { HandlerContext } from '../types';
 import { jobId } from '../../../domain/types/job';
 
@@ -48,6 +50,33 @@ export async function handleMoveToWaitingChildren(
   ctx: HandlerContext,
   reqId?: string
 ): Promise<Response> {
-  const moved = await ctx.queueManager.moveToWaitingChildren(jobId(cmd.id), cmd.token);
-  return moved ? resp.data({ moved: true }, reqId) : resp.error('Job is not active', reqId);
+  let child: { id: string; queue: string } | undefined;
+  if (cmd.child !== undefined) {
+    if (!cmd.child || typeof cmd.child !== 'object' || Array.isArray(cmd.child)) {
+      return resp.error('child must be an object with id and queue', reqId);
+    }
+    if (
+      typeof cmd.child.id !== 'string' ||
+      cmd.child.id.length === 0 ||
+      cmd.child.id.length > 1024
+    ) {
+      return resp.error('child.id must be a non-empty string', reqId);
+    }
+    const queueErr = validateQueueName(cmd.child.queue);
+    if (queueErr) return resp.error(queueErr, reqId);
+    child = { id: cmd.child.id, queue: cmd.child.queue };
+  }
+  try {
+    const outcome = await ctx.queueManager.moveToWaitingChildrenOutcome(
+      jobId(cmd.id),
+      cmd.token,
+      child ? { child } : undefined
+    );
+    if (outcome === 'moved') return resp.data({ moved: true }, reqId);
+    if (outcome === 'children-done') return resp.data({ moved: false }, reqId);
+    if (outcome === 'invalid-token') return resp.error('Invalid lock token', reqId);
+    return resp.error('Job is not active', reqId);
+  } catch (err) {
+    return resp.error(sanitizeServerError(err), reqId);
+  }
 }

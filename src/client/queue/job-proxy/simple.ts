@@ -69,8 +69,8 @@ export function createSimpleJob<T, R = unknown, N extends string = string>(
     stream: (chunkData, opts) =>
       sendJobStreamChunk({ embedded: embedded ?? false, tcp: tcp ?? null }, id, chunkData, opts),
     getState: () => ctx.getJobState(id),
-    remove: () => ctx.removeAsync(id),
-    retry: () => ctx.retryJob(id),
+    remove: (_opts) => ctx.removeAsync(id),
+    retry: (_state, _opts) => ctx.retryJob(id),
     getChildrenValues: <R = unknown>() => ctx.getChildrenValues(id) as Promise<Record<string, R>>,
     isWaiting: async () => (await ctx.getJobState(id)) === 'waiting',
     isActive: async () => (await ctx.getJobState(id)) === 'active',
@@ -79,11 +79,10 @@ export function createSimpleJob<T, R = unknown, N extends string = string>(
     isFailed: async () => (await ctx.getJobState(id)) === 'failed',
     isWaitingChildren: async () => (await ctx.getJobState(id)) === 'waiting-children',
     updateData: async (newData) => {
-      if (embedded) {
+      if (embedded)
         args.requireDataUpdated(await getSharedManager().updateJobData(jobId(id), newData));
-        return;
-      }
-      if (tcp) assertFlowTcpOk(await tcp.send({ cmd: 'Update', id, data: newData }), 'Update');
+      else if (tcp) assertFlowTcpOk(await tcp.send({ cmd: 'Update', id, data: newData }), 'Update');
+      job.data = newData;
     },
     promote: async () => {
       if (embedded) {
@@ -102,13 +101,14 @@ export function createSimpleJob<T, R = unknown, N extends string = string>(
       if (tcp) args.assertDelayChanged(await tcp.send({ cmd: 'ChangeDelay', id, delay }));
     },
     changePriority: async (opts: ChangePriorityOpts) => {
+      const priority = opts.priority ?? 0;
       if (embedded) {
-        await getSharedManager().changePriority(jobId(id), opts.priority, opts.lifo);
+        await getSharedManager().changePriority(jobId(id), priority, opts.lifo);
         return;
       }
       if (tcp) {
         args.assertPriorityChanged(
-          await tcp.send({ cmd: 'ChangePriority', id, priority: opts.priority, lifo: opts.lifo })
+          await tcp.send({ cmd: 'ChangePriority', id, priority, lifo: opts.lifo })
         );
       }
     },
@@ -140,7 +140,7 @@ export function createSimpleJob<T, R = unknown, N extends string = string>(
     toJSON: () => ({
       id,
       name,
-      data,
+      data: job.data,
       opts: reflected.opts,
       progress,
       delay: reflected.delay,
@@ -157,7 +157,7 @@ export function createSimpleJob<T, R = unknown, N extends string = string>(
     asJSON: () => ({
       id,
       name,
-      data: JSON.stringify(data),
+      data: JSON.stringify(job.data),
       opts: JSON.stringify(reflected.opts),
       progress: String(progress),
       delay: String(reflected.delay),
@@ -239,20 +239,22 @@ export function createSimpleJob<T, R = unknown, N extends string = string>(
         );
       }
     },
-    moveToWaitingChildren: async (token) => {
-      if (embedded) {
-        return await getSharedManager().moveToWaitingChildren(jobId(id), token);
-      }
+    moveToWaitingChildren: async (token, opts) => {
+      if (embedded) return await getSharedManager().moveToWaitingChildren(jobId(id), token, opts);
       if (!tcp) return false;
       const response = await tcp.send({
         cmd: 'MoveToWaitingChildren',
         id,
         ...(token === undefined ? {} : { token }),
+        ...(opts?.child ? { child: opts.child } : {}),
       });
-      if (response.ok === false && /token/i.test(String(response.error))) {
-        throw new Error(typeof response.error === 'string' ? response.error : 'Invalid lock token');
+      if (response.ok !== true) {
+        if (typeof response.error === 'string' && response.error !== 'Job is not active') {
+          throw new Error(response.error);
+        }
+        return false;
       }
-      return response.ok === true;
+      return (response.data as { moved?: boolean } | undefined)?.moved ?? true;
     },
     waitUntilFinished: (queueEvents, ttl) =>
       waitJobUntilFinished(ctx, id, queueEvents, ttl) as Promise<R>,

@@ -58,7 +58,7 @@ function buildStateResolver(
 function defaultSerialization<T>(
   id: string,
   name: string,
-  data: T,
+  getData: () => T,
   queueName: string,
   timestamp: number
 ): Pick<Job<T>, 'toJSON' | 'asJSON'> {
@@ -66,7 +66,7 @@ function defaultSerialization<T>(
     toJSON: () => ({
       id,
       name,
-      data,
+      data: getData(),
       opts: {},
       progress: 0,
       delay: 0,
@@ -78,7 +78,7 @@ function defaultSerialization<T>(
     asJSON: () => ({
       id,
       name,
-      data: JSON.stringify(data),
+      data: JSON.stringify(getData()),
       opts: '{}',
       progress: '0',
       delay: '0',
@@ -135,6 +135,7 @@ export function createFlowJobObject<T, R = unknown, N extends string = string>(
     tcp: callbacks?.tcp ?? null,
     getState: buildStateResolver(id, callbacks),
   };
+  const coreMethods = buildFlowJobCoreMethods(runtime);
   const result = Object.setPrototypeOf(
     {
       id,
@@ -157,12 +158,16 @@ export function createFlowJobObject<T, R = unknown, N extends string = string>(
       deduplicationId: undefined,
       repeatJobKey: undefined,
       attemptsStarted: 0,
-      ...buildFlowJobCoreMethods(runtime),
-      ...defaultSerialization(id, name, data, queueName, timestamp),
+      ...coreMethods,
+      ...defaultSerialization(id, name, () => result.data, queueName, timestamp),
       ...buildFlowJobMoveMethods(runtime),
     },
     Job.prototype
   ) as Job<T, R, N>;
+  result.updateData = async (nextData: T) => {
+    await coreMethods.updateData(nextData);
+    (result as { data: T }).data = nextData;
+  };
 
   if (!snapshot) return result;
   const options = buildJobOpts(snapshot);
@@ -173,8 +178,8 @@ export function createFlowJobObject<T, R = unknown, N extends string = string>(
     jobOpts: options,
   });
   Object.assign(result, {
-    toJSON: () => ({ ...serialization.toJSON(), data }),
-    asJSON: () => ({ ...serialization.asJSON(), data: JSON.stringify(data) }),
+    toJSON: () => ({ ...serialization.toJSON(), data: result.data }),
+    asJSON: () => ({ ...serialization.asJSON(), data: JSON.stringify(result.data) }),
   });
   return result;
 }

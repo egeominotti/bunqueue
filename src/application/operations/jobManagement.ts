@@ -73,6 +73,10 @@ export interface JobManagementContext extends CompletedRemovalContext {
   customIdMap: { get(id: string): JobId | undefined; delete(id: string): boolean };
   depCompletions?: DependencyCompletionTracker;
   maxDependencyCompletions: number;
+  onDedupNextJob?: (
+    queue: string,
+    nextInput: import('../../domain/types/job').JobInput
+  ) => void | Promise<void>;
 }
 
 /** Update job progress */

@@ -21,11 +21,20 @@ function validateOptions(input: JobInput): void {
   if (input.repeat !== undefined) {
     throw new Error('repeat is not supported inside an atomic flow');
   }
+  const isChild = input.parentId !== undefined;
   if (input.uniqueKey !== undefined || input.dedup !== undefined) {
-    throw new Error('deduplication is not supported inside an atomic flow');
+    if (isChild) {
+      throw new Error('deduplication is only supported on the root node of an atomic flow');
+    }
+    if (input.dedup?.replace === true) {
+      throw new Error('deduplication.replace is not supported inside an atomic flow');
+    }
+    if (input.dedup?.keepLastIfActive === true) {
+      throw new Error('deduplication.keepLastIfActive is not supported inside an atomic flow');
+    }
   }
-  if (input.debounceId !== undefined || input.debounceTtl !== undefined) {
-    throw new Error('debounce is not supported inside an atomic flow');
+  if ((input.debounceId !== undefined || input.debounceTtl !== undefined) && isChild) {
+    throw new Error('debounce is only supported on the root node of an atomic flow');
   }
   // The same rules as PUSH/PUSHB and embedded adds, named as FlowProducer options
   // (`attempts`, as flows always reported it).

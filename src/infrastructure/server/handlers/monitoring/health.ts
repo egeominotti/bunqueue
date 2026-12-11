@@ -29,18 +29,31 @@ export function handleAddLog(
   context: HandlerContext,
   requestId?: string
 ): Response | Promise<Response> {
+  if (
+    command.keepLogs !== undefined &&
+    (typeof command.keepLogs !== 'number' ||
+      !Number.isFinite(command.keepLogs) ||
+      command.keepLogs < 0)
+  ) {
+    return response.error('keepLogs must be a non-negative finite number', requestId);
+  }
   const id = jobId(command.id);
   const level = command.level ?? 'info';
   const manager = context.queueManager as typeof context.queueManager & {
-    addLogDurable?: (id: JobId, message: string, value: typeof level) => Promise<boolean>;
+    addLogDurable?: (
+      id: JobId,
+      message: string,
+      value: typeof level,
+      keepLogs?: number
+    ) => Promise<boolean>;
   };
   const complete = (success: boolean): Response =>
     success
       ? response.data({ added: true }, requestId)
       : response.error(LOG_JOB_NOT_FOUND_ERROR, requestId);
   return manager.addLogDurable
-    ? manager.addLogDurable(id, command.message, level).then(complete)
-    : complete(manager.addLog(id, command.message, level));
+    ? manager.addLogDurable(id, command.message, level, command.keepLogs).then(complete)
+    : complete(manager.addLog(id, command.message, level, command.keepLogs));
 }
 
 export function handleGetLogs(
@@ -54,16 +67,24 @@ export function handleGetLogs(
   if (command.end !== undefined && typeof command.end !== 'number') {
     return response.error('end must be a number', requestId);
   }
+  if (command.asc !== undefined && typeof command.asc !== 'boolean') {
+    return response.error('asc must be a boolean', requestId);
+  }
   const id = jobId(command.id);
   const manager = context.queueManager as typeof context.queueManager & {
     getLogsDurable?: (id: JobId) => Promise<ReturnType<typeof context.queueManager.getLogs>>;
   };
   const complete = (all: ReturnType<typeof context.queueManager.getLogs>): Response => {
     const total = all.length;
-    const logs =
-      command.start === undefined && command.end === undefined
-        ? all
-        : all.slice(command.start ?? 0, (command.end ?? total - 1) + 1);
+    const ordered = command.asc === false ? [...all].reverse() : all;
+    let logs: typeof all;
+    if (command.start === undefined && command.end === undefined) {
+      logs = ordered;
+    } else {
+      const start = Math.max(0, command.start ?? 0);
+      const end = command.end === undefined || command.end < 0 ? undefined : command.end + 1;
+      logs = ordered.slice(start, end);
+    }
     return response.data({ logs, count: total }, requestId);
   };
   return manager.getLogsDurable

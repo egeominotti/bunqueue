@@ -16,7 +16,10 @@ import {
   flowFailureRecord,
   persistRecoveryDlqMove,
 } from '../flowChildFailure';
+import { takeOwnedDedupNextJob } from '../operations/dedupLifecycle';
 import { QueueManagerDependencyRuntime } from './dependency-runtime';
+import { handleDedupNextJob } from './repeat';
+import { managerRuntime } from './context';
 
 /** A parent moved to the DLQ by its child, with its own policy record (if any). */
 interface FailedFlowParent {
@@ -189,12 +192,17 @@ export class QueueManagerFlowFailures extends QueueManagerDependencyRuntime {
     const failError = failedByChildMessage(String(childJob.id), error ?? 'unknown error');
     let releasedDependencies: JobId[] = [];
     let failed: FailedFlowParent | null = null;
+    let dedupNextInput: Job['deduplicationNextJob'];
     await withWriteLock(this.shardLocks[index], () => {
       if (this.jobIndex.get(parentId)?.type !== 'queue') {
         this.storage?.deleteFlowFailure(parentId, childJob.id);
         return;
       }
       const shard = this.shards[index];
+      dedupNextInput = takeOwnedDedupNextJob(parentJob, shard);
+      if (parentJob.uniqueKey) {
+        shard.releaseUniqueKeyIfOwned(parentJob.queue, parentJob.uniqueKey, parentJob.id);
+      }
       if (shard.waitingDeps.has(parentId)) {
         releasedDependencies = [...parentJob.dependsOn];
         shard.waitingDeps.delete(parentId);
@@ -230,6 +238,7 @@ export class QueueManagerFlowFailures extends QueueManagerDependencyRuntime {
       timestamp: Date.now(),
       error: failError,
       data: parentJob.data,
+      attemptsMade: parentJob.attempts,
     });
     this.dashboardEmit?.('flow:failed', {
       parentJobId: String(parentId),
@@ -239,6 +248,9 @@ export class QueueManagerFlowFailures extends QueueManagerDependencyRuntime {
     });
     if (result.flowFailure) {
       emitFlowChildFailed(this.dashboardEmit ?? undefined, parentJob, failError);
+    }
+    if (dedupNextInput) {
+      await handleDedupNextJob(managerRuntime(this), parentJob.queue, dedupNextInput);
     }
     return result;
   }

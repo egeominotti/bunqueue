@@ -2,7 +2,7 @@ import type { JobStreamStore } from '../../domain/queue/jobStreamStore';
 import type { Shard } from '../../domain/queue/shard';
 import type { ClientJobOwner } from '../clientOwnership';
 import type { FailureReason } from '../../domain/types/dlq';
-import type { Job, JobId, JobLock } from '../../domain/types/job';
+import type { Job, JobId, JobInput, JobLock } from '../../domain/types/job';
 import type { JobLocation } from '../../domain/types/queue';
 import type { JobLogEntry } from '../../domain/types/worker';
 import type { SqliteStorage } from '../../infrastructure/persistence/sqlite';
@@ -77,6 +77,7 @@ export interface LockContext extends FlowChildFailureCallbacks {
   timeoutScheduler: JobTimeoutScheduler;
   dependencyResults?: DependencyResultTracker;
   clearFlowFailures?: (jobId: JobId) => void;
+  onDedupNextJob?: (queue: string, nextInput: JobInput) => void | Promise<void>;
 }
 
 /** Stall detection applies a flow child's failure policy through the callbacks. */
@@ -86,6 +87,7 @@ export interface BackgroundContext extends QueueManagerState, FlowChildFailureCa
   unregisterQueueName: (queue: string) => void;
   dashboardEmit?: (event: string, data: Record<string, unknown>) => void;
   clearFlowFailures?: (jobId: JobId) => void;
+  onDedupNextJob?: (queue: string, nextInput: JobInput) => void | Promise<void>;
   workerManager: WorkerManager;
   monitoringState: MonitoringState;
   completedJobsData: BoundedMap<JobId, Job>;

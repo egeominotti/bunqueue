@@ -40,16 +40,17 @@ export async function changeJobDelay(ctx: TimingContext, id: string, delay: numb
 export async function changeJobPriority(
   ctx: TimingContext,
   id: string,
-  opts: { priority: number; lifo?: boolean }
+  opts: { priority?: number; lifo?: boolean }
 ): Promise<void> {
+  const priority = opts.priority ?? 0;
   if (ctx.embedded) {
-    await getSharedManager().changePriority(jobId(id), opts.priority, opts.lifo);
+    await getSharedManager().changePriority(jobId(id), priority, opts.lifo);
     return;
   }
   const response = await connection(ctx).send({
     cmd: 'ChangePriority',
     id,
-    priority: opts.priority,
+    priority,
     lifo: opts.lifo,
   });
   assertPriorityChanged(response);

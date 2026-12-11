@@ -19,7 +19,7 @@ import type { PushContext } from './pushContext';
 import { prepareJobInsertion } from './pushInsert';
 import { parentLinkQueue } from './parentLinkInput';
 
-type ParentMembership = 'queue' | 'waiting-deps' | 'waiting-children';
+type ParentMembership = 'queue' | 'waiting-deps' | 'waiting-children' | 'processing';
 
 export interface ParentLinkPlan {
   readonly child: Job;
@@ -46,6 +46,11 @@ function locateParent(
 } {
   const location = ctx.jobIndex.get(parentId);
   if (!location) throw new Error(`Parent job not found: ${String(parentId)}`);
+  if (location.type === 'processing' && ctx.getActiveJob) {
+    const active = ctx.getActiveJob(parentId);
+    if (active) return { job: active, membership: 'processing' };
+    throw new Error(`Parent job ${String(parentId)} changed state while linking`);
+  }
   if (location.type !== 'queue') {
     throw new Error(`Parent job ${String(parentId)} is not linkable`);
   }
@@ -101,13 +106,15 @@ export function prepareParentLink(
   const parentData = { ...recordData(parent.data), __childrenIds: childrenIds.map(String) };
   const timeline = [...parent.timeline];
   if (
+    membership !== 'processing' &&
     !childFinished &&
     timeline.at(-1)?.state !== 'waiting-children' &&
     timeline.length < MAX_TIMELINE_ENTRIES
   ) {
     timeline.push({ state: 'waiting-children', timestamp: now });
   }
-  const parentWaitsDeps = !childFinished || membership === 'waiting-deps';
+  const parentWaitsDeps =
+    membership !== 'processing' && (!childFinished || membership === 'waiting-deps');
   const completionPins = parentWaitsDeps
     ? [...new Set(dependsOn)].filter((id) => ctx.depCompletions?.has(id) ?? false)
     : [];
@@ -141,8 +148,14 @@ export function commitParentLink(plan: ParentLinkPlan, ctx: PushContext): void {
   parent.timeline = linkedParent.timeline;
   if (linkedParent.manuallyParked !== undefined)
     parent.manuallyParked = linkedParent.manuallyParked;
+  if (plan.parentMembership === 'processing') {
+    parent.dynamicChildStartedAt = parent.startedAt ?? 1;
+  }
 
-  if (!plan.childFinished || plan.parentMembership === 'waiting-deps') {
+  if (
+    plan.parentMembership !== 'processing' &&
+    (!plan.childFinished || plan.parentMembership === 'waiting-deps')
+  ) {
     const parentShard = ctx.shards[shardIndex(parent.queue)];
     if (plan.parentMembership === 'queue') {
       if (parentShard.getQueue(parent.queue).remove(parent.id)) {
@@ -168,7 +181,8 @@ export function commitParentLink(plan: ParentLinkPlan, ctx: PushContext): void {
 
 export function parentLinkState(
   plan: ParentLinkPlan
-): 'waiting-children' | 'waiting' | 'prioritized' | 'delayed' {
+): 'waiting-children' | 'waiting' | 'prioritized' | 'delayed' | 'active' {
+  if (plan.parentMembership === 'processing') return 'active';
   if (!plan.childFinished || plan.parentMembership !== 'queue') return 'waiting-children';
   if (plan.parent.runAt > Date.now()) return 'delayed';
   return plan.parent.priority > 0 ? 'prioritized' : 'waiting';

@@ -1,5 +1,5 @@
 import type { JobId } from '../../domain/types/job';
-import { keepLogsArgument } from '../../domain/job/mutations';
+import { addLogKeepLogsArgument, keepLogsArgument } from '../../domain/job/mutations';
 import type { JobLogEntry } from '../../domain/types/worker';
 import type {
   JobStreamReceipt,
@@ -25,8 +25,26 @@ export class QueueManagerObservability extends QueueManagerStats {
     return this.telemetryJournal.trimEvents(queue, maxLength);
   }
 
-  addLog(jobId: JobId, message: string, level: 'info' | 'warn' | 'error' = 'info'): boolean {
-    return logsOps.addJobLog(jobId, message, this.contextFactory.getLogsContext(), level);
+  publishCustomEvent(queue: string, payload: { eventName: string; [key: string]: unknown }): void {
+    const jid = (typeof payload.jobId === 'string' ? payload.jobId : '') as JobId;
+    this.eventsManager.broadcast({
+      eventType: 'custom' as import('../../domain/types/queue').EventType,
+      queue,
+      jobId: jid,
+      timestamp: Date.now(),
+      customEventName: payload.eventName,
+      data: payload,
+    });
+  }
+
+  addLog(
+    jobId: JobId,
+    message: string,
+    level: 'info' | 'warn' | 'error' = 'info',
+    keepLogs?: number
+  ): boolean {
+    const keep = addLogKeepLogsArgument(keepLogs);
+    return logsOps.addJobLog(jobId, message, this.contextFactory.getLogsContext(), level, keep);
   }
 
   getLogs(jobId: JobId): JobLogEntry[] {

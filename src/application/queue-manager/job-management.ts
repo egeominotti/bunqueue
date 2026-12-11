@@ -119,18 +119,31 @@ export class QueueManagerJobManagement extends QueueManagerConfiguration {
     );
   }
 
-  async moveToWaitingChildren(jobId: JobId, token?: string): Promise<boolean> {
+  async moveToWaitingChildrenOutcome(
+    jobId: JobId,
+    token?: string,
+    opts?: jobTransitions.MoveToWaitingChildrenOpts
+  ): Promise<jobTransitions.MoveToWaitingChildrenOutcome> {
     try {
       const lockContext = this.contextFactory.getLockContext();
       this.assertLeaseToken(jobId, token, lockContext);
-      return await jobTransitions.moveToWaitingChildren(
+      return await jobTransitions.moveToWaitingChildrenOutcome(
         jobId,
         this.contextFactory.getJobMgmtContext(),
-        token
+        token,
+        opts
       );
     } finally {
       this.syncJobTimeout(jobId);
     }
+  }
+
+  async moveToWaitingChildren(
+    jobId: JobId,
+    token?: string,
+    opts?: jobTransitions.MoveToWaitingChildrenOpts
+  ): Promise<boolean> {
+    return (await this.moveToWaitingChildrenOutcome(jobId, token, opts)) === 'moved';
   }
 
   async extendLock(

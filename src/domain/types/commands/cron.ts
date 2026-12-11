@@ -13,7 +13,12 @@ export interface CronCommand extends BaseCommand {
   readonly maxLimit?: number;
   readonly timezone?: string;
   readonly uniqueKey?: string;
-  readonly dedup?: { ttl?: number; extend?: boolean; replace?: boolean };
+  readonly dedup?: {
+    ttl?: number;
+    extend?: boolean;
+    replace?: boolean;
+    keepLastIfActive?: boolean;
+  };
   readonly skipMissedOnRestart?: boolean;
   readonly immediately?: boolean;
   readonly skipIfNoWorker?: boolean;

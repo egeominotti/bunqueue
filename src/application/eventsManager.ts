@@ -227,6 +227,8 @@ export class EventsManager {
       case EventType.Drained:
       case EventType.Paused:
       case EventType.Resumed:
+      case EventType.Cleaned:
+      case EventType.Custom:
         // These events don't have webhook mappings yet
         return null;
     }

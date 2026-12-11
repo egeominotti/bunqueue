@@ -91,6 +91,7 @@ export type Command =
   | Monitoring.StatsCommand
   | Monitoring.MetricsCommand
   | Monitoring.TrimEventsCommand
+  | Monitoring.PublishEventCommand
   | Monitoring.PrometheusCommand
   | Monitoring.StorageStatusCommand
   | Workers.HeartbeatCommand

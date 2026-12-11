@@ -15,6 +15,10 @@ import { shardIndex, processingShardIndex, SHARD_COUNT } from '../shared/hash';
 import { withWriteLock } from '../shared/lock';
 import { detachClientJob } from './clientOwnership';
 import {
+  shouldPreserveDedupKeyOnRequeue,
+  takeOwnedDedupNextJob,
+} from './operations/dedupLifecycle';
+import {
   applyRecoveredChildFailurePolicy,
   commitRecoveredTerminalFailure,
   emitFlowChildFailed,
@@ -120,6 +124,7 @@ export async function handleStalledJob(
   let handled = false;
   let handledAction = action;
   let flowChildError: string | null = null;
+  let dedupNextInput: Job['deduplicationNextJob'];
 
   await withWriteLock(ctx.shardLocks[idx], async () => {
     await withWriteLock(ctx.processingLocks[procIdx], () => {
@@ -135,6 +140,7 @@ export async function handleStalledJob(
 
       if (action === StallAction.MoveToDlq || attemptsExhausted) {
         handledAction = StallAction.MoveToDlq;
+        dedupNextInput = takeOwnedDedupNextJob(job, shard);
         flowChildError = moveStalliedJobToDlq(job, ctx, shard, procIdx, attemptsExhausted);
       } else {
         retryStalliedJob(job, ctx, shard, procIdx, idx);
@@ -168,6 +174,7 @@ export async function handleStalledJob(
   }
   // The flow policy takes the parent's shard lock, so it runs after both are released.
   if (flowChildError !== null) await applyRecoveredChildFailurePolicy(job, flowChildError, ctx);
+  if (dedupNextInput && ctx.onDedupNextJob) await ctx.onDedupNextJob(job.queue, dedupNextInput);
   return handled;
 }
 
@@ -263,7 +270,8 @@ function retryStalliedJob(
 
   ctx.processingShards[procIdx].delete(job.id);
   ctx.timeoutScheduler.cancel(job.id);
-  shard.releaseJobResources(job.queue, job.uniqueKey, job.groupId, job.id);
+  const releaseKey = shouldPreserveDedupKeyOnRequeue(job, shard) ? null : job.uniqueKey;
+  shard.releaseJobResources(job.queue, releaseKey, job.groupId, job.id);
 
   shard.getQueue(job.queue).push(job);
   const isDelayed = job.runAt > Date.now();

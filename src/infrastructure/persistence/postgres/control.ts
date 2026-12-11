@@ -172,3 +172,25 @@ export async function setPostgresDlqConfig(
   });
   await enforcePostgresDlqLimit(ctx, queue, config.maxEntries);
 }
+
+/** Record a custom QueueEventsProducer event so all HA brokers fan it out. */
+export async function publishPostgresCustomEvent(
+  ctx: PostgresContext,
+  queue: string,
+  payload: { eventName: string; [key: string]: unknown }
+): Promise<void> {
+  await ctx.sql.begin(async (tx) => {
+    const now = await databaseNow(tx);
+    const rawJobId =
+      typeof payload.jobId === 'string' && payload.jobId.length > 0
+        ? payload.jobId
+        : `__custom__:${queue}`;
+    await recordPostgresEvent(tx, ctx, {
+      queue,
+      type: 'custom',
+      jobId: jobId(rawJobId),
+      occurredAt: now,
+      result: payload,
+    });
+  });
+}

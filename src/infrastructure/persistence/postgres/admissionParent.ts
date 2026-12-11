@@ -40,7 +40,7 @@ export async function lockPostgresAdmissionParent(
       `Parent job ${String(parentId)} belongs to queue ${parent.queue}, not ${expectedQueue}`
     );
   }
-  if (['active', 'completed', 'failed'].includes(parent.state)) {
+  if (['completed', 'failed'].includes(parent.state)) {
     throw new Error(`Parent job ${String(parentId)} is not linkable`);
   }
 }

@@ -27,6 +27,7 @@ import {
   handleListWorkers,
   handlePing,
   handlePrometheus,
+  handlePublishEvent,
   handleRegisterWorker,
   handleRemoveWebhook,
   handleSetWebhookEnabled,
@@ -49,6 +50,8 @@ export function routeMonitoringCommand(
         : handleMetrics(context, requestId);
     case 'TrimEvents':
       return handleTrimEvents(command, context, requestId);
+    case 'PublishEvent':
+      return handlePublishEvent(command, context, requestId);
     case 'Prometheus':
       return handlePrometheus(command, context, requestId);
     case 'AddLog':

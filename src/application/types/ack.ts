@@ -1,7 +1,7 @@
 import type { Shard } from '../../domain/queue/shard';
 import type { FlowFailureRecord } from '../../domain/types/flow';
 import type { FailureReason } from '../../domain/types/dlq';
-import type { Job, JobId, JobLock, KeepJobsPolicy } from '../../domain/types/job';
+import type { Job, JobId, JobInput, JobLock, KeepJobsPolicy } from '../../domain/types/job';
 import type { EventType, JobEvent, JobLocation } from '../../domain/types/queue';
 import type { SqliteStorage } from '../../infrastructure/persistence/sqlite';
 import type { RWLock } from '../../shared/lock';
@@ -43,6 +43,7 @@ export interface AckContext {
     error?: string;
     prev?: string;
     terminal?: boolean;
+    attemptsMade?: number;
   }) => void;
   broadcastBatch?: (events: readonly JobEvent[]) => void;
   onJobCompleted: (jobId: JobId) => void;
@@ -54,6 +55,7 @@ export interface AckContext {
   emitDashboardEvent?: (event: string, data: Record<string, unknown>) => void;
   hasPendingDeps?: () => boolean;
   onRepeat?: (job: Job) => void;
+  onDedupNextJob?: (queue: string, nextInput: JobInput) => Promise<void> | void;
   onChildTerminalFailure?: (childJob: Job, error: string | undefined) => Promise<void>;
   onChildDependencyOption?: (childJob: Job, error: string | undefined) => Promise<void>;
 }
@@ -128,6 +130,7 @@ export interface FinalizeContext {
   needsBroadcast?: () => boolean;
   hasPendingDeps?: () => boolean;
   onRepeat?: (job: Job) => void;
+  onDedupNextJob?: (queue: string, nextInput: JobInput) => Promise<void> | void;
 }
 
 export interface TerminalFailureInput {

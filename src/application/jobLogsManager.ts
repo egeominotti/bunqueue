@@ -21,7 +21,8 @@ export function addJobLog(
   jobId: JobId,
   message: string,
   ctx: JobLogsContext,
-  level: 'info' | 'warn' | 'error' = 'info'
+  level: 'info' | 'warn' | 'error' = 'info',
+  keepLogs?: number
 ): boolean {
   const location = ctx.jobIndex.get(jobId);
   if (!location) return false;
@@ -29,9 +30,12 @@ export function addJobLog(
   const logs = ctx.jobLogs.get(jobId) ?? [];
   logs.push(createLogEntry(message, level));
 
-  // Keep bounded
-  if (logs.length > ctx.maxLogsPerJob) {
-    logs.splice(0, logs.length - ctx.maxLogsPerJob);
+  const limit =
+    keepLogs !== undefined && Number.isFinite(keepLogs)
+      ? Math.min(10_000, Math.max(0, Math.floor(keepLogs)))
+      : ctx.maxLogsPerJob;
+  if (logs.length > limit) {
+    logs.splice(0, logs.length - limit);
   }
 
   ctx.jobLogs.set(jobId, logs);

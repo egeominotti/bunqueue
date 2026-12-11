@@ -109,16 +109,17 @@ export function buildFlowJobCoreMethods(runtime: FlowJobRuntime) {
       assertDelayChanged(await tcp.send({ cmd: 'ChangeDelay', id, delay }));
     },
     changePriority: async (opts: ChangePriorityOpts) => {
+      const priority = opts.priority ?? 0;
       if (callbacks?.changePriority) {
-        return callbacks.changePriority(id, { priority: opts.priority, lifo: opts.lifo });
+        return callbacks.changePriority(id, { priority, lifo: opts.lifo });
       }
       if (embedded) {
-        return void (await getSharedManager().changePriority(jobId(id), opts.priority, opts.lifo));
+        return void (await getSharedManager().changePriority(jobId(id), priority, opts.lifo));
       }
       if (!tcp) return;
       // A job that is not queued is not changed, as in embedded mode; anything else throws.
       assertPriorityChanged(
-        await tcp.send({ cmd: 'ChangePriority', id, priority: opts.priority, lifo: opts.lifo })
+        await tcp.send({ cmd: 'ChangePriority', id, priority, lifo: opts.lifo })
       );
     },
     extendLock: async (token: string, duration: number) => {

@@ -69,6 +69,8 @@ export interface CompactJobLike {
   readonly deduplicationTtl: number | null;
   readonly deduplicationExtend: boolean;
   readonly deduplicationReplace: boolean;
+  readonly deduplicationKeepLastIfActive?: boolean;
+  readonly deduplicationNextJob?: unknown;
   readonly debounceId: string | null;
   readonly debounceTtl: number | null;
   readonly weight?: number;
@@ -115,11 +117,19 @@ export function encodeCompactJob(
   depth: number
 ): void {
   const hasCron = j.cronName !== undefined;
+  const hasKeepLast = j.deduplicationKeepLastIfActive === true;
+  const hasNextJob = j.deduplicationNextJob !== undefined;
   const hasWeight = j.weight !== undefined && j.weight > 1;
   const hasParked = j.manuallyParked !== undefined;
   const hasProc = j.processedBy !== undefined;
   const count =
-    47 + (hasCron ? 1 : 0) + (hasWeight ? 1 : 0) + (hasParked ? 1 : 0) + (hasProc ? 1 : 0);
+    47 +
+    (hasCron ? 1 : 0) +
+    (hasKeepLast ? 1 : 0) +
+    (hasNextJob ? 1 : 0) +
+    (hasWeight ? 1 : 0) +
+    (hasParked ? 1 : 0) +
+    (hasProc ? 1 : 0);
   const d = depth + 1;
 
   ensureRoom(s, 3);
@@ -230,6 +240,8 @@ export function encodeCompactJob(
     j.deduplicationTtl === null &&
     !j.deduplicationExtend &&
     !j.deduplicationReplace &&
+    !hasKeepLast &&
+    !hasNextJob &&
     j.debounceId === null &&
     j.debounceTtl === null
   ) {
@@ -249,6 +261,8 @@ export function encodeCompactJob(
     wNumOrNull(s, K.deduplicationTtl, j.deduplicationTtl);
     wBool(s, K.deduplicationExtend, j.deduplicationExtend);
     wBool(s, K.deduplicationReplace, j.deduplicationReplace);
+    if (hasKeepLast) wBool(s, K.deduplicationKeepLastIfActive, true);
+    if (hasNextJob) wField(s, w, K.deduplicationNextJob, j.deduplicationNextJob, d);
     wField(s, w, K.debounceId, j.debounceId, d);
     wNumOrNull(s, K.debounceTtl, j.debounceTtl);
   }

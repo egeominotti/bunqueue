@@ -15,6 +15,7 @@ import { applyChildFailurePolicy, flowFailureRecord } from '../../flowChildFailu
 import { throughputTracker } from '../../throughputTracker';
 import type { AckContext, FailJobOptions, TerminalFailureInput } from '../../types/ack';
 import { assertProcessingLease, clearJobLeaseTracking } from '../jobClaim';
+import { shouldPreserveDedupKeyOnRequeue, takeOwnedDedupNextJob } from '../dedupLifecycle';
 
 function moveFailedJobToDlq(input: TerminalFailureInput): void {
   const { job, jobId, error, shard, ctx, flowFailure, reason } = input;
@@ -86,6 +87,7 @@ export async function failJob(
 
   const index = shardIndex(job.queue);
   let wasRetried = false;
+  let dedupNextInput: typeof job.deduplicationNextJob;
   const willRetry = !unrecoverable && canRetry(job);
   const flowFailure = willRetry ? null : flowFailureRecord(job, error);
   if (willRetry) {
@@ -103,7 +105,11 @@ export async function failJob(
       throw new Error(`Job not found or not in processing state: ${jobId}`);
     }
     const shard = ctx.shards[index];
-    shard.releaseJobResources(job.queue, job.uniqueKey, job.groupId, job.id);
+    const keepUniqueKey = willRetry && shouldPreserveDedupKeyOnRequeue(job, shard);
+    if (!willRetry) {
+      dedupNextInput = takeOwnedDedupNextJob(job, shard);
+    }
+    shard.releaseJobResources(job.queue, keepUniqueKey ? null : job.uniqueKey, job.groupId, job.id);
 
     const failRetention = willRetry
       ? null
@@ -157,6 +163,7 @@ export async function failJob(
     error,
     data: job.data,
     terminal: !wasRetried,
+    attemptsMade: job.attempts,
   });
 
   if (wasRetried) {
@@ -170,6 +177,9 @@ export async function failJob(
   } else {
     ctx.dependencyResults.releaseConsumer(jobId);
     ctx.onJobFailed?.(jobId);
+    if (dedupNextInput && ctx.onDedupNextJob) {
+      await ctx.onDedupNextJob(job.queue, dedupNextInput);
+    }
   }
 
   if (!wasRetried) await applyChildFailurePolicy(job, error, ctx);

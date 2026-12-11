@@ -3,6 +3,7 @@ import type { ConnectionOptions } from './connection';
 /** Lifecycle event type names accepted by server-side `SubscribeEvents` filtering. */
 export type QueueEventType =
   | 'waiting'
+  | 'added'
   | 'active'
   | 'completed'
   | 'failed'
@@ -11,11 +12,16 @@ export type QueueEventType =
   | 'removed'
   | 'delayed'
   | 'duplicated'
+  | 'deduplicated'
+  | 'debounced'
   | 'retried'
+  | 'retries-exhausted'
   | 'waiting-children'
   | 'drained'
+  | 'cleaned'
   | 'paused'
-  | 'resumed';
+  | 'resumed'
+  | 'custom';
 
 export interface QueueEventsOptions {
   /** Select the embedded manager instead of the TCP broker. */
@@ -24,10 +30,34 @@ export interface QueueEventsOptions {
   connection?: ConnectionOptions;
   /** Embedded SQLite path; must match an already-active shared manager. */
   dataPath?: string;
+  /** BullMQ-compatible queue prefix (alias of `prefixKey`). */
+  prefix?: string;
   /** Namespace prefix applied to the queue name. */
   prefixKey?: string;
+  /** Whether to start listening immediately on construction (default: true). */
+  autorun?: boolean;
   /** Optional server-side event filter (protocol v3 `SubscribeEvents.eventTypes`). */
   eventTypes?: readonly QueueEventType[];
+}
+
+export interface AddedEvent {
+  jobId: string;
+  name: string;
+}
+
+export interface CleanedEvent {
+  count: string;
+}
+
+export interface DeduplicatedEvent {
+  jobId: string;
+  deduplicationId: string;
+  deduplicatedJobId: string;
+}
+
+export interface RetriesExhaustedEvent {
+  jobId: string;
+  attemptsMade: string;
 }
 
 export interface WaitingEvent {

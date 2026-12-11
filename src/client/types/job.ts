@@ -49,8 +49,17 @@ export interface JobJsonRaw {
 }
 
 export interface ChangePriorityOpts {
-  priority: number;
+  priority?: number;
   lifo?: boolean;
+}
+
+export interface RemoveJobOpts {
+  removeChildren?: boolean;
+}
+
+export interface RetryJobOpts {
+  resetAttemptsMade?: boolean;
+  resetAttemptsStarted?: boolean;
 }
 
 export interface GetDependenciesOpts {

@@ -1,5 +1,7 @@
 import type { TransactionSQL } from 'bun';
 import type { JobId } from '../../../domain/types/job';
+import { admitPostgresJob } from './admission';
+import { admitPostgresDedupNextJobPostCommit } from './deduplication';
 import { decodePostgresJob } from './codec';
 import { databaseNow, runPostgresPostCommitMaintenance, type PostgresContext } from './context';
 import { enforcePostgresDlqLimit } from './dlqLifecycle';
@@ -110,6 +112,14 @@ async function drain(ctx: PostgresContext, pending: PostgresFlowFailurePropagati
         await runPostgresPostCommitMaintenance(ctx, `dlq-limit:${request.queue}`, () =>
           enforcePostgresDlqLimit(ctx, request.queue, request.maxEntries)
         );
+        if (request.dedupNext) {
+          await admitPostgresDedupNextJobPostCommit(
+            ctx,
+            request.dedupNext.queue,
+            request.dedupNext.input,
+            admitPostgresJob
+          );
+        }
       }
     }
     // Only a committed level leaves the list, so a retried drain resumes where it stopped.

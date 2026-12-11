@@ -126,10 +126,13 @@ class PublicJob<T, R = unknown, N extends string = string> extends Job<T, R, N> 
   getState(): Promise<JobStateType> {
     return this.#ctx.getState?.(this.id) ?? Promise.resolve('unknown' as JobStateType);
   }
-  remove(): Promise<void> {
+  remove(_opts?: { removeChildren?: boolean }): Promise<void> {
     return this.#ctx.remove?.(this.id) ?? Promise.resolve();
   }
-  retry(): Promise<void> {
+  retry(
+    _state?: 'completed' | 'failed',
+    _opts?: { resetAttemptsMade?: boolean; resetAttemptsStarted?: boolean }
+  ): Promise<void> {
     return this.#ctx.retry?.(this.id) ?? Promise.resolve();
   }
   override getChildrenValues<ChildR = unknown>(): Promise<Record<string, ChildR>> {
@@ -154,8 +157,9 @@ class PublicJob<T, R = unknown, N extends string = string> extends Job<T, R, N> 
   async isWaitingChildren(): Promise<boolean> {
     return (await this.getState()) === 'waiting-children';
   }
-  updateData(data: T): Promise<void> {
-    return this.#ctx.updateData?.(this.id, data) ?? Promise.resolve();
+  async updateData(data: T): Promise<void> {
+    await this.#ctx.updateData?.(this.id, data);
+    this.data = data;
   }
   promote(): Promise<void> {
     return this.#ctx.promote?.(this.id) ?? Promise.resolve();
@@ -164,7 +168,8 @@ class PublicJob<T, R = unknown, N extends string = string> extends Job<T, R, N> 
     return this.#ctx.changeDelay?.(this.id, delay) ?? Promise.resolve();
   }
   changePriority(prioOpts: ChangePriorityOpts): Promise<void> {
-    return this.#ctx.changePriority?.(this.id, prioOpts) ?? Promise.resolve();
+    const normalized = { priority: prioOpts.priority ?? 0, lifo: prioOpts.lifo };
+    return this.#ctx.changePriority?.(this.id, normalized) ?? Promise.resolve();
   }
   extendLock(lockToken: string, duration: number): Promise<number> {
     return this.#ctx.extendLock?.(this.id, lockToken, duration) ?? Promise.resolve(0);

@@ -227,15 +227,19 @@ export abstract class SqliteJobLifecycle extends SqliteAdmission {
       buffered.startedAt = null;
       if (timeline) buffered.timeline = timeline;
       if (job?.manuallyParked !== undefined) buffered.manuallyParked = job.manuallyParked;
+      if (job?.childrenIds) buffered.childrenIds = job.childrenIds;
+      if (job?.dependsOn) (buffered as { dependsOn: JobId[] }).dependsOn = job.dependsOn;
     });
     this.safeWrite(() => {
       const res = this.db
         .query(
-          'UPDATE jobs SET state = ?, started_at = NULL, timeline = ?, extended_options = COALESCE(?, extended_options) WHERE id = ?'
+          'UPDATE jobs SET state = ?, started_at = NULL, timeline = ?, children_ids = COALESCE(?, children_ids), depends_on = COALESCE(?, depends_on), extended_options = COALESCE(?, extended_options) WHERE id = ?'
         )
         .run(
           'waiting-children',
           timeline && timeline.length > 0 ? pack(timeline) : null,
+          job && job.childrenIds.length > 0 ? pack(job.childrenIds) : null,
+          job && job.dependsOn.length > 0 ? pack(job.dependsOn) : null,
           job ? encodeJobOptions(job) : null,
           jobId
         );

@@ -17,6 +17,8 @@ import {
   type DlqEntry,
 } from '../../../domain/types/dlq';
 import { decodePostgresJob, encodePostgresValue } from './codec';
+import { admitPostgresJob } from './admission';
+import { admitPostgresDedupNextJobPostCommit } from './deduplication';
 import {
   databaseNow,
   recordPostgresEvent,
@@ -192,6 +194,8 @@ export async function failPostgresJob(
     let dlqMaxEntries: number | null = null;
     let failRetention: ResolvedKeepJobs | null = null;
     let removed = false;
+    const dedupNextInput = !willRetry && row.unique_key ? job.deduplicationNextJob : undefined;
+    if (!willRetry) delete job.deduplicationNextJob;
     if (job.timeline.length < MAX_TIMELINE_ENTRIES) {
       job.timeline.push({
         state: 'failed',
@@ -233,6 +237,9 @@ export async function failPostgresJob(
     });
     const dlqLimits = new Map<string, number>();
     let propagation: PostgresDlqLimitRequest['propagation'] = null;
+    const dedupNextJobs: Array<{ queue: string; input: NonNullable<Job['deduplicationNextJob']> }> =
+      [];
+    if (dedupNextInput) dedupNextJobs.push({ queue: job.queue, input: dedupNextInput });
     if (!willRetry) {
       const failedMetrics: PostgresMetricAddition[] = [{ queue: job.queue, count: 1 }];
       await clearPostgresParentFlowFailures(tx, ctx, job.id);
@@ -240,13 +247,12 @@ export async function failPostgresJob(
       if (request) {
         dlqLimits.set(request.queue, request.maxEntries);
         failedMetrics.push({ queue: request.queue, count: 1 });
+        if (request.dedupNext) dedupNextJobs.push(request.dedupNext);
       }
       propagation = request?.propagation;
       await recordPostgresMetricAdditions(tx, ctx, 'failed', failedMetrics, now);
     }
-    if (dlqMaxEntries !== null) {
-      dlqLimits.set(job.queue, dlqMaxEntries);
-    }
+    if (dlqMaxEntries !== null) dlqLimits.set(job.queue, dlqMaxEntries);
     return {
       transition: {
         applied: true,
@@ -256,6 +262,7 @@ export async function failPostgresJob(
       } satisfies PostgresTransitionResult,
       dlqLimits,
       propagation,
+      dedupNextJobs,
       failRetention:
         failRetention?.mode === 'prune' ? { queue: job.queue, retention: failRetention } : null,
     };
@@ -274,5 +281,8 @@ export async function failPostgresJob(
     );
   }
   await propagatePostgresFlowFailures(ctx, [result.propagation]);
+  for (const next of result.dedupNextJobs ?? []) {
+    await admitPostgresDedupNextJobPostCommit(ctx, next.queue, next.input, admitPostgresJob);
+  }
   return result.transition;
 }

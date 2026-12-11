@@ -48,7 +48,9 @@ export async function routeResourceRoutes(
         maxLimit: body['maxLimit'] as number | undefined,
         timezone: body['timezone'] as string | undefined,
         uniqueKey: body['uniqueKey'] as string | undefined,
-        dedup: body['dedup'] as { ttl?: number; extend?: boolean; replace?: boolean } | undefined,
+        dedup: body['dedup'] as
+          | { ttl?: number; extend?: boolean; replace?: boolean; keepLastIfActive?: boolean }
+          | undefined,
         skipMissedOnRestart: body['skipMissedOnRestart'] as boolean | undefined,
         immediately: body['immediately'] as boolean | undefined,
         skipIfNoWorker: body['skipIfNoWorker'] as boolean | undefined,

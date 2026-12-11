@@ -1,6 +1,12 @@
 import { isProtectedCronJob } from '../../../domain/types/cron';
 import { createDlqEntry, FailureReason, recordJobFailureAttempt } from '../../../domain/types/dlq';
-import { computeRetryRunAt, type JobId } from '../../../domain/types/job';
+import {
+  computeRetryRunAt,
+  createJob,
+  generateJobId,
+  jobId as toJobId,
+  type JobId,
+} from '../../../domain/types/job';
 import { isCorruptDependsOn } from '../../../infrastructure/persistence/sqliteSerializer';
 import { shardIndex } from '../../../shared/hash';
 import { flowFailureRecord, persistRecoveryDlqMove } from '../../flowChildFailure';
@@ -85,11 +91,20 @@ export function recoverActiveJobs(
         const error = attemptsExhausted
           ? `Job reached max attempts (${job.maxAttempts}) during startup recovery`
           : `Job stalled ${job.stallCount} times (recovered at startup)`;
+        const dedupNextInput = job.deduplicationNextJob;
+        delete job.deduplicationNextJob;
         const entry = createDlqEntry(job, reason, error, shard.getDlqConfig(job.queue));
         job.startedAt = null;
         // A flow child's policy record commits with the DLQ move; the flow-failure
         // outbox replay that runs after recovery applies it to the parent.
         persistRecoveryDlqMove(ctx.storage, job.id, entry, flowFailureRecord(job, error));
+        if (dedupNextInput) {
+          const nextId = dedupNextInput.customId
+            ? toJobId(dedupNextInput.customId)
+            : generateJobId();
+          const successor = createJob(nextId, job.queue, dedupNextInput, now);
+          ctx.storage.insertJob(successor, true);
+        }
       } else {
         recordJobFailureAttempt(job, FailureReason.Stalled, 'Interrupted during recovery', now);
         job.startedAt = null;

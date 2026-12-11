@@ -12,6 +12,7 @@ import {
 } from './batchAdmission';
 import { retirePostgresCompletionGenerations } from './completionLifecycle';
 import { databaseNow } from './context';
+import { filterPostgresFlowRootDedup } from './deduplication';
 import {
   assertPostgresDependenciesExist,
   lockPostgresDependencyCompletions,
@@ -200,9 +201,16 @@ export class PostgresAdmissionStore extends PostgresQueueStoreRuntime {
         await lockPostgresAdmissionKeys(tx, this.context, created);
         const admissionNow = await databaseNow(tx);
         assertPostgresOperationNotAborted(signal);
+        const { admittedIndices, deduplicated } = await filterPostgresFlowRootDedup(
+          tx,
+          this.context,
+          created,
+          admissionNow
+        );
         const jobs: Job[] = [];
         const admissions: PostgresAdmissionResult[] = [];
-        for (let index = 0; index < created.length; index++) {
+        const admittedJobs = admittedIndices.map((index) => created[index]);
+        for (const index of admittedIndices) {
           const job = created[index];
           const admitted = await admitPostgresJob(tx, this.context, job, {
             rejectExisting: true,
@@ -221,21 +229,23 @@ export class PostgresAdmissionStore extends PostgresQueueStoreRuntime {
         await assertPostgresDependenciesExist(
           tx,
           this.context,
-          created.flatMap((job) => job.dependsOn)
+          admittedJobs.flatMap((job) => job.dependsOn)
         );
         const inserted = admissions.filter((admission) => admission.inserted);
-        await registerPostgresAdmissionQueues(
-          tx,
-          this.context,
-          inserted.map(({ job }) => job.queue)
-        );
-        await recordPostgresJobEvents(
-          tx,
-          this.context,
-          inserted.map(({ job, state }) => ({ job, state, type: 'pushed' })),
-          admissionNow
-        );
-        return jobs;
+        if (inserted.length > 0) {
+          await registerPostgresAdmissionQueues(
+            tx,
+            this.context,
+            inserted.map(({ job }) => job.queue)
+          );
+          await recordPostgresJobEvents(
+            tx,
+            this.context,
+            inserted.map(({ job, state }) => ({ job, state, type: 'pushed' })),
+            admissionNow
+          );
+        }
+        return [...jobs, ...deduplicated];
       },
       { signal }
     );

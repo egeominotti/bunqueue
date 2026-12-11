@@ -11,6 +11,14 @@ export interface FlowProducerOptions {
   embedded?: boolean;
   /** TCP connection options */
   connection?: ConnectionOptions;
+  /** Embedded SQLite path; must match an already-active shared manager. */
+  dataPath?: string;
+  /** BullMQ-compatible queue prefix (alias of `prefixKey`). */
+  prefix?: string;
+  /** Namespace prefix applied to queue names. */
+  prefixKey?: string;
+  /** Default job options applied beneath per-queue and per-node options. */
+  defaultJobOptions?: Omit<Partial<JobOptions>, 'jobId'>;
 }
 
 /** Step definition in a flow (legacy bunqueue API) */

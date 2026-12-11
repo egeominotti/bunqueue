@@ -2,6 +2,7 @@ import { setDlqRetryState } from '../../../domain/types/dlq';
 import {
   MAX_TIMELINE_ENTRIES,
   resolveEffectiveKeepJobs,
+  type Job,
   type JobId,
 } from '../../../domain/types/job';
 import { EventType } from '../../../domain/types/queue';
@@ -13,6 +14,7 @@ import { latencyTracker } from '../../latencyTracker';
 import { throughputTracker } from '../../throughputTracker';
 import type { AckContext, CompletionOptions } from '../../types/ack';
 import { assertProcessingLease, clearJobLeaseTracking } from '../jobClaim';
+import { takeOwnedDedupNextJob } from '../dedupLifecycle';
 
 export async function ackJob(
   jobId: JobId,
@@ -38,11 +40,13 @@ export async function ackJob(
 
   const index = shardIndex(job.queue);
   let stillOwned = false;
+  let dedupNextInput: Job['deduplicationNextJob'];
   await withWriteLock(ctx.shardLocks[index], () => {
     const location = ctx.jobIndex.get(jobId);
     if (location?.type !== 'processing' || location.queueName !== job.queue) return;
     stillOwned = true;
     const shard = ctx.shards[index];
+    dedupNextInput = takeOwnedDedupNextJob(job, shard);
     shard.releaseJobResources(job.queue, job.uniqueKey, job.groupId, job.id);
     shard.notify(job.queue);
   });
@@ -122,6 +126,9 @@ export async function ackJob(
   if (job.repeat && ctx.onRepeat) {
     const shouldRepeat = job.repeat.limit === undefined || job.repeat.count < job.repeat.limit;
     if (shouldRepeat) ctx.onRepeat(job);
+  }
+  if (dedupNextInput && ctx.onDedupNextJob) {
+    await ctx.onDedupNextJob(job.queue, dedupNextInput);
   }
 
   latencyTracker.ack.observe((Bun.nanoseconds() - startNs) / 1e6);

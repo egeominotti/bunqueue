@@ -16,6 +16,7 @@ import { throughputTracker } from '../throughputTracker';
 import { commitRemovedCompletion } from '../dependencyCompletions';
 import { batchedCompletionWriter } from './ackResultWrites';
 import type { BatchContext, ExtractedJob, FinalizeContext } from '../types/ack';
+import { takeOwnedDedupNextJob } from './dedupLifecycle';
 
 export type { BatchContext, ExtractedJob, FinalizeContext } from '../types/ack';
 export {
@@ -90,7 +91,9 @@ export function groupByQueueShard(extractedJobs: ExtractedJob[]): Map<number, Jo
 export async function releaseResources(
   byQueueShard: Map<number, Job[]>,
   ctx: BatchContext
-): Promise<void> {
+): Promise<Array<{ queue: string; input: NonNullable<Job['deduplicationNextJob']> }>> {
+  const dedupNextJobs: Array<{ queue: string; input: NonNullable<Job['deduplicationNextJob']> }> =
+    [];
   await Promise.all(
     Array.from(byQueueShard.entries()).map(async ([idx, jobs]) => {
       await withWriteLock(ctx.shardLocks[idx], () => {
@@ -100,11 +103,14 @@ export async function releaseResources(
             const loc = ctx.jobIndex.get(job.id);
             if (loc?.type !== 'processing' || loc.queueName !== job.queue) continue;
           }
+          const next = takeOwnedDedupNextJob(job, shard);
+          if (next) dedupNextJobs.push({ queue: job.queue, input: next });
           shard.releaseJobResources(job.queue, job.uniqueKey, job.groupId, job.id);
         }
       });
     })
   );
+  return dedupNextJobs;
 }
 
 /**

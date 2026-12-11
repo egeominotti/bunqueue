@@ -30,7 +30,8 @@ export class QueueManagerFlowOptions extends QueueManagerFlowFailures {
     const parentId = childJob.parentId;
     if (!parentId) return;
     const parentJob = await this.getJob(parentId);
-    if (!parentJob || this.jobIndex.get(parentId)?.type !== 'queue') {
+    const parentLoc = this.jobIndex.get(parentId);
+    if (!parentJob || (parentLoc?.type !== 'queue' && parentLoc?.type !== 'processing')) {
       if (String(parentId) !== 'pending') this.storage?.deleteFlowFailure(parentId, childJob.id);
       return;
     }
@@ -40,13 +41,22 @@ export class QueueManagerFlowOptions extends QueueManagerFlowFailures {
     let releasedDependencies: JobId[] = [];
     let updated = false;
     await withWriteLock(this.shardLocks[index], () => {
-      if (this.jobIndex.get(parentId)?.type !== 'queue') {
+      const currentType = this.jobIndex.get(parentId)?.type;
+      if (currentType !== 'queue' && currentType !== 'processing') {
         this.storage?.deleteFlowFailure(parentId, childJob.id);
         return;
       }
       const existing = this.failedChildrenValues.get(parentId) ?? {};
       existing[childKey] = error ?? 'unknown error';
       this.failedChildrenValues.set(parentId, existing);
+      if (currentType !== 'queue') {
+        const depIdx = parentJob.dependsOn.indexOf(childJob.id);
+        if (depIdx !== -1) {
+          parentJob.dependsOn.splice(depIdx, 1);
+          this.storage?.updateFlowParentResolution(parentJob);
+        }
+        return;
+      }
       const shard = this.shards[index];
       if (
         shard.waitingDeps.get(parentId) !== parentJob &&
@@ -126,7 +136,8 @@ export class QueueManagerFlowOptions extends QueueManagerFlowFailures {
     const parentId = childJob.parentId;
     if (!parentId) return;
     const parentJob = await this.getJob(parentId);
-    if (!parentJob || this.jobIndex.get(parentId)?.type !== 'queue') {
+    const parentLoc = this.jobIndex.get(parentId);
+    if (!parentJob || (parentLoc?.type !== 'queue' && parentLoc?.type !== 'processing')) {
       if (String(parentId) !== 'pending') this.storage?.deleteFlowFailure(parentId, childJob.id);
       return;
     }
@@ -135,7 +146,8 @@ export class QueueManagerFlowOptions extends QueueManagerFlowFailures {
     let readyToPromote = false;
     let releasedDependency: JobId | null = null;
     await withWriteLock(this.shardLocks[index], () => {
-      if (this.jobIndex.get(parentId)?.type !== 'queue') {
+      const currentType = this.jobIndex.get(parentId)?.type;
+      if (currentType !== 'queue' && currentType !== 'processing') {
         this.storage?.deleteFlowFailure(parentId, childJob.id);
         return;
       }
@@ -144,6 +156,14 @@ export class QueueManagerFlowOptions extends QueueManagerFlowFailures {
         const existing = this.ignoredChildrenFailures.get(parentId) ?? {};
         existing[childKey] = error ?? 'unknown error';
         this.ignoredChildrenFailures.set(parentId, existing);
+      }
+      if (currentType !== 'queue') {
+        const depIdx = parentJob.dependsOn.indexOf(childJob.id);
+        if (depIdx !== -1) {
+          parentJob.dependsOn.splice(depIdx, 1);
+          this.storage?.updateFlowParentResolution(parentJob);
+        }
+        return;
       }
       const shard = this.shards[index];
       if (shard.waitingDeps.get(parentId) !== parentJob) return;

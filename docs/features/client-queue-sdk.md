@@ -1,6 +1,6 @@
 # Client SDK: Queue
 
-> **Category:** Client SDK · **Source:** `src/client/job.ts`, `src/client/jobJson.ts`, `src/client/queue/queue.ts`, `src/client/queue/runtime/`, `src/client/queue/types/`, `src/client/queue/operations/`, `src/client/queue/job-proxy/`, `src/client/queue/dlq.ts`, `src/client/queue/backgroundCommand.ts`, `src/client/queue/addBatcher.ts`, `src/client/events.ts`, `src/client/queue-events/`, `src/client/types/events.ts`, `src/client/jobConversion.ts`, `src/client/jobRemoval.ts`, `src/client/jobWait.ts`, `src/client/job-wait/`, `src/client/manager.ts`, `src/client/queueGroup.ts`
+> **Category:** Client SDK · **Source:** `src/client/job.ts`, `src/client/jobJson.ts`, `src/client/backoffs.ts`, `src/client/types/metricsTime.ts`, `src/client/queue/queue.ts`, `src/client/queue/prometheus.ts`, `src/client/queue/runtime/`, `src/client/queue/types/`, `src/client/queue/operations/`, `src/client/queue/job-proxy/`, `src/client/queue/dlq.ts`, `src/client/queue/backgroundCommand.ts`, `src/client/queue/addBatcher.ts`, `src/client/events.ts`, `src/client/queueEventsProducer.ts`, `src/client/queue-events/`, `src/client/types/events.ts`, `src/client/jobConversion.ts`, `src/client/jobRemoval.ts`, `src/client/jobWait.ts`, `src/client/job-wait/`, `src/client/manager.ts`, `src/client/queueGroup.ts`
 
 ## Purpose
 
@@ -11,10 +11,10 @@ façade inherits focused runtime capabilities (`state`, `queries`, `control`,
 `queue/types/` (including typed `QueueEventMap<T, R, N>` for `waiting`, `paused`, `resumed`,
 `cleaned`, `removed`, `progress`, and `error`). Also exports runtime `class Job<T, R, N>`
 (with `Job.PRIORITY_LIMIT`, `Job.fromId`, `Job.fromJSON`, `Job.create`, `Job.createBulk`,
-`Job.addJobLog`, and `instanceof Job` across all job factories), `QueuePro` (`Queue`),
-`QueueEventsPro` (`QueueEvents`), `JobPro<T, R, N>`, `QueueEvents<R, P>`, `QueueGroup`,
-and error classes `UnrecoverableError`, `DelayedError`, `RateLimitError`, `WaitingError`,
-and `WaitingChildrenError`.
+`Job.addJobLog`, and `instanceof Job` across all job factories), `MetricsTime`, `Backoffs`,
+`QueuePro` (`Queue`), `QueueEventsPro` (`QueueEvents`), `JobPro<T, R, N>`,
+`QueueEvents<R, P>`, `QueueEventsProducer`, `QueueGroup`, and error classes `UnrecoverableError`,
+`DelayedError`, `RateLimitError`, `WaitingError`, and `WaitingChildrenError`.
 
 TCP operations never lazily initialize a local embedded SQLite manager (`createDlqJobMethods`
 and `QueueGroup.listQueuesAsync()` inspect the shared manager only via `peekSharedManager`).
@@ -90,9 +90,10 @@ Does NOT own:
 - `getJob(id)`, `getJobState(id)`, `getChildrenValues(id)`, `getJobStream(id, opts?)`,
   `streamJob(id, opts?)` (replay + live async iterable with automatic `afterSeq` reconnect
   over `SubscribeJobStream`).
-- List queries: `getJobs`/`getJobsAsync` and per-state pairs (`getWaiting*`, `getDelayed*`,
-  `getActive*`, `getCompleted*`, `getFailed*`, `getPrioritized`, `getWaitingChildren`,
-  `getGroupJobs`).
+- List queries: `getJobs`/`getJobsAsync` (supporting both bunqueue's `{ state?, start?, end?, asc? }`
+  options object and BullMQ's positional `(types?, start?, end?, asc?)` overloads) and per-state pairs
+  (`getWaiting*`, `getDelayed*`, `getActive*`, `getCompleted*`, `getFailed*`, `getPrioritized`,
+  `getWaitingChildren`, `getGroupJobs`).
   - `end: -1` traverses exhaustively (TCP pages in 1,000-row chunks via `queryTcpPages.ts`).
   - Finite slices are half-open `[start, end)` for `getJobs*`, per-state aliases, and
     `getPrioritized()`, and inclusive `[start, end]` for `getGroupJobs()` and
@@ -101,10 +102,14 @@ Does NOT own:
   - TCP `getJob`/`getJobState`/`getChildrenValues` throw on broker/auth/storage errors
     (returning `null`/`'unknown'` only on genuine not-found). Embedded `getJob` falls back
     to `getResultAsync` for evicted completed results.
-- Counts: `getJobCounts`/`getJobCountsAsync` (TCP sync delegates to async),
+- Counts & Metrics: `getJobCounts`/`getJobCountsAsync` (0-arg returns full `JobCounts`; variadic
+  `(...types)` returns `Record<string, number>` with BullMQ `'wait' -> 'waiting'` and `'paused'`
+  normalization; TCP sync delegates to async), `getJobCountByTypes(...types)`,
   `getWaitingCount`..`getDelayedCount` (backed by `GetJobCounts`, uncapped), `count*`,
-  `getCountsPerPriority*`. When paused, embedded `pausedView` moves ready (waiting +
-  prioritized) counts into `paused` while keeping `delayed` separate.
+  `getCountsPerPriority*`, `exportPrometheusMetrics(globalVariables?)` (Prometheus text format
+  backed by `getJobCountsAsync`), `MetricsTime` enum (`1..80640` minutes), and `Backoffs`
+  (`builtinStrategies`, `normalize`, `calculate`). When paused, embedded `pausedView` moves ready
+  (waiting + prioritized) counts into `paused` while keeping `delayed` separate.
 - **Sync TCP boundary:** synchronous `getJobs`, per-state getters, `count()`,
   `getCountsPerPriority()`, `isPaused()`, and sync DLQ reads return empty/zero/false over
   TCP; use `*Async` variants for remote authoritative values.
@@ -137,13 +142,19 @@ All group methods are async in both runtimes: `getGroupJobsCount`, `getGroupsJob
   no-op, else throws; TCP: `MoveToWait`), `retryJobs({ state: 'failed'|'completed', count?, timestamp? })`,
   `clean*`, `promoteJobs({ count? })` (stable `(createdAt, id)` order), `promoteJob`,
   `updateJobProgress` (normalized via `normalizeProgress`, never throws on value; objects
-  stored as `0` + JSON message), `getJobLogs`/`addJobLog`/`clearJobLogs` (TCP validates
-  `response.ok` and forwards `keepLogs`), `updateJobData`, `changeJobDelay`,
-  `changeJobPriority`, `extendJobLock`. Argument validation uses `queue/commandArgs.ts`
+  stored as `0` + JSON message), `getJobLogs(id, start?, end?, asc?)`/`addJobLog(id, logRow, keepLogs?)`/
+  `clearJobLogs` (enforcing `keepLogs` trim in embedded/in-memory, TCP, and PostgreSQL, honoring
+  `asc = false` and `end = -1`, and returning true total `count` over TCP), `updateJobData` (also
+  synchronizing local `job.data`), `changeJobDelay`, `changeJobPriority` (optional `priority`,
+  defaulting to `0`), `extendJobLock`, `job.remove(opts?)`, `job.retry(state?, opts?)`, and
+  deprecated aliases `getDebounceJobId` / `removeDebounceKey`. Argument validation uses `queue/commandArgs.ts`
   before sending (see [Job Options Validation](./job-options-validation.md)).
 - **Move / BullMQ v5 (`jobMove.ts`):** `moveJobToCompleted`, `moveJobToFailed` (forwards
   stacktrace and `UnrecoverableError`), `moveJobToWait`, `moveJobToDelayed(id, timestamp)`
-  (absolute timestamp), `moveJobToWaitingChildren`, `waitJobUntilFinished`.
+  (absolute timestamp), `moveJobToWaitingChildren(id, token?, opts?)` (supports dynamic
+  children added while the parent is active and optional `opts.child`, returning `false` when all
+  children already finished so the parent stays active, or parking the parent in `waitingDeps` /
+  `waitingChildren` and throwing on invalid lock token or non-active state), `waitJobUntilFinished`.
 - **Stall, DLQ, Rate Limit & Schedulers:** `set/getStallConfig*`, `set/getDlqConfig*`
   (TCP keeps `LRUMap(10_000)` sync caches evicted on `obliterate*`), `getDlq*`,
   `getDlqStats*`, `retryDlq*`, `purgeDlq*`, `removeDlqJob`/`removeDlqJobAsync` (always
@@ -177,14 +188,18 @@ All group methods are async in both runtimes: `getGroupJobsCount`, `getGroupsJob
   `RemoveJobDeduplicationKey`, `ListWorkers`, `Metrics`, `TrimEvents`, `GetResult`,
   `GetFailedChildrenValues`, `GetIgnoredChildrenFailures`, `RemoveChildDependency`,
   `RemoveUnprocessedChildren`, `Discard`, `StreamChunk`, `GetJobStream`,
-  `SubscribeJobStream`, `UnsubscribeJobStream`, `SubscribeEvents`.
-- **`QueueEvents`:** defaults to embedded when called without options; pass `{ connection }`
-  or `{ embedded: false, connection }` for a dedicated authenticated TCP event socket that
-  auto-resubscribes on reconnect. Emits `waiting`, `active`, `completed`, `failed` (with
-  `terminal: boolean`), `progress`, `stalled`, `removed`, `delayed`, `duplicated`,
-  `retried`, `waiting-children`, `drained`, `paused`, `resumed`, `error` (only when a
-  listener is attached), plus internal `WeakMap` signals `resubscribed` and `closed` for
-  job waits.
+  `SubscribeJobStream`, `UnsubscribeJobStream`, `SubscribeEvents`, `PublishEvent`.
+- **`QueueEvents` & `QueueEventsProducer`:** defaults to embedded when called without options; pass
+  `{ connection }` or `{ embedded: false, connection }` for a dedicated authenticated TCP event
+  socket that auto-resubscribes on reconnect, and `{ autorun: false }` to defer subscription until
+  `run()`. Supports typed `on`/`once`/`off`, per-job `${event}:${jobId}` listeners, and emits
+  `waiting`, `added` (`{ jobId, name }`), `active`, `completed`, `failed` (with
+  `terminal: boolean`), `retries-exhausted` (`{ jobId, attemptsMade }`), `progress`, `stalled`,
+  `removed`, `delayed`, `duplicated`, `deduplicated` (`{ jobId, deduplicationId, deduplicatedJobId }`),
+  `retried`, `waiting-children`, `drained`, `paused`, `resumed`, `cleaned` (`{ count }`), custom
+  events published via `QueueEventsProducer.publishEvent(args)` (`PublishEvent` command), `error`
+  (only when a listener is attached), plus internal `WeakMap` signals `resubscribed` and `closed`
+  for job waits.
 
 ## Waiting for a Job (`client/jobWait.ts`)
 

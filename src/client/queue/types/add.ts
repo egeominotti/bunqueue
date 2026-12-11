@@ -29,7 +29,7 @@ export interface AddContext {
   updateJobData: (id: string, data: unknown) => Promise<void>;
   promoteJob: (id: string) => Promise<void>;
   changeJobDelay: (id: string, delay: number) => Promise<void>;
-  changeJobPriority: (id: string, opts: { priority: number; lifo?: boolean }) => Promise<void>;
+  changeJobPriority: (id: string, opts: { priority?: number; lifo?: boolean }) => Promise<void>;
   extendJobLock: (id: string, token: string, duration: number) => Promise<number>;
   clearJobLogs: (id: string, keepLogs?: number) => Promise<void>;
   getJobDependencies: (id: string, opts?: GetDependenciesOpts) => Promise<JobDependencies>;

@@ -23,6 +23,8 @@ export interface DeduplicationOptions {
   ttl?: number;
   extend?: boolean;
   replace?: boolean;
+  /** When true, keep the latest incoming job payload while an owner is active and enqueue it once the active owner finishes. */
+  keepLastIfActive?: boolean;
 }
 
 export interface DebounceOptions {

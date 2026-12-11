@@ -5,20 +5,22 @@ import {
   validateUpdatedJobData,
 } from '../../domain/job/mutations';
 import type { JobId } from '../../domain/types/job';
+import type {
+  MoveToWaitingChildrenOpts,
+  MoveToWaitingChildrenOutcome,
+} from '../operations/jobStateTransitions';
+import { movePostgresJobToWaitingChildrenOutcome } from '../../infrastructure/persistence/postgres/mutations';
 import { PostgresQueueManagerCloud } from './cloud';
-
-const CLIENT_RELEASE_SESSION_MIN_TTL_MS = 120_000;
-const MAX_CLIENT_RELEASE_SESSIONS = 10_000;
-
-interface ClientReleaseSession {
-  readonly leases: Map<JobId, string>;
-  readonly createdAt: number;
-  released: number;
-  inFlight: Promise<number> | null;
-}
+import {
+  clearIdleClientReleaseSession,
+  getOrCreateClientReleaseSession,
+  runClientReleaseSession,
+  type ClientReleaseDeps,
+  type ClientReleaseSession,
+} from './clientRelease';
 
 export class PostgresQueueManagerOperations extends PostgresQueueManagerCloud {
-  private readonly clientReleaseSessions = new Map<string, ClientReleaseSession>();
+  protected readonly clientReleaseSessions = new Map<string, ClientReleaseSession>();
 
   override async shutdownPostgres(): Promise<void> {
     try {
@@ -140,19 +142,40 @@ export class PostgresQueueManagerOperations extends PostgresQueueManagerCloud {
     return await this.runPostgresOperation(() => this.changeDelay(id, delay));
   }
 
-  override async moveToWaitingChildren(id: JobId, token?: string): Promise<boolean> {
+  override async moveToWaitingChildrenOutcome(
+    id: JobId,
+    token?: string,
+    opts?: MoveToWaitingChildrenOpts
+  ): Promise<MoveToWaitingChildrenOutcome> {
     return await this.runPostgresOperation(async () => {
       await this.postgresReady;
       const usedToken = this.tokenFor(id, token) ?? undefined;
-      const moved = await this.postgresStore.moveToWaitingChildren(id, usedToken);
-      if (moved) {
+      const outcome: MoveToWaitingChildrenOutcome = this.postgresStore.context
+        ? await movePostgresJobToWaitingChildrenOutcome(
+            this.postgresStore.context,
+            id,
+            usedToken,
+            opts
+          )
+        : (await this.postgresStore.moveToWaitingChildren(id, usedToken))
+          ? 'moved'
+          : 'not-active';
+      if (outcome === 'moved') {
         if (usedToken !== undefined && this.activeTokens.get(id) === usedToken) {
           this.forgetToken(id);
         }
         await this.refreshJob(id);
       }
-      return moved;
+      return outcome;
     }, 'critical');
+  }
+
+  override async moveToWaitingChildren(
+    id: JobId,
+    token?: string,
+    opts?: MoveToWaitingChildrenOpts
+  ): Promise<boolean> {
+    return (await this.moveToWaitingChildrenOutcome(id, token, opts)) === 'moved';
   }
 
   override async discard(id: JobId, token?: string): Promise<boolean> {
@@ -195,102 +218,48 @@ export class PostgresQueueManagerOperations extends PostgresQueueManagerCloud {
     });
   }
 
+  private clientReleaseDeps(): ClientReleaseDeps {
+    return {
+      clientJobs: this.clientJobs,
+      activeTokens: this.activeTokens,
+      lockTimeoutMs: this.postgresStore?.config?.lockTimeoutMs,
+      tokenFor: (id) => this.tokenFor(id),
+      unregisterClientJob: (clientId, id) => this.unregisterClientJob(clientId, id),
+      releaseClientLease: (id, token) => this.postgresStore.releaseClientLease(id, token),
+      refreshJob: (id, queueHint, notify) => this.refreshJob(id, queueHint, notify),
+    };
+  }
+
   override async releaseClientJobs(clientId: string): Promise<number> {
-    return await this.runPostgresOperation(() => this.runClientRelease(clientId), 'critical');
+    return await this.runPostgresOperation(
+      () => runClientReleaseSession(this.clientReleaseSessions, clientId, this.clientReleaseDeps()),
+      'critical'
+    );
   }
 
   override forceReleaseClientJobs(clientId: string): number {
+    const deps = this.clientReleaseDeps();
     const admitted = this.operations.tryRunSync(() => {
-      const session = this.getClientReleaseSession(clientId);
+      const session = getOrCreateClientReleaseSession(this.clientReleaseSessions, clientId, deps);
       const tracked = session?.leases.size ?? 0;
       if (tracked > 0 && session) {
         try {
           this.enqueueWrite(() =>
-            this.runClientRelease(clientId)
+            runClientReleaseSession(this.clientReleaseSessions, clientId, deps)
               .then(() => undefined)
-              .finally(() => this.clearIdleReleaseSession(clientId, session))
+              .finally(() =>
+                clearIdleClientReleaseSession(this.clientReleaseSessions, clientId, session)
+              )
           );
         } catch (error) {
-          this.clearIdleReleaseSession(clientId, session);
+          clearIdleClientReleaseSession(this.clientReleaseSessions, clientId, session);
           throw error;
         }
       }
       return tracked;
     });
-    if (admitted.accepted) return admitted.value;
-    return this.clientReleaseSessions.get(clientId)?.leases.size ?? 0;
-  }
-
-  private clearIdleReleaseSession(clientId: string, session: ClientReleaseSession): void {
-    if (this.clientReleaseSessions.get(clientId) === session && session.inFlight === null) {
-      this.clientReleaseSessions.delete(clientId);
-    }
-  }
-
-  private clientReleaseSessionTtlMs(): number {
-    const lockTimeoutMs = this.postgresStore?.config?.lockTimeoutMs;
-    if (typeof lockTimeoutMs === 'number' && Number.isFinite(lockTimeoutMs) && lockTimeoutMs > 0) {
-      return Math.max(lockTimeoutMs * 2, CLIENT_RELEASE_SESSION_MIN_TTL_MS);
-    }
-    return CLIENT_RELEASE_SESSION_MIN_TTL_MS;
-  }
-
-  private pruneClientReleaseSessions(now: number): void {
-    if (this.clientReleaseSessions.size === 0) return;
-    const cutoff = now - this.clientReleaseSessionTtlMs();
-    for (const [id, session] of this.clientReleaseSessions) {
-      if (session.createdAt > cutoff) break;
-      if (session.inFlight === null) this.clientReleaseSessions.delete(id);
-    }
-    if (this.clientReleaseSessions.size < MAX_CLIENT_RELEASE_SESSIONS) return;
-    for (const [id, session] of this.clientReleaseSessions) {
-      if (this.clientReleaseSessions.size < MAX_CLIENT_RELEASE_SESSIONS) break;
-      if (session.inFlight === null) this.clientReleaseSessions.delete(id);
-    }
-  }
-
-  private getClientReleaseSession(clientId: string): ClientReleaseSession | null {
-    const now = Date.now();
-    this.pruneClientReleaseSessions(now);
-    const current = this.clientReleaseSessions.get(clientId);
-    if (current) return current;
-    const leases = new Map<JobId, string>();
-    for (const id of this.clientJobs.get(clientId) ?? []) {
-      const token = this.tokenFor(id);
-      if (token) leases.set(id, token);
-      else this.unregisterClientJob(clientId, id);
-    }
-    if (this.clientJobs.get(clientId)?.size === 0) this.clientJobs.delete(clientId);
-    if (leases.size === 0) return null;
-    const session: ClientReleaseSession = { leases, createdAt: now, released: 0, inFlight: null };
-    this.clientReleaseSessions.set(clientId, session);
-    return session;
-  }
-
-  private async runClientRelease(clientId: string): Promise<number> {
-    const session = this.getClientReleaseSession(clientId);
-    if (!session) return 0;
-    if (session.inFlight) return await session.inFlight;
-    const attempt = this.releaseClientSession(clientId, session).finally(() => {
-      if (session.inFlight === attempt) session.inFlight = null;
-    });
-    session.inFlight = attempt;
-    return await attempt;
-  }
-
-  private async releaseClientSession(
-    clientId: string,
-    session: ClientReleaseSession
-  ): Promise<number> {
-    for (const [id, token] of [...session.leases]) {
-      const released = await this.postgresStore.releaseClientLease(id, token);
-      session.leases.delete(id);
-      this.unregisterClientJob(clientId, id);
-      if (this.activeTokens.get(id) === token) this.activeTokens.delete(id);
-      if (released) session.released++;
-      await this.refreshJob(id, undefined, released);
-    }
-    if (session.leases.size === 0) this.clientReleaseSessions.delete(clientId);
-    return session.released;
+    return admitted.accepted
+      ? admitted.value
+      : (this.clientReleaseSessions.get(clientId)?.leases.size ?? 0);
   }
 }

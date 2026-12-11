@@ -17,7 +17,7 @@ export abstract class SqliteFlows extends SqliteMutations {
   updateFlowLink(
     child: Job,
     parent: Job,
-    parentState: 'waiting-children' | 'waiting' | 'prioritized' | 'delayed',
+    parentState: 'waiting-children' | 'waiting' | 'prioritized' | 'delayed' | 'active',
     completionPins?: readonly JobId[]
   ): void {
     const admission = completionPins?.length ? { completionPins } : undefined;
@@ -27,7 +27,7 @@ export abstract class SqliteFlows extends SqliteMutations {
   commitFlowLink(
     child: Job,
     parent: Job,
-    parentState: 'waiting-children' | 'waiting' | 'prioritized' | 'delayed',
+    parentState: 'waiting-children' | 'waiting' | 'prioritized' | 'delayed' | 'active',
     mode: FlowLinkWriteMode,
     admission?: DurableAdmissionMetadata
   ): void {

@@ -28,7 +28,7 @@ export interface CompletedRemovalContext {
   shards: Shard[];
   shardLocks: RWLock[];
   jobIndex: Map<JobId, JobLocation>;
-  completedJobs: { delete(jobId: JobId): boolean };
+  completedJobs: { has(jobId: JobId): boolean; delete(jobId: JobId): boolean };
   completedJobsData: { get(jobId: JobId): Job | undefined; delete(jobId: JobId): boolean };
   jobResults: {
     has(jobId: JobId): boolean;

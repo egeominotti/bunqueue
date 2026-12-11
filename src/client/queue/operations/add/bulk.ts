@@ -73,6 +73,7 @@ export async function addBulk<T>(
               ttl: options.deduplication.ttl,
               extend: options.deduplication.extend,
               replace: options.deduplication.replace,
+              keepLastIfActive: options.deduplication.keepLastIfActive,
             }
           : undefined,
         debounceId: options.debounce?.id,

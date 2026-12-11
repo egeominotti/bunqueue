@@ -34,6 +34,7 @@ export function buildJobMgmtContext(
     eventsManager: deps.eventsManager,
     repeatChain: deps.repeatChain,
     clearFlowFailures: callbacks.clearFlowFailures,
+    onDedupNextJob: callbacks.onDedupNextJob,
   };
 }
 

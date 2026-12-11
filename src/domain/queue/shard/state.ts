@@ -1,4 +1,4 @@
-import type { Job, JobId } from '../../types/job';
+import type { Job, JobId, JobInput } from '../../types/job';
 import type { QueueState } from '../../types/queue';
 import type { ShardOptions } from '../../types/shard';
 import { DependencyTracker } from '../dependencyTracker';
@@ -19,6 +19,8 @@ export class ShardState {
   readonly activeGroupCounts = new Map<string, Map<string, number>>();
   /** Per queue: active job id -> the group whose slot it holds (source of the counts). */
   readonly activeGroupHolders = new Map<string, Map<JobId, string>>();
+  /** Active job id -> latest deduplicated successor input (`keepLastIfActive`). */
+  protected readonly pendingDedupNextJobs = new Map<JobId, { queue: string; input: JobInput }>();
   protected readonly uniqueKeyManager = new UniqueKeyManager();
   protected readonly dlqManager: DlqShard;
   protected readonly limiterManager = new LimiterManager();

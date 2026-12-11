@@ -131,8 +131,9 @@ export function createChangePriorityHandler(
   tcp: TcpConnection | null
 ): (id: string, options: ChangePriorityOpts) => Promise<void> {
   return async (id: string, options: ChangePriorityOpts) => {
+    const priority = options.priority ?? 0;
     if (embedded) {
-      await getSharedManager().changePriority(jobId(id), options.priority, options.lifo);
+      await getSharedManager().changePriority(jobId(id), priority, options.lifo);
       return;
     }
     if (!tcp) return;
@@ -140,7 +141,7 @@ export function createChangePriorityHandler(
       await tcp.send({
         cmd: 'ChangePriority',
         id,
-        priority: options.priority,
+        priority,
         lifo: options.lifo,
       })
     );
@@ -240,11 +241,11 @@ export function createMoveToWaitingChildrenHandler(
 ): (
   id: string,
   token?: string,
-  _opts?: { child?: { id: string; queue: string } }
+  opts?: { child?: { id: string; queue: string } }
 ) => Promise<boolean> {
-  return async (id: string, token?: string) => {
+  return async (id: string, token?: string, opts?: { child?: { id: string; queue: string } }) => {
     if (embedded) {
-      const moved = await getSharedManager().moveToWaitingChildren(jobId(id), token);
+      const moved = await getSharedManager().moveToWaitingChildren(jobId(id), token, opts);
       if (moved) onTransitionApplied?.();
       return moved;
     }
@@ -253,10 +254,17 @@ export function createMoveToWaitingChildrenHandler(
       cmd: 'MoveToWaitingChildren',
       id,
       ...(token === undefined ? {} : { token }),
+      ...(opts?.child ? { child: opts.child } : {}),
     });
     const error = tokenError(response);
     if (error) throw error;
-    const moved = response.ok === true;
+    if (response.ok !== true) {
+      if (typeof response.error === 'string' && response.error !== 'Job is not active') {
+        throw new Error(response.error);
+      }
+      return false;
+    }
+    const moved = (response.data as { moved?: boolean } | undefined)?.moved ?? true;
     if (moved) onTransitionApplied?.();
     return moved;
   };

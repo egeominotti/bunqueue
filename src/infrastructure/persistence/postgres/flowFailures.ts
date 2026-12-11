@@ -50,6 +50,7 @@ export interface PostgresDlqLimitRequest {
   readonly queue: string;
   readonly maxEntries: number;
   readonly propagation?: PostgresFlowFailurePropagation | null;
+  readonly dedupNext?: { queue: string; input: NonNullable<Job['deduplicationNextJob']> } | null;
 }
 
 async function storeFailureValue(input: FlowFailureMutation, mode: 'ignore' | 'continue') {
@@ -107,26 +108,21 @@ async function recordPropagation(
 async function failParent(input: FlowFailureMutation, deferMetrics: boolean) {
   const { tx, ctx, parent, child, error, now } = input;
   const message = failedByChildMessage(String(child.id), error);
+  const dedupNextInput = parent.uniqueKey ? parent.deduplicationNextJob : undefined;
+  delete parent.deduplicationNextJob;
   parent.completedAt = now;
   if (parent.timeline.length < MAX_TIMELINE_ENTRIES) {
     parent.timeline.push({ state: 'failed', timestamp: now, error: message });
   }
   const { dlq } = await getPostgresQueuePolicies(tx, ctx, parent.queue);
   const entry = createDlqEntry(parent, FailureReason.Unknown, message, dlq, now);
-  await tx`
-    DELETE FROM bunqueue_dependencies
-    WHERE namespace = ${ctx.config.namespace} AND job_id = ${String(parent.id)}
-  `;
-  await tx`
-    DELETE FROM bunqueue_flow_failures
-    WHERE namespace = ${ctx.config.namespace} AND parent_id = ${String(parent.id)}
-  `;
+  await tx`DELETE FROM bunqueue_dependencies WHERE namespace = ${ctx.config.namespace} AND job_id = ${String(parent.id)}`;
+  await tx`DELETE FROM bunqueue_flow_failures WHERE namespace = ${ctx.config.namespace} AND parent_id = ${String(parent.id)}`;
   await tx`
     UPDATE bunqueue_jobs
     SET payload = ${encodePostgresValue(parent)}, state = 'failed', completed_at = ${now},
         error = ${message}, failure_reason = ${FailureReason.Unknown},
-        dlq_entry = ${encodePostgresValue(entry)}, dlq_retry_state = NULL,
-        version = version + 1
+        dlq_entry = ${encodePostgresValue(entry)}, dlq_retry_state = NULL, version = version + 1
     WHERE namespace = ${ctx.config.namespace} AND id = ${String(parent.id)}
   `;
   const propagation = await recordPropagation(input, message);
@@ -142,12 +138,18 @@ async function failParent(input: FlowFailureMutation, deferMetrics: boolean) {
     dlqRetryState: null,
     deferMetrics,
   });
-  return { queue: parent.queue, maxEntries: dlq.maxEntries, propagation };
+  return {
+    queue: parent.queue,
+    maxEntries: dlq.maxEntries,
+    propagation,
+    dedupNext: dedupNextInput ? { queue: parent.queue, input: dedupNextInput } : null,
+  };
 }
 
 async function releaseDependencies(
   input: FlowFailureMutation,
-  mode: 'remove' | 'ignore' | 'continue'
+  mode: 'remove' | 'ignore' | 'continue',
+  parentState: PostgresJobState
 ): Promise<void> {
   const { tx, ctx, parent, child, now } = input;
   if (mode === 'ignore' || mode === 'continue') {
@@ -161,8 +163,16 @@ async function releaseDependencies(
       AND job_id = ${String(parent.id)}
       AND dependency_id = ANY(${tx.array(released.map(String), 'TEXT')})
   `;
-  const resolved = (await unresolvedCount(tx, ctx, parent.id)) === 0;
   const updated = { ...parent, dependsOn: remaining };
+  if (parentState === 'active') {
+    await tx`
+      UPDATE bunqueue_jobs
+      SET payload = ${encodePostgresValue(updated)}, version = version + 1
+      WHERE namespace = ${ctx.config.namespace} AND id = ${String(parent.id)}
+    `;
+    return;
+  }
+  const resolved = (await unresolvedCount(tx, ctx, parent.id)) === 0;
   const state = resolved ? readyState(updated, now) : 'waiting-children';
   await tx`
     UPDATE bunqueue_jobs
@@ -237,7 +247,10 @@ export async function applyPostgresFlowFailure(
     WHERE namespace = ${ctx.config.namespace} AND id = ${String(child.parentId)} FOR UPDATE
   `;
   const row = rows[0];
-  if (!row || !LINKABLE_STATES.includes(row.state)) return null;
+  if (!row) return null;
+  if (!LINKABLE_STATES.includes(row.state)) {
+    if (row.state !== 'active' || mode === 'fail') return null;
+  }
   const input = {
     tx,
     ctx,
@@ -247,7 +260,7 @@ export async function applyPostgresFlowFailure(
     now,
   };
   if (mode === 'fail') return await failParent(input, deferMetrics);
-  await releaseDependencies(input, mode);
+  await releaseDependencies(input, mode, row.state);
   return null;
 }
 

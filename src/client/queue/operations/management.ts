@@ -217,36 +217,54 @@ export async function getJobLogs(
   ctx: ManagementContext,
   id: string,
   start = 0,
-  end = 100
+  end = -1,
+  asc = true
 ): Promise<{ logs: string[]; count: number }> {
   if (ctx.embedded) {
-    const logs = getSharedManager().getLogs(jobId(id));
-    const logStrings = logs.slice(start, end).map((l) => `[${l.level}] ${l.message}`);
-    return { logs: logStrings, count: logs.length };
+    const all = getSharedManager().getLogs(jobId(id));
+    const ordered = asc ? all : [...all].reverse();
+    const sliceStart = Math.max(0, start);
+    const sliceEnd = end < 0 ? undefined : end + 1;
+    const logStrings = ordered.slice(sliceStart, sliceEnd).map((l) => `[${l.level}] ${l.message}`);
+    return { logs: logStrings, count: all.length };
   }
 
-  const response = await ctx.tcp!.send({ cmd: 'GetLogs', id, start, end });
+  const response = await ctx.tcp!.send({
+    cmd: 'GetLogs',
+    id,
+    start,
+    end,
+    ...(asc ? {} : { asc: false }),
+  });
   assertLogsFetched(response);
 
-  // Server returns { ok: true, data: { logs } }
-  const data = (response as { data?: { logs?: Array<{ message: string; level: string }> } }).data;
+  // Server returns { ok: true, data: { logs, count } }
+  const data = (
+    response as { data?: { logs?: Array<{ message: string; level: string }>; count?: number } }
+  ).data;
   const logs = data?.logs ?? [];
   const logStrings = logs.map((l) => `[${l.level}] ${l.message}`);
-  return { logs: logStrings, count: logs.length };
+  return { logs: logStrings, count: data?.count ?? logs.length };
 }
 
 /** Add a log entry to a job */
 export async function addJobLog(
   ctx: ManagementContext,
   id: string,
-  logRow: string
+  logRow: string,
+  keepLogs?: number
 ): Promise<number> {
   if (ctx.embedded) {
-    const success = getSharedManager().addLog(jobId(id), logRow);
+    const success = getSharedManager().addLog(jobId(id), logRow, 'info', keepLogs);
     return success ? 1 : 0;
   }
 
-  const response = await ctx.tcp!.send({ cmd: 'AddLog', id, message: logRow });
+  const response = await ctx.tcp!.send({
+    cmd: 'AddLog',
+    id,
+    message: logRow,
+    ...(keepLogs === undefined ? {} : { keepLogs }),
+  });
   return assertLogAdded(response) ? 1 : 0;
 }
 

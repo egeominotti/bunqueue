@@ -237,6 +237,7 @@ export async function pushJobBatch(
       eventType: 'pushed' as EventType,
       queue: job.queue,
       jobId: job.id,
+      name: job.name,
       timestamp: now,
     }));
     if (ctx.broadcastBatch) ctx.broadcastBatch(events);

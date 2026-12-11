@@ -3,6 +3,7 @@
  */
 
 import type { LockContext, BackgroundContext, StatsContext } from './types';
+import { processingShardIndex } from '../shared/hash';
 import type { PushContext } from './operations/push';
 import type { PullContext } from './operations/pull';
 import type { AckContext } from './operations/ack';
@@ -48,6 +49,7 @@ export class ContextFactory {
       timeoutScheduler: this.deps.timeoutScheduler,
       dependencyResults: this.deps.dependencyResults,
       clearFlowFailures: this.callbacks.clearFlowFailures,
+      onDedupNextJob: this.callbacks.onDedupNextJob,
       onChildTerminalFailure: this.callbacks.onChildTerminalFailure,
       onChildDependencyOption: this.callbacks.onChildDependencyOption,
     };
@@ -94,6 +96,7 @@ export class ContextFactory {
       unregisterQueueName: this.callbacks.unregisterQueueName,
       dashboardEmit: this.callbacks.emitDashboardEvent,
       clearFlowFailures: this.callbacks.clearFlowFailures,
+      onDedupNextJob: this.callbacks.onDedupNextJob,
       onChildTerminalFailure: this.callbacks.onChildTerminalFailure,
       onChildDependencyOption: this.callbacks.onChildDependencyOption,
       workerManager: this.deps.workerManager,
@@ -128,6 +131,8 @@ export class ContextFactory {
       storage: this.deps.storage,
       shards: this.deps.shards,
       shardLocks: this.deps.shardLocks,
+      getActiveJob: (id) => this.deps.processingShards[processingShardIndex(id)].get(id),
+      acquireActiveLock: (procIndex) => this.deps.processingLocks[procIndex].acquireWrite(),
       customIdLock: this.deps.customIdLock,
       completedJobs: this.deps.completedJobs,
       completedJobsData: this.deps.completedJobsData,
@@ -212,6 +217,7 @@ export class ContextFactory {
       needsBroadcast: this.deps.eventsManager.needsBroadcast.bind(this.deps.eventsManager),
       hasPendingDeps: this.callbacks.hasPendingDeps,
       onRepeat: this.callbacks.onRepeat,
+      onDedupNextJob: this.callbacks.onDedupNextJob,
       emitDashboardEvent: this.callbacks.emitDashboardEvent,
       onChildTerminalFailure: this.callbacks.onChildTerminalFailure,
       onChildDependencyOption: this.callbacks.onChildDependencyOption,

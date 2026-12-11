@@ -167,6 +167,7 @@ export async function pushJob(queue: string, input: JobInput, ctx: PushContext):
       eventType: 'pushed' as EventType,
       queue,
       jobId: result.job.id,
+      name: result.job.name,
       timestamp: now,
     });
   }

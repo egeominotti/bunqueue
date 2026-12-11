@@ -178,19 +178,25 @@ export async function moveJobToWaitingChildren(
   ctx: JobMoveContext,
   id: string,
   token?: string,
-  _opts?: { child?: { id: string; queue: string } }
+  opts?: { child?: { id: string; queue: string } }
 ): Promise<boolean> {
   if (ctx.embedded) {
     const manager = getSharedManager();
-    return manager.moveToWaitingChildren(jobId(id), token);
+    return manager.moveToWaitingChildren(jobId(id), token, opts);
   }
   if (!ctx.tcp) return false;
   const response = await ctx.tcp.send({
     cmd: 'MoveToWaitingChildren',
     id,
     ...(token === undefined ? {} : { token }),
+    ...(opts?.child ? { child: opts.child } : {}),
   });
   throwTokenResponse(response);
-  if (!response.ok) return false;
+  if (!response.ok) {
+    if (typeof response.error === 'string' && response.error !== 'Job is not active') {
+      throw new Error(response.error);
+    }
+    return false;
+  }
   return (response.data as { moved?: boolean } | undefined)?.moved ?? true;
 }
