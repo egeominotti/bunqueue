@@ -323,6 +323,9 @@ when `useLocks: false`, `batchSize` under native `batch`) are skipped. All timer
     or after `50 ms`. Frontier callback errors fall back to static `batchSize` and report
     `context: 'ack-threshold'` without rejecting ACKs.
   - `MAX_PENDING_ACKS = 10000` applies backpressure (never drops ACKs).
+  - Omits `tokens` on `ACKB` when no item in the batch carries a lock token (`useLocks: false`),
+    matching `JobHeartbeatB` and single `ACK` so PostgreSQL brokers resolve their internal
+    active lease token instead of rejecting explicit empty `""` entries on solo flushes.
   - Omits the `results` and `removeOnCompletes` arrays on `ACKB` when no item has a result
     or an active `removeOnComplete` policy (`KeepJobsPolicy`), taking the broker's fast
     `ackBatch` path. When any item carries an active worker-level `removeOnComplete` policy

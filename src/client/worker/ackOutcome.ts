@@ -128,16 +128,21 @@ export async function executeAckBatchRequest(
   const len = batch.length;
   const ids = new Array<string>(len);
   const tokens = new Array<string>(len);
+  let hasToken = false;
   let hasResult = false;
   let hasRemoveOnComplete = false;
   for (let i = 0; i < len; i++) {
     const a = batch[i];
     ids[i] = a.id;
-    tokens[i] = a.token ?? '';
+    const token = a.token ?? '';
+    tokens[i] = token;
+    if (token !== '') hasToken = true;
     if (a.result !== undefined) hasResult = true;
     if (hasActiveKeepJobs(a.removeOnComplete)) hasRemoveOnComplete = true;
   }
-  const cmd: Record<string, unknown> = { cmd: 'ACKB', ids, tokens };
+  const cmd: Record<string, unknown> = hasToken
+    ? { cmd: 'ACKB', ids, tokens }
+    : { cmd: 'ACKB', ids };
   if (hasResult || hasRemoveOnComplete) {
     const results = new Array<unknown>(len);
     for (let i = 0; i < len; i++) results[i] = batch[i].result;
