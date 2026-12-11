@@ -157,7 +157,20 @@ export async function runQueueControlContract(mode: CoreE2eMode): Promise<Covera
     await cleanWorker.close();
 
     const control = harness.queue<{ value: number }>('control');
+    let pausedCount = 0;
+    let resumedOnce = false;
+    const onPaused = () => {
+      pausedCount++;
+    };
+    tracker.call('Queue', 'on', () => control.on('paused', onPaused));
+    tracker.call('Queue', 'once', () =>
+      control.once('resumed', () => {
+        resumedOnce = true;
+      })
+    );
     tracker.call('Queue', 'pause', () => control.pause());
+    ensure(pausedCount === 1, 'Queue paused listener did not fire');
+    tracker.call('Queue', 'off', () => control.off('paused', onPaused));
     await eventually(
       () => control.isPausedAsync(),
       (paused) => paused === true,
@@ -168,6 +181,7 @@ export async function runQueueControlContract(mode: CoreE2eMode): Promise<Covera
       ensure(syncPaused, 'isPaused did not observe the paused queue');
     }
     tracker.call('Queue', 'resume', () => control.resume());
+    ensure(resumedOnce, 'Queue resumed once listener did not fire');
     await eventually(
       () => control.isPausedAsync(),
       (paused) => paused === false,

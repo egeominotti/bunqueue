@@ -2,7 +2,11 @@ import { sendHeartbeat } from '../workerHeartbeat';
 import { WorkerLifecycle } from './lifecycle';
 import type { WorkerDelivery } from './state';
 
-export abstract class WorkerBuffer<T = unknown, R = unknown> extends WorkerLifecycle<T, R> {
+export abstract class WorkerBuffer<
+  T = unknown,
+  R = unknown,
+  N extends string = string,
+> extends WorkerLifecycle<T, R, N> {
   protected bufferPulledJobs(deliveries: WorkerDelivery[]): void {
     if (
       this.opts.useLocks &&

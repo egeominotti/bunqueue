@@ -7,4 +7,4 @@ import type { Job } from './types';
 export const QueuePro = Queue;
 export const WorkerPro = Worker;
 export const QueueEventsPro = QueueEvents;
-export type JobPro<T = unknown> = Job<T>;
+export type JobPro<T = unknown, R = unknown, N extends string = string> = Job<T, R, N>;

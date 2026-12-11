@@ -15,7 +15,11 @@ import type { WorkerDelivery } from './state';
  */
 type PullResult = 'pulled' | 'empty' | 'refused';
 
-export abstract class WorkerPolling<T = unknown, R = unknown> extends WorkerBuffer<T, R> {
+export abstract class WorkerPolling<
+  T = unknown,
+  R = unknown,
+  N extends string = string,
+> extends WorkerBuffer<T, R, N> {
   protected rateLimitWaitSlots = 1;
 
   protected poll(): void {

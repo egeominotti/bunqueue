@@ -148,52 +148,40 @@ export class FlowProducer extends EventEmitter {
     });
     return this.closing;
   }
-
-  /** Disconnect from the server (BullMQ v5 compatible). Alias for close(). */
   disconnect(): Promise<void> {
     return this.close();
   }
-
-  /** Wait until the FlowProducer is ready (BullMQ v5 compatible). */
   async waitUntilReady(): Promise<void> {
     if (this.embedded) return;
     if (this.tcp) assertFlowTcpOk(await this.tcp.send({ cmd: 'Ping' }), 'Ping');
   }
-
-  /** Return aggregated TCP connection pool health, or null in embedded mode. */
   getHealth(): PoolHealth | null {
     return this.tcp ? this.tcp.getHealth() : null;
   }
-
-  // ============================================================================
-  // BullMQ v5 Compatible Methods
-  // ============================================================================
-
   /** Add a flow (BullMQ v5 compatible). Children are processed BEFORE their parent. */
-  async add<T = unknown>(flow: FlowJob<T>, opts?: FlowOpts): Promise<JobNode<T>> {
+  async add<T = unknown, R = unknown, N extends string = string>(
+    flow: FlowJob<T, N>,
+    opts?: FlowOpts
+  ): Promise<JobNode<T, R, N>> {
     const plan = planFlows([flow], opts);
     const snapshots = await commitFlow(this.pushCtx, plan.batch);
-    return this.buildPlannedNode(plan.roots[0], this.indexSnapshots(snapshots));
+    return this.buildPlannedNode<T, R, N>(plan.roots[0], this.indexSnapshots(snapshots));
   }
-
-  /** Add multiple flows (BullMQ v5 compatible). */
-  async addBulk<T = unknown>(flows: FlowJob<T>[]): Promise<JobNode<T>[]> {
+  async addBulk<T = unknown, R = unknown, N extends string = string>(
+    flows: FlowJob<T, N>[]
+  ): Promise<JobNode<T, R, N>[]> {
     const plan = planFlows(flows);
     const snapshots = await commitFlow(this.pushCtx, plan.batch);
     const snapshotsById = this.indexSnapshots(snapshots);
-    return plan.roots.map((root) => this.buildPlannedNode(root, snapshotsById));
+    return plan.roots.map((root) => this.buildPlannedNode<T, R, N>(root, snapshotsById));
   }
-
-  /** Get a flow tree starting from a job (BullMQ v5 compatible). */
-  async getFlow<T = unknown>(opts: GetFlowOpts): Promise<JobNode<T> | null> {
+  async getFlow<T = unknown, R = unknown, N extends string = string>(
+    opts: GetFlowOpts
+  ): Promise<JobNode<T, R, N> | null> {
     return readFlow<T>(
-      {
-        embedded: this.embedded,
-        tcp: this.tcp,
-        buildCallbacks: (queueName) => this.buildCallbacks(queueName),
-      },
+      { embedded: this.embedded, tcp: this.tcp, buildCallbacks: (q) => this.buildCallbacks(q) },
       opts
-    );
+    ) as Promise<JobNode<T, R, N> | null>;
   }
 
   // ============================================================================
@@ -277,18 +265,23 @@ export class FlowProducer extends EventEmitter {
     };
   }
 
-  private buildPlannedNode<T>(
+  private buildPlannedNode<T, R = unknown, N extends string = string>(
     node: PlannedFlowNode<T>,
     snapshots: ReadonlyMap<string, DomainJob>
-  ): JobNode<T> {
+  ): JobNode<T, R, N> {
     const snapshot = snapshots.get(String(node.id));
     if (!snapshot) throw new Error(`Committed flow snapshot missing for ${String(node.id)}`);
-    const children = node.children?.map((child) => this.buildPlannedNode(child, snapshots));
+    const children = node.children?.map((child) =>
+      this.buildPlannedNode<T, R, N>(child, snapshots)
+    );
     return {
-      job: createFlowJobObject(String(node.id), node.name, node.data as T, node.queueName, {
-        callbacks: this.buildCallbacks(node.queueName),
-        snapshot,
-      }),
+      job: createFlowJobObject<T, R, N>(
+        String(node.id),
+        node.name as N,
+        node.data as T,
+        node.queueName,
+        { callbacks: this.buildCallbacks(node.queueName), snapshot }
+      ),
       children: children && children.length > 0 ? children : undefined,
     };
   }

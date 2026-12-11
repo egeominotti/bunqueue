@@ -1,10 +1,15 @@
+import type { Job } from '../../types';
 import * as bullmqCompatOps from '../bullmqCompat';
 import * as workersOps from '../workers';
 import { QueueScheduling } from './scheduling';
 
 /** BullMQ compatibility helpers plus worker and metrics inspection. */
-export class QueueCompatibility<T> extends QueueScheduling<T> {
-  getPrioritized(start?: number, end?: number) {
+export class QueueCompatibility<
+  T = unknown,
+  R = unknown,
+  N extends string = string,
+> extends QueueScheduling<T, R, N> {
+  getPrioritized(start?: number, end?: number): Promise<Job<T, R, N>[]> {
     return bullmqCompatOps.getPrioritized<T>(
       {
         ...this.addCtx,
@@ -14,7 +19,7 @@ export class QueueCompatibility<T> extends QueueScheduling<T> {
       } as never,
       start,
       end
-    );
+    ) as Promise<Job<T, R, N>[]>;
   }
 
   getPrioritizedCount() {
@@ -26,8 +31,10 @@ export class QueueCompatibility<T> extends QueueScheduling<T> {
     } as never);
   }
 
-  getWaitingChildren(start?: number, end?: number) {
-    return bullmqCompatOps.getWaitingChildren<T>(this.addCtx as never, start, end);
+  getWaitingChildren(start?: number, end?: number): Promise<Job<T, R, N>[]> {
+    return bullmqCompatOps.getWaitingChildren<T>(this.addCtx as never, start, end) as Promise<
+      Job<T, R, N>[]
+    >;
   }
 
   getWaitingChildrenCount() {

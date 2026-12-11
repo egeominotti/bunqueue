@@ -4,7 +4,11 @@ import { Forwarder, type ForwardOptions, type RemoteQueueCtor } from '../forward
 import { QueueConnection } from './runtime/connection';
 
 /** Public Queue façade; behavior is implemented by focused runtime layers. */
-export class Queue<T = unknown> extends QueueConnection<T> {
+export class Queue<T = unknown, R = unknown, N extends string = string> extends QueueConnection<
+  T,
+  R,
+  N
+> {
   /**
    * Drain this queue's jobs to a remote bunqueue server (store-and-forward).
    * Remote failures leave jobs local and deterministic remote IDs prevent

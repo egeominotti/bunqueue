@@ -2,24 +2,33 @@ import type { PoolHealth } from '../../tcpPool';
 import type { ChangePriorityOpts } from '../../types';
 import * as controlOps from '../operations/control';
 import * as managementOps from '../operations/management';
+import { safeEmitQueueEvent } from '../types/events';
 import { QueueQueries } from './queries';
 
 /** Queue lifecycle controls and individual job management operations. */
-export class QueueControl<T> extends QueueQueries<T> {
+export class QueueControl<T = unknown, R = unknown, N extends string = string> extends QueueQueries<
+  T,
+  R,
+  N
+> {
   pause() {
     controlOps.pause(this.ctx);
+    safeEmitQueueEvent(this, 'paused');
   }
 
-  pauseAsync() {
-    return controlOps.pauseAsync(this.ctx);
+  async pauseAsync() {
+    await controlOps.pauseAsync(this.ctx);
+    safeEmitQueueEvent(this, 'paused');
   }
 
   resume() {
     controlOps.resume(this.ctx);
+    safeEmitQueueEvent(this, 'resumed');
   }
 
-  resumeAsync() {
-    return controlOps.resumeAsync(this.ctx);
+  async resumeAsync() {
+    await controlOps.resumeAsync(this.ctx);
+    safeEmitQueueEvent(this, 'resumed');
   }
 
   drain() {
@@ -57,10 +66,12 @@ export class QueueControl<T> extends QueueQueries<T> {
 
   remove(id: string) {
     managementOps.remove(this.ctx, id);
+    safeEmitQueueEvent(this, 'removed', id);
   }
 
-  removeAsync(id: string) {
-    return managementOps.removeAsync(this.ctx, id);
+  async removeAsync(id: string) {
+    await managementOps.removeAsync(this.ctx, id);
+    safeEmitQueueEvent(this, 'removed', id);
   }
 
   retryJob(id: string) {
@@ -72,21 +83,25 @@ export class QueueControl<T> extends QueueQueries<T> {
   }
 
   clean(grace: number, limit: number, type?: string) {
-    return managementOps.clean(
+    const ids = managementOps.clean(
       this.ctx,
       grace,
       limit,
       type as 'completed' | 'wait' | 'active' | 'paused' | 'delayed' | 'failed'
     );
+    safeEmitQueueEvent(this, 'cleaned', ids, type === 'waiting' ? 'wait' : (type ?? 'completed'));
+    return ids;
   }
 
-  cleanAsync(grace: number, limit: number, type?: string) {
-    return managementOps.cleanAsync(
+  async cleanAsync(grace: number, limit: number, type?: string) {
+    const ids = await managementOps.cleanAsync(
       this.ctx,
       grace,
       limit,
       type as 'completed' | 'wait' | 'active' | 'paused' | 'delayed' | 'failed'
     );
+    safeEmitQueueEvent(this, 'cleaned', ids, type === 'waiting' ? 'wait' : (type ?? 'completed'));
+    return ids;
   }
 
   promoteJobs(opts?: { count?: number }) {
@@ -97,8 +112,9 @@ export class QueueControl<T> extends QueueQueries<T> {
     return managementOps.promoteJob(this.ctx, id);
   }
 
-  updateJobProgress(id: string, progress: number | object) {
-    return managementOps.updateJobProgress(this.ctx, id, progress);
+  async updateJobProgress(id: string, progress: number | object) {
+    await managementOps.updateJobProgress(this.ctx, id, progress);
+    safeEmitQueueEvent(this, 'progress', id, progress);
   }
 
   getJobLogs(id: string, start?: number, end?: number, _asc?: boolean) {

@@ -36,6 +36,7 @@ import {
   Connection,
   ConnectionPool,
   FlowProducer,
+  Job,
   Queue,
   QueueEvents,
   QueueGroup,
@@ -43,11 +44,20 @@ import {
   Worker,
 } from '${specifier}';
 const options = { connection: { host: 'localhost', port: 6789 } };
-const queue = new Queue<{ value: number }>('types', options);
-const worker = new Worker<{ value: number }>('types', async job => {
+const queue = new Queue<{ value: number }, string, 'compute'>('types', options);
+queue.on('waiting', (job) => {
+  const n: 'compute' = job.name;
+  void n;
+});
+const limit: number = Job.PRIORITY_LIMIT;
+const created = Job.create(queue, 'compute', { value: 1 });
+const fromId = Job.fromId(queue, '1');
+const worker = new Worker<{ value: number }, string, 'compute'>('types', async job => {
   await job.updateProgress(10);
-  return job.data.value;
+  return String(job.data.value);
 }, options);
+const manualWorker = new Worker<{ value: number }>('types', null, options);
+const urlWorker = new Worker('types', new URL('file:///processor.mjs'), options);
 const events = new QueueEvents('types', options);
 const flow = new FlowProducer(options);
 const sandbox = new SandboxedWorker('types', { ...options, processor: '/processor.mjs' });
@@ -57,10 +67,13 @@ const conn = new Connection({ host: 'localhost', port: 6789 });
 const pool = new ConnectionPool(2, { host: 'localhost', port: 6789 });
 const admin = new BrokerAdmin({ host: 'localhost', port: 6789 });
 // @ts-expect-error The generated declarations must preserve payload type checking.
-void queue.add('invalid', { value: 'wrong' });
+void queue.add('compute', { value: 'wrong' });
+// @ts-expect-error The generated declarations must preserve job name union checking.
+void queue.add('other', { value: 1 });
 // @ts-expect-error Bun globals must not leak into Node consumers.
 void Bun.sleep(1);
-void queue; void worker; void events; void flow; void sandbox; void group; void simple; void conn; void pool; void admin;
+void queue; void worker; void manualWorker; void urlWorker; void limit; void created; void fromId;
+void events; void flow; void sandbox; void group; void simple; void conn; void pool; void admin;
 ${legacyBlock}
 `;
 }

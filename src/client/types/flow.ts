@@ -20,8 +20,8 @@ export interface ObservableLike<T> {
   }): { unsubscribe(): void } | (() => void) | undefined;
 }
 
-export type Processor<T = unknown, R = unknown> = (
-  job: Job<T & FlowJobData>,
+export type Processor<T = unknown, R = unknown, N extends string = string> = (
+  job: Job<T & FlowJobData, unknown, N>,
   context?: ProcessorContext
 ) => Promise<R> | ObservableLike<R> | R;
 

@@ -11,7 +11,8 @@ import { buildFlowJobCoreMethods } from './flowJobCoreMethods';
 import { buildFlowJobMoveMethods } from './flowJobMoveMethods';
 import type { FlowJobCallbacks, FlowJobRuntime } from './flowJobTypes';
 import { getSharedManager } from './manager';
-import type { Job, JobStateType } from './types';
+import { Job } from './job';
+import type { JobStateType } from './types';
 
 export type { FlowJobCallbacks } from './flowJobTypes';
 
@@ -117,13 +118,13 @@ interface FlowJobObjectOptions {
 }
 
 /** Create a Job object for a newly committed or fetched flow node. */
-export function createFlowJobObject<T>(
+export function createFlowJobObject<T, R = unknown, N extends string = string>(
   id: string,
-  name: string,
+  name: N,
   data: T,
   queueName: string,
   factoryOptions: FlowJobObjectOptions = {}
-): Job<T> {
+): Job<T, R, N> {
   const { callbacks, snapshot } = factoryOptions;
   const timestamp = Date.now();
   const runtime: FlowJobRuntime = {
@@ -134,31 +135,34 @@ export function createFlowJobObject<T>(
     tcp: callbacks?.tcp ?? null,
     getState: buildStateResolver(id, callbacks),
   };
-  const result = {
-    id,
-    name,
-    data,
-    queueName,
-    attemptsMade: 0,
-    timestamp,
-    progress: 0,
-    delay: 0,
-    processedOn: undefined,
-    finishedOn: undefined,
-    stacktrace: null,
-    stalledCounter: 0,
-    priority: 0,
-    parentKey: undefined,
-    opts: {},
-    token: undefined,
-    processedBy: undefined,
-    deduplicationId: undefined,
-    repeatJobKey: undefined,
-    attemptsStarted: 0,
-    ...buildFlowJobCoreMethods(runtime),
-    ...defaultSerialization(id, name, data, queueName, timestamp),
-    ...buildFlowJobMoveMethods(runtime),
-  } as Job<T>;
+  const result = Object.setPrototypeOf(
+    {
+      id,
+      name,
+      data,
+      queueName,
+      attemptsMade: 0,
+      timestamp,
+      progress: 0,
+      delay: 0,
+      processedOn: undefined,
+      finishedOn: undefined,
+      stacktrace: null,
+      stalledCounter: 0,
+      priority: 0,
+      parentKey: undefined,
+      opts: {},
+      token: undefined,
+      processedBy: undefined,
+      deduplicationId: undefined,
+      repeatJobKey: undefined,
+      attemptsStarted: 0,
+      ...buildFlowJobCoreMethods(runtime),
+      ...defaultSerialization(id, name, data, queueName, timestamp),
+      ...buildFlowJobMoveMethods(runtime),
+    },
+    Job.prototype
+  ) as Job<T, R, N>;
 
   if (!snapshot) return result;
   const options = buildJobOpts(snapshot);

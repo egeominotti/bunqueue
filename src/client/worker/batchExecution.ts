@@ -47,8 +47,8 @@ function combineAbortSignals(signals: AbortSignal[]): {
 }
 
 /** Coordinates one processor invocation across independently acknowledged jobs. */
-export class BatchExecution<T, R> {
-  private readonly jobs: Array<Job<T & FlowJobData> | undefined>;
+export class BatchExecution<T, R, N extends string = string> {
+  private readonly jobs: Array<Job<T & FlowJobData, unknown, N> | undefined>;
   private readonly failures: Array<Error | undefined>;
   private readonly signals: AbortSignal[];
   private readonly ready = createDeferred<undefined>();
@@ -56,7 +56,7 @@ export class BatchExecution<T, R> {
   private outcome: Promise<R> | null = null;
 
   constructor(
-    private readonly processor: Processor<T, R>,
+    private readonly processor: Processor<T, R, N>,
     private readonly size: number
   ) {
     this.jobs = new Array(size);
@@ -64,11 +64,13 @@ export class BatchExecution<T, R> {
     this.signals = new Array(size);
   }
 
-  handler(index: number): Processor<T, R> {
+  handler(index: number): Processor<T, R, N> {
     return async (job, context) => {
       this.jobs[index] = job;
       job.getBatch = () =>
-        this.jobs.filter((member): member is Job<T & FlowJobData> => member !== undefined);
+        this.jobs.filter(
+          (member): member is Job<T & FlowJobData, unknown, N> => member !== undefined
+        );
       job.setAsFailed = (error: Error) => {
         this.failures[index] = error;
       };
@@ -77,7 +79,7 @@ export class BatchExecution<T, R> {
       await this.ready.promise;
 
       if (!this.outcome) {
-        const leader = this.jobs[0] as Job<T & FlowJobData>;
+        const leader = this.jobs[0] as Job<T & FlowJobData, unknown, N>;
         const signals = this.signals.slice();
         this.signals.length = 0;
         this.outcome = Promise.resolve().then(async () => {

@@ -4,7 +4,11 @@ import { safeEmitWorkerEvent } from '../safeEmit';
 import { WorkerManual } from './manual';
 import type { WorkerDelivery } from './state';
 
-export abstract class WorkerLifecycle<T = unknown, R = unknown> extends WorkerManual<T, R> {
+export abstract class WorkerLifecycle<
+  T = unknown,
+  R = unknown,
+  N extends string = string,
+> extends WorkerManual<T, R, N> {
   private returningBatches = 0;
 
   async close(force = false): Promise<void> {
@@ -72,6 +76,7 @@ export abstract class WorkerLifecycle<T = unknown, R = unknown> extends WorkerMa
     this.cancelledJobs.clear();
     if (this.groupLimiter) this.groupLimiter.clear();
 
+    if (this.sandboxCleanup) await this.sandboxCleanup();
     if (this.tcpPool) this.tcpPool.close();
     this.closed = true;
     this._closing = false;

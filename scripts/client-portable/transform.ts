@@ -88,7 +88,8 @@ export function portableSource(path: string, content: string, runtimePath: strin
           throw new Error(`Unreviewed Bun module ${moduleReference?.getText(source)} in ${path}`);
         }
         if (
-          path.endsWith('/client/sandboxed/runtime/pool.ts') &&
+          (path.endsWith('/client/sandboxed/runtime/pool.ts') ||
+            path.endsWith('/client/sandboxed/runtime/spawn.ts')) &&
           ts.isNewExpression(node) &&
           ts.isIdentifier(node.expression) &&
           node.expression.text === 'Worker'

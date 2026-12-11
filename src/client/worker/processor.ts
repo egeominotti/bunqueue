@@ -4,7 +4,7 @@
  */
 
 import type { EventEmitter } from 'node:events';
-import type { FlowJobData } from '../types';
+import type { FlowJobData, Job } from '../types';
 import { createPublicJob } from '../types';
 import type { Job as InternalJob } from '../../domain/types/job';
 import { getSharedManager } from '../manager';
@@ -38,9 +38,9 @@ function safeEmitProcessorError(emitter: EventEmitter, error: Error): void {
 /**
  * Process a single job
  */
-export async function processJob<T, R>(
+export async function processJob<T, R, N extends string = string>(
   internalJob: InternalJob,
-  config: ProcessorConfig<T, R>
+  config: ProcessorConfig<T, R, N>
 ): Promise<void> {
   const { processor, embedded, tcp, ackBatcher, emitter, token } = config;
   const jobIdStr = String(internalJob.id);
@@ -51,11 +51,11 @@ export async function processJob<T, R>(
   const jobCtx = new WorkerJobContext(
     internalJob,
     getStatelessHandlers(embedded, tcp),
-    config,
+    config as unknown as ProcessorConfig<unknown, unknown>,
     manualMove
   );
-  const job = createPublicJob<T & FlowJobData>(jobCtx);
-  jobCtx.jobHolder.current = job;
+  const job = createPublicJob<T & FlowJobData, unknown, N>(jobCtx);
+  jobCtx.jobHolder.current = job as unknown as Job<FlowJobData>;
 
   if (emitter.listenerCount('active') > 0) {
     safeEmitWorkerEvent(emitter, 'active', 'active-listener', jobIdStr, job);

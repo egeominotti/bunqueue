@@ -1,6 +1,6 @@
 # Client SDK: Worker (& sandboxed)
 
-> **Category:** Client SDK · **Source:** `src/client/worker/worker.ts`, `src/client/worker/runtime/`, `src/client/worker/types/`, `src/client/worker/handlers/`, `src/client/worker/processor.ts`, `src/client/worker/processorOutcome.ts`, `src/client/worker/outcomeRetry.ts`, `src/client/worker/processorResult.ts`, `src/client/worker/batchExecution.ts`, `src/client/worker/ackBatcher.ts`, `src/client/worker/ackFrontier.ts`, `src/client/worker/workerPull.ts`, `src/client/worker/pullFailureLog.ts`, `src/client/worker/workerHeartbeat.ts`, `src/domain/job/timeoutRule.ts`, `src/client/queue-events/tcpSubscription.ts`, `src/client/sandboxed/worker.ts`, `src/client/sandboxed/runtime/`, `src/client/sandboxed/types/`, `src/client/sandboxed/wrapper.ts`, `src/client/sandboxed/queueOps.ts`
+> **Category:** Client SDK · **Source:** `src/client/worker/worker.ts`, `src/client/worker/runtime/`, `src/client/worker/types/`, `src/client/worker/handlers/`, `src/client/worker/processor.ts`, `src/client/worker/processorOutcome.ts`, `src/client/worker/outcomeRetry.ts`, `src/client/worker/processorResult.ts`, `src/client/worker/sandboxProcessor.ts`, `src/client/worker/batchExecution.ts`, `src/client/worker/ackBatcher.ts`, `src/client/worker/ackFrontier.ts`, `src/client/worker/workerPull.ts`, `src/client/worker/pullFailureLog.ts`, `src/client/worker/workerHeartbeat.ts`, `src/domain/job/timeoutRule.ts`, `src/client/queue-events/tcpSubscription.ts`, `src/client/sandboxed/worker.ts`, `src/client/sandboxed/runtime/`, `src/client/sandboxed/types/`, `src/client/sandboxed/wrapper.ts`, `src/client/sandboxed/queueOps.ts`
 
 ## Purpose
 
@@ -35,17 +35,21 @@ Does NOT own:
 
 ## Public Interface
 
-### `Worker<T, R>`
+### `Worker<T, R, N>`
 
 ```ts
-class Worker<T = unknown, R = unknown> extends EventEmitter {
+class Worker<T = unknown, R = unknown, N extends string = string> extends EventEmitter {
+  constructor(
+    name: string,
+    processor?: string | URL | null | Processor<T, R, N>,
+    options?: WorkerOptions
+  );
   static RateLimitError(): RateLimitError;
   readonly name: string; // logical queue name (BullMQ v5 parity)
   readonly workerName: string; // effective registered name (`opts.name ?? queueKey`)
   readonly opts: ExtendedWorkerOptions;
-  constructor(name: string, processor: Processor<T, R>, opts?: WorkerOptions);
 
-  run(): void;
+  run(): void; // throws 'No process function is defined.' when constructed with null/undefined processor
   pause(): void;
   resume(): void;
   isRunning(): boolean;
@@ -57,8 +61,8 @@ class Worker<T = unknown, R = unknown> extends EventEmitter {
   waitUntilReady(): Promise<void>; // TCP: Ping + stalled subscription readiness; embedded: no-op
   getHealth(): WorkerHealth;
 
-  getNextJob(token?: string, opts?: { block?: boolean }): Promise<ManualJob<T> | undefined>;
-  processJobManually(job, token?, fetchNextCallback?): Promise<ManualJob<T> | undefined>;
+  getNextJob(token?: string, opts?: { block?: boolean }): Promise<ManualJob<T, N> | undefined>;
+  processJobManually(job, token?, fetchNextCallback?): Promise<ManualJob<T, N> | undefined>;
   extendJobLocks(jobIds: string[], tokens: string[], duration?: number | null): Promise<number>;
 
   cancelJob(jobId: string, reason?: string): boolean;
@@ -68,13 +72,15 @@ class Worker<T = unknown, R = unknown> extends EventEmitter {
   getRateLimiterInfo(): { current: number; max: number; duration: number } | null;
   rateLimit(expireTimeMs: number): void; // non-positive / NaN / Infinity / null = no-op; non-number throws
   isRateLimited(): boolean;
-  rateLimitGroup(job: Job<T>, duration: number): Promise<void>;
+  rateLimitGroup(job: Job<T, unknown, N>, duration: number): Promise<void>;
 
   startStalledCheckTimer(): Promise<void>; // no-op (server-side)
   delay(ms?: number, abortController?: AbortController): Promise<void>;
   close(force?: boolean): Promise<void>;
 }
 ```
+
+When constructed with a `string` file path or `file:` `URL`, `resolveWorkerProcessor()` (`src/client/worker/sandboxProcessor.ts`) wraps a pooled sandbox thread via `spawnSandboxThread()` (`src/client/sandboxed/runtime/spawn.ts`), chaining `progress`/`log`/`stream` side effects in order, retiring threads on explicit `job.fail()` or `AbortSignal`, and cleaning up threads and temp wrappers on `close()`. Passing `null` or `undefined` enters manual mode (`autorun` skipped, `getNextJob()` enabled, `run()`/`processJobManually()` throw `'No process function is defined.'`).
 
 ### `SandboxedWorker<T>`
 

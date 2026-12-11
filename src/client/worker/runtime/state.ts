@@ -12,6 +12,7 @@ import type { HeartbeatDeps } from '../workerHeartbeat';
 import { WorkerRateLimiter } from '../workerRateLimiter';
 import type { ExtendedWorkerOptions, TcpConnection, WorkerEventMap } from '../types';
 import { createTcpPool, resolveWorkerOptions } from './options';
+import { resolveWorkerProcessor } from '../sandboxProcessor';
 import type { TcpEventSubscription } from '../../queue-events/tcpSubscription';
 
 export interface PulledJob {
@@ -25,12 +26,17 @@ export interface WorkerDelivery extends PulledJob {
   lockLost?: boolean;
 }
 
-export abstract class WorkerState<T = unknown, R = unknown> extends EventEmitter {
+export abstract class WorkerState<
+  T = unknown,
+  R = unknown,
+  N extends string = string,
+> extends EventEmitter {
   readonly name: string;
   readonly workerName: string;
   protected readonly queueKey: string;
   readonly opts: ExtendedWorkerOptions;
-  protected readonly processor: Processor<T, R>;
+  protected readonly processor: Processor<T, R, N> | null;
+  protected readonly sandboxCleanup?: () => Promise<void>;
   protected readonly embedded: boolean;
   protected readonly tcp: TcpConnection | null;
   protected readonly tcpPool: TcpConnectionPool | null;
@@ -48,9 +54,9 @@ export abstract class WorkerState<T = unknown, R = unknown> extends EventEmitter
   protected pollTimer: SafeTimer | null = null;
   protected pollDeadline: number | null = null;
   protected consecutiveErrors = 0;
-  protected readonly pulledJobIds: Set<string> = new Set();
-  protected readonly jobTokens: Map<string, string> = new Map();
-  protected readonly cancelledJobs: Set<string> = new Set();
+  protected readonly pulledJobIds = new Set<string>();
+  protected readonly jobTokens = new Map<string, string>();
+  protected readonly cancelledJobs = new Set<string>();
   private readonly abortControllers = new Map<string, Set<AbortController>>();
   private deliverySequence = 0;
   protected readonly currentDeliveries = new Map<string, WorkerDelivery>();
@@ -72,34 +78,48 @@ export abstract class WorkerState<T = unknown, R = unknown> extends EventEmitter
   protected lastDrainedEmit = 0;
   protected stalledUnsubscribe: (() => void) | null = null;
   protected stalledSubscription: TcpEventSubscription | null = null;
-
   get id(): string {
     return this.workerId;
   }
-
-  on<K extends keyof WorkerEventMap<T, R>>(event: K, listener: WorkerEventMap<T, R>[K]): this;
+  on<K extends keyof WorkerEventMap<T, R, N>>(event: K, listener: WorkerEventMap<T, R, N>[K]): this;
   on(event: string, listener: (...args: any[]) => void): this;
   on(event: string, listener: (...args: any[]) => void): this {
     return super.on(event, listener);
   }
-
-  once<K extends keyof WorkerEventMap<T, R>>(event: K, listener: WorkerEventMap<T, R>[K]): this;
+  once<K extends keyof WorkerEventMap<T, R, N>>(
+    event: K,
+    listener: WorkerEventMap<T, R, N>[K]
+  ): this;
   once(event: string, listener: (...args: any[]) => void): this;
   once(event: string, listener: (...args: any[]) => void): this {
     return super.once(event, listener);
   }
-
-  off<K extends keyof WorkerEventMap<T, R>>(event: K, listener: WorkerEventMap<T, R>[K]): this;
+  off<K extends keyof WorkerEventMap<T, R, N>>(
+    event: K,
+    listener: WorkerEventMap<T, R, N>[K]
+  ): this;
   off(event: string, listener: (...args: any[]) => void): this;
   off(event: string, listener: (...args: any[]) => void): this {
     return super.off(event, listener);
   }
 
-  constructor(name: string, processor: Processor<T, R>, options: WorkerOptions = {}) {
+  constructor(
+    name: string,
+    processor?: string | URL | null | Processor<T, R, N>,
+    options?: WorkerOptions
+  );
+  constructor(name: string, processor: Processor<T, R, N>, options?: WorkerOptions);
+  constructor(
+    name: string,
+    processor?: string | URL | null | Processor<T, R, N>,
+    options: WorkerOptions = {}
+  ) {
     super();
     this.name = name;
     this.queueKey = (options.prefixKey ?? '') + name;
-    this.processor = processor;
+    const resolved = resolveWorkerProcessor(this.queueKey, processor);
+    this.processor = resolved.processor;
+    this.sandboxCleanup = resolved.cleanup;
     this.embedded = options.embedded ?? FORCE_EMBEDDED;
     this.startedAt = Date.now();
     this.workerId = `worker-${this.queueKey}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
@@ -137,7 +157,7 @@ export abstract class WorkerState<T = unknown, R = unknown> extends EventEmitter
       });
     }
 
-    if (this.opts.autorun) this.run();
+    if (this.processor && this.opts.autorun) this.run();
   }
 
   protected trackDelivery(item: PulledJob): WorkerDelivery {
@@ -153,15 +173,12 @@ export abstract class WorkerState<T = unknown, R = unknown> extends EventEmitter
   protected currentDelivery(jobId: string): WorkerDelivery | undefined {
     return this.currentDeliveries.get(jobId);
   }
-
   protected isCurrentDelivery(delivery: WorkerDelivery): boolean {
     return this.currentDeliveries.get(String(delivery.job.id))?.generation === delivery.generation;
   }
-
   protected isActiveDelivery(delivery: WorkerDelivery): boolean {
     return this.activeDeliveries.get(String(delivery.job.id))?.has(delivery.generation) ?? false;
   }
-
   protected beginDelivery(delivery: WorkerDelivery): void {
     const jobId = String(delivery.job.id);
     let generations = this.activeDeliveries.get(jobId);
@@ -173,11 +190,9 @@ export abstract class WorkerState<T = unknown, R = unknown> extends EventEmitter
     if (this.groupLimiter) delivery.reservedGroup = this.groupLimiter.reserve(delivery.job);
     if (!this.embedded) this.unqueuedAckCandidates.add(delivery.generation);
   }
-
   protected queueAckCandidate(delivery: WorkerDelivery): void {
     this.unqueuedAckCandidates.delete(delivery.generation);
   }
-
   protected retireAckCandidate(delivery: WorkerDelivery): void {
     if (this.unqueuedAckCandidates.delete(delivery.generation)) {
       this.ackBatcher.notifyCapacityChanged();

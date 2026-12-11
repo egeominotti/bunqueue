@@ -96,18 +96,21 @@ export class CoreE2eHarness {
     };
   }
 
-  queue<T = unknown>(label: string, options: QueueOptions = {}): Queue<T> {
-    const queue = new Queue<T>(this.unique(label), this.queueOptions(options));
+  queue<T = unknown, R = unknown, N extends string = string>(
+    label: string,
+    options: QueueOptions = {}
+  ): Queue<T, R, N> {
+    const queue = new Queue<T, R, N>(this.unique(label), this.queueOptions(options));
     this.cleanups.push(() => queue.disconnect());
     return queue;
   }
 
-  worker<T = unknown, R = unknown>(
+  worker<T = unknown, R = unknown, N extends string = string>(
     queueName: string,
-    processor: (job: Job<T>) => R | Promise<R>,
+    processor: (job: Job<T, unknown, N>) => R | Promise<R>,
     options: WorkerOptions = {}
-  ): Worker<T, R> {
-    const worker = new Worker<T, R>(queueName, processor, this.workerOptions(options));
+  ): Worker<T, R, N> {
+    const worker = new Worker<T, R, N>(queueName, processor, this.workerOptions(options));
     this.cleanups.push(async () => {
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {

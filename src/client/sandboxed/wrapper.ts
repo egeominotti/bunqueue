@@ -70,44 +70,55 @@ export async function createWrapperScript(
   // top-level await, so the thread dies with that error: the pool counts it a crash.
   const wrapperCode = `
 // Sandboxed Worker Wrapper
-const loaded = import(${serializedPath}).then((module) => module.default);
+const loaded = import(${serializedPath}).then((module) =>
+  typeof module.default === 'function' ? module.default : module.default?.default ?? module.default
+);
 
 self.onmessage = async (event) => {
   const { type, job } = event.data;
   if (type !== 'job') return;
 
+  let failed = false;
   try {
     const processor = await loaded;
+    const reportProgress = (value) => {
+      if (!failed) self.postMessage({ type: 'progress', jobId: job.id, progress: value });
+    };
     const result = await processor({
       id: job.id,
       name: job.name,
       data: job.data,
       queue: job.queue,
+      queueName: job.queue,
       attempts: job.attempts,
+      attemptsMade: job.attempts,
       parentId: job.parentId,
       processedBy: job.processedBy,
-      progress: (value) => {
-        self.postMessage({ type: 'progress', jobId: job.id, progress: value });
-      },
+      progress: reportProgress,
+      updateProgress: reportProgress,
       log: (message) => {
-        self.postMessage({ type: 'log', jobId: job.id, message });
+        if (!failed) self.postMessage({ type: 'log', jobId: job.id, message });
       },
       stream: (data, opts) => {
-        self.postMessage({ type: 'stream', jobId: job.id, data, event: opts?.event });
+        if (!failed) self.postMessage({ type: 'stream', jobId: job.id, data, event: opts?.event });
       },
       fail: (error) => {
+        if (failed) return;
+        failed = true;
         const msg = typeof error === 'string' ? error : error instanceof Error ? error.message : String(error);
         self.postMessage({ type: 'fail', jobId: job.id, error: msg });
       },
     });
 
-    self.postMessage({ type: 'result', jobId: job.id, result });
+    if (!failed) self.postMessage({ type: 'result', jobId: job.id, result });
   } catch (err) {
-    self.postMessage({
-      type: 'error',
-      jobId: job.id,
-      error: err instanceof Error ? err.message : String(err),
-    });
+    if (!failed) {
+      self.postMessage({
+        type: 'error',
+        jobId: job.id,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
   }
 };
 

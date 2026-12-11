@@ -1,4 +1,5 @@
-import type { ChangePriorityOpts, Job } from '../../types';
+import { Job } from '../../job';
+import type { ChangePriorityOpts } from '../../types';
 import { removeJobDeduplicationKey } from '../../jobDeduplication';
 import { waitJobUntilFinished } from '../../jobWait';
 import { getSharedManager } from '../../manager';
@@ -13,20 +14,20 @@ import { reflectFields } from './reflection';
 import { serializeReturnvalue } from '../jobMetadata';
 import { assertFlowTcpOk } from '../../flowJobTypes';
 import { sendJobStreamChunk } from '../operations/jobStream';
-export function createSimpleJob<T>(
+export function createSimpleJob<T, R = unknown, N extends string = string>(
   id: string,
-  name: string,
+  name: N,
   data: T,
   timestamp: number,
   ctx: SimpleJobContext
-): Job<T> {
+): Job<T, R, N> {
   const { queueName, embedded, tcp, meta } = ctx;
   const reflected = reflectFields(id, queueName, meta);
   const attemptsMade = meta?.attemptsMade ?? 0;
   const attemptsStarted = meta?.attemptsStarted ?? attemptsMade;
   const progress = meta?.progress ?? 0;
   const stalledCounter = meta?.stalledCounter ?? 0;
-  return {
+  const job: Job<T, R, N> = {
     id,
     name,
     data,
@@ -38,7 +39,7 @@ export function createSimpleJob<T>(
     processedOn: meta?.processedOn,
     finishedOn: meta?.finishedOn,
     stacktrace: reflected.stacktrace,
-    returnvalue: reflected.returnvalue,
+    returnvalue: reflected.returnvalue as R | undefined,
     failedReason: reflected.failedReason,
     stalledCounter,
     priority: reflected.priority,
@@ -146,7 +147,7 @@ export function createSimpleJob<T>(
       timestamp,
       attemptsMade,
       stacktrace: reflected.stacktrace,
-      returnvalue: reflected.returnvalue,
+      returnvalue: reflected.returnvalue as R | undefined,
       failedReason: reflected.failedReason,
       processedOn: meta?.processedOn,
       finishedOn: meta?.finishedOn,
@@ -207,11 +208,9 @@ export function createSimpleJob<T>(
         if (state === 'delayed') return await manager.promote(jobId(id));
         if (state === 'failed') {
           const job = await manager.getJob(jobId(id));
-          if (!job) return false;
-          return manager.retryDlq(job.queue, jobId(id)) > 0;
+          return job ? manager.retryDlq(job.queue, jobId(id)) > 0 : false;
         }
-        if (state === 'waiting' || state === 'prioritized') return true;
-        return false;
+        return state === 'waiting' || state === 'prioritized';
       }
       if (!tcp) return false;
       const response = await tcp.send({
@@ -226,22 +225,18 @@ export function createSimpleJob<T>(
     },
     moveToDelayed: async (targetTimestamp, token) => {
       const delay = args.delayUntil(targetTimestamp);
-      if (embedded) {
-        await getSharedManager().moveToDelayed(jobId(id), delay, token);
-        return;
-      }
-      if (tcp) {
-        const response = await tcp.send({
-          cmd: 'MoveToDelayed',
-          id,
-          delay,
-          ...(token === undefined ? {} : { token }),
-        });
-        if (response.ok !== true) {
-          throw new Error(
-            typeof response.error === 'string' ? response.error : 'MoveToDelayed failed'
-          );
-        }
+      if (embedded) return void (await getSharedManager().moveToDelayed(jobId(id), delay, token));
+      if (!tcp) return;
+      const response = await tcp.send({
+        cmd: 'MoveToDelayed',
+        id,
+        delay,
+        ...(token === undefined ? {} : { token }),
+      });
+      if (response.ok !== true) {
+        throw new Error(
+          typeof response.error === 'string' ? response.error : 'MoveToDelayed failed'
+        );
       }
     },
     moveToWaitingChildren: async (token) => {
@@ -259,7 +254,8 @@ export function createSimpleJob<T>(
       }
       return response.ok === true;
     },
-    waitUntilFinished: (queueEvents, ttl) => waitJobUntilFinished(ctx, id, queueEvents, ttl),
+    waitUntilFinished: (queueEvents, ttl) =>
+      waitJobUntilFinished(ctx, id, queueEvents, ttl) as Promise<R>,
     discard: () => {
       // Not awaited (sync API); a failure is reported by backgroundCommand.ts.
       const reporting = { name: queueName };
@@ -295,4 +291,5 @@ export function createSimpleJob<T>(
       assertFlowTcpOk(response, 'RemoveUnprocessedChildren');
     },
   };
+  return Object.setPrototypeOf(job, Job.prototype) as Job<T, R, N>;
 }

@@ -24,9 +24,12 @@ import '../require-bun';
 
 export { defineConfig } from '../config/types';
 export type { BunqueueConfig } from '../config/types';
+export { Job } from './job';
+export type { JobQueueLike, JobQueueMethods } from './job';
 export { Queue } from './queue';
+export type { QueueEventMap } from './queue/types/events';
 export { Worker } from './worker';
-export type { ManualJob } from './worker/types';
+export type { ManualJob, WorkerEventMap } from './worker/types';
 export { Bunqueue } from './bunqueue';
 export type {
   BunqueueOptions,
@@ -83,7 +86,6 @@ export type {
   AdvancedWorkerOptions,
   BackoffOptions,
   BackoffStrategy,
-  Job,
   JobOptions,
   GroupJobOptions,
   GroupWorkerOptions,

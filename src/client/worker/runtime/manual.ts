@@ -13,7 +13,11 @@ import type { ManualJob } from '../types';
 import { WorkerControl } from './control';
 import type { WorkerDelivery } from './state';
 
-export abstract class WorkerManual<T = unknown, R = unknown> extends WorkerControl<T, R> {
+export abstract class WorkerManual<
+  T = unknown,
+  R = unknown,
+  N extends string = string,
+> extends WorkerControl<T, R, N> {
   /** Rate limit of the console line for pull failures nobody listens to. */
   private readonly pullFailureLog = new PullFailureLog();
 
@@ -34,11 +38,11 @@ export abstract class WorkerManual<T = unknown, R = unknown> extends WorkerContr
   private async registerManualJob(
     job: InternalJob,
     token: string | null
-  ): Promise<ManualJob<T> | undefined> {
+  ): Promise<ManualJob<T, N> | undefined> {
     const payload = resolvePublicJobPayload(job);
-    const manualJob: ManualJob<T> = {
+    const manualJob: ManualJob<T, N> = {
       ...materializeJob(job),
-      name: payload.name,
+      name: payload.name as N,
       data: payload.data as T,
       ...(job.processedBy !== undefined ? { processedBy: job.processedBy } : {}),
       ...(token ? { token } : {}),
@@ -51,7 +55,10 @@ export abstract class WorkerManual<T = unknown, R = unknown> extends WorkerContr
     return manualJob;
   }
 
-  async getNextJob(token?: string, opts?: { block?: boolean }): Promise<ManualJob<T> | undefined> {
+  async getNextJob(
+    token?: string,
+    opts?: { block?: boolean }
+  ): Promise<ManualJob<T, N> | undefined> {
     if (this._closing || this.closed) return undefined;
     this.pendingPull++;
     try {
@@ -61,7 +68,7 @@ export abstract class WorkerManual<T = unknown, R = unknown> extends WorkerContr
     }
   }
 
-  private async pullManualJob(token?: string, block = false): Promise<ManualJob<T> | undefined> {
+  private async pullManualJob(token?: string, block = false): Promise<ManualJob<T, N> | undefined> {
     const pullTimeout = block ? this.opts.pollTimeout : 0;
     if (this.embedded) {
       const manager = getSharedManager();
@@ -125,10 +132,11 @@ export abstract class WorkerManual<T = unknown, R = unknown> extends WorkerContr
   }
 
   async processJobManually(
-    job: ManualJob<T>,
+    job: ManualJob<T, N>,
     token?: string,
-    fetchNextCallback?: () => Promise<ManualJob<T> | undefined>
-  ): Promise<ManualJob<T> | undefined> {
+    fetchNextCallback?: () => Promise<ManualJob<T, N> | undefined>
+  ): Promise<ManualJob<T, N> | undefined> {
+    if (!this.processor) throw new Error('No process function is defined.');
     if (this._closing || this.closed) return undefined;
 
     const jobIdStr = String(job.id);

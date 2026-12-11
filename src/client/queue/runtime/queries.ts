@@ -15,10 +15,15 @@ import * as queryOps from '../operations/query';
 import * as queryStateOps from '../operations/queryStates';
 import * as groupOps from '../operations/groups';
 import { normalizeGroupId } from '../../groupId';
+import { safeEmitQueueEvent } from '../types/events';
 import { QueueState } from './state';
 
 /** Job creation, lookup, state-listing, and count operations. */
-export class QueueQueries<T> extends QueueState<T> {
+export class QueueQueries<T = unknown, R = unknown, N extends string = string> extends QueueState<
+  T,
+  R,
+  N
+> {
   getGroupJobsCount(groupId: string): Promise<number> {
     return groupOps.getGroupJobsCount(this.ctx, groupId);
   }
@@ -71,14 +76,14 @@ export class QueueQueries<T> extends QueueState<T> {
     return groupOps.isGroupPaused(this.ctx, groupId);
   }
 
-  async getGroupJobs(groupId: string, start = 0, end = -1): Promise<Job<T>[]> {
+  async getGroupJobs(groupId: string, start = 0, end = -1): Promise<Job<T, R, N>[]> {
     const normalized = normalizeGroupId(groupId);
     const jobs = (await this.getJobsAsync({
       state: ['waiting', 'prioritized', 'delayed'],
       start: 0,
       end: -1,
       asc: true,
-    })) as Job<T>[];
+    })) as Job<T, R, N>[];
     const grouped = jobs.filter((job) => String(job.opts.group?.id) === normalized);
     return grouped.slice(start, end < 0 ? undefined : end + 1);
   }
@@ -91,11 +96,12 @@ export class QueueQueries<T> extends QueueState<T> {
     return counts;
   }
 
-  add(name: string, data: T, opts?: JobOptions): Promise<Job<T>> {
+  add(name: N, data: T, opts?: JobOptions): Promise<Job<T, R, N>> {
     const defaultOpts = this.opts.defaultJobOptions;
     const isDurable = Boolean(opts?.durable ?? defaultOpts?.durable);
     const hasGroupMaxSize = (opts?.group?.maxSize ?? defaultOpts?.group?.maxSize) !== undefined;
     const hasParent = (opts?.parent ?? defaultOpts?.parent) !== undefined;
+    let pending: Promise<Job<T, R, N>>;
     if (this.addBatcher && !isDurable && !hasGroupMaxSize && !hasParent) {
       // Validate before batching: an invalid add must not fail the rest of its PUSHB.
       try {
@@ -103,17 +109,28 @@ export class QueueQueries<T> extends QueueState<T> {
       } catch (error) {
         return Promise.reject(error as Error);
       }
-      return this.addBatcher.enqueue(name, data, opts) as Promise<Job<T>>;
+      pending = this.addBatcher.enqueue(name, data, opts) as Promise<Job<T, R, N>>;
+    } else {
+      pending = addOps.add(this.addCtx, name, data, opts) as Promise<Job<T, R, N>>;
     }
-    return addOps.add(this.addCtx, name, data, opts);
+    if (this.listenerCount('waiting') === 0) return pending;
+    return pending.then((job) => {
+      safeEmitQueueEvent(this, 'waiting', job);
+      return job;
+    });
   }
 
-  addBulk(jobs: Array<{ name: string; data: T; opts?: JobOptions }>): Promise<Job<T>[]> {
-    return addOps.addBulk(this.addCtx, jobs);
+  addBulk(jobs: Array<{ name: N; data: T; opts?: JobOptions }>): Promise<Job<T, R, N>[]> {
+    const pending = addOps.addBulk(this.addCtx, jobs) as Promise<Job<T, R, N>[]>;
+    if (this.listenerCount('waiting') === 0) return pending;
+    return pending.then((added) => {
+      for (const job of added) safeEmitQueueEvent(this, 'waiting', job);
+      return added;
+    });
   }
 
-  getJob(id: string): Promise<Job<T> | null> {
-    return queryOps.getJob(this.queryCtx, id);
+  getJob(id: string): Promise<Job<T, R, N> | null> {
+    return queryOps.getJob(this.queryCtx, id) as Promise<Job<T, R, N> | null>;
   }
 
   getJobState(id: string): Promise<JobStateType> {
@@ -137,52 +154,57 @@ export class QueueQueries<T> extends QueueState<T> {
     start?: number;
     end?: number;
     asc?: boolean;
-  }): Job<T>[] {
-    return queryOps.getJobs(this.queryCtx, opts);
+  }): Job<T, R, N>[] {
+    return queryOps.getJobs(this.queryCtx, opts) as Job<T, R, N>[];
   }
 
-  getJobsAsync(opts?: { state?: string | string[]; start?: number; end?: number; asc?: boolean }) {
-    return queryOps.getJobsAsync(this.queryCtx, opts);
+  getJobsAsync(opts?: {
+    state?: string | string[];
+    start?: number;
+    end?: number;
+    asc?: boolean;
+  }): Promise<Job<T, R, N>[]> {
+    return queryOps.getJobsAsync(this.queryCtx, opts) as Promise<Job<T, R, N>[]>;
   }
 
-  getWaiting(start?: number, end?: number) {
-    return queryStateOps.getWaiting<T>(this.queryCtx, start, end);
+  getWaiting(start?: number, end?: number): Job<T, R, N>[] {
+    return queryStateOps.getWaiting<T>(this.queryCtx, start, end) as Job<T, R, N>[];
   }
 
-  getWaitingAsync(start?: number, end?: number) {
-    return queryStateOps.getWaitingAsync<T>(this.queryCtx, start, end);
+  getWaitingAsync(start?: number, end?: number): Promise<Job<T, R, N>[]> {
+    return queryStateOps.getWaitingAsync<T>(this.queryCtx, start, end) as Promise<Job<T, R, N>[]>;
   }
 
-  getDelayed(start?: number, end?: number) {
-    return queryStateOps.getDelayed<T>(this.queryCtx, start, end);
+  getDelayed(start?: number, end?: number): Job<T, R, N>[] {
+    return queryStateOps.getDelayed<T>(this.queryCtx, start, end) as Job<T, R, N>[];
   }
 
-  getDelayedAsync(start?: number, end?: number) {
-    return queryStateOps.getDelayedAsync<T>(this.queryCtx, start, end);
+  getDelayedAsync(start?: number, end?: number): Promise<Job<T, R, N>[]> {
+    return queryStateOps.getDelayedAsync<T>(this.queryCtx, start, end) as Promise<Job<T, R, N>[]>;
   }
 
-  getActive(start?: number, end?: number) {
-    return queryStateOps.getActive<T>(this.queryCtx, start, end);
+  getActive(start?: number, end?: number): Job<T, R, N>[] {
+    return queryStateOps.getActive<T>(this.queryCtx, start, end) as Job<T, R, N>[];
   }
 
-  getActiveAsync(start?: number, end?: number) {
-    return queryStateOps.getActiveAsync<T>(this.queryCtx, start, end);
+  getActiveAsync(start?: number, end?: number): Promise<Job<T, R, N>[]> {
+    return queryStateOps.getActiveAsync<T>(this.queryCtx, start, end) as Promise<Job<T, R, N>[]>;
   }
 
-  getCompleted(start?: number, end?: number) {
-    return queryStateOps.getCompleted<T>(this.queryCtx, start, end);
+  getCompleted(start?: number, end?: number): Job<T, R, N>[] {
+    return queryStateOps.getCompleted<T>(this.queryCtx, start, end) as Job<T, R, N>[];
   }
 
-  getCompletedAsync(start?: number, end?: number) {
-    return queryStateOps.getCompletedAsync<T>(this.queryCtx, start, end);
+  getCompletedAsync(start?: number, end?: number): Promise<Job<T, R, N>[]> {
+    return queryStateOps.getCompletedAsync<T>(this.queryCtx, start, end) as Promise<Job<T, R, N>[]>;
   }
 
-  getFailed(start?: number, end?: number) {
-    return queryStateOps.getFailed<T>(this.queryCtx, start, end);
+  getFailed(start?: number, end?: number): Job<T, R, N>[] {
+    return queryStateOps.getFailed<T>(this.queryCtx, start, end) as Job<T, R, N>[];
   }
 
-  getFailedAsync(start?: number, end?: number) {
-    return queryStateOps.getFailedAsync<T>(this.queryCtx, start, end);
+  getFailedAsync(start?: number, end?: number): Promise<Job<T, R, N>[]> {
+    return queryStateOps.getFailedAsync<T>(this.queryCtx, start, end) as Promise<Job<T, R, N>[]>;
   }
 
   getJobCounts() {

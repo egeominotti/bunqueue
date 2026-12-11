@@ -14,8 +14,13 @@ import { runEmbeddedHeartbeatTick, startHeartbeat } from '../workerHeartbeat';
 import { resolveWorkerConcurrency } from './options';
 import { WorkerState } from './state';
 
-export abstract class WorkerControl<T = unknown, R = unknown> extends WorkerState<T, R> {
+export abstract class WorkerControl<
+  T = unknown,
+  R = unknown,
+  N extends string = string,
+> extends WorkerState<T, R, N> {
   run(): void {
+    if (!this.processor) throw new Error('No process function is defined.');
     if (this.running || this.closed || this._closing || this._closingPromise !== null) return;
     this.running = true;
     this.paused = false;
@@ -132,7 +137,7 @@ export abstract class WorkerControl<T = unknown, R = unknown> extends WorkerStat
     if (this.closed) return;
     const wasPaused = this.paused;
     this.paused = false;
-    this.run();
+    if (this.processor) this.run();
     if (wasPaused) safeEmitWorkerEvent(this, 'resumed', 'resumed-listener', '');
   }
 
@@ -231,7 +236,7 @@ export abstract class WorkerControl<T = unknown, R = unknown> extends WorkerStat
     return this.rateLimiter.isRateLimited();
   }
 
-  async rateLimitGroup(job: Job<T>, duration: number): Promise<void> {
+  async rateLimitGroup(job: Job<T, unknown, N>, duration: number): Promise<void> {
     const groupId = job.opts.group?.id;
     if (groupId === undefined) throw new Error('Cannot rate limit a job without a group');
     if (!Number.isSafeInteger(duration) || duration <= 0) {

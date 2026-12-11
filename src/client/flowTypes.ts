@@ -14,9 +14,9 @@ export interface FlowProducerOptions {
 }
 
 /** Step definition in a flow (legacy bunqueue API) */
-export interface FlowStep<T = unknown> {
+export interface FlowStep<T = unknown, N extends string = string> {
   /** Job name */
-  name: string;
+  name: N;
   /** Queue name */
   queueName: string;
   /** Job data */
@@ -24,7 +24,7 @@ export interface FlowStep<T = unknown> {
   /** Job options */
   opts?: JobOptions;
   /** Child steps (for tree structures) */
-  children?: FlowStep<T>[];
+  children?: FlowStep<T, N>[];
 }
 
 /** Result of adding a flow (legacy bunqueue API) */
@@ -37,9 +37,9 @@ export interface FlowResult {
  * FlowJob - BullMQ v5 compatible flow job definition.
  * Children are processed BEFORE the parent.
  */
-export interface FlowJob<T = unknown> {
+export interface FlowJob<T = unknown, N extends string = string> {
   /** Job name */
-  name: string;
+  name: N;
   /** Queue name */
   queueName: string;
   /** Job data */
@@ -47,18 +47,18 @@ export interface FlowJob<T = unknown> {
   /** Job options */
   opts?: JobOptions;
   /** Child jobs (processed BEFORE this job) */
-  children?: FlowJob<T>[];
+  children?: FlowJob<T, N>[];
 }
 
 /**
  * JobNode - BullMQ v5 compatible result from adding a flow.
  * Contains the job and its children nodes.
  */
-export interface JobNode<T = unknown> {
+export interface JobNode<T = unknown, R = unknown, N extends string = string> {
   /** The job instance */
-  job: Job<T>;
+  job: Job<T, R, N>;
   /** Child nodes (if any) */
-  children?: JobNode<T>[];
+  children?: JobNode<T, R, N>[];
 }
 
 /**

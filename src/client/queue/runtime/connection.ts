@@ -2,7 +2,11 @@ import { peekSharedManager } from '../../manager';
 import { QueueCompatibility } from './compatibility';
 
 /** Queue batching shutdown and transport cleanup. */
-export class QueueConnection<T> extends QueueCompatibility<T> {
+export class QueueConnection<
+  T = unknown,
+  R = unknown,
+  N extends string = string,
+> extends QueueCompatibility<T, R, N> {
   async disconnect(): Promise<void> {
     if (this.addBatcher) {
       await this.addBatcher.flush();
@@ -21,5 +25,6 @@ export class QueueConnection<T> extends QueueCompatibility<T> {
     // retry backoff is armed it writes nothing and the rows stay under the buffer's
     // retry and critical-loss handling.
     if (this.embedded) peekSharedManager()?.flushPendingWrites();
+    this.removeAllListeners();
   }
 }

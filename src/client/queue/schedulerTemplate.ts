@@ -12,8 +12,8 @@ import { normalizeKeepJobs } from '../../domain/types/jobs/retention';
 import type { CronJobOptions } from '../../domain/types/cron';
 import type { JobOptions } from '../types';
 
-export interface JobTemplate<T = unknown> {
-  name?: string;
+export interface JobTemplate<T = unknown, N extends string = string> {
+  name?: N;
   data?: T;
   opts?: JobOptions;
 }

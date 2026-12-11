@@ -1,4 +1,5 @@
-import type { ChangePriorityOpts, Job, JobJson, JobJsonRaw, JobOptions } from '../../types';
+import { Job } from '../../job';
+import type { ChangePriorityOpts, JobJson, JobJsonRaw } from '../../types';
 import { removeJobDeduplicationKey } from '../../jobDeduplication';
 import { waitJobUntilFinished } from '../../jobWait';
 import { buildFailCommand } from '../failWire';
@@ -23,40 +24,18 @@ import { assertFlowTcpOk } from '../../flowJobTypes';
 import { sendJobStreamChunk } from '../operations/jobStream';
 
 /** Prototype-backed TCP Job proxy (avoids allocating ~34 closures per job). */
-class TcpJobProxy<T> implements Job<T> {
-  readonly id: string;
-  readonly name: string;
-  readonly data: T;
-  readonly queueName: string;
-  readonly attemptsMade: number;
-  readonly timestamp: number;
-  progress: number;
-  readonly delay: number;
-  readonly processedOn?: number;
-  readonly finishedOn?: number;
-  readonly stacktrace: string[] | null;
-  returnvalue?: unknown;
-  readonly failedReason?: string;
-  readonly stalledCounter: number;
-  readonly priority: number;
-  readonly parent?: { id: string; queueQualifiedName: string };
-  readonly parentKey?: string;
-  readonly opts: JobOptions;
-  readonly token?: string = undefined;
-  readonly processedBy?: string;
-  readonly deduplicationId?: string;
-  readonly repeatJobKey?: string;
-  readonly attemptsStarted: number;
+class TcpJobProxy<T, R = unknown, N extends string = string> extends Job<T, R, N> {
   readonly #ctx: JobProxyContext;
 
   constructor(
     id: string,
-    name: string,
+    name: N,
     data: T,
     ctx: JobProxyContext,
     meta?: JobReflectionMeta,
     now?: number
   ) {
+    super();
     this.id = id;
     this.name = name;
     this.data = data;
@@ -85,7 +64,7 @@ class TcpJobProxy<T> implements Job<T> {
     this.finishedOn = meta.finishedOn;
     this.processedBy = meta.processedBy;
     this.stacktrace = reflected.stacktrace;
-    this.returnvalue = reflected.returnvalue;
+    this.returnvalue = reflected.returnvalue as R | undefined;
     this.failedReason = reflected.failedReason;
     this.stalledCounter = meta.stalledCounter ?? 0;
     this.priority = reflected.priority;
@@ -96,8 +75,8 @@ class TcpJobProxy<T> implements Job<T> {
     this.repeatJobKey = reflected.repeatJobKey;
   }
 
-  async updateProgress(progress: number, message?: string): Promise<void> {
-    const update = progressUpdate(progress, message);
+  override async updateProgress(progress: number | object, message?: string): Promise<void> {
+    const update = progressUpdate(progress as number, message);
     assertProgressUpdated(await this.#ctx.tcp.send({ cmd: 'Progress', id: this.id, ...update }));
   }
   async log(message: string): Promise<void> {
@@ -116,8 +95,8 @@ class TcpJobProxy<T> implements Job<T> {
   retry() {
     return this.#ctx.retryJob(this.id);
   }
-  getChildrenValues<R = unknown>() {
-    return this.#ctx.getChildrenValues(this.id) as Promise<Record<string, R>>;
+  override getChildrenValues<ChildR = unknown>() {
+    return this.#ctx.getChildrenValues(this.id) as Promise<Record<string, ChildR>>;
   }
   async isWaiting() {
     return (await this.#ctx.getJobState(this.id)) === 'waiting';
@@ -187,15 +166,13 @@ class TcpJobProxy<T> implements Job<T> {
     };
   }
 
-  toJSON(): JobJson<T> {
-    return buildJobJson(this);
+  override toJSON(): JobJson<T, R, N> {
+    return buildJobJson(this) as JobJson<T, R, N>;
   }
-
-  asJSON(): JobJsonRaw {
+  override asJSON(): JobJsonRaw {
     return buildJobJsonRaw(this);
   }
-
-  async moveToCompleted(returnValue: unknown, token?: string): Promise<null> {
+  override async moveToCompleted(returnValue: unknown, token?: string): Promise<null> {
     assertFlowTcpOk(
       await this.#ctx.tcp.send({
         cmd: 'ACK',
@@ -207,12 +184,10 @@ class TcpJobProxy<T> implements Job<T> {
     );
     return null;
   }
-
-  async moveToFailed(error: Error, token?: string): Promise<void> {
+  override async moveToFailed(error: Error, token?: string): Promise<void> {
     assertFlowTcpOk(await this.#ctx.tcp.send(buildFailCommand(this.id, error, token)), 'FAIL');
   }
-
-  async moveToWait(token?: string): Promise<boolean> {
+  override async moveToWait(token?: string): Promise<boolean> {
     const response = await this.#ctx.tcp.send({
       cmd: 'MoveToWait',
       id: this.id,
@@ -223,8 +198,7 @@ class TcpJobProxy<T> implements Job<T> {
     }
     return response.ok === true;
   }
-
-  async moveToDelayed(targetTimestamp: number, token?: string): Promise<void> {
+  override async moveToDelayed(targetTimestamp: number, token?: string): Promise<void> {
     const delay = delayUntil(targetTimestamp);
     assertFlowTcpOk(
       await this.#ctx.tcp.send({
@@ -236,8 +210,7 @@ class TcpJobProxy<T> implements Job<T> {
       'MoveToDelayed'
     );
   }
-
-  async moveToWaitingChildren(token?: string): Promise<boolean> {
+  override async moveToWaitingChildren(token?: string): Promise<boolean> {
     const response = await this.#ctx.tcp.send({
       cmd: 'MoveToWaitingChildren',
       id: this.id,
@@ -248,51 +221,47 @@ class TcpJobProxy<T> implements Job<T> {
     }
     return response.ok === true;
   }
-
-  waitUntilFinished(queueEvents: Parameters<Job<T>['waitUntilFinished']>[0], ttl?: number) {
-    return waitJobUntilFinished({ tcp: this.#ctx.tcp }, this.id, queueEvents, ttl);
+  override waitUntilFinished(
+    queueEvents: Parameters<Job<T, R, N>['waitUntilFinished']>[0],
+    ttl?: number
+  ): Promise<R> {
+    return waitJobUntilFinished({ tcp: this.#ctx.tcp }, this.id, queueEvents, ttl) as Promise<R>;
   }
-
-  discard(): void {
+  override discard(): void {
     sendInBackground({ name: this.queueName, tcp: this.#ctx.tcp }, { cmd: 'Discard', id: this.id });
   }
-
-  async getFailedChildrenValues(): Promise<Record<string, string>> {
+  override async getFailedChildrenValues(): Promise<Record<string, string>> {
     const response = await this.#ctx.tcp.send({ cmd: 'GetFailedChildrenValues', id: this.id });
     assertFlowTcpOk(response, 'GetFailedChildrenValues');
     return (response.values as Record<string, string> | undefined) ?? {};
   }
-
-  async getIgnoredChildrenFailures(): Promise<Record<string, string>> {
+  override async getIgnoredChildrenFailures(): Promise<Record<string, string>> {
     const response = await this.#ctx.tcp.send({ cmd: 'GetIgnoredChildrenFailures', id: this.id });
     assertFlowTcpOk(response, 'GetIgnoredChildrenFailures');
     return (response.values as Record<string, string> | undefined) ?? {};
   }
-
-  async removeChildDependency(): Promise<boolean> {
+  override async removeChildDependency(): Promise<boolean> {
     const response = await this.#ctx.tcp.send({ cmd: 'RemoveChildDependency', id: this.id });
     assertFlowTcpOk(response, 'RemoveChildDependency');
     return (response.removed as boolean | undefined) ?? false;
   }
-
-  removeDeduplicationKey() {
+  override removeDeduplicationKey() {
     return removeJobDeduplicationKey(this.id, false, this.#ctx.tcp);
   }
-
-  async removeUnprocessedChildren(): Promise<void> {
+  override async removeUnprocessedChildren(): Promise<void> {
     const response = await this.#ctx.tcp.send({ cmd: 'RemoveUnprocessedChildren', id: this.id });
     assertFlowTcpOk(response, 'RemoveUnprocessedChildren');
   }
 }
 
 /** Create a full Job proxy whose methods use the TCP transport. */
-export function createJobProxy<T>(
+export function createJobProxy<T, R = unknown, N extends string = string>(
   id: string,
-  name: string,
+  name: N,
   data: T,
   ctx: JobProxyContext,
   meta?: JobReflectionMeta,
   now?: number
-): Job<T> {
+): Job<T, R, N> {
   return new TcpJobProxy(id, name, data, ctx, meta, now);
 }

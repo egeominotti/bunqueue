@@ -1,16 +1,20 @@
 # Client SDK: Queue
 
-> **Category:** Client SDK · **Source:** `src/client/queue/queue.ts`, `src/client/queue/runtime/`, `src/client/queue/types/`, `src/client/queue/operations/`, `src/client/queue/job-proxy/`, `src/client/queue/dlq.ts`, `src/client/queue/backgroundCommand.ts`, `src/client/queue/addBatcher.ts`, `src/client/events.ts`, `src/client/queue-events/`, `src/client/types/events.ts`, `src/client/jobConversion.ts`, `src/client/jobRemoval.ts`, `src/client/jobWait.ts`, `src/client/job-wait/`, `src/client/manager.ts`, `src/client/queueGroup.ts`
+> **Category:** Client SDK · **Source:** `src/client/job.ts`, `src/client/jobJson.ts`, `src/client/queue/queue.ts`, `src/client/queue/runtime/`, `src/client/queue/types/`, `src/client/queue/operations/`, `src/client/queue/job-proxy/`, `src/client/queue/dlq.ts`, `src/client/queue/backgroundCommand.ts`, `src/client/queue/addBatcher.ts`, `src/client/events.ts`, `src/client/queue-events/`, `src/client/types/events.ts`, `src/client/jobConversion.ts`, `src/client/jobRemoval.ts`, `src/client/jobWait.ts`, `src/client/job-wait/`, `src/client/manager.ts`, `src/client/queueGroup.ts`
 
 ## Purpose
 
-Producer-side, BullMQ-style `Queue<T>` SDK surface driving **embedded mode**
+Producer-side, BullMQ-style `Queue<T, R, N> extends EventEmitter` SDK surface driving **embedded mode**
 (`getSharedManager`) or **TCP mode** (`TcpConnectionPool` + `AddBatcher`). Its thin
 façade inherits focused runtime capabilities (`state`, `queries`, `control`,
 `configuration`, `scheduling`, `compatibility`, `connection`) with contracts under
-`queue/types/`. Also exports `QueuePro` (`Queue`), `QueueEventsPro` (`QueueEvents`),
-`JobPro<T>`, `QueueEvents<R, P>`, `QueueGroup`, and error classes `UnrecoverableError`,
-`DelayedError`, and `RateLimitError`.
+`queue/types/` (including typed `QueueEventMap<T, R, N>` for `waiting`, `paused`, `resumed`,
+`cleaned`, `removed`, `progress`, and `error`). Also exports runtime `class Job<T, R, N>`
+(with `Job.PRIORITY_LIMIT`, `Job.fromId`, `Job.fromJSON`, `Job.create`, `Job.createBulk`,
+`Job.addJobLog`, and `instanceof Job` across all job factories), `QueuePro` (`Queue`),
+`QueueEventsPro` (`QueueEvents`), `JobPro<T, R, N>`, `QueueEvents<R, P>`, `QueueGroup`,
+and error classes `UnrecoverableError`, `DelayedError`, `RateLimitError`, `WaitingError`,
+and `WaitingChildrenError`.
 
 TCP operations never lazily initialize a local embedded SQLite manager (`createDlqJobMethods`
 and `QueueGroup.listQueuesAsync()` inspect the shared manager only via `peekSharedManager`).
@@ -58,6 +62,17 @@ Does NOT own:
   `safeTimeout`).
 
 ## Public Interface
+
+### Runtime `Job` Class & Queue Events (`src/client/job.ts`, `src/client/queue/types/events.ts`)
+
+- Runtime `class Job<T, R, N>` exposes `Job.PRIORITY_LIMIT` (`2_097_152`), `Job.fromId(queue, id)`,
+  `Job.fromJSON(queue, json, jobId?)` (with prototype-safe JSON parsing and `WeakMap`-bound live
+  queue methods), `Job.create(queue, name, data, opts?)`, `Job.createBulk(queue, jobs)`, and
+  `Job.addJobLog(queue, jobId, logRow, keepLogs?)`. Every job factory returns `instanceof Job`.
+- `Queue<T, R, N>` extends `EventEmitter` with typed `QueueEventMap<T, R, N>` (`waiting` on
+  `add`/`addBulk`, `paused`, `resumed`, `removed`, `progress`, `cleaned`, and `error` fallback for
+  fire-and-forget failures). Non-error emissions use `safeEmitQueueEvent` so a throwing listener
+  never rejects or aborts committed queue mutations; `close()` calls `removeAllListeners()`.
 
 ### Add & Bulk (`operations/add/`)
 

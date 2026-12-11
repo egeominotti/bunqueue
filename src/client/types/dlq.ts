@@ -17,8 +17,8 @@ export type FailureReason =
   | 'worker_lost'
   | 'unknown';
 
-export interface DlqEntry<T = unknown> {
-  job: Job<T>;
+export interface DlqEntry<T = unknown, R = unknown, N extends string = string> {
+  job: Job<T, R, N>;
   enteredAt: number;
   reason: FailureReason;
   error: string | null;

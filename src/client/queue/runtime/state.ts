@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import type {
   ChangePriorityOpts,
   ConnectionOptions,
@@ -9,13 +10,18 @@ import { getSharedManager } from '../../manager';
 import { resolveToken } from '../../resolveToken';
 import { TcpConnectionPool, getSharedPool, releaseSharedPool } from '../../tcpPool';
 import { AddBatcher, resolveAutoBatchConfig } from '../addBatcher';
-import { backgroundErrorRouter } from '../backgroundCommand';
+import {
+  type BackgroundCommandError,
+  backgroundErrorRouter,
+  errorEventListener,
+} from '../backgroundCommand';
 import { FORCE_EMBEDDED } from '../helpers';
 import * as addOps from '../operations/add';
 import type { QueueRuntime } from '../types';
+import type { QueueEventMap } from '../types/events';
 
 /** Owns Queue connection state and builds the shared operation contexts. */
-export class QueueState<T> {
+export class QueueState<T = unknown, R = unknown, N extends string = string> extends EventEmitter {
   readonly name: string;
   protected readonly queueKey: string;
   protected readonly prefixKey: string;
@@ -26,13 +32,44 @@ export class QueueState<T> {
   protected readonly addBatcher: AddBatcher<unknown> | null;
   private connectionReleased = false;
   /** Hears the failures of the fire-and-forget commands (see backgroundCommand.ts). */
-  private readonly onBackgroundError = backgroundErrorRouter(this);
-  private cachedCtx: ReturnType<QueueState<T>['buildCtx']> | null = null;
-  private cachedAddCtx: ReturnType<QueueState<T>['buildAddCtx']> | null = null;
-  private cachedQueryCtx: ReturnType<QueueState<T>['buildQueryCtx']> | null = null;
-  private cachedMoveCtx: ReturnType<QueueState<T>['buildMoveCtx']> | null = null;
+  private readonly onBackgroundError: (error: BackgroundCommandError) => boolean;
+  private cachedCtx: ReturnType<QueueState<T, R, N>['buildCtx']> | null = null;
+  private cachedAddCtx: ReturnType<QueueState<T, R, N>['buildAddCtx']> | null = null;
+  private cachedQueryCtx: ReturnType<QueueState<T, R, N>['buildQueryCtx']> | null = null;
+  private cachedMoveCtx: ReturnType<QueueState<T, R, N>['buildMoveCtx']> | null = null;
+
+  override on<K extends keyof QueueEventMap<T, R, N>>(
+    event: K,
+    listener: QueueEventMap<T, R, N>[K]
+  ): this;
+  override on(event: string | symbol, listener: (...args: any[]) => void): this;
+  override on(event: string | symbol, listener: (...args: any[]) => void): this {
+    return super.on(event, listener);
+  }
+
+  override once<K extends keyof QueueEventMap<T, R, N>>(
+    event: K,
+    listener: QueueEventMap<T, R, N>[K]
+  ): this;
+  override once(event: string | symbol, listener: (...args: any[]) => void): this;
+  override once(event: string | symbol, listener: (...args: any[]) => void): this {
+    return super.once(event, listener);
+  }
+
+  override off<K extends keyof QueueEventMap<T, R, N>>(
+    event: K,
+    listener: QueueEventMap<T, R, N>[K]
+  ): this;
+  override off(event: string | symbol, listener: (...args: any[]) => void): this;
+  override off(event: string | symbol, listener: (...args: any[]) => void): this {
+    return super.off(event, listener);
+  }
 
   constructor(name: string, opts: QueueOptions = {}) {
+    super();
+    const router = backgroundErrorRouter(this);
+    const emitter = errorEventListener(this);
+    this.onBackgroundError = (error) => router(error) || emitter(error);
     this.name = name;
     this.prefixKey = opts.prefixKey ?? '';
     this.queueKey = this.prefixKey + name;
@@ -116,7 +153,7 @@ export class QueueState<T> {
   }
 
   private buildAddCtx() {
-    const queue = this as unknown as QueueRuntime<T>;
+    const queue = this as unknown as QueueRuntime<T, R, N>;
     const getJobState = (id: string) => queue.getJobState(id);
     const removeAsync = (id: string) => queue.removeAsync(id);
     const retryJob = (id: string) => queue.retryJob(id);
@@ -179,7 +216,7 @@ export class QueueState<T> {
   }
 
   private buildQueryCtx() {
-    const queue = this as unknown as QueueRuntime<T>;
+    const queue = this as unknown as QueueRuntime<T, R, N>;
     return {
       ...this.ctx,
       getJobState: (id: string) => queue.getJobState(id),
@@ -220,7 +257,7 @@ export class QueueState<T> {
   }
 
   private buildMoveCtx() {
-    const queue = this as unknown as QueueRuntime<T>;
+    const queue = this as unknown as QueueRuntime<T, R, N>;
     return {
       ...this.ctx,
       getJobState: (id: string) => queue.getJobState(id),

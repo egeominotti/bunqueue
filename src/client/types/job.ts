@@ -1,5 +1,7 @@
 import type { JobOptions } from './options';
-import type { JobStreamReceipt, StreamChunkOptions } from '../../domain/types/jobStream';
+import type { Job } from '../job';
+
+export type { Job };
 
 export type JobStateType =
   | 'waiting'
@@ -11,9 +13,9 @@ export type JobStateType =
   | 'waiting-children'
   | 'unknown';
 
-export interface JobJson<T = unknown> {
+export interface JobJson<T = unknown, R = unknown, N extends string = string> {
   id: string;
-  name: string;
+  name: N;
   data: T;
   opts: JobOptions;
   progress: number;
@@ -21,7 +23,7 @@ export interface JobJson<T = unknown> {
   timestamp: number;
   attemptsMade: number;
   stacktrace: string[] | null;
-  returnvalue?: unknown;
+  returnvalue?: R;
   failedReason?: string;
   finishedOn?: number;
   processedOn?: number;
@@ -68,72 +70,43 @@ export interface JobDependenciesCount {
   unprocessed: number;
 }
 
-/** Public BullMQ-compatible job contract. */
-export interface Job<T = unknown> {
-  id: string;
-  name: string;
-  data: T;
-  queueName: string;
-  attemptsMade: number;
-  timestamp: number;
-  progress: number;
-  returnvalue?: unknown;
-  failedReason?: string;
-  parent?: { id: string; queueQualifiedName: string };
-  delay: number;
-  processedOn?: number;
-  finishedOn?: number;
-  stacktrace: string[] | null;
-  stalledCounter: number;
-  priority: number;
-  parentKey?: string;
-  opts: JobOptions;
-  token?: string;
-  processedBy?: string;
-  deduplicationId?: string;
-  repeatJobKey?: string;
-  attemptsStarted: number;
-
-  updateProgress(progress: number | object, message?: string): Promise<void>;
-  log(message: string): Promise<void>;
-  stream(data: unknown, opts?: StreamChunkOptions): Promise<JobStreamReceipt>;
-  getState(): Promise<JobStateType>;
-  remove(): Promise<void>;
-  retry(): Promise<void>;
-  getChildrenValues<R = unknown>(): Promise<Record<string, R>>;
-  isWaiting(): Promise<boolean>;
-  isActive(): Promise<boolean>;
-  isDelayed(): Promise<boolean>;
-  isCompleted(): Promise<boolean>;
-  isFailed(): Promise<boolean>;
-  isWaitingChildren(): Promise<boolean>;
-  updateData(data: T): Promise<void>;
-  promote(): Promise<void>;
-  changeDelay(delay: number): Promise<void>;
-  changePriority(opts: ChangePriorityOpts): Promise<void>;
-  extendLock(token: string, duration: number): Promise<number>;
-  clearLogs(keepLogs?: number): Promise<void>;
-  getDependencies(opts?: GetDependenciesOpts): Promise<JobDependencies>;
-  getDependenciesCount(opts?: GetDependenciesOpts): Promise<JobDependenciesCount>;
-  toJSON(): JobJson<T>;
-  asJSON(): JobJsonRaw;
-  moveToCompleted(returnValue: unknown, token?: string, fetchNext?: boolean): Promise<unknown>;
-  moveToFailed(error: Error, token?: string, fetchNext?: boolean): Promise<void>;
-  moveToWait(token?: string): Promise<boolean>;
-  moveToDelayed(timestamp: number, token?: string): Promise<void>;
-  moveToWaitingChildren(
+/** Non-generic queue operations bound to `Job` instances (e.g. `Job.fromJSON`, `Job.addJobLog`). */
+export interface JobQueueMethods {
+  readonly name: string;
+  getJobState?(id: string): Promise<JobStateType>;
+  removeAsync?(id: string): Promise<void>;
+  retryJob?(id: string): Promise<void>;
+  getChildrenValues?(id: string): Promise<Record<string, unknown>>;
+  updateJobProgress?(id: string, progress: number | object): Promise<void>;
+  addJobLog?(id: string, logRow: string, keepLogs?: number): Promise<number>;
+  clearJobLogs?(id: string, keepLogs?: number): Promise<void>;
+  updateJobData?(id: string, data: unknown): Promise<void>;
+  promoteJob?(id: string): Promise<void>;
+  changeJobDelay?(id: string, delay: number): Promise<void>;
+  changeJobPriority?(id: string, opts: ChangePriorityOpts): Promise<void>;
+  extendJobLock?(id: string, token: string, duration: number): Promise<number>;
+  getJobDependencies?(id: string, opts?: GetDependenciesOpts): Promise<JobDependencies>;
+  getJobDependenciesCount?(id: string, opts?: GetDependenciesOpts): Promise<JobDependenciesCount>;
+  moveJobToCompleted?(id: string, returnValue: unknown, token?: string): Promise<unknown>;
+  moveJobToFailed?(id: string, error: Error, token?: string): Promise<void>;
+  moveJobToWait?(id: string, token?: string): Promise<boolean>;
+  moveJobToDelayed?(id: string, timestamp: number, token?: string): Promise<void>;
+  moveJobToWaitingChildren?(
+    id: string,
     token?: string,
     opts?: { child?: { id: string; queue: string } }
   ): Promise<boolean>;
-  waitUntilFinished(queueEvents: unknown, ttl?: number): Promise<unknown>;
-  discard(): void;
-  getFailedChildrenValues(): Promise<Record<string, string>>;
-  getIgnoredChildrenFailures(): Promise<Record<string, string>>;
-  removeChildDependency(): Promise<boolean>;
-  removeDeduplicationKey(): Promise<boolean>;
-  removeUnprocessedChildren(): Promise<void>;
-  /** Available on a native batch processor's leading job. */
-  getBatch?(): Job<T>[];
-  /** Mark only this member as failed while allowing the rest of its batch to complete. */
-  setAsFailed?(error: Error): void;
+  waitJobUntilFinished?(id: string, queueEvents: unknown, ttl?: number): Promise<unknown>;
+  removeDeduplicationKey?(deduplicationId: string): Promise<number>;
+}
+
+/** Structural Queue contract accepted by `Job` static helpers. */
+export interface JobQueueLike<
+  T = unknown,
+  R = unknown,
+  N extends string = string,
+> extends JobQueueMethods {
+  add(name: N, data: T, opts?: JobOptions): Promise<Job<T, R, N>>;
+  addBulk(jobs: Array<{ name: N; data: T; opts?: JobOptions }>): Promise<Job<T, R, N>[]>;
+  getJob(id: string): Promise<Job<T, R, N> | null>;
 }

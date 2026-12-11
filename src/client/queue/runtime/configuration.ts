@@ -1,11 +1,15 @@
-import type { DlqConfig, DlqEntry, DlqFilter, DlqStats, StallConfig } from '../../types';
+import type { DlqConfig, DlqEntry, DlqFilter, DlqStats, Job, StallConfig } from '../../types';
 import * as dlqOps from '../dlq';
 import * as rateLimitOps from '../rateLimit';
 import * as stallOps from '../stall';
 import { QueueControl } from './control';
 
 /** Stall, DLQ, concurrency, and rate-limit configuration. */
-export class QueueConfiguration<T> extends QueueControl<T> {
+export class QueueConfiguration<
+  T = unknown,
+  R = unknown,
+  N extends string = string,
+> extends QueueControl<T, R, N> {
   setStallConfig(config: Partial<StallConfig>) {
     stallOps.setStallConfig(this.ctx, config);
   }
@@ -38,16 +42,16 @@ export class QueueConfiguration<T> extends QueueControl<T> {
     return dlqOps.getDlqConfigAsync(this.ctx);
   }
 
-  getDlq(filter?: DlqFilter): DlqEntry<T>[] {
-    return dlqOps.getDlq<T>(this.queryCtx, filter);
+  getDlq(filter?: DlqFilter): DlqEntry<T, R, N>[] {
+    return dlqOps.getDlq<T>(this.queryCtx, filter) as DlqEntry<T, R, N>[];
   }
 
-  getDlqAsync(filter?: DlqFilter): Promise<DlqEntry<T>[]> {
-    return dlqOps.getDlqAsync<T>(this.queryCtx, filter);
+  getDlqAsync(filter?: DlqFilter): Promise<DlqEntry<T, R, N>[]> {
+    return dlqOps.getDlqAsync<T>(this.queryCtx, filter) as Promise<DlqEntry<T, R, N>[]>;
   }
 
-  getDlqJobsAsync(count?: number) {
-    return dlqOps.getDlqJobsAsync<T>(this.queryCtx, count);
+  getDlqJobsAsync(count?: number): Promise<Job<T, R, N>[]> {
+    return dlqOps.getDlqJobsAsync<T>(this.queryCtx, count) as Promise<Job<T, R, N>[]>;
   }
 
   getDlqStats(): DlqStats {

@@ -23,9 +23,13 @@ import type { ManualMove } from './types';
 export { isJobNotFoundError };
 
 /** Settle an explicit processor-owned outcome or nonterminal transition. */
-export async function handleManualMove<T extends FlowJobData>(
+export async function handleManualMove<
+  T extends FlowJobData,
+  R = unknown,
+  N extends string = string,
+>(
   manualMove: ManualMove,
-  job: Job<T>,
+  job: Job<T, R, N>,
   config: {
     onOutcome?: (succeeded: boolean) => void;
     emitter: EventEmitter;
@@ -88,9 +92,9 @@ export async function handleManualMove<T extends FlowJobData>(
   return false;
 }
 
-async function handleDelayedError<T, R>(
+async function handleDelayedError<T, R, N extends string = string>(
   internalJob: InternalJob,
-  config: ProcessorConfig<T, R>,
+  config: ProcessorConfig<T, R, N>,
   context: { jobIdStr: string; token?: string | null }
 ): Promise<void> {
   const { embedded, tcp, emitter } = config;
@@ -125,9 +129,9 @@ async function handleDelayedError<T, R>(
   }
 }
 
-async function handleSimpleActiveMove<T, R>(
+async function handleSimpleActiveMove<T, R, N extends string = string>(
   internalJob: InternalJob,
-  config: ProcessorConfig<T, R>,
+  config: ProcessorConfig<T, R, N>,
   context: { jobIdStr: string; token?: string | null },
   op: {
     cmd: 'MoveToWait' | 'MoveToWaitingChildren';
@@ -173,11 +177,11 @@ function isControlFlowError(
   return err.name === name || err instanceof ctor;
 }
 
-export async function handleJobFailure<T, R>(
+export async function handleJobFailure<T, R, N extends string = string>(
   internalJob: InternalJob,
   error: unknown,
-  config: ProcessorConfig<T, R>,
-  context: FailureContext<T & FlowJobData>
+  config: ProcessorConfig<T, R, N>,
+  context: FailureContext<T & FlowJobData, R, N>
 ): Promise<void> {
   const { embedded, tcp, emitter } = config;
   const { job, jobIdStr, token } = context;

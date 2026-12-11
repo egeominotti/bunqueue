@@ -1,7 +1,7 @@
 import type { DlqEntry as InternalDlqEntry } from '../domain/types/dlq';
 import type { Job as InternalJob } from '../domain/types/job';
+import { Job } from './job';
 import type {
-  Job,
   JobStateType,
   JobOptions,
   RepeatOptions,
@@ -46,30 +46,7 @@ type JobContext = (CreatePublicJobOptions | ToPublicJobOptions) & {
   failedReason?: string;
 };
 
-class PublicJob<T> implements Job<T> {
-  readonly id: string;
-  readonly name: string;
-  readonly data: T;
-  readonly queueName: string;
-  readonly attemptsMade: number;
-  readonly timestamp: number;
-  progress: number;
-  readonly parent?: { id: string; queueQualifiedName: string };
-  readonly delay: number;
-  readonly processedOn?: number;
-  readonly finishedOn?: number;
-  readonly stacktrace: string[] | null;
-  returnvalue?: unknown;
-  readonly failedReason?: string;
-  readonly stalledCounter: number;
-  readonly priority: number;
-  readonly parentKey?: string;
-  readonly opts!: JobOptions;
-  readonly token?: string;
-  readonly processedBy?: string;
-  readonly deduplicationId?: string;
-  readonly repeatJobKey?: string;
-  readonly attemptsStarted: number;
+class PublicJob<T, R = unknown, N extends string = string> extends Job<T, R, N> {
   readonly #ctx: JobContext;
   readonly #parentOpts: { id: string; queue: string } | undefined;
   readonly #repeatOpts: RepeatOptions | undefined;
@@ -101,10 +78,11 @@ class PublicJob<T> implements Job<T> {
   };
 
   constructor(ctx: JobContext) {
+    super();
     const { job, name } = ctx;
     const payload = resolvePublicJobPayload(job);
     this.id = String(job.id);
-    this.name = name;
+    this.name = name as N;
     this.data = payload.data as T;
     this.queueName = job.queue;
     this.attemptsMade = job.attempts;
@@ -115,7 +93,7 @@ class PublicJob<T> implements Job<T> {
     this.processedOn = job.startedAt ?? undefined;
     this.finishedOn = job.completedAt ?? undefined;
     this.stacktrace = ctx.stacktrace ?? job.stacktrace ?? null;
-    this.returnvalue = ctx.returnvalue;
+    this.returnvalue = ctx.returnvalue as R | undefined;
     this.failedReason = ctx.failedReason;
     this.stalledCounter = job.stallCount;
     this.priority = job.priority;
@@ -154,9 +132,9 @@ class PublicJob<T> implements Job<T> {
   retry(): Promise<void> {
     return this.#ctx.retry?.(this.id) ?? Promise.resolve();
   }
-  getChildrenValues<R = unknown>(): Promise<Record<string, R>> {
+  override getChildrenValues<ChildR = unknown>(): Promise<Record<string, ChildR>> {
     const fn = this.#ctx.getChildrenValues;
-    return fn ? (fn(this.id) as unknown as Promise<Record<string, R>>) : Promise.resolve({});
+    return fn ? (fn(this.id) as unknown as Promise<Record<string, ChildR>>) : Promise.resolve({});
   }
   async isWaiting(): Promise<boolean> {
     return (await this.getState()) === 'waiting';
@@ -223,11 +201,9 @@ class PublicJob<T> implements Job<T> {
       this.#ctx.moveToWaitingChildren?.(this.id, lockToken, moveOpts) ?? Promise.resolve(false)
     );
   }
-  waitUntilFinished(queueEvents: unknown, ttl?: number) {
-    return (
-      this.#ctx.waitUntilFinished?.(this.id, queueEvents, ttl) ??
-      Promise.reject(new Error('waitUntilFinished: no connection'))
-    );
+  override waitUntilFinished(queueEvents: unknown, ttl?: number): Promise<R> {
+    return (this.#ctx.waitUntilFinished?.(this.id, queueEvents, ttl) ??
+      Promise.reject(new Error('waitUntilFinished: no connection'))) as Promise<R>;
   }
   discard(): void {
     this.#ctx.discard?.(this.id);
@@ -252,28 +228,34 @@ class PublicJob<T> implements Job<T> {
   removeUnprocessedChildren(): Promise<void> {
     return this.#ctx.removeUnprocessedChildren?.(this.id) ?? Promise.resolve();
   }
-  toJSON(): JobJson<T> {
-    return buildJobJson(this, this.#ctx.job);
+  override toJSON(): JobJson<T, R, N> {
+    return buildJobJson(this, this.#ctx.job) as JobJson<T, R, N>;
   }
-  asJSON(): JobJsonRaw {
+  override asJSON(): JobJsonRaw {
     return buildJobJsonRaw(this, this.#ctx.job);
   }
 }
 
 /** Convert internal job to public job (with prototype-shared methods). */
-export function createPublicJob<T>(opts: CreatePublicJobOptions): Job<T> {
-  return new PublicJob<T>(opts);
+export function createPublicJob<T, R = unknown, N extends string = string>(
+  opts: CreatePublicJobOptions
+): Job<T, R, N> {
+  return new PublicJob<T, R, N>(opts);
 }
 
 /** Simple public job without methods (for Queue.getJob). */
-export function toPublicJob<T>(opts: ToPublicJobOptions): Job<T> {
-  return new PublicJob<T>(opts);
+export function toPublicJob<T, R = unknown, N extends string = string>(
+  opts: ToPublicJobOptions
+): Job<T, R, N> {
+  return new PublicJob<T, R, N>(opts);
 }
 
 /** Convert internal DLQ entry to public DLQ entry */
-export function toDlqEntry<T>(
+export function toDlqEntry<T, R = unknown, N extends string = string>(
   entry: InternalDlqEntry,
   methods: PublicJobMethodContext
-): DlqEntry<T> {
-  return convertDlqEntry(entry, methods, (options) => createPublicJob<T>(options));
+): DlqEntry<T, R, N> {
+  return convertDlqEntry(entry, methods, (options) =>
+    createPublicJob<T, R, N>(options)
+  ) as DlqEntry<T, R, N>;
 }

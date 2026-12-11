@@ -16,13 +16,18 @@ import { WorkerPolling } from './polling';
 import { assembleWorkerBatch } from './batchAssembly';
 import type { WorkerDelivery } from './state';
 
-export class WorkerExecution<T = unknown, R = unknown> extends WorkerPolling<T, R> {
+export class WorkerExecution<
+  T = unknown,
+  R = unknown,
+  N extends string = string,
+> extends WorkerPolling<T, R, N> {
   private batchWaitDeadline: number | null = null;
   private batchFillPending = false;
   private registering = false;
   private workerHeartbeatInFlight = false;
 
   protected startJob(delivery: WorkerDelivery): boolean {
+    if (!this.processor) return false;
     const { job } = delivery;
     if (this.isActiveDelivery(delivery)) return true;
     if (this.groupLimiter && !this.groupLimiter.canProcess(job)) return false;
@@ -39,7 +44,7 @@ export class WorkerExecution<T = unknown, R = unknown> extends WorkerPolling<T, 
 
   private startBatch(first: WorkerDelivery): boolean {
     const options = this.opts.batch;
-    if (!options) return false;
+    if (!options || !this.processor) return false;
     const rateMax = this.rateLimiter.getMaxLimit();
     const maxBatchSize = Math.min(options.size, rateMax);
     const effectiveMinSize = Math.min(options.minSize, maxBatchSize);
@@ -106,7 +111,7 @@ export class WorkerExecution<T = unknown, R = unknown> extends WorkerPolling<T, 
 
   private runDelivery(
     delivery: WorkerDelivery,
-    processor: Processor<T, R>
+    processor: Processor<T, R, N>
   ): { jobId: string; controller: AbortController; timer: SafeTimer | null; done: Promise<void> } {
     const jobId = String(delivery.job.id);
     const controller = this.createAbortController(jobId);
@@ -147,7 +152,7 @@ export class WorkerExecution<T = unknown, R = unknown> extends WorkerPolling<T, 
 
   private startDeliveries(
     deliveries: WorkerDelivery[],
-    processor: Processor<T, R> | BatchExecution<T, R>
+    processor: Processor<T, R, N> | BatchExecution<T, R, N>
   ): void {
     this.activeJobs++;
     if (deliveries.length === 1 && !(processor instanceof BatchExecution)) {

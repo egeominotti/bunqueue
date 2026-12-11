@@ -8,11 +8,15 @@ import type { JobTemplate, RepeatOpts, SchedulerInfo } from '../scheduler';
 import { QueueConfiguration } from './configuration';
 
 /** Scheduler, deduplication, job-transition, and dependency operations. */
-export class QueueScheduling<T> extends QueueConfiguration<T> {
+export class QueueScheduling<
+  T = unknown,
+  R = unknown,
+  N extends string = string,
+> extends QueueConfiguration<T, R, N> {
   upsertJobScheduler(
     schedulerId: string,
     repeatOpts: RepeatOpts,
-    jobTemplate?: JobTemplate<T>
+    jobTemplate?: JobTemplate<T, N>
   ): Promise<SchedulerInfo | null> {
     return schedulerOps.upsertJobScheduler(
       { ...this.ctx, defaultJobOptions: this.opts.defaultJobOptions },

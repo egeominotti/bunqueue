@@ -80,12 +80,13 @@ const cores = navigator.hardwareConcurrency;
   });
 
   test('preserves the worker mapping and transforms its approved arguments', () => {
-    const output = portableSource(
+    for (const file of [
       '/repo/src/client/sandboxed/runtime/pool.ts',
-      'new Worker(Bun.env.PROCESSOR_PATH);',
-      runtime
-    );
-    expect(output).toContain('new __portableRuntime.ThreadWorker(process.env.PROCESSOR_PATH)');
+      '/repo/src/client/sandboxed/runtime/spawn.ts',
+    ]) {
+      const output = portableSource(file, 'new Worker(Bun.env.PROCESSOR_PATH);', runtime);
+      expect(output).toContain('new __portableRuntime.ThreadWorker(process.env.PROCESSOR_PATH)');
+    }
   });
 
   test('preserves ordinary module imports, comments, strings and dynamic processor paths', () => {

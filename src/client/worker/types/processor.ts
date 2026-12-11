@@ -4,9 +4,9 @@ import type { BackoffStrategy, FlowJobData, Job, Processor } from '../../types';
 import type { AckBatcher } from '../ackBatcher';
 import type { TcpConnection } from './transport';
 
-export interface ProcessorConfig<T, R> {
+export interface ProcessorConfig<T, R, N extends string = string> {
   name: string;
-  processor: Processor<T, R>;
+  processor: Processor<T, R, N>;
   embedded: boolean;
   tcp: TcpConnection | null;
   ackBatcher: AckBatcher;
@@ -22,8 +22,8 @@ export interface ProcessorConfig<T, R> {
   abortController?: AbortController;
 }
 
-export interface FailureContext<T extends FlowJobData> {
-  job: Job<T>;
+export interface FailureContext<T extends FlowJobData, R = unknown, N extends string = string> {
+  job: Job<T, R, N>;
   jobIdStr: string;
   token?: string | null;
 }

@@ -13,8 +13,8 @@ import type {
 } from '../types';
 
 /** Middleware function: receives job and next(), returns result */
-export type BunqueueMiddleware<T = unknown, R = unknown> = (
-  job: Job<T>,
+export type BunqueueMiddleware<T = unknown, R = unknown, N extends string = string> = (
+  job: Job<T, R, N>,
   next: () => Promise<R>
 ) => Promise<R>;
 
@@ -148,9 +148,9 @@ export interface BunqueueDlqConfig {
 }
 
 /** Bunqueue options */
-export interface BunqueueOptions<T = unknown, R = unknown> {
-  processor?: Processor<T, R>;
-  routes?: Record<string, Processor<T, R>>;
+export interface BunqueueOptions<T = unknown, R = unknown, N extends string = string> {
+  processor?: Processor<T, R, N>;
+  routes?: Record<string, Processor<T, R, N>>;
   batch?: BatchConfig<T, R>;
   /** Optional worker display name forwarded to WorkerOptions.name. */
   workerName?: string;

@@ -35,12 +35,16 @@ export type {
 } from './bunqueue/types';
 
 /** Simplified all-in-one Queue and Worker façade. */
-export class Bunqueue<T = unknown, R = unknown> extends BunqueueRuntime<T, R> {
-  add(name: string, data: T, options?: JobOptions): Promise<Job<T>> {
+export class Bunqueue<T = unknown, R = unknown, N extends string = string> extends BunqueueRuntime<
+  T,
+  R,
+  N
+> {
+  add(name: N, data: T, options?: JobOptions): Promise<Job<T, R, N>> {
     return this.queue.add(name, data, this.merger.merge(name, options, data));
   }
 
-  addBulk(jobs: Array<{ name: string; data: T; opts?: JobOptions }>): Promise<Job<T>[]> {
+  addBulk(jobs: Array<{ name: N; data: T; opts?: JobOptions }>): Promise<Job<T, R, N>[]> {
     return this.queue.addBulk(
       jobs.map((job) => ({
         ...job,
@@ -49,7 +53,7 @@ export class Bunqueue<T = unknown, R = unknown> extends BunqueueRuntime<T, R> {
     );
   }
 
-  getJob(id: string): Promise<Job<T> | null> {
+  getJob(id: string): Promise<Job<T, R, N> | null> {
     return this.queue.getJob(id);
   }
 
@@ -86,7 +90,7 @@ export class Bunqueue<T = unknown, R = unknown> extends BunqueueRuntime<T, R> {
     return this.queue.upsertJobScheduler(
       id,
       { pattern, timezone: options?.timezone, limit: options?.limit },
-      { name: id, data, opts: options?.jobOpts }
+      { name: id as N, data, opts: options?.jobOpts }
     );
   }
 
@@ -99,7 +103,7 @@ export class Bunqueue<T = unknown, R = unknown> extends BunqueueRuntime<T, R> {
     return this.queue.upsertJobScheduler(
       id,
       { every: intervalMs, limit: options?.limit },
-      { name: id, data, opts: options?.jobOpts }
+      { name: id as N, data, opts: options?.jobOpts }
     );
   }
 
@@ -171,12 +175,12 @@ export class Bunqueue<T = unknown, R = unknown> extends BunqueueRuntime<T, R> {
     return this.dlqrl.getDlqConfigAsync();
   }
 
-  getDlq(filter?: DlqFilter): DlqEntry<T>[] {
-    return this.dlqrl.getDlq(filter);
+  getDlq(filter?: DlqFilter): DlqEntry<T, R, N>[] {
+    return this.dlqrl.getDlq(filter) as DlqEntry<T, R, N>[];
   }
 
-  getDlqAsync(filter?: DlqFilter): Promise<DlqEntry<T>[]> {
-    return this.dlqrl.getDlqAsync(filter);
+  getDlqAsync(filter?: DlqFilter): Promise<DlqEntry<T, R, N>[]> {
+    return this.dlqrl.getDlqAsync(filter) as Promise<DlqEntry<T, R, N>[]>;
   }
 
   getDlqStats(): DlqStats {
@@ -219,21 +223,25 @@ export class Bunqueue<T = unknown, R = unknown> extends BunqueueRuntime<T, R> {
     return this.dlqrl.removeGlobalRateLimitAsync();
   }
 
-  on<K extends keyof WorkerEventMap<T, R>>(event: K, listener: WorkerEventMap<T, R>[K]): this;
+  on<K extends keyof WorkerEventMap<T, R, N>>(event: K, listener: WorkerEventMap<T, R, N>[K]): this;
   on(event: string, listener: (...args: any[]) => void): this;
   on(event: string, listener: (...args: any[]) => void): this {
     this.worker.on(event, listener);
     return this;
   }
-
-  once<K extends keyof WorkerEventMap<T, R>>(event: K, listener: WorkerEventMap<T, R>[K]): this;
+  once<K extends keyof WorkerEventMap<T, R, N>>(
+    event: K,
+    listener: WorkerEventMap<T, R, N>[K]
+  ): this;
   once(event: string, listener: (...args: any[]) => void): this;
   once(event: string, listener: (...args: any[]) => void): this {
     this.worker.once(event, listener);
     return this;
   }
-
-  off<K extends keyof WorkerEventMap<T, R>>(event: K, listener: WorkerEventMap<T, R>[K]): this;
+  off<K extends keyof WorkerEventMap<T, R, N>>(
+    event: K,
+    listener: WorkerEventMap<T, R, N>[K]
+  ): this;
   off(event: string, listener: (...args: any[]) => void): this;
   off(event: string, listener: (...args: any[]) => void): this {
     this.worker.off(event, listener);
@@ -244,32 +252,24 @@ export class Bunqueue<T = unknown, R = unknown> extends BunqueueRuntime<T, R> {
     this.queue.pause();
     this.worker.pause();
   }
-
   resume(): void {
     this.queue.resume();
     this.worker.resume();
   }
-
   async pauseAsync(): Promise<void> {
     await this.queue.pauseAsync();
     this.worker.pause();
   }
-
   async resumeAsync(): Promise<void> {
     await this.queue.resumeAsync();
     this.worker.resume();
   }
-
-  /** Wait until both queue and worker connections are ready. */
   async waitUntilReady(): Promise<void> {
     await Promise.all([this.queue.waitUntilReady(), this.worker.waitUntilReady()]);
   }
-
-  /** Return aggregated TCP connection pool health, or null in embedded mode. */
   getHealth(): PoolHealth | null {
     return this.queue.getHealth();
   }
-
   async close(force = false): Promise<void> {
     this.ager?.destroy();
     this.cb?.destroy();
@@ -278,15 +278,12 @@ export class Bunqueue<T = unknown, R = unknown> extends BunqueueRuntime<T, R> {
     await this.worker.close(force);
     await this.queue.disconnect();
   }
-
   isRunning(): boolean {
     return this.worker.isRunning();
   }
-
   isPaused(): boolean {
     return this.worker.isPaused();
   }
-
   isClosed(): boolean {
     return this.worker.isClosed();
   }

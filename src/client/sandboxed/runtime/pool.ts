@@ -6,6 +6,7 @@ import { releasePulledJob } from '../queueOps';
 import type { IPCResponse, WorkerProcess } from '../types';
 import { SandboxedLifecycle } from './lifecycle';
 import { log } from './log';
+import { spawnSandboxThread } from './spawn';
 import { READY_TIMEOUT_MS, type ThreadEvents, watchThread } from './thread';
 
 /** Where a pull-loop pass failed, and the job it had pulled but not dispatched. */
@@ -19,7 +20,6 @@ interface PullStep {
 function isLoading(worker: WorkerProcess): boolean {
   return worker.loading === true && !worker.terminated;
 }
-
 /** Running, loaded and without a job: the only thread a job may be posted to. */
 function isIdle(worker: WorkerProcess): boolean {
   return !worker.busy && !worker.terminated && worker.loading !== true;
@@ -40,8 +40,8 @@ export abstract class SandboxedPool<T = unknown> extends SandboxedLifecycle<T> {
    */
   protected spawnWorker(index: number): Promise<void> {
     if (!this.wrapperPath) return Promise.resolve();
-    const workerOpts = { smol: this.options.maxMemory <= 64, maxMemory: this.options.maxMemory };
-    const worker = new Worker(this.wrapperPath, workerOpts as WorkerOptions);
+    const { maxMemory } = this.options;
+    const worker = spawnSandboxThread(this.wrapperPath, { smol: maxMemory <= 64, maxMemory });
     const workerProcess: WorkerProcess = {
       worker,
       busy: false,
@@ -177,7 +177,6 @@ export abstract class SandboxedPool<T = unknown> extends SandboxedLifecycle<T> {
   private respawn(worker: WorkerProcess): Promise<void> {
     return this.spawnWorker(this.workers.indexOf(worker));
   }
-
   /** Recycle spare threads and apply idleTimeout; true when an idle stop began. */
   private afterEmptyPull(): boolean {
     this.recycleIdleWorkers();
@@ -267,7 +266,6 @@ export abstract class SandboxedPool<T = unknown> extends SandboxedLifecycle<T> {
     wait.timer.clear();
     wait.resume();
   }
-
   protected recycleIdleWorkers(): void {
     if (this.idleRecycleMs <= 0) return;
     const now = Date.now();

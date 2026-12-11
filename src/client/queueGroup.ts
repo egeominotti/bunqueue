@@ -32,19 +32,22 @@ export class QueueGroup {
   }
 
   /** Get a queue within this group */
-  getQueue<T = unknown>(name: string, opts?: QueueOptions): Queue<T> {
-    const queue = new Queue<T>(this.prefix + name, opts);
-    this.queues.set(name, queue as Queue<unknown>);
+  getQueue<T = unknown, R = unknown, N extends string = string>(
+    name: string,
+    opts?: QueueOptions
+  ): Queue<T, R, N> {
+    const queue = new Queue<T, R, N>(this.prefix + name, opts);
+    this.queues.set(name, queue as unknown as Queue<unknown>);
     return queue;
   }
 
   /** Create a worker for a queue in this group */
-  getWorker<T = unknown, R = unknown>(
+  getWorker<T = unknown, R = unknown, N extends string = string>(
     name: string,
-    processor: Processor<T, R>,
+    processor?: string | URL | null | Processor<T, R, N>,
     opts?: WorkerOptions
-  ): Worker<T, R> {
-    return new Worker<T, R>(this.prefix + name, processor, opts);
+  ): Worker<T, R, N> {
+    return new Worker<T, R, N>(this.prefix + name, processor, opts);
   }
 
   /** List all queues in this group */

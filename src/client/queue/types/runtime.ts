@@ -8,7 +8,7 @@ import type {
 } from '../../types';
 
 /** Internal contract used by context callbacks across the Queue runtime layers. */
-export interface QueueRuntime<T> {
+export interface QueueRuntime<T = unknown, R = unknown, N extends string = string> {
   getJobState(id: string): Promise<JobStateType>;
   removeAsync(id: string): Promise<void>;
   retryJob(id: string): Promise<void>;
@@ -27,7 +27,7 @@ export interface QueueRuntime<T> {
     start?: number;
     end?: number;
     asc?: boolean;
-  }): Promise<Job<T>[]>;
+  }): Promise<Job<T, R, N>[]>;
   moveJobToCompleted(id: string, result: unknown, token?: string): Promise<unknown>;
   moveJobToFailed(id: string, error: Error, token?: string): Promise<void>;
   moveJobToWait(id: string, token?: string): Promise<boolean>;
@@ -38,5 +38,5 @@ export interface QueueRuntime<T> {
     opts?: { child?: { id: string; queue: string } }
   ): Promise<boolean>;
   waitJobUntilFinished(id: string, queueEvents: unknown, ttl?: number): Promise<unknown>;
-  getWaitingAsync(start?: number, end?: number): Promise<Job<T>[]>;
+  getWaitingAsync(start?: number, end?: number): Promise<Job<T, R, N>[]>;
 }
