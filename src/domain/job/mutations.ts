@@ -6,6 +6,7 @@
  * same result: 2.9.10's wherever it was well defined.
  */
 
+import { RawMsgpackData } from '../../shared/msgpack/rawData';
 import { coerceNumericString } from './optionBounds';
 
 /** The 10 MB job-data limit of PUSH, PUSHB and flows. */
@@ -13,6 +14,7 @@ export const MAX_JOB_DATA_CHARS = 10 * 1024 * 1024;
 
 /** Job data must be JSON serializable and at most 10 MB serialized (the PUSH rule). */
 export function validateJobData(data: unknown): string | null {
+  if (data instanceof RawMsgpackData) return null;
   let json: string | undefined;
   try {
     json = JSON.stringify(data);

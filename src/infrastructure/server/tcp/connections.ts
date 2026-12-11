@@ -3,7 +3,7 @@ import type { QueueManager } from '../../../application/queueManager';
 import type { JobEvent } from '../../../domain/types/queue';
 import { uuid } from '../../../shared/hash';
 import { tcpLog } from '../../../shared/logger';
-import { encodeMessagePack } from '../../../shared/msgpack';
+import { encodeFramedMessagePack } from '../../../shared/msgpack';
 import { Semaphore } from '../../../shared/semaphore';
 import { safeTimeout } from '../../../shared/timers';
 import { FrameParser, MAX_FRAME_SIZE, createConnectionState } from '../protocol';
@@ -158,7 +158,7 @@ export class TcpConnectionRegistry {
   }
 
   broadcast(message: unknown): void {
-    const frame = FrameParser.frame(encodeMessagePack(message));
+    const frame = encodeFramedMessagePack(message);
     for (const socket of this.connections.values()) {
       if (this.authTokens.size > 0 && !socket.data.ctx.authenticated) continue;
       socket.data.writeQueue.write(socket, frame);
@@ -209,7 +209,7 @@ export class TcpConnectionRegistry {
     let frame: Uint8Array | null = null;
     for (const socket of subscribers) {
       if (!acceptsEventType(socket.data.eventTypes, event.eventType)) continue;
-      frame ??= FrameParser.frame(encodeMessagePack({ type: 'event', event }));
+      frame ??= encodeFramedMessagePack({ type: 'event', event });
       socket.data.writeQueue.write(socket, frame);
       this.dropForWriteOverflow(socket);
     }
@@ -245,7 +245,7 @@ export class TcpConnectionRegistry {
       // An event that cannot be encoded is skipped alone, as the per-event path does.
       let frame: Uint8Array;
       try {
-        frame = FrameParser.frame(encodeMessagePack({ type: 'event', event }));
+        frame = encodeFramedMessagePack({ type: 'event', event });
       } catch {
         continue;
       }

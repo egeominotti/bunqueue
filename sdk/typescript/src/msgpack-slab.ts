@@ -4,20 +4,25 @@
 
 import { writeUtf8 } from './msgpack-utf8.js';
 
-export const INITIAL_SLAB = 8 * 1024;
+export const INITIAL_SLAB = 64 * 1024;
 export const MAX_RETAINED_SLAB = 512 * 1024;
 export const DETACH_SLICE_LIMIT = 64 * 1024;
 
 export interface Slab {
   buf: Buffer;
-  view: DataView;
   pos: number;
   start: number;
 }
 
+export function writeU32Be(buf: Buffer, pos: number, v: number): void {
+  buf[pos] = (v >>> 24) & 0xff;
+  buf[pos + 1] = (v >>> 16) & 0xff;
+  buf[pos + 2] = (v >>> 8) & 0xff;
+  buf[pos + 3] = v & 0xff;
+}
+
 export function makeSlab(size = INITIAL_SLAB): Slab {
-  const buf = Buffer.allocUnsafeSlow(size);
-  return { buf, view: new DataView(buf.buffer, buf.byteOffset, buf.byteLength), pos: 0, start: 0 };
+  return { buf: Buffer.allocUnsafeSlow(size), pos: 0, start: 0 };
 }
 
 export function ensure(s: Slab, extra: number): void {
@@ -31,7 +36,6 @@ export function ensure(s: Slab, extra: number): void {
   const next = Buffer.allocUnsafeSlow(nextSize);
   if (used > 0) s.buf.copy(next, 0, s.start, s.pos);
   s.buf = next;
-  s.view = new DataView(next.buffer, next.byteOffset, next.byteLength);
   s.pos = used;
   s.start = 0;
 }
@@ -39,7 +43,8 @@ export function ensure(s: Slab, extra: number): void {
 export function writeStr(s: Slab, str: string): void {
   const len = str.length;
   if (len < 0x20) {
-    ensure(s, 2 + len * 3);
+    const need = 2 + len * 3;
+    if (s.pos + need > s.buf.byteLength) ensure(s, need);
     const startPos = s.pos;
     const b = s.buf;
     const body = startPos + 1;
@@ -66,8 +71,27 @@ export function writeStr(s: Slab, str: string): void {
     }
     return;
   }
+  if (len <= 64) {
+    const need = 2 + len * 3;
+    if (s.pos + need > s.buf.byteLength) ensure(s, need);
+    const startPos = s.pos;
+    const b = s.buf;
+    const body = startPos + 2;
+    let i = 0;
+    for (; i < len; i++) {
+      const c = str.charCodeAt(i);
+      if (c >= 0x80) break;
+      b[body + i] = c;
+    }
+    const n = i === len ? len : writeUtf8(b, body, str);
+    b[startPos] = 0xd9;
+    b[startPos + 1] = n;
+    s.pos = body + n;
+    return;
+  }
   const hdr = len < 0x100 ? 2 : len < 0x10000 ? 3 : 5;
-  ensure(s, hdr + len * 3 + 4);
+  const need = hdr + len * 3 + 4;
+  if (s.pos + need > s.buf.byteLength) ensure(s, need);
   const startPos = s.pos;
   const n = writeUtf8(s.buf, startPos + hdr, str);
   const b = s.buf;
@@ -84,7 +108,7 @@ export function writeStr(s: Slab, str: string): void {
   } else {
     if (hdr < 5) b.copyWithin(startPos + 5, startPos + hdr, startPos + hdr + n);
     b[startPos] = 0xdb;
-    s.view.setUint32(startPos + 1, n);
+    writeU32Be(b, startPos + 1, n);
     s.pos = startPos + 5 + n;
   }
 }
@@ -92,18 +116,18 @@ export function writeStr(s: Slab, str: string): void {
 export function writeBin(s: Slab, bytes: Uint8Array): void {
   const len = bytes.byteLength;
   if (len < 0x100) {
-    ensure(s, 2 + len);
+    if (s.pos + 2 + len > s.buf.byteLength) ensure(s, 2 + len);
     s.buf[s.pos++] = 0xc4;
     s.buf[s.pos++] = len;
   } else if (len < 0x10000) {
-    ensure(s, 3 + len);
+    if (s.pos + 3 + len > s.buf.byteLength) ensure(s, 3 + len);
     s.buf[s.pos++] = 0xc5;
     s.buf[s.pos++] = len >>> 8;
     s.buf[s.pos++] = len & 0xff;
   } else {
-    ensure(s, 5 + len);
+    if (s.pos + 5 + len > s.buf.byteLength) ensure(s, 5 + len);
     s.buf[s.pos++] = 0xc6;
-    s.view.setUint32(s.pos, len);
+    writeU32Be(s.buf, s.pos, len);
     s.pos += 4;
   }
   s.buf.set(bytes, s.pos);
@@ -113,49 +137,49 @@ export function writeBin(s: Slab, bytes: Uint8Array): void {
 export function writeNum(s: Slab, n: number): void {
   if (n >>> 0 === n) {
     if (n < 0x80) {
-      ensure(s, 1);
+      if (s.pos + 1 > s.buf.byteLength) ensure(s, 1);
       s.buf[s.pos++] = n;
     } else if (n < 0x100) {
-      ensure(s, 2);
+      if (s.pos + 2 > s.buf.byteLength) ensure(s, 2);
       s.buf[s.pos++] = 0xcc;
       s.buf[s.pos++] = n;
     } else if (n < 0x10000) {
-      ensure(s, 3);
+      if (s.pos + 3 > s.buf.byteLength) ensure(s, 3);
       s.buf[s.pos++] = 0xcd;
       s.buf[s.pos++] = n >>> 8;
       s.buf[s.pos++] = n & 0xff;
     } else {
-      ensure(s, 5);
+      if (s.pos + 5 > s.buf.byteLength) ensure(s, 5);
       s.buf[s.pos++] = 0xce;
-      s.view.setUint32(s.pos, n);
+      writeU32Be(s.buf, s.pos, n);
       s.pos += 4;
     }
     return;
   }
   if ((n | 0) === n) {
     if (n >= -0x20) {
-      ensure(s, 1);
+      if (s.pos + 1 > s.buf.byteLength) ensure(s, 1);
       s.buf[s.pos++] = n & 0xff;
     } else if (n >= -0x80) {
-      ensure(s, 2);
+      if (s.pos + 2 > s.buf.byteLength) ensure(s, 2);
       s.buf[s.pos++] = 0xd0;
       s.buf[s.pos++] = n & 0xff;
     } else if (n >= -0x8000) {
-      ensure(s, 3);
+      if (s.pos + 3 > s.buf.byteLength) ensure(s, 3);
       s.buf[s.pos++] = 0xd1;
-      s.view.setInt16(s.pos, n);
-      s.pos += 2;
+      s.buf[s.pos++] = (n >>> 8) & 0xff;
+      s.buf[s.pos++] = n & 0xff;
     } else {
-      ensure(s, 5);
+      if (s.pos + 5 > s.buf.byteLength) ensure(s, 5);
       s.buf[s.pos++] = 0xd2;
-      s.view.setInt32(s.pos, n);
+      writeU32Be(s.buf, s.pos, n >>> 0);
       s.pos += 4;
     }
     return;
   }
-  ensure(s, 9);
+  if (s.pos + 9 > s.buf.byteLength) ensure(s, 9);
   s.buf[s.pos++] = 0xcb;
-  s.view.setFloat64(s.pos, n);
+  s.buf.writeDoubleBE(n, s.pos);
   s.pos += 8;
 }
 
@@ -168,22 +192,22 @@ export function writeDate(s: Slab, date: Date): void {
     ensure(s, 6);
     s.buf[s.pos++] = 0xd6;
     s.buf[s.pos++] = 0xff;
-    s.view.setUint32(s.pos, sec);
+    writeU32Be(s.buf, s.pos, sec);
     s.pos += 4;
   } else if (sec >= 0 && sec <= 0x3ffffffff) {
     ensure(s, 10);
     s.buf[s.pos++] = 0xd7;
     s.buf[s.pos++] = 0xff;
-    s.view.setUint32(s.pos, ((ns << 2) | Math.floor(sec / 0x100000000)) >>> 0);
-    s.view.setUint32(s.pos + 4, sec >>> 0);
+    writeU32Be(s.buf, s.pos, ((ns << 2) | Math.floor(sec / 0x100000000)) >>> 0);
+    writeU32Be(s.buf, s.pos + 4, sec >>> 0);
     s.pos += 8;
   } else {
     ensure(s, 15);
     s.buf[s.pos++] = 0xc7;
     s.buf[s.pos++] = 12;
     s.buf[s.pos++] = 0xff;
-    s.view.setUint32(s.pos, ns);
-    s.view.setBigInt64(s.pos + 4, BigInt(sec));
+    writeU32Be(s.buf, s.pos, ns);
+    s.buf.writeBigInt64BE(BigInt(sec), s.pos + 4);
     s.pos += 12;
   }
 }

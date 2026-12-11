@@ -16,46 +16,23 @@
  * 2.9.10 meaning (a ±Infinity or NaN `timeout` is no timeout, `timeoutRule.ts`), never a
  * finite deadline made up here; createJob applies its own fallbacks.
  *
- * Hot path (once per admitted job): a few type checks, and a copy only when a field
- * changes.
+ * Hot path (once per admitted job): direct inline checks with zero iterator/tuple
+ * allocations, and a shallow copy only when a field actually changes.
  */
 
 import type { JobInput } from '../types/jobs/model';
-import { attemptCount, clampDuration, coerceNumericString } from './optionBounds';
+import {
+  attemptCount,
+  clampDuration,
+  coerceNumericString,
+  MAX_JOB_ATTEMPTS,
+  MAX_JOB_DURATION_MS,
+} from './optionBounds';
 
 /** A finite duration clamped to the honoured range; ±Infinity is kept (see above). */
 function clampFinite(value: number): number {
   return Number.isFinite(value) ? clampDuration(value) : value;
 }
-
-type NumericKey =
-  | 'priority'
-  | 'delay'
-  | 'timeout'
-  | 'maxAttempts'
-  | 'ttl'
-  | 'stallTimeout'
-  | 'timestamp'
-  | 'stackTraceLimit'
-  | 'keepLogs'
-  | 'sizeLimit'
-  | 'debounceTtl'
-  | 'groupMaxSize';
-
-const NUMERIC_FIELDS: ReadonlyArray<readonly [NumericKey, ((value: number) => number) | null]> = [
-  ['priority', null],
-  ['delay', clampFinite],
-  ['timeout', clampFinite],
-  ['maxAttempts', attemptCount],
-  ['ttl', clampFinite],
-  ['stallTimeout', null],
-  ['timestamp', null],
-  ['stackTraceLimit', null],
-  ['keepLogs', null],
-  ['sizeLimit', null],
-  ['debounceTtl', clampFinite],
-  ['groupMaxSize', null],
-];
 
 /** `value` read as a number (a numeric string coerced), then `normalize`d; else unchanged. */
 function normalized(value: unknown, normalize: ((value: number) => number) | null): unknown {
@@ -84,35 +61,90 @@ function normalizedBackoff(backoff: JobInput['backoff']): JobInput['backoff'] {
     : (coerceNumericString(backoff) as JobInput['backoff']);
 }
 
+function normalizeDurationValue(value: unknown): unknown {
+  if (typeof value === 'number' && value >= -MAX_JOB_DURATION_MS && value <= MAX_JOB_DURATION_MS) {
+    return value;
+  }
+  return normalized(value, clampFinite);
+}
+
+function normalizeAttemptsValue(value: unknown): unknown {
+  if (
+    typeof value === 'number' &&
+    value >= 1 &&
+    value <= MAX_JOB_ATTEMPTS &&
+    (value | 0) === value
+  ) {
+    return value;
+  }
+  return normalized(value, attemptCount);
+}
+
 /** `input` with its option values in their stored form (see the module comment). */
 export function normalizeJobInput(input: JobInput): JobInput {
   let out: JobInput | null = null;
-  for (const [key, normalize] of NUMERIC_FIELDS) {
-    const value = input[key];
-    if (value === undefined || value === null) continue;
-    const next = normalized(value, normalize);
-    if (Object.is(next, value)) continue;
-    out ??= { ...input };
-    (out as Record<NumericKey, unknown>)[key] = next;
+  let v: unknown;
+  let next: unknown;
+
+  if (typeof (v = input.priority) === 'string') {
+    next = coerceNumericString(v);
+    if (!Object.is(next, v)) (out ??= { ...input }).priority = next as number;
   }
-  const backoff = normalizedBackoff(input.backoff);
-  if (!Object.is(backoff, input.backoff)) {
-    out ??= { ...input };
-    out.backoff = backoff;
+  if ((v = input.delay) !== undefined && v !== null) {
+    next = normalizeDurationValue(v);
+    if (!Object.is(next, v)) (out ??= { ...input }).delay = next as number;
+  }
+  if ((v = input.timeout) !== undefined && v !== null) {
+    next = normalizeDurationValue(v);
+    if (!Object.is(next, v)) (out ??= { ...input }).timeout = next as number;
+  }
+  if ((v = input.maxAttempts) !== undefined && v !== null) {
+    next = normalizeAttemptsValue(v);
+    if (!Object.is(next, v)) (out ??= { ...input }).maxAttempts = next as number;
+  }
+  if ((v = input.ttl) !== undefined && v !== null) {
+    next = normalizeDurationValue(v);
+    if (!Object.is(next, v)) (out ??= { ...input }).ttl = next as number;
+  }
+  if (typeof (v = input.stallTimeout) === 'string') {
+    next = coerceNumericString(v);
+    if (!Object.is(next, v)) (out ??= { ...input }).stallTimeout = next as number;
+  }
+  if (typeof (v = input.timestamp) === 'string') {
+    next = coerceNumericString(v);
+    if (!Object.is(next, v)) (out ??= { ...input }).timestamp = next as number;
+  }
+  if (typeof (v = input.stackTraceLimit) === 'string') {
+    next = coerceNumericString(v);
+    if (!Object.is(next, v)) (out ??= { ...input }).stackTraceLimit = next as number;
+  }
+  if (typeof (v = input.keepLogs) === 'string') {
+    next = coerceNumericString(v);
+    if (!Object.is(next, v)) (out ??= { ...input }).keepLogs = next as number;
+  }
+  if (typeof (v = input.sizeLimit) === 'string') {
+    next = coerceNumericString(v);
+    if (!Object.is(next, v)) (out ??= { ...input }).sizeLimit = next as number;
+  }
+  if ((v = input.debounceTtl) !== undefined && v !== null) {
+    next = normalizeDurationValue(v);
+    if (!Object.is(next, v)) (out ??= { ...input }).debounceTtl = next as number;
+  }
+  if (typeof (v = input.groupMaxSize) === 'string') {
+    next = coerceNumericString(v);
+    if (!Object.is(next, v)) (out ??= { ...input }).groupMaxSize = next as number;
+  }
+  if ((v = input.backoff) !== undefined && v !== null) {
+    next = normalizedBackoff(v as JobInput['backoff']);
+    if (!Object.is(next, v)) (out ??= { ...input }).backoff = next as JobInput['backoff'];
   }
   if (typeof input.dedup === 'object' && input.dedup !== null) {
     const dedup = withNormalized(input.dedup, 'ttl', clampFinite);
-    if (dedup !== input.dedup) {
-      out ??= { ...input };
-      out.dedup = dedup;
-    }
+    if (dedup !== input.dedup) (out ??= { ...input }).dedup = dedup;
   }
   if (typeof input.repeat === 'object' && input.repeat !== null) {
     const repeat = withNormalized(input.repeat, 'every', clampFinite);
-    if (repeat !== input.repeat) {
-      out ??= { ...input };
-      out.repeat = repeat;
-    }
+    if (repeat !== input.repeat) (out ??= { ...input }).repeat = repeat;
   }
   return out ?? input;
 }

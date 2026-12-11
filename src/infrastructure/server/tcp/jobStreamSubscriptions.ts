@@ -10,9 +10,8 @@ import {
 } from '../../../domain/types/jobStream';
 import type { Response } from '../../../domain/types/response';
 import * as resp from '../../../domain/types/response';
-import { encodeMessagePack } from '../../../shared/msgpack';
+import { encodeFramedMessagePack } from '../../../shared/msgpack';
 import { sanitizeServerError } from '../errors';
-import { FrameParser } from '../protocol';
 import type { TcpConnectionData } from '../types/tcpServer';
 import type { TcpConnectionRegistry } from './connections';
 
@@ -84,7 +83,7 @@ function writeFrame(
   if (socket.data.abortController.signal.aborted) return false;
   if (registry.connections.get(socket.data.state.clientId) !== socket) return false;
   try {
-    const frame = FrameParser.frame(encodeMessagePack(payload));
+    const frame = encodeFramedMessagePack(payload);
     socket.data.writeQueue.write(socket, frame);
     return !registry.dropForWriteOverflow(socket);
   } catch {

@@ -1,11 +1,12 @@
 /**
  * High-speed, zero-dependency, runtime-neutral MessagePack encoder.
  *
- * Uses a bounded reusable output slab (`8 KiB` initial, reset when `> 512 KiB`),
+ * Uses a bounded reusable output slab (`64 KiB` initial, reset when `> 512 KiB`),
  * optional 4-byte reserved frame header, direct `ArrayBufferView`/`ArrayBuffer` -> `bin`
  * writing, re-entrancy isolation, and `MAX_ENCODE_DEPTH = 256` cycle protection.
  */
 
+import { writeI64Be, writeU32Be, writeU64Be } from './ext';
 import {
   DETACH_SMALL_SLICE_LIMIT,
   type EncoderState,
@@ -38,7 +39,7 @@ function writeArray(s: EncoderState, arr: readonly unknown[], depth: number): vo
 }
 
 function writePlainObject(s: EncoderState, obj: Record<string, unknown>, depth: number): void {
-  ensureRoom(s, 1);
+  if (s.pos + 1 > s.buf.byteLength) ensureRoom(s, 1);
   const relHeader = s.pos - s.start;
   s.pos += 1;
   let count = 0;
@@ -52,7 +53,7 @@ function writePlainObject(s: EncoderState, obj: Record<string, unknown>, depth: 
   if (count < 0x10) {
     s.buf[s.start + relHeader] = 0x80 | count;
   } else if (count <= 0xffff) {
-    ensureRoom(s, 2);
+    if (s.pos + 2 > s.buf.byteLength) ensureRoom(s, 2);
     const bodyStart = s.start + relHeader + 1;
     s.buf.copyWithin(bodyStart + 2, bodyStart, s.pos);
     s.pos += 2;
@@ -61,13 +62,13 @@ function writePlainObject(s: EncoderState, obj: Record<string, unknown>, depth: 
     s.buf[h + 1] = count >>> 8;
     s.buf[h + 2] = count & 0xff;
   } else {
-    ensureRoom(s, 4);
+    if (s.pos + 4 > s.buf.byteLength) ensureRoom(s, 4);
     const bodyStart = s.start + relHeader + 1;
     s.buf.copyWithin(bodyStart + 4, bodyStart, s.pos);
     s.pos += 4;
     const h = s.start + relHeader;
     s.buf[h] = 0xdf;
-    s.view.setUint32(h + 1, count);
+    writeU32Be(s.buf, h + 1, count);
   }
 }
 
@@ -146,17 +147,17 @@ function writeValue(s: EncoderState, value: unknown, depth: number): void {
     return;
   }
   if (t === 'boolean') {
-    ensureRoom(s, 1);
+    if (s.pos + 1 > s.buf.byteLength) ensureRoom(s, 1);
     s.buf[s.pos++] = value ? 0xc3 : 0xc2;
     return;
   }
   if (value === null) {
-    ensureRoom(s, 1);
+    if (s.pos + 1 > s.buf.byteLength) ensureRoom(s, 1);
     s.buf[s.pos++] = 0xc0;
     return;
   }
   if (t === 'undefined' || t === 'function') {
-    ensureRoom(s, 3);
+    if (s.pos + 3 > s.buf.byteLength) ensureRoom(s, 3);
     s.buf[s.pos++] = 0xd4;
     s.buf[s.pos++] = 0x00;
     s.buf[s.pos++] = 0x00;
@@ -165,14 +166,14 @@ function writeValue(s: EncoderState, value: unknown, depth: number): void {
   if (t === 'bigint') {
     const bi = value as bigint;
     if (bi >= -0x8000000000000000n && bi <= 0x7fffffffffffffffn) {
-      ensureRoom(s, 9);
+      if (s.pos + 9 > s.buf.byteLength) ensureRoom(s, 9);
       s.buf[s.pos++] = 0xd3;
-      s.view.setBigInt64(s.pos, bi);
+      writeI64Be(s.buf, s.pos, bi);
       s.pos += 8;
     } else if (bi >= 0n && bi <= 0xffffffffffffffffn) {
-      ensureRoom(s, 9);
+      if (s.pos + 9 > s.buf.byteLength) ensureRoom(s, 9);
       s.buf[s.pos++] = 0xcf;
-      s.view.setBigUint64(s.pos, bi);
+      writeU64Be(s.buf, s.pos, bi);
       s.pos += 8;
     } else {
       throw new RangeError(`${bi} was too large to fit in MessagePack 64-bit integer format`);

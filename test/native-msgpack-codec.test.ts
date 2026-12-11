@@ -3,11 +3,13 @@ import fc from 'fast-check';
 import { type CompactJob, recordInitialTimeline } from '../src/domain/job/compactJob';
 import { createCompactJob } from '../src/domain/job/create';
 import { jobId } from '../src/domain/types/job';
+import { decodeTimestampExtBytes } from '../src/shared/msgpack/ext';
 import {
   decodeNativeMessagePack,
   encodeFramedNativeMessagePack,
   encodeNativeMessagePack,
 } from '../src/shared/msgpack/index';
+import { serializeTcpResponse, tcpErrorResponse } from '../src/infrastructure/server/tcp/responses';
 
 const fromHex = (hex: string): Uint8Array => {
   const out = new Uint8Array(hex.length / 2);
@@ -471,5 +473,167 @@ describe('Native MessagePack codec — all types, boundaries, views, framing & s
     expect(decodeNativeMessagePack<unknown>(encodeNativeMessagePack(arrWithObjCtor))).toEqual([
       1, 2, 3,
     ]);
+  });
+
+  test('encodes 32..64-char ASCII (UUIDv7) and UTF-8 strings with exact str8 headers and slab boundaries', () => {
+    const uuid = '019b1234-5678-7abc-8def-0123456789ab';
+    expect(uuid.length).toBe(36);
+    const encUuid = encodeNativeMessagePack(uuid);
+    expect(encUuid[0]).toBe(0xd9);
+    expect(encUuid[1]).toBe(36);
+    expect(encUuid.byteLength).toBe(38);
+    expect(decodeNativeMessagePack<string>(encUuid)).toBe(uuid);
+
+    const samples = [
+      'a'.repeat(31),
+      'a'.repeat(32),
+      uuid,
+      'a'.repeat(63),
+      'a'.repeat(64),
+      'a'.repeat(65),
+      `€${'a'.repeat(31)}`,
+      `${'a'.repeat(31)}€`,
+      `${'a'.repeat(16)}🚀${'b'.repeat(16)}`,
+      '€'.repeat(64), // 64 UTF-16 units -> 192 UTF-8 bytes (< 256, exact str8)
+      `${'a'.repeat(63)}€`, // 64 UTF-16 units -> 66 UTF-8 bytes
+      '🚀'.repeat(32), // 64 UTF-16 units -> 128 UTF-8 bytes
+      '\uD800'.repeat(64), // 64 WTF-8 surrogates -> 192 bytes
+    ];
+    for (const s of samples) {
+      const encoded = encodeNativeMessagePack(s);
+      if (s.length >= 32 && s.length <= 64) {
+        expect(encoded[0]).toBe(0xd9);
+      }
+      const decoded = decodeNativeMessagePack<string>(encoded);
+      if (!s.includes('\uD800')) expect(decoded).toBe(s);
+      else expect(decoded.length).toBe(s.length);
+    }
+
+    // Exact 8 KiB slab boundary stress for 32..64-char multi-byte strings
+    for (let pad = 7985; pad <= 8010; pad++) {
+      encodeNativeMessagePack(new Uint8Array(520 * 1024));
+      const payload = [new Uint8Array(pad), '€'.repeat(64), uuid];
+      const dec = decodeNativeMessagePack<[Uint8Array, string, string]>(
+        encodeNativeMessagePack(payload)
+      );
+      expect(dec[0].byteLength).toBe(pad);
+      expect(dec[1]).toBe('€'.repeat(64));
+      expect(dec[2]).toBe(uuid);
+    }
+  });
+
+  test('decodes float32/float64/int64/uint64 and timestamp ext without DataView across non-zero byteOffsets', () => {
+    const raw = encodeNativeMessagePack({
+      f64: 1733900000123.5,
+      negZero: -0,
+      inf: Number.POSITIVE_INFINITY,
+      negInf: Number.NEGATIVE_INFINITY,
+      nan: Number.NaN,
+      i64: -9007199254740995n,
+      u64: (1n << 64n) - 1n,
+      d4: new Date(0),
+      d8: new Date('2026-12-10T12:34:56.789Z'),
+      d12: new Date('1960-05-01T00:00:00.123Z'),
+    });
+    // Place payload at an unaligned non-zero byteOffset (3) inside a larger buffer
+    const backing = new Uint8Array(raw.byteLength + 7);
+    backing.fill(0xaa);
+    backing.set(raw, 3);
+    const view = backing.subarray(3, 3 + raw.byteLength);
+
+    const dec = decodeNativeMessagePack<Record<string, unknown>>(view);
+    expect(dec.f64).toBe(1733900000123.5);
+    expect(dec.inf).toBe(Number.POSITIVE_INFINITY);
+    expect(dec.negInf).toBe(Number.NEGATIVE_INFINITY);
+    expect(Number.isNaN(dec.nan as number)).toBe(true);
+    expect(dec.i64).toBe(-9007199254740995n);
+    expect(dec.u64).toBe((1n << 64n) - 1n);
+    expect((dec.d4 as Date).getTime()).toBe(0);
+    expect((dec.d8 as Date).toISOString()).toBe('2026-12-10T12:34:56.789Z');
+    expect((dec.d12 as Date).toISOString()).toBe('1960-05-01T00:00:00.123Z');
+
+    // Direct decodeTimestampExtBytes at non-zero offset (4/8/12 bytes & strict invalid)
+    const ts4 = new Uint8Array([0xff, 0x00, 0x00, 0x00, 0x01]);
+    expect(decodeTimestampExtBytes(ts4, 1, 4, true).getTime()).toBe(1000);
+    const ts12 = fromHex('aa0754d4c0ffffffffedcf8e00');
+    expect(decodeTimestampExtBytes(ts12, 1, 12, true).toISOString()).toBe(
+      '1960-05-01T00:00:00.123Z'
+    );
+    expect(() => decodeTimestampExtBytes(ts4, 1, 3, true)).toThrow(/invalid byte size/);
+    expect(Number.isNaN(decodeTimestampExtBytes(ts4, 1, 3, false).getTime())).toBe(true);
+  });
+
+  test('serializeTcpResponse and tcpErrorResponse emit exact 4-byte length-prefixed frames', () => {
+    const okFrame = serializeTcpResponse({ ok: true, id: '019b1234-5678-7abc-8def-0123456789ab' });
+    const okLen = new DataView(okFrame.buffer, okFrame.byteOffset, 4).getUint32(0);
+    expect(okLen).toBe(okFrame.byteLength - 4);
+    expect(decodeNativeMessagePack<unknown>(okFrame.subarray(4))).toEqual({
+      ok: true,
+      id: '019b1234-5678-7abc-8def-0123456789ab',
+    });
+
+    const errFrame = tcpErrorResponse('boom', 'req-1');
+    const errLen = new DataView(errFrame.buffer, errFrame.byteOffset, 4).getUint32(0);
+    expect(errLen).toBe(errFrame.byteLength - 4);
+    expect(decodeNativeMessagePack<unknown>(errFrame.subarray(4))).toEqual({
+      ok: false,
+      error: 'boom',
+      reqId: 'req-1',
+    });
+  });
+
+  test('Wave 2: 64 KiB slab growth boundary, 2-way keyCache collisions, latin1 lengths 0..66, and surrogate cache isolation', () => {
+    // 1. Exact 64 KiB initial slab growth boundary with multibyte strings, floats, dates, bigints
+    for (const pad of [65_340, 65_440, 65_520, 65_530, 65_535, 65_536]) {
+      encodeNativeMessagePack(new Uint8Array(520 * 1024));
+      const val = {
+        pad: new Uint8Array(pad),
+        s31: '€'.repeat(31),
+        s64: '€'.repeat(64),
+        i16: -12345,
+        i32: -100_000,
+        u32: 0xdeadbeef,
+        f64: 1733900000123.75,
+        bi: -9007199254740995n,
+        bu: (1n << 64n) - 1n,
+        d12: new Date('1960-05-01T00:00:00.123Z'),
+      };
+      const dec = decodeNativeMessagePack<typeof val>(encodeNativeMessagePack(val));
+      expect(dec.pad.byteLength).toBe(pad);
+      expect(dec.s31).toBe(val.s31);
+      expect(dec.s64).toBe(val.s64);
+      expect(dec.i16).toBe(val.i16);
+      expect(dec.i32).toBe(val.i32);
+      expect(dec.u32).toBe(val.u32);
+      expect(dec.f64).toBe(val.f64);
+      expect(dec.bi).toBe(val.bi);
+      expect(dec.bu).toBe(val.bu);
+      expect(dec.d12.toISOString()).toBe('1960-05-01T00:00:00.123Z');
+    }
+
+    // 2. All previously colliding keys + ASCII/UTF-8 string lengths 0..66
+    const keyObj: Record<string, unknown> = {
+      createdAt: 1,
+      budgetUsd: 2,
+      idx: 3,
+      taxRate: 4,
+      queue: 5,
+      audit: 6,
+    };
+    const strList: string[] = [];
+    for (let len = 0; len <= 66; len++) {
+      strList.push('a'.repeat(len));
+      if (len >= 2) strList.push(`${'a'.repeat(len - 2)}é`);
+    }
+    keyObj.strs = strList;
+    const wire = encodeNativeMessagePack(keyObj);
+    expect(decodeNativeMessagePack<Record<string, unknown>>(wire)).toEqual(keyObj);
+    expect(decodeNativeMessagePack<Record<string, unknown>>(wire, true)).toEqual(keyObj);
+
+    // 3. Lone surrogate map key in non-strict mode must NEVER poison strict keyCache callers
+    const surrogateKeyMap = new Uint8Array([0x81, 0xa3, 0xed, 0xa0, 0x80, 0x2a]);
+    const nonStrict = decodeNativeMessagePack<Record<string, number>>(surrogateKeyMap, false);
+    expect(nonStrict['\uD800']).toBe(42);
+    expect(() => decodeNativeMessagePack(surrogateKeyMap, true)).toThrow(/UTF-8/);
   });
 });

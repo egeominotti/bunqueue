@@ -5,16 +5,19 @@ import type {
   JobTimelineEntry,
   RepeatConfig,
 } from '../types/jobs/model';
+import { decodeNativeMessagePack } from '../../shared/msgpack/decode';
+import { RawMsgpackData } from '../../shared/msgpack/rawData';
 import {
   type EncoderState,
   MSGPACK_ENCODE,
   type MsgpackValueWriter,
 } from '../../shared/msgpack/slab';
 import { encodeCompactJob } from './compactJobMsgpack';
-import { JOB_DEFAULTS } from './constants';
+import { COMPACT_JOB_PROTOTYPE_DEFAULTS, EMPTY_JOB_IDS, EMPTY_TAGS } from './constants';
 
-export const EMPTY_JOB_IDS = Object.freeze([]) as unknown as JobId[];
-export const EMPTY_TAGS = Object.freeze([]) as unknown as string[];
+export { EMPTY_JOB_IDS, EMPTY_TAGS };
+
+const RAW_DATA_UNSET = Symbol('compactJobRawDataUnset');
 
 const TIMELINE_STATES = ['', 'waiting', 'prioritized', 'delayed', 'waiting-children'] as const;
 const TIMELINE_CODE: Record<string, number> = {
@@ -37,7 +40,8 @@ export class CompactJob {
   readonly id: JobId;
   readonly queue: string;
   readonly name: string;
-  readonly data: unknown;
+  _data: unknown;
+  _rawData: Uint8Array | undefined;
   readonly createdAt: number;
   runAt: number;
   startedAt: number | null = null;
@@ -101,11 +105,27 @@ export class CompactJob {
     this.id = id;
     this.queue = queue;
     this.name = name;
-    this.data = data;
+    const isRaw = data instanceof RawMsgpackData;
+    this._data = isRaw ? RAW_DATA_UNSET : data;
+    this._rawData = isRaw ? data.bytes : undefined;
     this.createdAt = createdAt;
     this.runAt = runAt;
     this.lastHeartbeat = createdAt;
     this.priority = priority;
+  }
+
+  get data(): unknown {
+    if (this._data === RAW_DATA_UNSET && this._rawData !== undefined) {
+      this._data = decodeNativeMessagePack(this._rawData, false);
+      this._rawData = undefined;
+    }
+    return this._data;
+  }
+
+  set data(value: unknown) {
+    const isRaw = value instanceof RawMsgpackData;
+    this._data = isRaw ? RAW_DATA_UNSET : value;
+    this._rawData = isRaw ? value.bytes : undefined;
   }
 
   get timeline(): JobTimelineEntry[] {
@@ -132,44 +152,12 @@ export class CompactJob {
   }
 }
 
-Object.assign(CompactJob.prototype, {
-  completedAt: null,
-  maxAttempts: JOB_DEFAULTS.maxAttempts,
-  backoff: JOB_DEFAULTS.backoff,
-  backoffConfig: null,
-  ttl: null,
-  timeout: null,
-  uniqueKey: null,
-  customId: null,
-  dependsOn: EMPTY_JOB_IDS,
-  parentId: null,
-  childrenIds: EMPTY_JOB_IDS,
-  childrenCompleted: 0,
-  tags: EMPTY_TAGS,
-  groupId: null,
-  lifo: JOB_DEFAULTS.lifo,
-  progress: 0,
-  progressMessage: null,
-  stacktrace: null,
-  removeOnComplete: JOB_DEFAULTS.removeOnComplete,
-  removeOnFail: JOB_DEFAULTS.removeOnFail,
-  repeat: null,
-  stallTimeout: null,
-  stallCount: 0,
-  stackTraceLimit: JOB_DEFAULTS.stackTraceLimit,
-  keepLogs: null,
-  sizeLimit: null,
-  failParentOnFailure: false,
-  removeDependencyOnFailure: false,
-  continueParentOnFailure: false,
-  ignoreDependencyOnFailure: false,
-  deduplicationTtl: null,
-  deduplicationExtend: false,
-  deduplicationReplace: false,
-  debounceId: null,
-  debounceTtl: null,
-  durable: false,
-});
+Object.assign(CompactJob.prototype, COMPACT_JOB_PROTOTYPE_DEFAULTS);
+
+/** Return untouched owned MessagePack bytes for a CompactJob's `data` if still undecoded. */
+export function rawJobDataBytes(job: Job): Uint8Array | undefined {
+  return job instanceof CompactJob ? job._rawData : undefined;
+}
 
 /** Record the first timeline state without allocating an array or entry object on CompactJob. */
 export function recordInitialTimeline(

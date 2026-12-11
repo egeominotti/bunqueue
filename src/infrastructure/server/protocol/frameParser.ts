@@ -10,7 +10,12 @@ export class FrameSizeError extends Error {
   }
 }
 
+const HAS_BUFFER = typeof Buffer !== 'undefined';
 const EMPTY = new Uint8Array(0);
+
+function allocParserBuf(size: number): Uint8Array {
+  return HAS_BUFFER ? Buffer.allocUnsafeSlow(size) : new Uint8Array(size);
+}
 
 export class FrameParser {
   /** Backing storage; bytes [start, end) are the unparsed tail of the stream. */
@@ -29,18 +34,11 @@ export class FrameParser {
   }
 
   addData(chunk: Uint8Array): Uint8Array[] {
-    // A plain Uint8Array view, so `slice` copies into a Uint8Array even for a Buffer
-    // (Buffer#slice returns a view of the socket chunk, and decoded binary fields
-    // would become Buffer views instead of Uint8Array copies).
-    const data =
-      chunk.constructor === Uint8Array
-        ? chunk
-        : new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength);
     // With nothing pending, parse straight from the chunk instead of copying it first.
     const direct = this.start === this.end;
-    if (!direct) this.append(data);
-    const source = direct ? data : this.buffer;
-    const limit = direct ? data.length : this.end;
+    if (!direct) this.append(chunk);
+    const source = direct ? chunk : this.buffer;
+    const limit = direct ? chunk.length : this.end;
     let offset = direct ? 0 : this.start;
 
     const frames: Uint8Array[] = [];
@@ -57,14 +55,16 @@ export class FrameParser {
         throw new FrameSizeError(length, this.maxFrameSize);
       }
       if (limit - offset < 4 + length) break;
-      frames.push(source.slice(offset + 4, offset + 4 + length));
+      const copy = new Uint8Array(length);
+      copy.set(source.subarray(offset + 4, offset + 4 + length));
+      frames.push(copy);
       offset += 4 + length;
     }
 
     if (direct) {
       this.start = 0;
       this.end = 0;
-      if (offset < limit) this.append(data.subarray(offset));
+      if (offset < limit) this.append(chunk.subarray(offset));
     } else if (offset >= limit) {
       this.clear();
     } else {
@@ -76,19 +76,14 @@ export class FrameParser {
 
   /**
    * Zero-copy frame iteration for callers that decode synchronously (e.g.
-   * `decodeMessagePack`, which copies only `bin` fields via `copyBuffers: true`).
+   * `decodeMessagePack` / `decodeTcpCommand`, which copy binary and raw spans).
    * Returning `false` from `onFrame` stops iteration immediately.
    */
   forEachFrame(chunk: Uint8Array, onFrame: (frame: Uint8Array) => void | boolean): void {
-    // Plain Uint8Array view (zero-copy) so decoded binary fields stay plain Uint8Arrays, not Buffers.
-    const data =
-      chunk.constructor === Uint8Array
-        ? chunk
-        : new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength);
     const direct = this.start === this.end;
-    if (!direct) this.append(data);
-    const source = direct ? data : this.buffer;
-    const limit = direct ? data.length : this.end;
+    if (!direct) this.append(chunk);
+    const source = direct ? chunk : this.buffer;
+    const limit = direct ? chunk.length : this.end;
     let offset = direct ? 0 : this.start;
     let aborted = false;
 
@@ -120,7 +115,7 @@ export class FrameParser {
         if (direct) {
           this.start = 0;
           this.end = 0;
-          if (offset < limit) this.append(data.subarray(offset));
+          if (offset < limit) this.append(chunk.subarray(offset));
         } else if (this.buffer === source) {
           if (offset >= limit) {
             this.clear();
@@ -162,7 +157,7 @@ export class FrameParser {
         const cap = this.maxFrameSize + 4;
         const doubled = Math.max(needed, this.buffer.length * 2, 4096);
         const nextSize = needed <= cap ? Math.min(doubled, cap) : needed;
-        const next = new Uint8Array(nextSize);
+        const next = allocParserBuf(nextSize);
         next.set(this.buffer.subarray(this.start, this.end));
         this.buffer = next;
       }
@@ -177,7 +172,9 @@ export class FrameParser {
   private shrinkIfOversized(): void {
     const pending = this.end - this.start;
     if (this.buffer.length <= 65_536 || pending * 4 >= this.buffer.length) return;
-    this.buffer = this.buffer.slice(this.start, this.end);
+    const next = allocParserBuf(pending);
+    next.set(this.buffer.subarray(this.start, this.end));
+    this.buffer = next;
     this.start = 0;
     this.end = pending;
   }

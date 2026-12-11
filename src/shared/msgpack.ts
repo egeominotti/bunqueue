@@ -5,9 +5,15 @@
 
 import {
   decodeNativeMessagePack,
+  decodeTcpCommand,
   encodeFramedNativeMessagePack,
   encodeNativeMessagePack,
+  MAX_FAST_RAW_DATA_BYTES,
+  RawMsgpackData,
+  unwrapRawMsgpackData,
 } from './msgpack/index';
+
+export { decodeTcpCommand, MAX_FAST_RAW_DATA_BYTES, RawMsgpackData, unwrapRawMsgpackData };
 
 /**
  * Encode a value as standard MessagePack. Every ArrayBufferView / ArrayBuffer is

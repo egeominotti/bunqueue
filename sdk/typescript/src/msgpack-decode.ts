@@ -8,20 +8,19 @@ import { decodeCachedKey, decodeStrictUtf8 } from './msgpack-utf8.js';
 
 const MAX_MSGPACK_DEPTH = 128;
 const MAX_EXT_BIGINT_BYTES = 32;
-const EMPTY_BYTES = new Uint8Array(0);
+const EMPTY_BYTES = Buffer.alloc(0);
 
 interface State {
-  buf: Uint8Array;
-  view: DataView | null;
+  buf: Buffer;
   end: number;
   pos: number;
 }
 
-const sharedState: State = { buf: EMPTY_BYTES, view: null, end: 0, pos: 0 };
+const sharedState: State = { buf: EMPTY_BYTES, end: 0, pos: 0 };
 let stateActive = false;
 
-const getView = (s: State): DataView =>
-  (s.view ??= new DataView(s.buf.buffer, s.buf.byteOffset, s.end));
+const u32At = (b: Buffer, p: number): number =>
+  ((b[p] << 24) | (b[p + 1] << 16) | (b[p + 2] << 8) | b[p + 3]) >>> 0;
 const need = (s: State, n: number, label: string): void => {
   if (n > s.end - s.pos) throw new Error(`Truncated MessagePack ${label}`);
 };
@@ -64,9 +63,20 @@ function readMap(s: State, count: number, depth: number): Record<string, unknown
   if (count === 0) return {};
   if (count * 2 > s.end - s.pos) throw new Error('MessagePack map length exceeds frame bytes');
   if (depth >= MAX_MSGPACK_DEPTH) throw new Error('MessagePack nesting depth exceeded');
+  const buf = s.buf;
+  const end = s.end;
   const obj: Record<string, unknown> = {};
   for (let i = 0; i < count; i++) {
-    const k = readKey(s, depth + 1);
+    if (s.pos >= end) throw new Error('Truncated MessagePack payload');
+    const b = buf[s.pos];
+    let k: string;
+    if (b >= 0xa0 && b <= 0xbf) {
+      const len = b & 0x1f;
+      s.pos++;
+      if (len > end - s.pos) throw new Error('Truncated MessagePack fixstr');
+      k = decodeCachedKey(buf, s.pos, len);
+      s.pos += len;
+    } else k = readKey(s, depth + 1);
     const v = readVal(s, depth + 1);
     if (k === '__proto__') {
       Object.defineProperty(obj, '__proto__', {
@@ -113,14 +123,13 @@ function readExt(s: State, extLen: number): unknown {
     return undefined;
   }
   if (extType === 0xff) {
-    const v = getView(s);
-    if (extLen === 4) return new Date(v.getUint32(p) * 1000);
+    if (extLen === 4) return new Date(u32At(s.buf, p) * 1000);
     if (extLen === 8) {
-      const hi = v.getUint32(p);
-      return new Date(((hi & 0x03) * 0x100000000 + v.getUint32(p + 4)) * 1000 + (hi >>> 2) / 1e6);
+      const hi = u32At(s.buf, p);
+      return new Date(((hi & 0x03) * 0x100000000 + u32At(s.buf, p + 4)) * 1000 + (hi >>> 2) / 1e6);
     }
     if (extLen === 12) {
-      return new Date(Number(v.getBigInt64(p + 4)) * 1000 + v.getUint32(p) / 1e6);
+      return new Date(Number(s.buf.readBigInt64BE(p + 4)) * 1000 + u32At(s.buf, p) / 1e6);
     }
     throw new Error('MessagePack timestamp extension has invalid byte size');
   }
@@ -151,20 +160,18 @@ function readFixedNum(s: State, byte: number): number | bigint {
   if (byte === 0xd2) return u32(s, '32-bit number') | 0;
   if (byte === 0xca) {
     need(s, 4, '32-bit number');
-    const v = getView(s).getFloat32(s.pos);
+    const v = s.buf.readFloatBE(s.pos);
     s.pos += 4;
     return v;
   }
   need(s, 8, '64-bit number');
-  const dv = getView(s);
-  const v =
-    byte === 0xcb
-      ? dv.getFloat64(s.pos)
-      : byte === 0xcf
-        ? dv.getBigUint64(s.pos)
-        : dv.getBigInt64(s.pos);
-  s.pos += 8;
-  return v;
+  const p = s.pos;
+  s.pos = p + 8;
+  return byte === 0xcb
+    ? s.buf.readDoubleBE(p)
+    : byte === 0xcf
+      ? s.buf.readBigUInt64BE(p)
+      : s.buf.readBigInt64BE(p);
 }
 
 function readVal(s: State, depth: number): unknown {
@@ -215,11 +222,10 @@ export function decodeMessagePackFrame(payload: Uint8Array): unknown {
   const state: State = useShared
     ? ((stateActive = true),
       (sharedState.buf = buf),
-      (sharedState.view = null),
       (sharedState.end = len),
       (sharedState.pos = 0),
       sharedState)
-    : { buf, view: null, end: len, pos: 0 };
+    : { buf, end: len, pos: 0 };
   try {
     const value = readVal(state, 0);
     if (state.pos !== len) throw new Error('Trailing bytes after MessagePack payload');
@@ -227,7 +233,6 @@ export function decodeMessagePackFrame(payload: Uint8Array): unknown {
   } finally {
     if (useShared) {
       sharedState.buf = EMPTY_BYTES;
-      sharedState.view = null;
       stateActive = false;
     }
   }

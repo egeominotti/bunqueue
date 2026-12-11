@@ -14,6 +14,7 @@ import {
   writeDate,
   writeNum,
   writeStr,
+  writeU32Be,
 } from './msgpack-slab.js';
 
 const MAX_ENCODE_DEPTH = 256;
@@ -27,17 +28,17 @@ export function resetEncoderSlab(): void {
 
 function writeContainerHeader(s: Slab, len: number, fix: number, c16: number, c32: number): void {
   if (len < 0x10) {
-    ensure(s, 1);
+    if (s.pos + 1 > s.buf.byteLength) ensure(s, 1);
     s.buf[s.pos++] = fix | len;
   } else if (len < 0x10000) {
-    ensure(s, 3);
+    if (s.pos + 3 > s.buf.byteLength) ensure(s, 3);
     s.buf[s.pos++] = c16;
     s.buf[s.pos++] = len >>> 8;
     s.buf[s.pos++] = len & 0xff;
   } else {
-    ensure(s, 5);
+    if (s.pos + 5 > s.buf.byteLength) ensure(s, 5);
     s.buf[s.pos++] = c32;
-    s.view.setUint32(s.pos, len);
+    writeU32Be(s.buf, s.pos, len);
     s.pos += 4;
   }
 }
@@ -48,17 +49,17 @@ function writeVal(s: Slab, value: unknown, depth: number): void {
   if (t === 'string') return writeStr(s, value as string);
   if (t === 'number') return writeNum(s, value as number);
   if (t === 'boolean') {
-    ensure(s, 1);
+    if (s.pos + 1 > s.buf.byteLength) ensure(s, 1);
     s.buf[s.pos++] = value ? 0xc3 : 0xc2;
     return;
   }
   if (value === null) {
-    ensure(s, 1);
+    if (s.pos + 1 > s.buf.byteLength) ensure(s, 1);
     s.buf[s.pos++] = 0xc0;
     return;
   }
   if (t === 'undefined') {
-    ensure(s, 3);
+    if (s.pos + 3 > s.buf.byteLength) ensure(s, 3);
     s.buf[s.pos++] = 0xd4;
     s.buf[s.pos++] = 0x00;
     s.buf[s.pos++] = 0x00;
@@ -89,7 +90,7 @@ function writeVal(s: Slab, value: unknown, depth: number): void {
     return;
   }
 
-  ensure(s, 1);
+  if (s.pos + 1 > s.buf.byteLength) ensure(s, 1);
   const relHdr = s.pos - s.start;
   s.pos += 1;
   let count = 0;
@@ -102,7 +103,7 @@ function writeVal(s: Slab, value: unknown, depth: number): void {
   if (count < 0x10) {
     s.buf[s.start + relHdr] = 0x80 | count;
   } else if (count <= 0xffff) {
-    ensure(s, 2);
+    if (s.pos + 2 > s.buf.byteLength) ensure(s, 2);
     const body = s.start + relHdr + 1;
     s.buf.copyWithin(body + 2, body, s.pos);
     s.pos += 2;
@@ -111,13 +112,13 @@ function writeVal(s: Slab, value: unknown, depth: number): void {
     s.buf[h + 1] = count >>> 8;
     s.buf[h + 2] = count & 0xff;
   } else {
-    ensure(s, 4);
+    if (s.pos + 4 > s.buf.byteLength) ensure(s, 4);
     const body = s.start + relHdr + 1;
     s.buf.copyWithin(body + 4, body, s.pos);
     s.pos += 4;
     const h2 = s.start + relHdr;
     s.buf[h2] = 0xdf;
-    s.view.setUint32(h2 + 1, count);
+    writeU32Be(s.buf, h2 + 1, count);
   }
 }
 

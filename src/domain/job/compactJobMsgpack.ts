@@ -78,6 +78,7 @@ export interface CompactJobLike {
   readonly _tlState: number;
   readonly _tlTs: number;
   readonly _tl: JobTimelineEntry[] | undefined;
+  readonly _rawData?: Uint8Array;
 }
 
 const wBool = (s: EncoderState, key: Uint8Array, val: boolean): void => {
@@ -134,7 +135,12 @@ export function encodeCompactJob(
   writeString(s, j.queue);
   writeRaw(s, K.name);
   writeString(s, j.name);
-  wField(s, w, K.data, j.data, d);
+  if (j._rawData !== undefined) {
+    writeRaw(s, K.data);
+    writeRaw(s, j._rawData);
+  } else {
+    wField(s, w, K.data, j.data, d);
+  }
   writeRaw(s, K.priority);
   writeNumber(s, j.priority);
   writeRaw(s, K.createdAt);

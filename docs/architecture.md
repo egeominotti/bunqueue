@@ -51,7 +51,7 @@ Producers ──add()──┐                          ┌──process()──
 | **`bun:sqlite` (WAL)** | `src/infrastructure/persistence/sqlite/` | Embedded ACID persistence with concurrent readers and zero external daemon. |
 | **Bun `SQL` + PostgreSQL 17-19** | `src/infrastructure/persistence/postgres/` | Optional multi-broker authority via row/advisory locks, `SKIP LOCKED`, DB-clock leases, and commit-ordered events. |
 | **Bun `cron`** | `src/infrastructure/scheduler/cronParser.ts` | Native 5-field calendar/timezone/DST evaluation plus 6-field seconds adapter. |
-| **Native MessagePack** | `src/shared/msgpack.ts`, `src/shared/msgpack/` | Zero-dep binary codec: single-pass validated decode (depth/UTF-8 bounds, safe `__proto__` via `Object.defineProperty`), direct `bin` encoding for `ArrayBuffer`/`ArrayBufferView`. |
+| **Native MessagePack** | `src/shared/msgpack.ts`, `src/shared/msgpack/` | Zero-dep binary codec: single-pass validated decode (zero per-frame `DataView`, depth/UTF-8 bounds, safe `__proto__`), `<= 64`-char inline ASCII encode, direct `bin` encoding, and zero-decode `PUSH`/`PUSHB` `RawMsgpackData` pass-through (`rawData.ts`, `rawScan.ts`, `tcpDecode.ts`). |
 | **Native TCP + TLS + `SIGHUP`** | `src/infrastructure/server/tcp.ts`, `tlsReload.ts` | Length-prefixed binary frames (~100k+ ops/s); live all-or-nothing TLS cert reload on `SIGHUP` (`SO_REUSEPORT`, keeping open sockets). |
 | **4-ary heaps & chunked temporal indexes** | `src/shared/minHeap.ts`, `src/domain/queue/priorityQueue.ts`, `temporalIndex.ts` | Cache-local 4-ary priority/delayed heaps and sorted 128-entry `Float64Array` temporal chunks with reverse job-ID deletion. |
 
@@ -75,9 +75,9 @@ client · cli · mcp   Facades: SDK (Queue/Worker/Flow/Workflow), CLI/TUI, MCP s
 - **`domain/`:** pure, synchronous entities (`Shard`, column-backed `IndexedPriorityQueue`,
   lazy `GroupScheduler`, `DlqShard`, `UniqueKeyManager`, `LimiterManager`,
   `GroupLimiterManager`, `DependencyTracker`, `TemporalManager`, `WaiterManager`,
-  `ShardCounters`, `jobStreamStore.ts`, `CompactJob` with direct `MSGPACK_ENCODE` slab
-  serialization), shared `src/domain/job/options.ts` validation, `timeoutRule.ts`,
-  `cancellation.ts`, and `flowFailureRepair.ts`.
+  `ShardCounters`, `jobStreamStore.ts`, `CompactJob` with lazy `_rawData` pass-through
+  and direct `MSGPACK_ENCODE` slab serialization), shared `src/domain/job/options.ts`
+  validation, `timeoutRule.ts`, `cancellation.ts`, and `flowFailureRepair.ts`.
 - **`application/`:** thin `QueueManager` façade inheriting capability modules under
   `queue-manager/`, stateless hot-path algorithms under `operations/` (`push*`, `pull*`,
   `ack*`, `jobCancel.ts`, `completedRemoval.ts`, `jobMoveOperations.ts`, `jobClaim.ts`)

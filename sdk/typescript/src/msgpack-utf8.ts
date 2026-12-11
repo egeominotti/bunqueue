@@ -1,8 +1,13 @@
 /**
- * Strict RFC 3629 UTF-8 validation/decoding, fixstr key cache, and UTF-8 writing
+ * Strict RFC 3629 UTF-8 validation/decoding, 2-way fixstr key cache, and UTF-8 writing
  * for the zero-dependency TypeScript SDK. Node 20+, Bun, Deno 2+, Workers compatible.
  */
 
+type BufUtf8Write = (s: string, off: number, len: number) => number;
+const BUFFER_UTF8_WRITE: BufUtf8Write | undefined =
+  typeof Buffer !== 'undefined'
+    ? (Buffer.prototype as unknown as { utf8Write?: BufUtf8Write }).utf8Write
+    : undefined;
 const textEncoder = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
 const textDecoder = typeof TextDecoder !== 'undefined' ? new TextDecoder('utf-8') : null;
 const fromCharCode = String.fromCharCode;
@@ -14,7 +19,6 @@ interface KeyEntry {
 }
 
 const KEY_CACHE_SIZE = 4096;
-const KEY_CACHE_MASK = KEY_CACHE_SIZE - 1;
 const keyCache: Array<KeyEntry | undefined> = new Array(KEY_CACHE_SIZE);
 
 /** Validate strict RFC 3629 UTF-8 over `buf[start..end)` (rejects lone surrogates). */
@@ -78,38 +82,13 @@ function decodeShortAscii(buf: Uint8Array, pos: number, len: number): string | n
     const b = buf[pos + 1];
     return ((a | b) & 0x80) === 0 ? fromCharCode(a, b) : null;
   }
-  if (len === 3) {
+  if (len <= 4) {
     const a = buf[pos];
     const b = buf[pos + 1];
     const c = buf[pos + 2];
-    return ((a | b | c) & 0x80) === 0 ? fromCharCode(a, b, c) : null;
-  }
-  if (len === 4) {
-    const a = buf[pos];
-    const b = buf[pos + 1];
-    const c = buf[pos + 2];
+    if (len === 3) return ((a | b | c) & 0x80) === 0 ? fromCharCode(a, b, c) : null;
     const d = buf[pos + 3];
     return ((a | b | c | d) & 0x80) === 0 ? fromCharCode(a, b, c, d) : null;
-  }
-  if (len <= 8) {
-    const a = buf[pos];
-    const b = buf[pos + 1];
-    const c = buf[pos + 2];
-    const d = buf[pos + 3];
-    const e = buf[pos + 4];
-    if (len === 5) return ((a | b | c | d | e) & 0x80) === 0 ? fromCharCode(a, b, c, d, e) : null;
-    const f = buf[pos + 5];
-    if (len === 6) {
-      return ((a | b | c | d | e | f) & 0x80) === 0 ? fromCharCode(a, b, c, d, e, f) : null;
-    }
-    const g = buf[pos + 6];
-    if (len === 7) {
-      return ((a | b | c | d | e | f | g) & 0x80) === 0 ? fromCharCode(a, b, c, d, e, f, g) : null;
-    }
-    const h = buf[pos + 7];
-    return ((a | b | c | d | e | f | g | h) & 0x80) === 0
-      ? fromCharCode(a, b, c, d, e, f, g, h)
-      : null;
   }
   let acc = 0;
   let i = pos;
@@ -141,32 +120,45 @@ export function decodeStrictUtf8(buf: Uint8Array, start: number, len: number): s
   return Buffer.from(buf.buffer, buf.byteOffset + start, len).toString('utf8');
 }
 
-/** Decode a fixstr map key (0..31 bytes) via a bounded 4096-slot validated key cache. */
+/** Decode a fixstr map key (0..31 bytes) via a bounded 2048x2-way validated key cache. */
 export function decodeCachedKey(buf: Uint8Array, start: number, len: number): string {
   if (len === 0) return '';
   const h =
-    (Math.imul(len, 0x9e3779b1) ^
-      (buf[start] << 16) ^
-      (buf[start + len - 1] << 8) ^
-      buf[start + (len >> 1)]) >>>
-    0;
-  const hash = (h ^ (h >>> 12)) & KEY_CACHE_MASK;
-  const entry = keyCache[hash];
-  if (entry !== undefined && entry.len === len) {
-    const cached = entry.bytes;
-    let match = true;
-    for (let i = 0; i < len; i++) {
-      if (buf[start + i] !== cached[i]) {
-        match = false;
-        break;
-      }
-    }
-    if (match) return entry.str;
+    Math.imul(
+      len ^
+        (buf[start] << 8) ^
+        (buf[start + len - 1] << 16) ^
+        (buf[start + (len >> 1)] << 24) ^
+        (buf[start + (len >> 2)] << 4),
+      0x9e3779b1
+    ) >>> 0;
+  const slot0 = (h ^ (h >>> 16)) & 4094;
+  const e0 = keyCache[slot0];
+  if (e0 !== undefined && e0.len === len) {
+    const c0 = e0.bytes;
+    let i = 0;
+    for (; i < len; i++) if (buf[start + i] !== c0[i]) break;
+    if (i === len) return e0.str;
   }
+  const slot1 = slot0 | 1;
+  const e1 = keyCache[slot1];
+  if (e1 !== undefined && e1.len === len) {
+    const c1 = e1.bytes;
+    let i = 0;
+    for (; i < len; i++) if (buf[start + i] !== c1[i]) break;
+    if (i === len) return e1.str;
+  }
+
   const str = decodeStrictUtf8(buf, start, len);
   const copy = new Uint8Array(len);
   for (let i = 0; i < len; i++) copy[i] = buf[start + i];
-  keyCache[hash] = { len, bytes: copy, str };
+  const entry: KeyEntry = { len, bytes: copy, str };
+  if (e0 === undefined) keyCache[slot0] = entry;
+  else if (e1 === undefined) keyCache[slot1] = entry;
+  else {
+    keyCache[slot1] = e0;
+    keyCache[slot0] = entry;
+  }
   return str;
 }
 
@@ -215,11 +207,8 @@ export function writeUtf8(target: Buffer, offset: number, str: string): number {
     }
     return p - offset;
   }
-  const fastWrite = (
-    target as Buffer & { utf8Write?: (s: string, off: number, len: number) => number }
-  ).utf8Write;
-  if (typeof fastWrite === 'function') {
-    return fastWrite.call(target, str, offset, target.byteLength - offset);
+  if (BUFFER_UTF8_WRITE !== undefined) {
+    return BUFFER_UTF8_WRITE.call(target, str, offset, target.byteLength - offset);
   }
   if (textEncoder) return textEncoder.encodeInto(str, target.subarray(offset)).written;
   return target.write(str, offset, 'utf8');

@@ -1,9 +1,13 @@
 /**
- * Fast, runtime-neutral UTF-8 / WTF-8 validation, decoding, encoding, and fixstr key cache.
+ * Fast, runtime-neutral UTF-8 / WTF-8 validation, decoding, encoding, and 2-way fixstr key cache.
  * Zero `Bun.*` globals: runs identically on Bun, Node 20+, Deno 2+, and Cloudflare Workers.
  */
 
+type BufUtf8Write = (s: string, offset: number, length: number) => number;
 const HAS_BUFFER = typeof Buffer !== 'undefined';
+const BUFFER_UTF8_WRITE: BufUtf8Write | undefined = HAS_BUFFER
+  ? (Buffer.prototype as unknown as { utf8Write?: BufUtf8Write }).utf8Write
+  : undefined;
 const textEncoder = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
 const textDecoder = typeof TextDecoder !== 'undefined' ? new TextDecoder('utf-8') : null;
 const fromCharCode = String.fromCharCode;
@@ -15,7 +19,6 @@ interface KeyCacheEntry {
 }
 
 const KEY_CACHE_SIZE = 4096;
-const KEY_CACHE_MASK = KEY_CACHE_SIZE - 1;
 const keyCache: Array<KeyCacheEntry | undefined> = new Array(KEY_CACHE_SIZE);
 
 /**
@@ -93,31 +96,15 @@ export function validateUtf8Span(
 
 function decodeShortAscii(buf: Uint8Array, pos: number, len: number): string | null {
   if (len === 0) return '';
-  if (len === 1) return buf[pos] < 0x80 ? fromCharCode(buf[pos]) : null;
-  if (len === 2) {
+  if (len <= 4) {
     const a = buf[pos];
+    if (len === 1) return a < 0x80 ? fromCharCode(a) : null;
     const b = buf[pos + 1];
-    return ((a | b) & 0x80) === 0 ? fromCharCode(a, b) : null;
-  }
-  if (len <= 8) {
-    const a = buf[pos];
-    const b = buf[pos + 1];
+    if (len === 2) return ((a | b) & 0x80) === 0 ? fromCharCode(a, b) : null;
     const c = buf[pos + 2];
     if (len === 3) return ((a | b | c) & 0x80) === 0 ? fromCharCode(a, b, c) : null;
     const d = buf[pos + 3];
-    if (len === 4) return ((a | b | c | d) & 0x80) === 0 ? fromCharCode(a, b, c, d) : null;
-    const e = buf[pos + 4];
-    if (len === 5) return ((a | b | c | d | e) & 0x80) === 0 ? fromCharCode(a, b, c, d, e) : null;
-    const f = buf[pos + 5];
-    if (len === 6)
-      return ((a | b | c | d | e | f) & 0x80) === 0 ? fromCharCode(a, b, c, d, e, f) : null;
-    const g = buf[pos + 6];
-    if (len === 7)
-      return ((a | b | c | d | e | f | g) & 0x80) === 0 ? fromCharCode(a, b, c, d, e, f, g) : null;
-    const h = buf[pos + 7];
-    return ((a | b | c | d | e | f | g | h) & 0x80) === 0
-      ? fromCharCode(a, b, c, d, e, f, g, h)
-      : null;
+    return ((a | b | c | d) & 0x80) === 0 ? fromCharCode(a, b, c, d) : null;
   }
   let acc = 0;
   let i = pos;
@@ -186,7 +173,7 @@ export function decodeUtf8String(
   return decodeValidatedJs(buf, start, end);
 }
 
-/** Decode a fixstr map key (length 0..31) through a bounded 4096-slot validated key cache. */
+/** Decode a fixstr map key (length 0..31) through a bounded 2048x2-way validated key cache. */
 export function decodeCachedFixstrKey(
   buf: Uint8Array,
   start: number,
@@ -195,30 +182,53 @@ export function decodeCachedFixstrKey(
 ): string {
   if (len === 0) return '';
   const h =
-    (Math.imul(len, 0x9e3779b1) ^
-      (buf[start] << 16) ^
-      (buf[start + len - 1] << 8) ^
-      buf[start + (len >> 1)]) >>>
-    0;
-  const hash = (h ^ (h >>> 12)) & KEY_CACHE_MASK;
-  const entry = keyCache[hash];
-  if (entry !== undefined && entry.len === len) {
-    const cached = entry.bytes;
-    let match = true;
-    for (let i = 0; i < len; i++) {
-      if (buf[start + i] !== cached[i]) {
-        match = false;
-        break;
-      }
-    }
-    if (match) return entry.str;
+    Math.imul(
+      len ^
+        (buf[start] << 8) ^
+        (buf[start + len - 1] << 16) ^
+        (buf[start + (len >> 1)] << 24) ^
+        (buf[start + (len >> 2)] << 4),
+      0x9e3779b1
+    ) >>> 0;
+  const slot0 = (h ^ (h >>> 16)) & 4094;
+  const e0 = keyCache[slot0];
+  if (e0 !== undefined && e0.len === len) {
+    const c0 = e0.bytes;
+    let i = 0;
+    for (; i < len; i++) if (buf[start + i] !== c0[i]) break;
+    if (i === len) return e0.str;
   }
-  const str = decodeUtf8String(buf, start, len, strict);
+  const slot1 = slot0 | 1;
+  const e1 = keyCache[slot1];
+  if (e1 !== undefined && e1.len === len) {
+    const c1 = e1.bytes;
+    let i = 0;
+    for (; i < len; i++) if (buf[start + i] !== c1[i]) break;
+    if (i === len) return e1.str;
+  }
+
+  let str = decodeShortAscii(buf, start, len);
+  let cacheable = true;
+  if (str === null) {
+    const end = start + len;
+    const hasSurrogate = validateUtf8Span(buf, start, end, strict);
+    cacheable = !hasSurrogate;
+    str = hasSurrogate
+      ? decodeValidatedJs(buf, start, end)
+      : HAS_BUFFER && Buffer.isBuffer(buf)
+        ? buf.toString('utf8', start, end)
+        : textDecoder
+          ? textDecoder.decode(buf.subarray(start, end))
+          : decodeValidatedJs(buf, start, end);
+  }
   // Only cache strict-valid UTF-8 keys so strict and non-strict callers never poison each other.
-  if (strict || !/[\uD800-\uDFFF]/.test(str)) {
+  if (cacheable) {
     const copy = new Uint8Array(len);
     for (let i = 0; i < len; i++) copy[i] = buf[start + i];
-    keyCache[hash] = { len, bytes: copy, str };
+    const entry: KeyCacheEntry = { len, bytes: copy, str };
+    if (e0 === undefined) keyCache[slot0] = entry;
+    else if (e1 === undefined) keyCache[slot1] = entry;
+    else ((keyCache[slot1] = e0), (keyCache[slot0] = entry));
   }
   return str;
 }
@@ -265,11 +275,8 @@ export function writeUtf8Bytes(target: Uint8Array, offset: number, str: string):
     return p - offset;
   }
   if (HAS_BUFFER && Buffer.isBuffer(target)) {
-    const fastWrite = (
-      target as Buffer & { utf8Write?: (s: string, offset: number, length: number) => number }
-    ).utf8Write;
-    return typeof fastWrite === 'function'
-      ? fastWrite.call(target, str, offset, target.byteLength - offset)
+    return BUFFER_UTF8_WRITE !== undefined
+      ? BUFFER_UTF8_WRITE.call(target, str, offset, target.byteLength - offset)
       : target.write(str, offset, 'utf8');
   }
   if (textEncoder) return textEncoder.encodeInto(str, target.subarray(offset)).written;

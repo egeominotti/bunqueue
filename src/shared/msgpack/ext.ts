@@ -32,6 +32,101 @@ const TYPED_ARRAY_NAMES = [
   'BigUint64Array',
 ] as const;
 
+const HAS_BUFFER = typeof Buffer !== 'undefined';
+const NUM_SCRATCH_U8 = new Uint8Array(8);
+const NUM_SCRATCH_DV = new DataView(NUM_SCRATCH_U8.buffer);
+
+export function writeU32Be(buf: Uint8Array, pos: number, v: number): void {
+  buf[pos] = (v >>> 24) & 0xff;
+  buf[pos + 1] = (v >>> 16) & 0xff;
+  buf[pos + 2] = (v >>> 8) & 0xff;
+  buf[pos + 3] = v & 0xff;
+}
+
+export function writeF64Be(buf: Uint8Array, pos: number, v: number): void {
+  if (HAS_BUFFER && Buffer.isBuffer(buf)) {
+    buf.writeDoubleBE(v, pos);
+    return;
+  }
+  NUM_SCRATCH_DV.setFloat64(0, v);
+  buf.set(NUM_SCRATCH_U8, pos);
+}
+
+export function writeI64Be(buf: Uint8Array, pos: number, v: bigint): void {
+  if (HAS_BUFFER && Buffer.isBuffer(buf)) {
+    buf.writeBigInt64BE(v, pos);
+    return;
+  }
+  NUM_SCRATCH_DV.setBigInt64(0, v);
+  buf.set(NUM_SCRATCH_U8, pos);
+}
+
+export function writeU64Be(buf: Uint8Array, pos: number, v: bigint): void {
+  if (HAS_BUFFER && Buffer.isBuffer(buf)) {
+    buf.writeBigUInt64BE(v, pos);
+    return;
+  }
+  NUM_SCRATCH_DV.setBigUint64(0, v);
+  buf.set(NUM_SCRATCH_U8, pos);
+}
+
+const readU32Be = (buf: Uint8Array, pos: number): number =>
+  ((buf[pos] << 24) | (buf[pos + 1] << 16) | (buf[pos + 2] << 8) | buf[pos + 3]) >>> 0;
+
+function copy8(buf: Uint8Array, p: number): void {
+  NUM_SCRATCH_U8[0] = buf[p];
+  NUM_SCRATCH_U8[1] = buf[p + 1];
+  NUM_SCRATCH_U8[2] = buf[p + 2];
+  NUM_SCRATCH_U8[3] = buf[p + 3];
+  NUM_SCRATCH_U8[4] = buf[p + 4];
+  NUM_SCRATCH_U8[5] = buf[p + 5];
+  NUM_SCRATCH_U8[6] = buf[p + 6];
+  NUM_SCRATCH_U8[7] = buf[p + 7];
+}
+
+export function readFloat32Be(buf: Uint8Array, p: number): number {
+  NUM_SCRATCH_U8[0] = buf[p];
+  NUM_SCRATCH_U8[1] = buf[p + 1];
+  NUM_SCRATCH_U8[2] = buf[p + 2];
+  NUM_SCRATCH_U8[3] = buf[p + 3];
+  return NUM_SCRATCH_DV.getFloat32(0);
+}
+
+export function readFloat64Be(buf: Uint8Array, p: number): number {
+  copy8(buf, p);
+  return NUM_SCRATCH_DV.getFloat64(0);
+}
+
+export function readBigUint64Be(buf: Uint8Array, p: number): bigint {
+  copy8(buf, p);
+  return NUM_SCRATCH_DV.getBigUint64(0);
+}
+
+export function readBigInt64Be(buf: Uint8Array, p: number): bigint {
+  copy8(buf, p);
+  return NUM_SCRATCH_DV.getBigInt64(0);
+}
+
+/** Decode a MessagePack timestamp ext (-1 / 0xff) span at `pos..pos+len` without allocating a DataView. */
+export function decodeTimestampExtBytes(
+  buf: Uint8Array,
+  pos: number,
+  len: number,
+  strictLength: boolean
+): Date {
+  if (len === 4) return new Date(readU32Be(buf, pos) * 1000);
+  if (len === 8) {
+    const hi = readU32Be(buf, pos);
+    const lo = readU32Be(buf, pos + 4);
+    return new Date(((hi & 0x03) * 0x100000000 + lo) * 1000 + (hi >>> 2) / 1_000_000);
+  }
+  if (len === 12) {
+    return new Date(Number(readBigInt64Be(buf, pos + 4)) * 1000 + readU32Be(buf, pos) / 1_000_000);
+  }
+  if (strictLength) throw new Error('MessagePack timestamp extension has invalid byte size');
+  return new Date(NaN);
+}
+
 /** Decode a MessagePack timestamp ext (-1 / 0xff) span at `pos..pos+len`. */
 export function decodeTimestampExt(
   view: DataView,

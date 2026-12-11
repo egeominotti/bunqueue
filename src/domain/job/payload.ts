@@ -1,3 +1,5 @@
+import { unwrapRawMsgpackData } from '../../shared/msgpack/rawData';
+
 const DEFAULT_JOB_NAME = 'default';
 const MAX_JOB_NAME_LENGTH = 256;
 
@@ -54,7 +56,8 @@ export function normalizeLegacyJobPayload(
   fallback = DEFAULT_JOB_NAME
 ): NormalizedJobPayload {
   if (source.name !== undefined) return normalizeJobPayload(source, fallback);
-  const legacy = legacyEnvelope(source.data);
+  const data = unwrapRawMsgpackData(source.data);
+  const legacy = legacyEnvelope(data);
   if (legacy) return { name: checkedName(legacy.name), data: legacy.data, legacy: true };
-  return { name: checkedName(fallback), data: source.data, legacy: false };
+  return { name: checkedName(fallback), data, legacy: false };
 }

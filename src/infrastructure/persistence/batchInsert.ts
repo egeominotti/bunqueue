@@ -1,5 +1,5 @@
 import type { Database } from 'bun:sqlite';
-import { timelineForImmediatePack, type Job } from '../../domain/types/job';
+import { rawJobDataBytes, timelineForImmediatePack, type Job } from '../../domain/types/job';
 import { getDlqRetryState } from '../../domain/types/dlq';
 import { encodeJobOptions } from './jobOptionsBlob';
 import { pack, persistedJobStateForWrite, persistedStallCount } from './sqliteSerializer';
@@ -103,7 +103,7 @@ export class BatchInsertManager {
         job.id,
         job.queue,
         job.name,
-        pack(job.data),
+        rawJobDataBytes(job) ?? pack(job.data),
         job.priority,
         job.createdAt,
         job.runAt,

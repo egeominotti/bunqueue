@@ -1,8 +1,10 @@
 import type { JobInput } from '../../domain/types/job';
+import { unwrapRawMsgpackData } from '../../shared/msgpack/rawData';
 
 function inputData(input: JobInput): Record<string, unknown> | null {
-  return input.data && typeof input.data === 'object' && !Array.isArray(input.data)
-    ? (input.data as Record<string, unknown>)
+  const data = unwrapRawMsgpackData(input.data);
+  return data && typeof data === 'object' && !Array.isArray(data)
+    ? (data as Record<string, unknown>)
     : null;
 }
 

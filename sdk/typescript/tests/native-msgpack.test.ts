@@ -149,4 +149,92 @@ describe('SDK zero-dependency native MessagePack codec', () => {
     expect(() => encodeMessagePack(new Date(NaN))).toThrow(/Invalid Date/);
     expect(decodeMessagePackFrame(encodeMessagePack({ healthy: true }))).toEqual({ healthy: true });
   });
+
+  test('encodes 32..64-char ASCII UUIDv7 and UTF-8 strings cleanly and decodes unaligned numeric views', () => {
+    const uuid = '019b1234-5678-7abc-8def-0123456789ab';
+    const encUuid = encodeMessagePack(uuid);
+    expect(encUuid[0]).toBe(0xd9);
+    expect(encUuid[1]).toBe(36);
+    expect(decodeMessagePackFrame(encUuid)).toBe(uuid);
+
+    for (const s of [
+      'a'.repeat(32),
+      'a'.repeat(64),
+      'a'.repeat(65),
+      `€${'a'.repeat(31)}`,
+      `${'a'.repeat(31)}€`,
+      '€'.repeat(64),
+      '🚀'.repeat(32),
+    ]) {
+      expect(decodeMessagePackFrame(encodeMessagePack(s))).toBe(s);
+    }
+
+    const raw = encodeMessagePack({
+      ts: 1733900000123.5,
+      d4: new Date(0),
+      d8: new Date('2026-12-10T12:34:56.789Z'),
+      d12: new Date('1960-05-01T00:00:00.123Z'),
+    });
+    const backing = new Uint8Array(raw.byteLength + 5);
+    backing.fill(0x55);
+    backing.set(raw, 3);
+    const dec = decodeMessagePackFrame(backing.subarray(3, 3 + raw.byteLength)) as Record<
+      string,
+      unknown
+    >;
+    expect(dec.ts).toBe(1733900000123.5);
+    expect((dec.d4 as Date).getTime()).toBe(0);
+    expect((dec.d8 as Date).toISOString()).toBe('2026-12-10T12:34:56.789Z');
+    expect((dec.d12 as Date).toISOString()).toBe('1960-05-01T00:00:00.123Z');
+
+    // Unaligned float32 (0xca), uint64 (0xcf), and int64 (0xd3) wire decoding
+    const u64Buf = new Uint8Array([
+      0xaa, 0xaa, 0xaa, 0xcf, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    ]);
+    expect(decodeMessagePackFrame(u64Buf.subarray(3))).toBe((1n << 64n) - 1n);
+    const i64Buf = new Uint8Array([
+      0xaa, 0xaa, 0xaa, 0xd3, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    ]);
+    expect(decodeMessagePackFrame(i64Buf.subarray(3))).toBe(-(1n << 63n));
+    const f32Buf = new Uint8Array([0xaa, 0xaa, 0xaa, 0xca, 0x3f, 0xc0, 0x00, 0x00]);
+    expect(decodeMessagePackFrame(f32Buf.subarray(3))).toBe(1.5);
+  });
+
+  test('Wave 2: 64 KiB slab growth boundaries, 2-way keyCache collisions, and latin1 lengths 0..66', () => {
+    for (const pad of [65_340, 65_440, 65_520, 65_530, 65_535, 65_536]) {
+      encodeMessagePack(new Uint8Array(520 * 1024));
+      const val = {
+        pad: new Uint8Array(pad),
+        s31: '€'.repeat(31),
+        s64: '€'.repeat(64),
+        i16: -12345,
+        i32: -100_000,
+        u32: 0xdeadbeef,
+        f64: 1733900000123.75,
+        d12: new Date('1960-05-01T00:00:00.123Z'),
+      };
+      const dec = decodeMessagePackFrame(encodeMessagePack(val)) as typeof val;
+      expect(dec.pad.byteLength).toBe(pad);
+      expect(dec.s31).toBe(val.s31);
+      expect(dec.s64).toBe(val.s64);
+      expect(dec.i16).toBe(val.i16);
+      expect(dec.i32).toBe(val.i32);
+      expect(dec.u32).toBe(val.u32);
+      expect(dec.f64).toBe(val.f64);
+      expect(dec.d12.toISOString()).toBe('1960-05-01T00:00:00.123Z');
+    }
+
+    const keyObj: Record<string, unknown> = {
+      createdAt: 1,
+      budgetUsd: 2,
+      idx: 3,
+      taxRate: 4,
+      queue: 5,
+      audit: 6,
+      strs: Array.from({ length: 67 }, (_, len) => 'a'.repeat(len)),
+    };
+    const wire = encodeMessagePack(keyObj);
+    expect(decodeMessagePackFrame(wire)).toEqual(keyObj);
+    expect(decodeMessagePackFrame(wire)).toEqual(keyObj);
+  });
 });

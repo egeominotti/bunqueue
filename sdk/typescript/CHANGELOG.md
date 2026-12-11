@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Native MessagePack codec hotpaths (`msgpack-slab.ts`, `msgpack-encode.ts`, `msgpack-utf8.ts`, `msgpack-decode.ts`)**: Removed `DataView` from encoder slabs and per-frame decoder state (using big-endian bit-shifts and native `Buffer.writeDoubleBE`/`writeBigInt64BE`/`readDoubleBE`/`readFloatBE`/`readBigInt64BE`/`readBigUInt64BE`), raised the initial reusable slab to `64 KiB` with inline room checks and cached `Buffer.prototype.utf8Write`, extended inline ASCII encoding to `<= 64` chars (`str8` `0xd9`, covering 36-char UUIDv7 `id`/`token` without `copyWithin`), upgraded the fixstr key cache to a 2048x2-way set-associative cache with inline `fixstr` decoding in `readMap`, and switched `5..64`-byte ASCII decoding to `Buffer.toString('latin1')` (`+23.9%` 2KB `PUSHB` encode, `+3.9%` 100-job `PULLB` decode).
+
 ## [0.2.6] - 2026-12-11
 
 ### Added

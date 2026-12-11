@@ -2,7 +2,7 @@ import type { Socket, TCPSocketListener, TCPSocketListenOptions } from 'bun';
 import type { QueueManager } from '../../application/queueManager';
 import type { Command } from '../../domain/types/command';
 import { tcpLog } from '../../shared/logger';
-import { decodeMessagePack } from '../../shared/msgpack';
+import { decodeTcpCommand } from '../../shared/msgpack';
 import { withSemaphore } from '../../shared/semaphore';
 import { handleCommand } from './handler';
 import { sanitizeServerError } from './errors';
@@ -62,30 +62,11 @@ export function createTcpServer(queueManager: QueueManager, config: TcpServerCon
 
     async data(socket: Socket<TcpConnectionData>, data: Buffer) {
       registry.init(socket);
-      if (socket.data.abortController.signal.aborted) return;
+      const signal = socket.data.abortController.signal;
+      if (signal.aborted) return;
       const { frameParser, ctx, state, semaphore, writeQueue } = socket.data;
       const rateLimiter = getRateLimiter();
 
-      let frames: Uint8Array[];
-      try {
-        frames = frameParser.addData(data);
-      } catch (error) {
-        if (error instanceof FrameSizeError) {
-          socket.data.abortController.abort();
-          registry.clearStallTimer(socket);
-          writeQueue.write(
-            socket,
-            tcpErrorResponse(
-              `Frame too large: ${error.requestedSize} bytes exceeds maximum ${error.maxSize}`
-            )
-          );
-          socket.end();
-          return;
-        }
-        throw error;
-      }
-
-      registry.updateStallTimer(socket);
       const safeWrite = (encodeFrame: () => Uint8Array): void => {
         try {
           writeQueue.write(socket, encodeFrame());
@@ -102,50 +83,10 @@ export function createTcpServer(queueManager: QueueManager, config: TcpServerCon
         }
       };
 
-      const processFrame = async (frame: Uint8Array): Promise<void> => {
-        if (socket.data.abortController.signal.aborted) return;
-
-        let command: Command | undefined;
-        try {
-          command = decodeMessagePack<Command>(frame);
-        } catch {
-          // Invalid frames still consume protocol quota.
-        }
-
-        const rawReqId = command?.reqId;
-        const requestId =
-          typeof rawReqId === 'string' && rawReqId.length <= MAX_REQ_ID_LENGTH
-            ? rawReqId
-            : undefined;
-        const isAuthenticated = ctx.authTokens.size === 0 || ctx.authenticated;
-        const isExemptSettlement =
-          isAuthenticated &&
-          command !== null &&
-          command !== undefined &&
-          typeof command === 'object' &&
-          typeof command.cmd === 'string' &&
-          SETTLEMENT_COMMANDS.has(command.cmd);
-        if (!isExemptSettlement && !rateLimiter.isAllowed(state.clientId)) {
-          ctx.queueManager.emitDashboardEvent('ratelimit:hit', { clientId: state.clientId });
-          safeWrite(() => tcpErrorResponse('Rate limit exceeded', requestId));
-          return;
-        }
-
-        if (!command || typeof command !== 'object') {
-          safeWrite(() => tcpErrorResponse('Invalid command format'));
-          return;
-        }
-        if (!command.cmd) {
-          safeWrite(() => tcpErrorResponse('Invalid command', requestId));
-          return;
-        }
-        if (command.reqId !== requestId) {
-          (command as { reqId?: string }).reqId = requestId;
-        }
-
+      const runCommand = async (command: Command, requestId?: string): Promise<void> => {
         try {
           await withSemaphore(semaphore, async () => {
-            if (socket.data.abortController.signal.aborted) return;
+            if (signal.aborted) return;
             if (rejectIfPostgresDegraded(socket, registry, command.cmd, safeWrite, requestId)) {
               return;
             }
@@ -158,17 +99,83 @@ export function createTcpServer(queueManager: QueueManager, config: TcpServerCon
             if (command.cmd === 'Auth' && response.ok && ctx.authenticated) {
               frameParser.setMaxFrameSize(MAX_FRAME_SIZE);
             }
-            if (socket.data.abortController.signal.aborted) return;
+            if (signal.aborted) return;
             writeQueue.write(socket, serializeTcpResponse(response));
             if (!registry.dropForWriteOverflow(socket)) postWrite?.();
           });
         } catch (error) {
-          if (socket.data.abortController.signal.aborted) return;
+          if (signal.aborted) return;
           safeWrite(() => tcpErrorResponse(sanitizeServerError(error), requestId));
         }
       };
 
-      await Promise.all(frames.map(processFrame));
+      let firstPromise: Promise<void> | undefined;
+      let extraPromises: Promise<void>[] | undefined;
+      try {
+        frameParser.forEachFrame(data, (frame) => {
+          if (signal.aborted) return false;
+
+          let command: Command | undefined;
+          try {
+            command = decodeTcpCommand<Command>(frame);
+          } catch {
+            // Invalid frames still consume protocol quota.
+          }
+
+          const rawReqId = command?.reqId;
+          const requestId =
+            typeof rawReqId === 'string' && rawReqId.length <= MAX_REQ_ID_LENGTH
+              ? rawReqId
+              : undefined;
+          const isAuthenticated = ctx.authTokens.size === 0 || ctx.authenticated;
+          const isExemptSettlement =
+            isAuthenticated &&
+            command !== null &&
+            command !== undefined &&
+            typeof command === 'object' &&
+            typeof command.cmd === 'string' &&
+            SETTLEMENT_COMMANDS.has(command.cmd);
+          if (!isExemptSettlement && !rateLimiter.isAllowed(state.clientId)) {
+            ctx.queueManager.emitDashboardEvent('ratelimit:hit', { clientId: state.clientId });
+            safeWrite(() => tcpErrorResponse('Rate limit exceeded', requestId));
+            return signal.aborted ? false : undefined;
+          }
+          if (!command || typeof command !== 'object') {
+            safeWrite(() => tcpErrorResponse('Invalid command format'));
+            return signal.aborted ? false : undefined;
+          }
+          if (!command.cmd) {
+            safeWrite(() => tcpErrorResponse('Invalid command', requestId));
+            return signal.aborted ? false : undefined;
+          }
+          if (command.reqId !== requestId) {
+            (command as { reqId?: string }).reqId = requestId;
+          }
+
+          const pending = runCommand(command, requestId);
+          if (firstPromise === undefined) firstPromise = pending;
+          else if (extraPromises === undefined) extraPromises = [firstPromise, pending];
+          else extraPromises.push(pending);
+        });
+      } catch (error) {
+        if (error instanceof FrameSizeError) {
+          socket.data.abortController.abort();
+          registry.clearStallTimer(socket);
+          writeQueue.write(
+            socket,
+            tcpErrorResponse(
+              `Frame too large: ${error.requestedSize} bytes exceeds maximum ${error.maxSize}`
+            )
+          );
+          socket.end();
+          return;
+        }
+        throw error;
+      }
+
+      if (!signal.aborted) registry.updateStallTimer(socket);
+      if (extraPromises !== undefined) await Promise.all(extraPromises);
+      else if (firstPromise !== undefined) await firstPromise;
     },
 
     close(socket: Socket<TcpConnectionData>) {

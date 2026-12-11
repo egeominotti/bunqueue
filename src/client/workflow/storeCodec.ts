@@ -6,7 +6,13 @@
  * automatically decodes pre-existing legacy `msgpackr` blobs via `storeCodecLegacy.ts`.
  */
 
-import { encodeBigIntExtBytes, typedArrayExtCode } from '../../shared/msgpack/ext';
+import {
+  encodeBigIntExtBytes,
+  typedArrayExtCode,
+  writeI64Be,
+  writeU32Be,
+  writeU64Be,
+} from '../../shared/msgpack/ext';
 import {
   DETACH_SMALL_SLICE_LIMIT,
   type EncoderState,
@@ -84,7 +90,7 @@ function writePlainObject(ctx: WfEncodeCtx, obj: Record<string, unknown>, depth:
   s.pos += 2;
   const h = s.start + relHeader;
   s.buf[h] = 0xdf;
-  s.view.setUint32(h + 1, count);
+  writeU32Be(s.buf, h + 1, count);
   const bodyRelPayload = relHeader - HEADER_LEN + 3;
   for (const rec of ctx.refs.values()) {
     if (rec.offset >= bodyRelPayload) rec.offset += 2;
@@ -102,7 +108,7 @@ function writeWfObject(ctx: WfEncodeCtx, obj: object, depth: number): void {
     ensureRoom(s, 6);
     s.buf[s.pos++] = 0xd6;
     s.buf[s.pos++] = 0x70;
-    s.view.setUint32(s.pos, existing.id);
+    writeU32Be(s.buf, s.pos, existing.id);
     s.pos += 4;
     return;
   }
@@ -191,12 +197,12 @@ function writeWfValue(ctx: WfEncodeCtx, value: unknown, depth: number): void {
     if (bi >= -0x8000000000000000n && bi <= 0x7fffffffffffffffn) {
       ensureRoom(s, 9);
       s.buf[s.pos++] = 0xd3;
-      s.view.setBigInt64(s.pos, bi);
+      writeI64Be(s.buf, s.pos, bi);
       s.pos += 8;
     } else if (bi >= 0n && bi <= 0xffffffffffffffffn) {
       ensureRoom(s, 9);
       s.buf[s.pos++] = 0xcf;
-      s.view.setBigUint64(s.pos, bi);
+      writeU64Be(s.buf, s.pos, bi);
       s.pos += 8;
     } else {
       const bytes = encodeBigIntExtBytes(bi);

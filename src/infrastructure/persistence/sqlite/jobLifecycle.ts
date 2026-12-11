@@ -1,6 +1,7 @@
 import { getDlqRetryState } from '../../../domain/types/dlq';
 import {
   assertWellFormedJobId,
+  rawJobDataBytes,
   type Job,
   type JobId,
   type JobTimelineEntry,
@@ -62,7 +63,7 @@ export abstract class SqliteJobLifecycle extends SqliteAdmission {
         job.id,
         job.queue,
         job.name,
-        pack(job.data),
+        rawJobDataBytes(job) ?? pack(job.data),
         job.priority,
         job.createdAt,
         job.runAt,
