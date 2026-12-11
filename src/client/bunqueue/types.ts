@@ -161,6 +161,8 @@ export interface BunqueueOptions<T = unknown, R = unknown> {
   defaultJobOptions?: JobOptions;
   autorun?: boolean;
   heartbeatInterval?: number;
+  /** BullMQ-compatible alias for `heartbeatInterval` forwarded to WorkerOptions.lockRenewTime. */
+  lockRenewTime?: number;
   batchSize?: number;
   pollTimeout?: number;
   /** Only claim ready jobs whose `runAt <= now - minWaitMs` (ms, non-negative safe integer). */

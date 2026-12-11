@@ -67,6 +67,8 @@ mod worker_ack_outcome_tests;
 #[cfg(test)]
 mod worker_join_tests;
 #[cfg(test)]
+mod worker_lock_renewal_tests;
+#[cfg(test)]
 mod worker_name_tests;
 #[cfg(test)]
 mod worker_pool_shutdown_tests;
@@ -92,4 +94,6 @@ pub use queue_stream::JobStreamSubscription;
 pub use rmpv::Value;
 pub use telemetry::{TelemetryCallback, TelemetryEvent};
 pub use wire::{MAX_FRAME_SIZE, Message, PROTOCOL_VERSION, json_to_value, value_to_json};
-pub use worker::{Processor, Worker, WorkerOptions};
+pub use worker::{
+    LockRenewalFailedCallback, LocksRenewedCallback, Processor, Worker, WorkerOptions,
+};

@@ -210,6 +210,8 @@ class Worker(EventEmitter, WorkerRuntime):
                 self.connection.close()
 
         if not_started:
+            if emit_closed:
+                self.emit("closing", "closing queue")
             if self._owns_connection:
                 self.connection.close()
             if emit_closed:

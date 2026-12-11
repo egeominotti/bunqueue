@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Add `WorkerOptions::on_lock_renewal_failed` (`LockRenewalFailedCallback`),
+  `WorkerOptions::on_locks_renewed` (`LocksRenewedCallback`), and `Worker::id()`
+  (issue #223, conformance C24): parse `JobHeartbeatB` `data.stale` (with per-ID
+  `JobHeartbeat` fallback when an older broker omits `stale` with `count < len`),
+  fence rejections per `delivery_id` so each lost lease invokes
+  `on_lock_renewal_failed` at most once (isolating user panics and ignoring
+  local completion races and transient transport errors), and wire
+  `observeLockRenewalFailed` in `sdk/rust/examples/conformance_driver/process.rs`.
 - Add `Job::processed_by() -> Option<&str>` and wire `WorkerOptions::name`
   validation and propagation (issues #220 and #221): validate non-empty trimmed
   names (`<= 256` UTF-16 code units, no NUL) with `Error::Command` before I/O in

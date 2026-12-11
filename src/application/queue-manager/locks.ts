@@ -9,8 +9,10 @@ export class QueueManagerLocks extends QueueManagerAck {
   jobHeartbeat(jobId: JobId, token?: string): boolean {
     const location = this.jobIndex.get(jobId);
     if (location?.type !== 'processing') return false;
-    if (token) {
-      return lockMgr.renewJobLock(jobId, token, this.contextFactory.getLockContext());
+    const lockCtx = this.contextFactory.getLockContext();
+    if (token !== undefined) {
+      if (token) return lockMgr.renewJobLock(jobId, token, lockCtx);
+      if (lockCtx.jobLocks.has(jobId)) return false;
     }
     const job = this.processingShards[location.shardIdx].get(jobId);
     if (!job) return false;
@@ -24,6 +26,20 @@ export class QueueManagerLocks extends QueueManagerAck {
       if (this.jobHeartbeat(jobIds[index], tokens?.[index])) count++;
     }
     return count;
+  }
+
+  jobHeartbeatBatchWithStale(
+    jobIds: JobId[],
+    tokens?: string[]
+  ): { count: number; stale: string[] } {
+    let count = 0;
+    const stale: string[] = [];
+    for (let index = 0; index < jobIds.length; index++) {
+      const id = jobIds[index];
+      if (this.jobHeartbeat(id, tokens?.[index])) count++;
+      else stale.push(String(id));
+    }
+    return { count, stale };
   }
 
   removeLock(jobId: JobId): void {

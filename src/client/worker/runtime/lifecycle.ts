@@ -1,5 +1,6 @@
 import { jobId } from '../../../domain/types/job';
 import { getSharedManager } from '../../manager';
+import { safeEmitWorkerEvent } from '../safeEmit';
 import { WorkerManual } from './manual';
 import type { WorkerDelivery } from './state';
 
@@ -26,6 +27,7 @@ export abstract class WorkerLifecycle<T = unknown, R = unknown> extends WorkerMa
     this._closing = true;
     this.running = false;
     this.paused = false;
+    safeEmitWorkerEvent(this, 'closing', 'closing-listener', '', 'closing queue');
     this.clearPollTimer();
     this.ackBatcher.notifyCapacityChanged();
     this.pendingJobs = [];
@@ -73,7 +75,7 @@ export abstract class WorkerLifecycle<T = unknown, R = unknown> extends WorkerMa
     if (this.tcpPool) this.tcpPool.close();
     this.closed = true;
     this._closing = false;
-    this.emit('closed');
+    safeEmitWorkerEvent(this, 'closed', 'closed-listener', '');
   }
 
   protected async releaseUnstartedJobs(deliveries: WorkerDelivery[]): Promise<void> {

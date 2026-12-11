@@ -228,6 +228,7 @@ impl WorkerSync {
                 delivery_id,
                 job_id,
                 token: token.clone(),
+                lock_lost: false,
             });
             let transitioned = Arc::new(AtomicBool::new(false));
             let lease_handle =
@@ -258,6 +259,7 @@ impl WorkerSync {
                 delivery_id: id,
                 job_id,
                 token,
+                lock_lost: false,
             });
             guard.processor_threads.push(thread_id);
             id

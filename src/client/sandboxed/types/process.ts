@@ -28,6 +28,8 @@ export interface WorkerProcess {
   retired: boolean;
   /** In-flight chunk stream chain awaited before ACK/FAIL to preserve chunk ordering. */
   pendingStream?: Promise<void>;
+  /** Set once a definitive lease-renewal rejection was emitted for the current delivery. */
+  lockLost?: boolean;
   /**
    * Spawned, its processor module still loading: given no job until the thread posts
    * `ready`. A message reaching a thread before then could be lost. Unset = loaded.

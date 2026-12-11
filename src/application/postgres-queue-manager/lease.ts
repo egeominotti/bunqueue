@@ -56,21 +56,50 @@ export class PostgresQueueManagerLease extends PostgresQueueManagerDelivery {
   }
 
   async heartbeatBatchDurable(ids: JobId[], tokens?: string[]): Promise<number> {
+    const { count } = await this.heartbeatBatchDetailedDurable(ids, tokens);
+    return count;
+  }
+
+  async heartbeatBatchDetailedDurable(
+    ids: JobId[],
+    tokens?: string[]
+  ): Promise<{ count: number; stale: string[] }> {
     return await this.runPostgresOperation(async () => {
       await this.postgresReady;
-      const requests = ids.flatMap((id, index) => {
+      const resolvedTokens: Array<string | null> = [];
+      const requests: LeaseRenewalRequest[] = [];
+      for (let index = 0; index < ids.length; index++) {
+        const id = ids[index];
         const token = this.tokenFor(id, tokens?.[index]);
-        return token ? [{ id, token }] : [];
-      });
-      return await this.renewLeaseBatch(requests);
+        resolvedTokens.push(token);
+        if (token) requests.push({ id, token });
+      }
+      const { count, renewed } = await this.renewLeaseBatchDetailed(requests);
+      const stale: string[] = [];
+      for (let index = 0; index < ids.length; index++) {
+        const id = ids[index];
+        const token = resolvedTokens[index];
+        if (!token || !renewed.has(leaseKey(id, token))) stale.push(String(id));
+      }
+      return { count, stale };
     }, 'critical');
+  }
+
+  private resolveVerifiedLocalToken(id: JobId, token?: string): string | null {
+    const row = this.postgresSnapshot.get(id);
+    if (row?.state !== 'active') return null;
+    const expected = this.tokenFor(id);
+    if (token !== undefined) {
+      if (!token || (expected !== null && expected !== token)) return null;
+      return token;
+    }
+    return expected;
   }
 
   override jobHeartbeat(id: JobId, token?: string): boolean {
     return this.operations.runSync(() => {
-      const leaseToken = this.tokenFor(id, token);
-      const row = this.postgresSnapshot.get(id);
-      if (!leaseToken || row?.state !== 'active') return false;
+      const leaseToken = this.resolveVerifiedLocalToken(id, token);
+      if (!leaseToken) return false;
       this.enqueueWrite(() =>
         this.renewLeaseBatch([{ id, token: leaseToken }]).then(() => undefined)
       );
@@ -81,13 +110,36 @@ export class PostgresQueueManagerLease extends PostgresQueueManagerDelivery {
   override jobHeartbeatBatch(ids: JobId[], tokens?: string[]): number {
     return this.operations.runSync(() => {
       const requests = ids.flatMap((id, index) => {
-        const token = this.tokenFor(id, tokens?.[index]);
-        return token && this.postgresSnapshot.get(id)?.state === 'active' ? [{ id, token }] : [];
+        const token = this.resolveVerifiedLocalToken(id, tokens?.[index]);
+        return token ? [{ id, token }] : [];
       });
       if (requests.length > 0) {
         this.enqueueWrite(() => this.renewLeaseBatch(requests).then(() => undefined));
       }
       return requests.length;
+    });
+  }
+
+  override jobHeartbeatBatchWithStale(
+    ids: JobId[],
+    tokens?: string[]
+  ): { count: number; stale: string[] } {
+    return this.operations.runSync(() => {
+      const requests: LeaseRenewalRequest[] = [];
+      const stale: string[] = [];
+      for (let index = 0; index < ids.length; index++) {
+        const id = ids[index];
+        const token = this.resolveVerifiedLocalToken(id, tokens?.[index]);
+        if (token) {
+          requests.push({ id, token });
+        } else {
+          stale.push(String(id));
+        }
+      }
+      if (requests.length > 0) {
+        this.enqueueWrite(() => this.renewLeaseBatch(requests).then(() => undefined));
+      }
+      return { count: requests.length, stale };
     });
   }
 
@@ -108,7 +160,13 @@ export class PostgresQueueManagerLease extends PostgresQueueManagerDelivery {
   }
 
   private async renewLeaseBatch(requests: readonly LeaseRenewalRequest[]): Promise<number> {
-    if (requests.length === 0) return 0;
+    return (await this.renewLeaseBatchDetailed(requests)).count;
+  }
+
+  private async renewLeaseBatchDetailed(
+    requests: readonly LeaseRenewalRequest[]
+  ): Promise<{ count: number; renewed: Set<string> }> {
+    if (requests.length === 0) return { count: 0, renewed: new Set() };
     const tickets = new Map<JobId, PostgresDirectProjectionTicket>();
     for (const { id } of requests) {
       if (tickets.has(id)) continue;
@@ -146,10 +204,11 @@ export class PostgresQueueManagerLease extends PostgresQueueManagerDelivery {
       this.projectionRefreshes.request(id, queue);
     }
     if (repairIds.size > 0) await this.refreshJobs([...repairIds], undefined, false);
-    return requests.reduce(
-      (count, request) => count + (renewed.has(leaseKey(request.id, request.token)) ? 1 : 0),
+    const count = requests.reduce(
+      (total, request) => total + (renewed.has(leaseKey(request.id, request.token)) ? 1 : 0),
       0
     );
+    return { count, renewed };
   }
 
   private applyLeaseRenewal(

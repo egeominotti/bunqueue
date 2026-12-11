@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, ThreadId};
@@ -11,6 +11,7 @@ pub(crate) struct ActiveLease {
     pub(crate) delivery_id: u64,
     pub(crate) job_id: String,
     pub(crate) token: String,
+    pub(crate) lock_lost: bool,
 }
 
 pub(crate) struct WorkerState {
@@ -244,11 +245,41 @@ impl WorkerSync {
         }
     }
 
-    pub(crate) fn snapshot_active_leases(&self) -> Vec<(String, String)> {
+    pub(crate) fn snapshot_active_leases(&self) -> Vec<(u64, String, String)> {
         self.lock_state()
             .active_leases
             .iter()
-            .map(|lease| (lease.job_id.clone(), lease.token.clone()))
+            .filter(|lease| !lease.lock_lost)
+            .map(|lease| (lease.delivery_id, lease.job_id.clone(), lease.token.clone()))
             .collect()
+    }
+
+    pub(crate) fn settle_heartbeat_chunk(
+        &self,
+        chunk: &[(u64, String, String)],
+        stale_ids: &HashSet<String>,
+    ) -> (Vec<String>, Vec<String>) {
+        let mut guard = self.lock_state();
+        let mut renewed = Vec::new();
+        let mut failed = Vec::new();
+        for (delivery_id, job_id, _) in chunk {
+            let Some(lease) = guard
+                .active_leases
+                .iter_mut()
+                .find(|lease| lease.delivery_id == *delivery_id)
+            else {
+                continue;
+            };
+            if lease.lock_lost {
+                continue;
+            }
+            if stale_ids.contains(job_id) {
+                lease.lock_lost = true;
+                failed.push(job_id.clone());
+            } else {
+                renewed.push(job_id.clone());
+            }
+        }
+        (renewed, failed)
     }
 }

@@ -8,6 +8,7 @@ import { BatchExecution } from '../batchExecution';
 import { processJob } from '../processor';
 import { safeEmitWorkerError } from '../safeEmit';
 import type { Processor } from '../../types';
+import { settleHeartbeatOutcome, snapshotRenewableDeliveries } from '../heartbeatFence';
 import type { HeartbeatDeps } from '../workerHeartbeat';
 import type { PullConfig } from '../workerPull';
 import { WorkerPolling } from './polling';
@@ -262,6 +263,10 @@ export class WorkerExecution<T = unknown, R = unknown> extends WorkerPolling<T, 
       useLocks: this.opts.useLocks,
       emitter: this,
       isExpectedFailure: (error) => this.isOwnCloseRejection(error),
+      snapshotDeliveries: (ids) =>
+        snapshotRenewableDeliveries(this.currentDeliveries, ids, this.opts.useLocks),
+      settleOutcome: (entries, staleIds) =>
+        settleHeartbeatOutcome(this.currentDeliveries, entries, staleIds),
     };
   }
 

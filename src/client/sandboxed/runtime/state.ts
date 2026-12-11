@@ -22,25 +22,35 @@ import { resolveConcurrency, resolveSandboxedDurations } from './options';
 
 export abstract class SandboxedState<T = unknown> extends EventEmitter {
   on(event: 'ready' | 'closed', listener: () => void): this;
+  on(event: 'closing', listener: (msg: string) => void): this;
   on(event: 'active', listener: (job: Job<T>) => void): this;
   on(event: 'completed', listener: (job: Job<T>, result: unknown) => void): this;
   on(event: 'failed', listener: (job: Job<T>, error: Error) => void): this;
   on(event: 'progress', listener: (job: Job<T>, progress: number) => void): this;
   on(event: 'log', listener: (job: Job<T>, message: string) => void): this;
   on(event: 'error', listener: (error: Error) => void): this;
+  on(event: 'lockRenewalFailed', listener: (jobIds: string[]) => void): this;
+  on(event: 'locksRenewed', listener: (data: { count: number; jobIds: string[] }) => void): this;
   on(event: string, listener: (...args: any[]) => void): this {
     return super.on(event, listener);
   }
 
   once(event: 'ready' | 'closed', listener: () => void): this;
+  once(event: 'closing', listener: (msg: string) => void): this;
   once(event: 'active', listener: (job: Job<T>) => void): this;
   once(event: 'completed', listener: (job: Job<T>, result: unknown) => void): this;
   once(event: 'failed', listener: (job: Job<T>, error: Error) => void): this;
   once(event: 'progress', listener: (job: Job<T>, progress: number) => void): this;
   once(event: 'log', listener: (job: Job<T>, message: string) => void): this;
   once(event: 'error', listener: (error: Error) => void): this;
+  once(event: 'lockRenewalFailed', listener: (jobIds: string[]) => void): this;
+  once(event: 'locksRenewed', listener: (data: { count: number; jobIds: string[] }) => void): this;
   once(event: string, listener: (...args: any[]) => void): this {
     return super.once(event, listener);
+  }
+
+  get id(): string {
+    return this.workerId;
   }
 
   protected readonly queueName: string;

@@ -37,11 +37,12 @@ The four official network clients under `sdk/` share one production contract agr
 | Job groups / Simple all-in-one mode | Full / Full | `QueueGroupsApi` / Full | - / Full | - | - |
 | Workflow/saga engine & embedded SQLite | Bun-only | Bun-only | Bun-only | Bun-only | Bun-only |
 
-Cross-SDK protocol feature conventions (verified by conformance checks `C19`–`C23` on SQLite and PostgreSQL):
+Cross-SDK protocol feature conventions (verified by conformance checks `C19`–`C24` on SQLite and PostgreSQL):
 - **Pull predicates (`minWaitMs`, `minWaiting`, `C19`):** omitted from `PULLB` when `0`.
 - **Weighted rate limiting (`weight`, `C20`):** positive safe integer, default `1` (omitted on `PUSH`/`PUSHB`/`PUSHF` when unset/`1`), paired with weighted client limiters.
 - **Capability routing (`tags`, `C21`):** deduplicated ALL (`@>`) containment; omitted from `PULLB` when empty/unset.
 - **Worker attribution (`name` / `processedBy`, `C23`):** trimmed `1..256` UTF-16 code units, no NUL `\0`; sent in `RegisterWorker` and `PULL`/`PULLB` (`workerName` omitted when unnamed in Python/Go/Rust/legacy/SandboxedWorker; canonical TS defaults to `queueKey`).
+- **Lease-loss signaling (`lockRenewalFailed` / `JobHeartbeatB.stale`, `C24`):** broker includes `data.stale: string[]` only when one or more leases fail renewal (omitted on full success); all four SDKs partition batches by unique `jobId`, fence rejections by delivery generation, emit `lockRenewalFailed` at most once per lost delivery (ignoring local completion races and transient broker/transport errors), emit `locksRenewed`, and probe per-ID when an older broker omits `stale` with `count < ids.length`.
 
 ## Required Production Invariants
 

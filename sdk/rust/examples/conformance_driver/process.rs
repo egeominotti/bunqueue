@@ -1,12 +1,13 @@
 use std::collections::{BTreeMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use bunqueue_client::{
     ConnectionOptions, Job, ProcessError, Queue, Value, Worker, WorkerOptions, json_to_value,
 };
-use serde_json::Value as Json;
+use serde_json::{Value as Json, json};
 
 pub fn process_until(
     connection: ConnectionOptions,
@@ -121,6 +122,78 @@ pub fn process_until(
             "until condition not reached".into(),
         ))
     }
+}
+
+pub fn observe_lock_renewal_failed(
+    connection: ConnectionOptions,
+    request: &Json,
+) -> bunqueue_client::Result<Json> {
+    let queue_name = request["queue"].as_str().unwrap_or_default().to_owned();
+    let lock_ttl_ms = request["lockTtlMs"].as_i64().unwrap_or(120);
+    let hb_ms = request["heartbeatIntervalMs"].as_u64().unwrap_or(320);
+    let extra_ms = request["extraWaitMs"].as_u64().unwrap_or(450);
+    let timeout_ms = request["timeoutMs"].as_u64().unwrap_or(15_000);
+
+    let release = Arc::new((Mutex::new(false), Condvar::new()));
+    let release_proc = release.clone();
+    let events: Arc<Mutex<Vec<Vec<String>>>> = Arc::new(Mutex::new(Vec::new()));
+    let events_cb = events.clone();
+    let got_event = Arc::new(AtomicBool::new(false));
+    let got_cb = got_event.clone();
+
+    let worker = Worker::new(
+        queue_name,
+        move |_job: Job| {
+            let (lock, cv) = &*release_proc;
+            let mut released = lock.lock().unwrap_or_else(|p| p.into_inner());
+            while !*released {
+                released = cv.wait(released).unwrap_or_else(|p| p.into_inner());
+            }
+            Ok(Value::from("done"))
+        },
+        WorkerOptions {
+            connection,
+            concurrency: 1,
+            poll_timeout_ms: 300,
+            lock_ttl_ms,
+            heartbeat_interval: Some(Duration::from_millis(hb_ms)),
+            on_lock_renewal_failed: Some(Arc::new(move |ids: Vec<String>| {
+                events_cb
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .push(ids);
+                got_cb.store(true, Ordering::Release);
+            })),
+            ..Default::default()
+        },
+    );
+
+    let runner = worker.clone();
+    let handle = thread::spawn(move || runner.run());
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    while Instant::now() < deadline && !got_event.load(Ordering::Acquire) {
+        thread::sleep(Duration::from_millis(25));
+    }
+    let received = got_event.load(Ordering::Acquire);
+    if received {
+        thread::sleep(Duration::from_millis(extra_ms));
+    }
+    let snapshot = events.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    {
+        let (lock, cv) = &*release;
+        let mut released = lock.lock().unwrap_or_else(|p| p.into_inner());
+        *released = true;
+        cv.notify_all();
+    }
+    worker.stop();
+    worker.close();
+    let _ = handle.join();
+    if !received {
+        return Err(bunqueue_client::Error::Timeout(
+            "lockRenewalFailed was not emitted before timeoutMs".into(),
+        ));
+    }
+    Ok(json!({ "events": snapshot }))
 }
 
 fn deep_error(depth: usize) -> Result<Value, ProcessError> {

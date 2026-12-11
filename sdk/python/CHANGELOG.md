@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Worker `lockRenewalFailed` (`#223`), `locksRenewed`, `worker.id`, and lifecycle events (`paused`, `resumed`, `closing`) (`C24`): parse `JobHeartbeatB` `data.stale` (with unique-`jobId` batch partitioning and per-ID `JobHeartbeat` fallback classifying definitive lease rejections vs transient broker errors when an older broker omits `stale` with `count < len`), fence rejections by delivery ID so each lost delivery emits `lockRenewalFailed(job_ids)` at most once without firing on local completion races or transient errors, emit `locksRenewed({"count", "jobIds"})`, and wire `observeLockRenewalFailed` in `sdk/conformance/drivers/python.py`.
 - Worker display name propagation and job attribution (`#220`, `#221`):
   `Job.processed_by` (`Optional[str]`) exposes the broker's `processedBy`
   attribution on active and queried jobs; `Worker(..., name=...)` and

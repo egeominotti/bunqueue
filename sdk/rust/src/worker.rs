@@ -1,3 +1,4 @@
+use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -19,7 +20,14 @@ const POST_FORCE_CLOSE_JOIN_GRACE: Duration = Duration::from_millis(50);
 pub type Processor =
     Arc<dyn Fn(Job) -> std::result::Result<Value, ProcessError> + Send + Sync + 'static>;
 
-#[derive(Clone, Debug)]
+/// Callback invoked at most once per active delivery when the broker definitively
+/// rejects lease renewal for one or more job IDs.
+pub type LockRenewalFailedCallback = Arc<dyn Fn(Vec<String>) + Send + Sync + 'static>;
+
+/// Callback invoked when one or more active job leases are renewed.
+pub type LocksRenewedCallback = Arc<dyn Fn(Vec<String>) + Send + Sync + 'static>;
+
+#[derive(Clone)]
 pub struct WorkerOptions {
     pub connection: ConnectionOptions,
     pub concurrency: usize,
@@ -42,6 +50,10 @@ pub struct WorkerOptions {
     /// Only claim jobs carrying every specified tag (`job.tags @> tags`; empty
     /// disables and omits `tags` from `PULLB`).
     pub tags: Vec<String>,
+    /// Optional callback invoked when the broker definitively rejects lease renewal.
+    pub on_lock_renewal_failed: Option<LockRenewalFailedCallback>,
+    /// Optional callback invoked when active job leases are renewed.
+    pub on_locks_renewed: Option<LocksRenewedCallback>,
 }
 
 impl Default for WorkerOptions {
@@ -57,7 +69,32 @@ impl Default for WorkerOptions {
             min_wait_ms: 0,
             min_waiting: 0,
             tags: Vec::new(),
+            on_lock_renewal_failed: None,
+            on_locks_renewed: None,
         }
+    }
+}
+
+impl fmt::Debug for WorkerOptions {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("WorkerOptions")
+            .field("connection", &self.connection)
+            .field("concurrency", &self.concurrency)
+            .field("batch_size", &self.batch_size)
+            .field("poll_timeout_ms", &self.poll_timeout_ms)
+            .field("lock_ttl_ms", &self.lock_ttl_ms)
+            .field("heartbeat_interval", &self.heartbeat_interval)
+            .field("name", &self.name)
+            .field("min_wait_ms", &self.min_wait_ms)
+            .field("min_waiting", &self.min_waiting)
+            .field("tags", &self.tags)
+            .field(
+                "on_lock_renewal_failed",
+                &self.on_lock_renewal_failed.is_some(),
+            )
+            .field("on_locks_renewed", &self.on_locks_renewed.is_some())
+            .finish()
     }
 }
 
@@ -111,6 +148,10 @@ impl Worker {
             stats,
             pool,
         }
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
     }
 
     pub fn batch_size(&self) -> usize {

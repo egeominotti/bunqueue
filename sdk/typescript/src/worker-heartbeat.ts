@@ -7,6 +7,7 @@ import { compact } from './frame.js';
 import type { Job } from './job.js';
 import { type SafeTimer, safeInterval, safeTimeout } from './timing.js';
 import { MAX_BATCH_COMMAND_ITEMS } from './validation.js';
+import { type RawHeartbeatCall, renewDeliveryChunk } from './worker-lock-renewal.js';
 import {
   type ActiveDelivery,
   jitteredBackoff,
@@ -26,7 +27,11 @@ export interface HeartbeatContext {
   readonly getProcessed: () => number;
   readonly getFailed: () => number;
   readonly safeCall: WorkerSafeCall;
+  readonly call?: RawHeartbeatCall;
+  readonly onError?: (err: unknown) => void;
   readonly onWorkerNotFound?: () => void;
+  readonly onLockRenewalFailed?: (jobIds: string[]) => void;
+  readonly onLocksRenewed?: (jobIds: string[]) => void;
 }
 
 /** Sleep that resolves early when the worker stop signal aborts. */
@@ -67,26 +72,31 @@ export async function sendWorkerHeartbeat(ctx: HeartbeatContext): Promise<void> 
     }
   );
   if (ctx.isStopped() || ctx.activeDeliveries.size === 0) return;
-  const ids: string[] = [];
-  const tokens: string[] = [];
+  const deliveries: ActiveDelivery[] = [];
   for (const d of ctx.activeDeliveries) {
-    if (!d.handledExternally && d.token.length > 0) {
-      ids.push(d.id);
-      tokens.push(d.token);
-    }
+    if (!d.handledExternally && !d.lockLost && d.token.length > 0) deliveries.push(d);
   }
-  if (ids.length === 0) return;
-  if (ids.length <= MAX_BATCH_COMMAND_ITEMS) {
-    await ctx.safeCall({ cmd: 'JobHeartbeatB', ids, tokens });
-    return;
-  }
-  for (let i = 0; i < ids.length; i += MAX_BATCH_COMMAND_ITEMS) {
+  if (deliveries.length === 0) return;
+  for (let i = 0; i < deliveries.length; i += MAX_BATCH_COMMAND_ITEMS) {
     if (ctx.isStopped()) return;
-    await ctx.safeCall({
-      cmd: 'JobHeartbeatB',
-      ids: ids.slice(i, i + MAX_BATCH_COMMAND_ITEMS),
-      tokens: tokens.slice(i, i + MAX_BATCH_COMMAND_ITEMS),
-    });
+    const chunk = deliveries.slice(i, i + MAX_BATCH_COMMAND_ITEMS);
+    if (ctx.call) {
+      await renewDeliveryChunk(
+        chunk,
+        ctx.activeDeliveries,
+        ctx.call,
+        ctx.isStopped,
+        ctx.onError ?? (() => {}),
+        ctx.onLockRenewalFailed,
+        ctx.onLocksRenewed
+      );
+    } else {
+      await ctx.safeCall({
+        cmd: 'JobHeartbeatB',
+        ids: chunk.map((d) => d.id),
+        tokens: chunk.map((d) => d.token),
+      });
+    }
   }
 }
 

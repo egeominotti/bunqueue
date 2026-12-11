@@ -67,7 +67,13 @@ export type {
 } from './types/events';
 export { QueueGroup } from './queueGroup';
 export { FlowProducer } from './flow';
-export { UnrecoverableError, DelayedError, RateLimitError } from './errors';
+export {
+  UnrecoverableError,
+  DelayedError,
+  RateLimitError,
+  WaitingError,
+  WaitingChildrenError,
+} from './errors';
 export { shutdownManager } from './manager';
 export { closeSharedTcpClient } from './tcpClient';
 export type { ConnectionHealth } from './tcpClient';

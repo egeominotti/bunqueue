@@ -158,6 +158,15 @@ export function handleJobHeartbeat(
     : response.error('Job not found or not active (or invalid token)', requestId);
 }
 
+function batchHeartbeatPayload(
+  result: { count: number; stale: string[] },
+  requestId?: string
+): Response {
+  return result.stale.length > 0
+    ? response.data({ ok: true, count: result.count, stale: result.stale }, requestId)
+    : response.data({ ok: true, count: result.count }, requestId);
+}
+
 export function handleJobHeartbeatBatch(
   command: JobHeartbeatBatchCommand,
   context: HandlerContext,
@@ -177,17 +186,23 @@ export function handleJobHeartbeatBatch(
   }
   const ids = command.ids.map((id) => jobId(id));
   const manager = context.queueManager as typeof context.queueManager & {
+    heartbeatBatchDetailedDurable?: (
+      ids: JobId[],
+      tokens?: string[]
+    ) => Promise<{ count: number; stale: string[] }>;
     heartbeatBatchDurable?: (ids: JobId[], tokens?: string[]) => Promise<number>;
   };
+  if (manager.heartbeatBatchDetailedDurable) {
+    return manager
+      .heartbeatBatchDetailedDurable(ids, command.tokens)
+      .then((result) => batchHeartbeatPayload(result, requestId));
+  }
   if (manager.heartbeatBatchDurable) {
     return manager
       .heartbeatBatchDurable(ids, command.tokens)
       .then((count) => response.data({ ok: true, count }, requestId));
   }
-  return response.data(
-    { ok: true, count: manager.jobHeartbeatBatch(ids, command.tokens) },
-    requestId
-  );
+  return batchHeartbeatPayload(manager.jobHeartbeatBatchWithStale(ids, command.tokens), requestId);
 }
 
 export function handlePing(

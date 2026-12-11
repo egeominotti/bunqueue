@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import type { Job as InternalJob } from '../../../domain/types/job';
 import type { SafeTimer } from '../../../shared/timers';
-import type { Job, Processor, WorkerOptions } from '../../types';
+import type { Processor, WorkerOptions } from '../../types';
 import { getSharedManager } from '../../manager';
 import type { TcpConnectionPool } from '../../tcpPool';
 import { AckBatcher } from '../ackBatcher';
@@ -10,7 +10,7 @@ import { FORCE_EMBEDDED, WORKER_CONSTANTS } from '../constants';
 import { GroupConcurrencyLimiter } from '../groupConcurrency';
 import type { HeartbeatDeps } from '../workerHeartbeat';
 import { WorkerRateLimiter } from '../workerRateLimiter';
-import type { ExtendedWorkerOptions, TcpConnection } from '../types';
+import type { ExtendedWorkerOptions, TcpConnection, WorkerEventMap } from '../types';
 import { createTcpPool, resolveWorkerOptions } from './options';
 import type { TcpEventSubscription } from '../../queue-events/tcpSubscription';
 
@@ -22,6 +22,7 @@ export interface PulledJob {
 export interface WorkerDelivery extends PulledJob {
   generation: number;
   reservedGroup?: string | null;
+  lockLost?: boolean;
 }
 
 export abstract class WorkerState<T = unknown, R = unknown> extends EventEmitter {
@@ -72,41 +73,24 @@ export abstract class WorkerState<T = unknown, R = unknown> extends EventEmitter
   protected stalledUnsubscribe: (() => void) | null = null;
   protected stalledSubscription: TcpEventSubscription | null = null;
 
-  on(event: 'ready' | 'drained' | 'closed', listener: () => void): this;
-  on(event: 'active', listener: (job: Job<T>) => void): this;
-  on(event: 'completed', listener: (job: Job<T>, result: R) => void): this;
-  on(event: 'failed', listener: (job: Job<T>, error: Error) => void): this;
-  on(event: 'progress', listener: (job: Job<T> | null, progress: number) => void): this;
-  on(event: 'stalled', listener: (jobId: string, reason: string) => void): this;
-  on(event: 'error', listener: (error: Error) => void): this;
-  on(event: 'cancelled', listener: (data: { jobId: string; reason: string }) => void): this;
-  on(event: 'log', listener: (job: Job<T>, message: string) => void): this;
+  get id(): string {
+    return this.workerId;
+  }
+
+  on<K extends keyof WorkerEventMap<T, R>>(event: K, listener: WorkerEventMap<T, R>[K]): this;
+  on(event: string, listener: (...args: any[]) => void): this;
   on(event: string, listener: (...args: any[]) => void): this {
     return super.on(event, listener);
   }
 
-  once(event: 'ready' | 'drained' | 'closed', listener: () => void): this;
-  once(event: 'active', listener: (job: Job<T>) => void): this;
-  once(event: 'completed', listener: (job: Job<T>, result: R) => void): this;
-  once(event: 'failed', listener: (job: Job<T>, error: Error) => void): this;
-  once(event: 'progress', listener: (job: Job<T> | null, progress: number) => void): this;
-  once(event: 'stalled', listener: (jobId: string, reason: string) => void): this;
-  once(event: 'error', listener: (error: Error) => void): this;
-  once(event: 'cancelled', listener: (data: { jobId: string; reason: string }) => void): this;
-  once(event: 'log', listener: (job: Job<T>, message: string) => void): this;
+  once<K extends keyof WorkerEventMap<T, R>>(event: K, listener: WorkerEventMap<T, R>[K]): this;
+  once(event: string, listener: (...args: any[]) => void): this;
   once(event: string, listener: (...args: any[]) => void): this {
     return super.once(event, listener);
   }
 
-  off(event: 'ready' | 'drained' | 'closed', listener: () => void): this;
-  off(event: 'active', listener: (job: Job<T>) => void): this;
-  off(event: 'completed', listener: (job: Job<T>, result: R) => void): this;
-  off(event: 'failed', listener: (job: Job<T>, error: Error) => void): this;
-  off(event: 'progress', listener: (job: Job<T> | null, progress: number) => void): this;
-  off(event: 'stalled', listener: (jobId: string, reason: string) => void): this;
-  off(event: 'error', listener: (error: Error) => void): this;
-  off(event: 'cancelled', listener: (data: { jobId: string; reason: string }) => void): this;
-  off(event: 'log', listener: (job: Job<T>, message: string) => void): this;
+  off<K extends keyof WorkerEventMap<T, R>>(event: K, listener: WorkerEventMap<T, R>[K]): this;
+  off(event: string, listener: (...args: any[]) => void): this;
   off(event: string, listener: (...args: any[]) => void): this {
     return super.off(event, listener);
   }

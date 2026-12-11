@@ -92,11 +92,18 @@ export class WorkerBase<T = unknown, R = unknown> extends EventEmitter {
     this.connection = createWorkerConnection(opts);
   }
 
+  get id(): string {
+    return this.workerId;
+  }
   pause(): void {
+    if (this.closedFlag || this.paused) return;
     this.paused = true;
+    this.safeEmit('paused');
   }
   resume(): void {
+    if (this.closedFlag || !this.paused) return;
     this.paused = false;
+    this.safeEmit('resumed');
   }
   isRunning(): boolean {
     return this.running && !this.closedFlag;
@@ -107,30 +114,21 @@ export class WorkerBase<T = unknown, R = unknown> extends EventEmitter {
   isClosed(): boolean {
     return this.closedFlag;
   }
-
   async waitUntilReady(): Promise<void> {
     await this.readyGate.promise;
   }
 
-  override on<E extends keyof WorkerEventMap<T, R>>(
-    event: E,
-    listener: WorkerEventMap<T, R>[E]
-  ): this;
+  override on<E extends keyof WorkerEventMap<T, R>>(e: E, l: WorkerEventMap<T, R>[E]): this;
   override on(event: string | symbol, listener: (...args: unknown[]) => void): this;
   override on(event: string | symbol, listener: (...args: never[]) => void): this {
     if (event === 'ready' && this.readyGate.isReady) {
-      // 'ready' fires once per worker lifecycle: replay immediately without
-      // attaching a dead listener to the emitter.
       (listener as () => void)();
       return this;
     }
     return super.on(event, listener as (...args: unknown[]) => void);
   }
 
-  override once<E extends keyof WorkerEventMap<T, R>>(
-    event: E,
-    listener: WorkerEventMap<T, R>[E]
-  ): this;
+  override once<E extends keyof WorkerEventMap<T, R>>(e: E, l: WorkerEventMap<T, R>[E]): this;
   override once(event: string | symbol, listener: (...args: unknown[]) => void): this;
   override once(event: string | symbol, listener: (...args: never[]) => void): this {
     if (event === 'ready' && this.readyGate.isReady) {
@@ -140,10 +138,7 @@ export class WorkerBase<T = unknown, R = unknown> extends EventEmitter {
     return super.once(event, listener as (...args: unknown[]) => void);
   }
 
-  override off<E extends keyof WorkerEventMap<T, R>>(
-    event: E,
-    listener: WorkerEventMap<T, R>[E]
-  ): this;
+  override off<E extends keyof WorkerEventMap<T, R>>(e: E, l: WorkerEventMap<T, R>[E]): this;
   override off(event: string | symbol, listener: (...args: unknown[]) => void): this;
   override off(event: string | symbol, listener: (...args: never[]) => void): this {
     return super.off(event, listener as (...args: unknown[]) => void);
@@ -190,6 +185,7 @@ export class WorkerBase<T = unknown, R = unknown> extends EventEmitter {
 
   private async performClose(): Promise<void> {
     this.stopped = true;
+    this.safeEmit('closing', 'closing queue');
     this.stopController.abort();
     this.onStopRequested();
     await drainWorkerShutdown({

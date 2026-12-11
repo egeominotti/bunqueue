@@ -48,9 +48,13 @@ function resolveDurations(options: WorkerOptions): WorkerDurations {
   );
   const drainDelay = coerceNumericString(options.drainDelay ?? 50);
   const lockDuration = coerceNumericString(options.lockDuration ?? 30_000);
+  const rawHeartbeat =
+    options.heartbeatInterval !== undefined ? options.heartbeatInterval : options.lockRenewTime;
+  const heartbeatLabel =
+    options.heartbeatInterval !== undefined ? 'Worker: heartbeatInterval' : 'Worker: lockRenewTime';
   return {
-    heartbeatInterval: disabledUnlessPositive(options.heartbeatInterval, 10_000, (value) =>
-      assertDuration(value, 'Worker: heartbeatInterval', { min: 1 })
+    heartbeatInterval: disabledUnlessPositive(rawHeartbeat, 10_000, (value) =>
+      assertDuration(value, heartbeatLabel, { min: 1 })
     ),
     pollTimeout: Math.min(pollTimeout, WORKER_CONSTANTS.MAX_POLL_TIMEOUT),
     drainDelay:

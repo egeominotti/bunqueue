@@ -8,7 +8,9 @@ import { coerceNumericString } from '../../tcp/numeric';
 import { TcpEventSubscription } from '../../queue-events/tcpSubscription';
 import type { PoolHealth } from '../../tcpPool';
 import type { Job } from '../../types';
-import { startHeartbeat } from '../workerHeartbeat';
+import { settleHeartbeatOutcome, snapshotRenewableDeliveries } from '../heartbeatFence';
+import { safeEmitWorkerEvent } from '../safeEmit';
+import { runEmbeddedHeartbeatTick, startHeartbeat } from '../workerHeartbeat';
 import { resolveWorkerConcurrency } from './options';
 import { WorkerState } from './state';
 
@@ -58,10 +60,13 @@ export abstract class WorkerControl<T = unknown, R = unknown> extends WorkerStat
     if (this.embedded) {
       this.heartbeatTimer = safeInterval(() => {
         const manager = getSharedManager();
-        for (const id of jobIds()) {
-          const token = this.opts.useLocks ? this.jobTokens.get(id) : undefined;
-          manager.jobHeartbeat(jobId(id), token);
-        }
+        runEmbeddedHeartbeatTick(
+          snapshotRenewableDeliveries(this.currentDeliveries, jobIds(), this.opts.useLocks),
+          this.opts.useLocks,
+          (id, token) => manager.jobHeartbeat(jobId(id), token),
+          (entries, staleIds) => settleHeartbeatOutcome(this.currentDeliveries, entries, staleIds),
+          this
+        );
       }, this.opts.heartbeatInterval);
     } else {
       this.heartbeatTimer = startHeartbeat(
@@ -120,12 +125,15 @@ export abstract class WorkerControl<T = unknown, R = unknown> extends WorkerStat
     this.paused = true;
     this.clearPollTimer();
     this.ackBatcher.notifyCapacityChanged();
+    safeEmitWorkerEvent(this, 'paused', 'paused-listener', '');
   }
 
   resume(): void {
     if (this.closed) return;
+    const wasPaused = this.paused;
     this.paused = false;
     this.run();
+    if (wasPaused) safeEmitWorkerEvent(this, 'resumed', 'resumed-listener', '');
   }
 
   isRunning(): boolean {

@@ -320,7 +320,7 @@ subscription automatically so clients do not need to send `UnsubscribeJobStream`
 | `FAIL`             | `id`, `token`, `error`, `stack?: string[]`, `unrecoverable?: bool`                   | `{}` or `{data: {applied: false, reason: "already-finalized"}}` |
 | `Heartbeat`        | `id` (= workerId), `activeJobs?`, `processed?`, `failed?`                            | `{data: {ok: true}}`                                            |
 | `JobHeartbeat`     | `id`, `token?`, `duration?`                                                          | `{data: {ok: true}}` (renews single job lock; `0` = ping only)  |
-| `JobHeartbeatB`    | `ids: []`, `tokens: []`                                                              | `{data: {ok, count}}` (renews the jobs' locks)                  |
+| `JobHeartbeatB`    | `ids: []`, `tokens: []`                                                              | `{data: {ok, count, stale?}}` (`stale` omitted when empty)      |
 | `RegisterWorker`   | `workerId`, `name` (trimmed, 1..256 chars), `queues: []`, `concurrency`, `hostname`, `pid`, `startedAt` | `{data: {...}}`                                                 |
 | `UnregisterWorker` | `workerId`                                                                           | `{data: {removed: true}}`                                       |
 | `ExtendLock`       | `id`, `token?`, `duration`                                                           | `{}`                                                            |
@@ -336,7 +336,14 @@ Semantics a client MUST implement:
 - **Lease model.** A pulled job carries a lock `token`. `ACK`/`FAIL` MUST
   send it back. Locks expire after `lockTtl` (default 30000 ms) unless
   renewed via `JobHeartbeatB`/`ExtendLock`; an expired lock re-queues the
-  job (at-least-once delivery).
+  job (at-least-once delivery). When one or more IDs in `JobHeartbeatB` fail
+  renewal (expired, reassigned, or invalid token), the broker includes
+  `data.stale: string[]` in request order (omitting `stale` when every ID
+  renews). Workers SHOULD partition batches by unique job ID, fence rejections
+  by delivery generation, emit `lockRenewalFailed(jobIds)` at most once per
+  lost delivery (ignoring local completion races and transient broker/transport
+  errors), and fall back to per-ID `JobHeartbeat` probing if an older broker
+  returns `count < ids.length` without `stale`.
 - **`PULLB.count` MUST be clamped to 1..1000.** The server rejects larger
   counts; an unclamped worker with high concurrency wedges itself in a
   permanent error loop.
@@ -580,7 +587,7 @@ Wrapped in `data`: `GetLogs → data.logs/count`, `AddLog → data.added`,
 `ListWorkers → data.workers`, `GetChildrenValues → data.values`,
 `AddWebhook → data.webhookId`, `ListWebhooks → data.webhooks`,
 `Ping → data.pong`, `Heartbeat`/`JobHeartbeat` → `data.ok`,
-`JobHeartbeatB → data.ok/count`, `RegisterWorker → data`,
+`JobHeartbeatB → data.ok/count/stale?`, `RegisterWorker → data`,
 `UnregisterWorker`/`RemoveDlqJob`/`RemoveJobDeduplicationKey` → `data.removed`,
 `GetDlqStats → data.stats`, `GetQueueLimits → data.limits`,
 `GetDeduplicationJobId → data.jobId`, `RemoveDeduplicationKey → data.count`,

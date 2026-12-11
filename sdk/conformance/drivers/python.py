@@ -9,6 +9,7 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "python"))
@@ -127,6 +128,53 @@ def job_view(job) -> dict:
     return view
 
 
+def observe_lock_renewal_failed(req: dict) -> dict:
+    lock_ttl_ms = int(req.get("lockTtlMs", 120))
+    hb_ms = float(req.get("heartbeatIntervalMs", 320))
+    extra_s = float(req.get("extraWaitMs", 450)) / 1000.0
+    timeout_s = float(req.get("timeoutMs", 15000)) / 1000.0
+    release = threading.Event()
+    got_event = threading.Event()
+    events: list[list[str]] = []
+    lock = threading.Lock()
+
+    def processor(job):
+        release.wait(timeout=timeout_s + 5.0)
+        return "done"
+
+    worker_opts: dict = {
+        "port": CONNECTION["port"],
+        "host": CONNECTION["host"],
+        "concurrency": 1,
+        "poll_timeout_ms": 300,
+        "lock_ttl_ms": lock_ttl_ms,
+        "heartbeat_interval_s": hb_ms / 1000.0,
+        "autorun": False,
+    }
+    if CONNECTION.get("token"):
+        worker_opts["token"] = CONNECTION["token"]
+    worker = Worker(req["queue"], processor, **worker_opts)
+    worker.on("error", lambda e: None)
+    worker.on("failed", lambda j, e: None)
+
+    def on_lost(ids):
+        with lock:
+            events.append([str(x) for x in ids])
+        got_event.set()
+
+    worker.on("lockRenewalFailed", on_lost)
+    worker.start()
+    try:
+        if not got_event.wait(timeout=timeout_s):
+            raise RuntimeError("lockRenewalFailed was not emitted before timeoutMs")
+        time.sleep(extra_s)
+        with lock:
+            return {"events": list(events)}
+    finally:
+        release.set()
+        worker.close(force=True, timeout=5)
+
+
 def handle(req: dict) -> dict:
     op = req["op"]
     if op == "connect":
@@ -212,6 +260,8 @@ def handle(req: dict) -> dict:
     if op == "process":
         process_until(req)
         return {}
+    if op == "observeLockRenewalFailed":
+        return observe_lock_renewal_failed(req)
     if op == "getJobStream":
         after_seq = 0 if req.get("afterSeq") is None else int(req["afterSeq"])
         return queue_for(req["queue"]).get_job_stream(

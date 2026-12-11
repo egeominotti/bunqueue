@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::thread;
@@ -5,7 +7,7 @@ use std::time::Duration;
 
 use rmpv::Value;
 
-use crate::wire::{command, map};
+use crate::wire::{command, map, strings, value_as_u64};
 use crate::worker::Worker;
 use crate::worker_name::trimmed_worker_name;
 use crate::worker_runtime::{HeartbeatLoopGuard, now_ms};
@@ -223,25 +225,124 @@ impl Worker {
         if leases.is_empty() {
             return true;
         }
-        for chunk in leases.chunks(MAX_JOB_HEARTBEAT_BATCH) {
+        for chunk in partition_unique_lease_chunks(&leases, MAX_JOB_HEARTBEAT_BATCH) {
             let ids = chunk
                 .iter()
-                .map(|(id, _)| Value::from(id.clone()))
+                .map(|(_, id, _)| Value::from(id.clone()))
                 .collect();
             let tokens = chunk
                 .iter()
-                .map(|(_, token)| Value::from(token.clone()))
+                .map(|(_, _, token)| Value::from(token.clone()))
                 .collect();
             let outcome = self.job_heartbeat_connection.call(command(
                 "JobHeartbeatB",
                 map([("ids", Value::Array(ids)), ("tokens", Value::Array(tokens))]),
             ));
-            if matches!(outcome, Err(Error::Closed)) {
-                return false;
+            let response = match outcome {
+                Ok(msg) => msg,
+                Err(Error::Closed) => return false,
+                Err(_) => continue,
+            };
+            let stale_ids = match parse_batch_stale_ids(&response, chunk.len()) {
+                Some(stale) => stale,
+                None => match self.probe_stale_chunk(&chunk) {
+                    Ok(stale) => stale,
+                    Err(Error::Closed) => return false,
+                    Err(_) => continue,
+                },
+            };
+            let (renewed, failed) = self.sync.settle_heartbeat_chunk(&chunk, &stale_ids);
+            if !failed.is_empty() {
+                if let Some(cb) = self.options.on_lock_renewal_failed.as_ref() {
+                    let _ = catch_unwind(AssertUnwindSafe(|| cb(failed)));
+                }
+            }
+            if !renewed.is_empty() {
+                if let Some(cb) = self.options.on_locks_renewed.as_ref() {
+                    let _ = catch_unwind(AssertUnwindSafe(|| cb(renewed)));
+                }
             }
         }
         true
     }
+
+    fn probe_stale_chunk(&self, chunk: &[(u64, String, String)]) -> Result<HashSet<String>> {
+        let mut stale = HashSet::new();
+        for (_, id, token) in chunk {
+            match self.job_heartbeat_connection.call(command(
+                "JobHeartbeat",
+                map([
+                    ("id", Value::from(id.clone())),
+                    ("token", Value::from(token.clone())),
+                ]),
+            )) {
+                Ok(_) => {}
+                Err(Error::Command(msg)) if is_definitive_lease_rejection(&msg) => {
+                    stale.insert(id.clone());
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        Ok(stale)
+    }
+}
+
+fn is_definitive_lease_rejection(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    [
+        "job not found",
+        "not active",
+        "invalid token",
+        "invalid lock",
+        "lock expired",
+        "lock not found",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker))
+}
+
+fn partition_unique_lease_chunks(
+    leases: &[(u64, String, String)],
+    max_batch: usize,
+) -> Vec<Vec<(u64, String, String)>> {
+    let mut batches = Vec::new();
+    let mut current = Vec::new();
+    let mut seen = HashSet::new();
+    for lease in leases {
+        if current.len() >= max_batch || seen.contains(&lease.1) {
+            batches.push(std::mem::take(&mut current));
+            seen.clear();
+        }
+        seen.insert(lease.1.clone());
+        current.push(lease.clone());
+    }
+    if !current.is_empty() {
+        batches.push(current);
+    }
+    batches
+}
+
+fn find_map_field<'a>(entries: &'a [(Value, Value)], key: &str) -> Option<&'a Value> {
+    entries
+        .iter()
+        .find(|(candidate, _)| candidate.as_str() == Some(key))
+        .map(|(_, value)| value)
+}
+
+fn parse_batch_stale_ids(response: &[(Value, Value)], batch_len: usize) -> Option<HashSet<String>> {
+    let payload = find_map_field(response, "data")
+        .and_then(Value::as_map)
+        .map(Vec::as_slice)
+        .unwrap_or(response);
+    if let Some(stale_val) = find_map_field(payload, "stale") {
+        return Some(strings(stale_val).into_iter().collect());
+    }
+    if let Some(count) = find_map_field(payload, "count").and_then(value_as_u64) {
+        if (count as usize) < batch_len {
+            return None;
+        }
+    }
+    Some(HashSet::new())
 }
 
 impl WorkerSync {

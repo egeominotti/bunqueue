@@ -64,6 +64,7 @@ type Worker struct {
 	listeners            map[string][]func(...any)
 	running              bool
 	stopped              bool
+	closingEmitted       bool
 	stopCh               chan struct{} // closed once by Stop/Close; wakes waitOrStop and pull socket
 	stopOnce             sync.Once
 	hbStopCh             chan struct{} // closed on final heartbeat teardown to unblock hung broker calls
@@ -257,6 +258,16 @@ func (w *Worker) Stop() {
 // stops heartbeats, unregisters when connected, closes all sockets, and emits
 // "closed" exactly once outside closeOnce so re-entrant Close calls cannot deadlock.
 func (w *Worker) Close() {
+	var emitClosing bool
+	w.mu.Lock()
+	if !w.closingEmitted {
+		w.closingEmitted = true
+		emitClosing = true
+	}
+	w.mu.Unlock()
+	if emitClosing {
+		w.emit("closing", "closing queue")
+	}
 	w.Stop()
 
 	w.loopWG.Wait()

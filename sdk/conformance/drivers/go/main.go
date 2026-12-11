@@ -196,6 +196,9 @@ func handle(req map[string]any) (map[string]any, bool, error) {
 			return nil, false, err
 		}
 		return map[string]any{}, false, nil
+	case "observeLockRenewalFailed":
+		res, err := observeLockRenewalFailed(req)
+		return res, false, err
 	case "close":
 		resetQueues()
 		return map[string]any{}, true, nil

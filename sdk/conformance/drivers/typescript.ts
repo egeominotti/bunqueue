@@ -106,6 +106,54 @@ async function processUntil(req: Req): Promise<void> {
   }
 }
 
+async function observeLockRenewalFailed(req: Req): Promise<{ events: string[][] }> {
+  const queueName = String(req.queue);
+  const lockTtlMs = Number(req.lockTtlMs ?? 120);
+  const heartbeatIntervalMs = Number(req.heartbeatIntervalMs ?? 320);
+  const extraWaitMs = Number(req.extraWaitMs ?? 450);
+  const timeoutMs = Number(req.timeoutMs ?? 15_000);
+  const events: string[][] = [];
+  let releaseJob: () => void = () => {};
+  const held = new Promise<void>((resolve) => {
+    releaseJob = resolve;
+  });
+
+  const worker = new Worker(
+    queueName,
+    async () => {
+      await held;
+      return 'done';
+    },
+    {
+      connection,
+      concurrency: 1,
+      pollTimeout: 300,
+      lockDuration: lockTtlMs,
+      heartbeatInterval: heartbeatIntervalMs,
+    }
+  );
+  worker.on('error', () => {});
+  worker.on('failed', () => {});
+  worker.on('lockRenewalFailed', (ids: string[]) => {
+    events.push([...ids]);
+  });
+
+  try {
+    const deadline = performance.now() + timeoutMs;
+    while (performance.now() < deadline && events.length === 0) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    if (events.length === 0) {
+      throw new Error('lockRenewalFailed was not emitted before timeoutMs');
+    }
+    await new Promise((r) => setTimeout(r, extraWaitMs));
+    return { events };
+  } finally {
+    releaseJob();
+    await worker.close(true);
+  }
+}
+
 async function handle(req: Req): Promise<Record<string, unknown>> {
   switch (req.op) {
     case 'connect':
@@ -280,6 +328,8 @@ async function handle(req: Req): Promise<Record<string, unknown>> {
     case 'process':
       await processUntil(req);
       return {};
+    case 'observeLockRenewalFailed':
+      return await observeLockRenewalFailed(req);
     case 'getJobStream': {
       const opts = {
         ...(req.afterSeq !== undefined ? { afterSeq: Number(req.afterSeq) } : {}),

@@ -12,6 +12,7 @@ type activeDelivery struct {
 	token        string
 	transitioned bool
 	ackSettling  bool
+	lockLost     bool
 }
 
 type ackResult struct {

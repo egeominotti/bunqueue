@@ -11,6 +11,7 @@ export abstract class SandboxedDispatch<T = unknown> extends SandboxedPool<T> {
     worker.busy = true;
     worker.currentJob = job;
     worker.currentToken = token;
+    worker.lockLost = false;
 
     // Finite and >= 0 by construction (0 = disabled). safeTimeout honours a timeout
     // above the 2^31 - 1 ms native limit instead of firing it after ~1 ms.

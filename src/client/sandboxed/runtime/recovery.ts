@@ -30,6 +30,8 @@ import {
   createUpdateDataHandler,
   createWaitUntilFinishedHandler,
 } from '../../worker/processorHandlers';
+import { partitionUniqueBatches } from '../../worker/heartbeatFence';
+import { emitHeartbeatEvents } from '../../worker/workerHeartbeat';
 import type { WorkerProcess } from '../types';
 import { SandboxedDispatch } from './dispatch';
 import { log } from './log';
@@ -109,6 +111,8 @@ export class SandboxedRecovery<T = unknown> extends SandboxedDispatch<T> {
     });
   }
 
+  private heartbeatInFlight = false;
+
   protected startHeartbeat(): void {
     // 0 = disabled; otherwise a finite period >= 1 ms by construction. safeInterval
     // honours one above the 2^31 - 1 ms native limit instead of spinning.
@@ -118,20 +122,49 @@ export class SandboxedRecovery<T = unknown> extends SandboxedDispatch<T> {
   }
 
   protected async sendHeartbeat(): Promise<void> {
-    const active = this.workers.filter(
-      (worker) => worker.busy && worker.currentJob && !worker.terminated
-    );
-    if (active.length === 0) return;
+    if (this.heartbeatInFlight) return;
+    const entries = this.workers
+      .filter(
+        (worker) => worker.busy && worker.currentJob && !worker.terminated && !worker.lockLost
+      )
+      .map((worker) => ({
+        worker,
+        job: worker.currentJob!,
+        id: String(worker.currentJob!.id),
+        token: worker.currentToken ?? '',
+      }));
+    if (entries.length === 0) return;
+    this.heartbeatInFlight = true;
     try {
-      const ids = active.map((worker) => String(worker.currentJob?.id));
-      const tokens = active.map((worker) => worker.currentToken ?? '');
-      await this.ops.sendHeartbeat(ids, tokens);
+      for (const batch of partitionUniqueBatches(entries, (entry) => entry.id)) {
+        const staleIds = new Set(
+          await this.ops.sendHeartbeat(
+            batch.map((entry) => entry.id),
+            batch.map((entry) => entry.token)
+          )
+        );
+        const renewed: string[] = [];
+        const failed: string[] = [];
+        for (const entry of batch) {
+          const w = entry.worker;
+          if (!w.busy || w.currentJob !== entry.job || w.terminated || w.lockLost) continue;
+          if (staleIds.has(entry.id)) {
+            w.lockLost = true;
+            failed.push(entry.id);
+          } else {
+            renewed.push(entry.id);
+          }
+        }
+        emitHeartbeatEvents(this, { renewed, failed });
+      }
     } catch (error) {
       this.safeEmitError(
         Object.assign(error instanceof Error ? error : new Error(String(error)), {
           context: 'heartbeat' as const,
         })
       );
+    } finally {
+      this.heartbeatInFlight = false;
     }
   }
 

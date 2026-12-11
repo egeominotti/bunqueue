@@ -221,9 +221,13 @@ export class Worker<T = unknown, R = unknown> extends WorkerBase<T, R> {
       getProcessed: () => this.processed,
       getFailed: () => this.failedCount,
       safeCall: (cmd, onErr) => this.safeCall(cmd, undefined, false, onErr),
+      call: (cmd) => this.connection.call(cmd),
+      onError: (err) => this.emitError(err),
       onWorkerNotFound: () => {
         this.needsReregister = true;
       },
+      onLockRenewalFailed: (jobIds) => this.safeEmit('lockRenewalFailed', jobIds),
+      onLocksRenewed: (jobIds) => this.safeEmit('locksRenewed', { count: jobIds.length, jobIds }),
     });
   }
 

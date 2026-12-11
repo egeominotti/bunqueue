@@ -129,6 +129,7 @@ export abstract class BunqueueRuntime<T, R> {
       concurrency: options.concurrency,
       autorun: options.autorun,
       heartbeatInterval: options.heartbeatInterval,
+      lockRenewTime: options.lockRenewTime,
       batchSize: options.batchSize,
       pollTimeout: options.pollTimeout,
       minWaitMs: options.minWaitMs,

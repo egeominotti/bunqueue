@@ -104,9 +104,19 @@ class SandboxedWorker<T = unknown> extends EventEmitter {
   no-op).
 - **Events emitted:** `Worker` emits `ready`, `active`, `completed`, `failed`, `progress`,
   `stalled(jobId, reason)`, `error`, `cancelled({ jobId, reason })`, `log`, `drained`,
-  `closed`. `SandboxedWorker` emits `ready`, `active`, `completed`, `failed`, `progress`,
-  `log`, `error`, `closed`. Listeners for `active`/`completed`/`failed` are isolated so
-  throwing observers cannot break execution or `close()`.
+  `paused`, `resumed`, `closing(msg)`, `lockRenewalFailed(jobIds)`,
+  `locksRenewed({ count, jobIds })`, `closed`. `SandboxedWorker` emits `ready`, `active`,
+  `completed`, `failed`, `progress`, `log`, `error`, `closing(msg)`,
+  `lockRenewalFailed(jobIds)`, `locksRenewed({ count, jobIds })`, `closed`. Both expose
+  `readonly id: string` and `Bunqueue` forwards all worker events. Listeners for
+  `active`/`completed`/`failed`/`paused`/`resumed`/`closing`/`closed`/`lockRenewalFailed`/`locksRenewed`
+  are isolated so throwing observers cannot break execution or `close()`.
+- **Control-flow processor errors (`errors.ts`, `processorOutcome.ts`):** `Worker` exports
+  `UnrecoverableError`, `DelayedError`, `RateLimitError` (`Worker.RateLimitError()`),
+  `WaitingError`, and `WaitingChildrenError`. Throwing `RateLimitError` or `WaitingError`
+  moves the active job back to wait (`MoveToWait`) without failing, burning attempts, or
+  emitting `failed`; throwing `WaitingChildrenError` parks the job in `waiting-children`
+  without failing (preserving cross-realm `Error` names and retrying transient TCP errors).
 - **Wire job parsing (`jobParser.ts`):** parses `processedBy` and object `backoffConfig`
   (`{ type, delay, maxDelay? }`) so `job.opts.backoff` and `DelayedError` caps round-trip
   over TCP; `SandboxedWorker` forwards `processedBy` across IPC.
@@ -127,6 +137,7 @@ when `useLocks: false`, `batchSize` under native `batch`) are skipped. All timer
 | `name` | `undefined` | Trimmed non-empty string (`1..256` UTF-16 units, no `\0`). Sent as `workerName` (`job.processedBy`) and `RegisterWorker`; `worker.name` stays the queue name. |
 | `concurrency` | `1` | `Worker`: `> 0` (rounded up) or `Infinity`. `SandboxedWorker`: finite number (rounded up, min `1`; `Infinity`/`NaN` throw). |
 | `heartbeatInterval` | `10000` (Sandboxed embedded: `5000`) | `<= 0` disables heartbeats (`Worker` also disables on `NaN`; `SandboxedWorker` rejects `NaN`); otherwise finite `>= 1`. |
+| `lockRenewTime` | `undefined` | BullMQ-compatible alias for `Worker` `heartbeatInterval` (used when `heartbeatInterval` is omitted; same validation). |
 | `pollTimeout` | `0` | `>= 0` or `Infinity` (clamped to `30000`; negative/`NaN` -> `0`). |
 | `drainDelay` | `50` | Finite `>= 1` (checked only when `pollTimeout === 0`). |
 | `lockDuration` | `30000` | Finite `1..Number.MAX_SAFE_INTEGER` (checked only when `useLocks` is true). |

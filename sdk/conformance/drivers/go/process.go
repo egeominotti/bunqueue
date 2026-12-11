@@ -19,6 +19,72 @@ func queueFor(name string) *bunqueue.Queue {
 
 func lookup() *bunqueue.Queue { return queueFor("conf-lookup") }
 
+func observeLockRenewalFailed(req map[string]any) (map[string]any, error) {
+	queueName := str(req["queue"])
+	lockTTLMs := int(num(req["lockTtlMs"], 120))
+	hbMs := num(req["heartbeatIntervalMs"], 320)
+	extraWait := time.Duration(num(req["extraWaitMs"], 450)) * time.Millisecond
+	timeout := time.Duration(num(req["timeoutMs"], 15000)) * time.Millisecond
+
+	release := make(chan struct{})
+	gotEvent := make(chan struct{}, 1)
+	var mu sync.Mutex
+	var events [][]string
+
+	processor := func(job *bunqueue.Job) (any, error) {
+		<-release
+		return "done", nil
+	}
+	worker := bunqueue.NewWorker(queueName, processor, bunqueue.WorkerOptions{
+		Host:               connection.Host,
+		Port:               connection.Port,
+		Token:              connection.Token,
+		Concurrency:        1,
+		PollTimeoutMs:      300,
+		LockTtlMs:          lockTTLMs,
+		HeartbeatIntervalS: hbMs / 1000.0,
+	})
+	worker.On("error", func(...any) {})
+	worker.On("failed", func(...any) {})
+	worker.On("lockRenewalFailed", func(args ...any) {
+		if len(args) == 0 {
+			return
+		}
+		if ids, ok := args[0].([]string); ok {
+			copied := append([]string(nil), ids...)
+			mu.Lock()
+			events = append(events, copied)
+			mu.Unlock()
+			select {
+			case gotEvent <- struct{}{}:
+			default:
+			}
+		}
+	})
+	done := make(chan struct{})
+	go func() {
+		_ = worker.Run()
+		close(done)
+	}()
+	defer func() {
+		close(release)
+		worker.Close()
+		<-done
+	}()
+
+	select {
+	case <-gotEvent:
+	case <-time.After(timeout):
+		return nil, fmt.Errorf("lockRenewalFailed was not emitted before timeoutMs")
+	}
+	time.Sleep(extraWait)
+	mu.Lock()
+	snapshot := make([][]string, len(events))
+	copy(snapshot, events)
+	mu.Unlock()
+	return map[string]any{"events": snapshot}, nil
+}
+
 func deepThrow(n int) {
 	if n <= 0 {
 		panic("BOOM-CONFORMANCE")

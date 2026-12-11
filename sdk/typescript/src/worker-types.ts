@@ -24,7 +24,12 @@ export interface WorkerEventMap<T = unknown, R = unknown> {
   progress: (job: Job<T>, progress: number | object) => void;
   error: (error: Error) => void;
   drained: () => void;
+  paused: () => void;
+  resumed: () => void;
+  closing: (msg: string) => void;
   cancelled: (info: { jobId: string; reason: string }) => void;
+  lockRenewalFailed: (jobIds: string[]) => void;
+  locksRenewed: (data: { count: number; jobIds: string[] }) => void;
   closed: () => void;
 }
 
@@ -72,6 +77,7 @@ export interface ActiveDelivery {
   readonly token: string;
   cancelled: boolean;
   handledExternally: boolean;
+  lockLost?: boolean;
   selfClosing?: boolean;
 }
 

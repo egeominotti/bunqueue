@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Worker `lockRenewalFailed` (`#223`), `locksRenewed`, and `closing` events (`C24`): parse `JobHeartbeatB` `data.stale` (with per-ID `JobHeartbeat` fallback for older brokers omitting `stale` when `count < len`), fence rejections per `activeDelivery` so each lost delivery emits `lockRenewalFailed` (`[]string`) at most once without firing on local completion races or transient errors, emit `locksRenewed`, and wire `observeLockRenewalFailed` in `sdk/conformance/drivers/go/process.go`.
+
 ### Testing
 
 - The e2e test server binds `127.0.0.1` and is ready only when the process is
@@ -171,6 +175,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
   Each wait now selects on the worker's stop channel and a timer, stopping the
   timer when stop wins. `Run` returns in under 1 ms.
+
 - A positive `HeartbeatIntervalS` below 1 ns, or above the `time.Duration`
   range on amd64, no longer panics `time.NewTicker` inside `Run()`. The period
   is clamped to [1 ms, max `time.Duration`], and `HeartbeatIntervalS()` reports

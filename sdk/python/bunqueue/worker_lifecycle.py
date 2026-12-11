@@ -10,12 +10,48 @@ from .errors import CommandError
 from .worker_errors import report_wire_failure
 from .worker_protocol import build_register_command, iter_heartbeat_chunks
 
+_LEASE_REJECTION_MARKERS = (
+    "job not found",
+    "not active",
+    "invalid token",
+    "invalid lock",
+    "lock expired",
+    "lock not found",
+)
+
+
+def _is_definitive_lease_rejection(exc: CommandError) -> bool:
+    msg = str(exc).lower()
+    return any(marker in msg for marker in _LEASE_REJECTION_MARKERS)
+
+
+def _partition_unique_job_chunks(
+    dids: List[int], ids: List[str], tokens: List[str]
+) -> List[Tuple[List[int], List[str], List[str]]]:
+    batches: List[Tuple[List[int], List[str], List[str]]] = []
+    cur_dids: List[int] = []
+    cur_ids: List[str] = []
+    cur_toks: List[str] = []
+    seen: set[str] = set()
+    for did, jid, tok in zip(dids, ids, tokens):
+        if jid in seen:
+            batches.append((cur_dids, cur_ids, cur_toks))
+            cur_dids, cur_ids, cur_toks, seen = [], [], [], set()
+        cur_dids.append(did)
+        cur_ids.append(jid)
+        cur_toks.append(tok)
+        seen.add(jid)
+    if cur_dids:
+        batches.append((cur_dids, cur_ids, cur_toks))
+    return batches
+
 
 class WorkerLifecycle:
     """Mixin owning heartbeat loop, worker registration, shutdown, and cooperative cancel."""
 
     def _init_runtime_state(self) -> None:
         self._active: Dict[int, Tuple[str, str]] = {}
+        self._lost_deliveries: set[int] = set()
         self._ack_candidates: set[int] = set()
         self._delivery_seq = 0
         self._cancelled: Dict[str, Optional[str]] = {}
@@ -39,6 +75,11 @@ class WorkerLifecycle:
         self._heartbeat_thread: Optional[threading.Thread] = None
         self._processed = self._failed = 0
         self._registered_generation = -1
+
+    @property
+    def id(self) -> str:
+        """Unique worker identifier."""
+        return self.worker_id
 
     @property
     def tags(self) -> Optional[List[str]]:
@@ -67,14 +108,17 @@ class WorkerLifecycle:
     def _heartbeat_loop(self) -> None:
         while not self._heartbeat_stop.wait(self.heartbeat_interval_s):
             with self._active_lock:
-                active_items = list(self._active.values())
+                active_count = len(self._active)
+                renewable = [
+                    (did, jid, tok)
+                    for did, (jid, tok) in self._active.items()
+                    if did not in self._lost_deliveries
+                ]
                 processed, failed = self._processed, self._failed
-            ids = [jid for jid, _ in active_items]
-            tokens = [tok for _, tok in active_items]
             hb_cmd = {
                 "cmd": "Heartbeat",
                 "id": self.worker_id,
-                "activeJobs": len(active_items),
+                "activeJobs": active_count,
                 "processed": processed,
                 "failed": failed,
             }
@@ -87,10 +131,77 @@ class WorkerLifecycle:
                     report_wire_failure(self, "swallowed Heartbeat failure", exc)
             except Exception as exc:  # noqa: BLE001
                 report_wire_failure(self, "swallowed Heartbeat failure", exc)
+            dids = [did for did, _, _ in renewable]
+            ids = [jid for _, jid, _ in renewable]
+            tokens = [tok for _, _, tok in renewable]
+            offset = 0
             for chunk_ids, chunk_tokens in iter_heartbeat_chunks(ids, tokens):
+                chunk_dids = dids[offset : offset + len(chunk_ids)]
+                offset += len(chunk_ids)
                 if self._heartbeat_stop.is_set():
                     break
-                self._safe_call({"cmd": "JobHeartbeatB", "ids": chunk_ids, "tokens": chunk_tokens})
+                self._renew_heartbeat_chunk(chunk_dids, chunk_ids, chunk_tokens)
+
+    def _renew_heartbeat_chunk(
+        self, chunk_dids: List[int], chunk_ids: List[str], chunk_tokens: List[str]
+    ) -> None:
+        for sub_dids, sub_ids, sub_tokens in _partition_unique_job_chunks(
+            chunk_dids, chunk_ids, chunk_tokens
+        ):
+            if self._heartbeat_stop.is_set():
+                return
+            self._renew_unique_heartbeat_chunk(sub_dids, sub_ids, sub_tokens)
+
+    def _renew_unique_heartbeat_chunk(
+        self, chunk_dids: List[int], chunk_ids: List[str], chunk_tokens: List[str]
+    ) -> None:
+        try:
+            res = self.connection.call(
+                {"cmd": "JobHeartbeatB", "ids": chunk_ids, "tokens": chunk_tokens}
+            )
+        except Exception as exc:  # noqa: BLE001
+            report_wire_failure(self, "swallowed JobHeartbeatB failure", exc)
+            return
+        payload = res.get("data") if isinstance(res, dict) and isinstance(res.get("data"), dict) else res
+        stale_raw = payload.get("stale") if isinstance(payload, dict) else None
+        stale_ids: set[str]
+        if isinstance(stale_raw, list):
+            stale_ids = {str(x) for x in stale_raw}
+        else:
+            count = payload.get("count") if isinstance(payload, dict) else None
+            if not isinstance(count, bool) and isinstance(count, int) and count < len(chunk_ids):
+                stale_ids = set()
+                for jid, tok in zip(chunk_ids, chunk_tokens):
+                    if self._heartbeat_stop.is_set():
+                        return
+                    try:
+                        self.connection.call({"cmd": "JobHeartbeat", "id": jid, "token": tok})
+                    except CommandError as exc:
+                        if _is_definitive_lease_rejection(exc):
+                            stale_ids.add(jid)
+                        else:
+                            report_wire_failure(self, "swallowed JobHeartbeat failure", exc)
+                            return
+                    except Exception as exc:  # noqa: BLE001
+                        report_wire_failure(self, "swallowed JobHeartbeat failure", exc)
+                        return
+            else:
+                stale_ids = set()
+        failed_ids: List[str] = []
+        renewed_ids: List[str] = []
+        with self._active_lock:
+            for did, jid in zip(chunk_dids, chunk_ids):
+                if did not in self._active or did in self._lost_deliveries:
+                    continue
+                if jid in stale_ids:
+                    self._lost_deliveries.add(did)
+                    failed_ids.append(jid)
+                else:
+                    renewed_ids.append(jid)
+        if failed_ids:
+            self.emit("lockRenewalFailed", failed_ids)
+        if renewed_ids:
+            self.emit("locksRenewed", {"count": len(renewed_ids), "jobIds": renewed_ids})
 
     def _register(self, *, force: bool = False) -> None:
         """Register the worker; stamp exact sent generation ONLY on success."""
@@ -124,6 +235,7 @@ class WorkerLifecycle:
             return False
 
     def _shutdown(self) -> None:
+        self.emit("closing", "closing queue")
         if self._executor is not None:
             with self._active_lock:
                 while not self._force_close and self._in_flight_tasks > 0:
@@ -212,12 +324,22 @@ class WorkerLifecycle:
         return pending_count + unqueued + free
 
     def pause(self) -> None:
+        if self._closed:
+            return
+        was_paused = self._paused.is_set()
         self._paused.set()
         if self._ack_batcher is not None:
             self._ack_batcher.request_flush()
+        if not was_paused:
+            self.emit("paused")
 
     def resume(self) -> None:
+        if self._closed:
+            return
+        was_paused = self._paused.is_set()
         self._paused.clear()
+        if was_paused:
+            self.emit("resumed")
 
     def is_running(self) -> bool:
         return (self._running or self._run_thread is not None) and not self._closed

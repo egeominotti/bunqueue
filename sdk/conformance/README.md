@@ -148,6 +148,7 @@ erroring forever).
 | C21 | Worker capability `tags` route `PULL`/`PULLB` via ALL (`@>`) containment      | §6.3         |
 | C22 | Worker `job.stream()` chunks replay via `GetJobStream` / `SubscribeJobStream` | §6.3         |
 | C23 | `job.processedBy` & `WorkerOptions.name` across claim, retry, fallback        | §6.3         |
+| C24 | `JobHeartbeatB` `stale` reporting & Worker `lockRenewalFailed` once per loss  | §6.3         |
 
 ## Adding a new language
 

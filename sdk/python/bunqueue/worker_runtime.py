@@ -207,6 +207,7 @@ class WorkerRuntime(WorkerLifecycle):
         with self._active_lock:
             if self._ack_candidates:
                 self._ack_candidates.discard(delivery_id)
+            self._lost_deliveries.discard(delivery_id)
             entry = self._active.pop(delivery_id, None)
             if entry is not None and self._cancelled:
                 job_id = entry[0]

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Worker `lockRenewalFailed` (#223), `locksRenewed`, lifecycle events, and control-flow errors (`C24`):** Added delivery-fenced `lockRenewalFailed(jobIds)` (at most once per lost delivery, unique-`jobId` batch partitioning, ignoring local completion races and transient broker/transport errors, with per-ID fallback for older brokers omitting `JobHeartbeatB.stale`) and `locksRenewed({ count, jobIds })` across both canonical `bunqueue-client` and `bunqueue-client/legacy` (`worker-lock-renewal.ts`), exposed `worker.id`, `WorkerOptions.lockRenewTime`, isolated `paused`/`resumed`/`closing` events, exported `WaitingError` and `WaitingChildrenError` with cross-realm `RateLimitError`/`WaitingError`/`WaitingChildrenError` interception on canonical `Worker`, and wired conformance check `C24` (`observeLockRenewalFailed`).
+
 ### Changed
 
 - **Native MessagePack codec hotpaths (`msgpack-slab.ts`, `msgpack-encode.ts`, `msgpack-utf8.ts`, `msgpack-decode.ts`)**: Removed `DataView` from encoder slabs and per-frame decoder state (using big-endian bit-shifts and native `Buffer.writeDoubleBE`/`writeBigInt64BE`/`readDoubleBE`/`readFloatBE`/`readBigInt64BE`/`readBigUInt64BE`), raised the initial reusable slab to `64 KiB` with inline room checks and cached `Buffer.prototype.utf8Write`, extended inline ASCII encoding to `<= 64` chars (`str8` `0xd9`, covering 36-char UUIDv7 `id`/`token` without `copyWithin`), upgraded the fixstr key cache to a 2048x2-way set-associative cache with inline `fixstr` decoding in `readMap`, and switched `5..64`-byte ASCII decoding to `Buffer.toString('latin1')` (`+23.9%` 2KB `PUSHB` encode, `+3.9%` 100-job `PULLB` decode).

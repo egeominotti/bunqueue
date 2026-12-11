@@ -180,6 +180,9 @@ impl Driver {
                 conformance_process::process_until(self.options.clone(), &queue, request)?;
                 Ok(json!({}))
             }
+            "observeLockRenewalFailed" => {
+                conformance_process::observe_lock_renewal_failed(self.options.clone(), request)
+            }
             "getJobStream" => {
                 let queue = self.queue(queue_or_lookup(request));
                 conformance_stream::get_job_stream(&queue, request)

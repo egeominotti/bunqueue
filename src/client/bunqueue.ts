@@ -16,6 +16,7 @@ import type {
 } from './types';
 import { BunqueueRuntime } from './bunqueue/runtime';
 import type { CircuitState, TriggerRule } from './bunqueue/types';
+import type { WorkerEventMap } from './worker/types';
 
 export type {
   BatchConfig,
@@ -218,27 +219,23 @@ export class Bunqueue<T = unknown, R = unknown> extends BunqueueRuntime<T, R> {
     return this.dlqrl.removeGlobalRateLimitAsync();
   }
 
-  on(event: 'ready' | 'drained' | 'closed', listener: () => void): this;
-  on(event: 'active', listener: (job: Job<T>) => void): this;
-  on(event: 'completed', listener: (job: Job<T>, result: R) => void): this;
-  on(event: 'failed', listener: (job: Job<T>, error: Error) => void): this;
-  on(event: 'progress', listener: (job: Job<T> | null, progress: number) => void): this;
-  on(event: 'stalled', listener: (jobId: string, reason: string) => void): this;
-  on(event: 'error', listener: (error: Error) => void): this;
-  on(event: any, listener: (...args: any[]) => void): this {
+  on<K extends keyof WorkerEventMap<T, R>>(event: K, listener: WorkerEventMap<T, R>[K]): this;
+  on(event: string, listener: (...args: any[]) => void): this;
+  on(event: string, listener: (...args: any[]) => void): this {
     this.worker.on(event, listener);
     return this;
   }
 
-  once(event: 'ready' | 'drained' | 'closed', listener: () => void): this;
-  once(event: 'completed', listener: (job: Job<T>, result: R) => void): this;
-  once(event: 'failed', listener: (job: Job<T>, error: Error) => void): this;
-  once(event: any, listener: (...args: any[]) => void): this {
+  once<K extends keyof WorkerEventMap<T, R>>(event: K, listener: WorkerEventMap<T, R>[K]): this;
+  once(event: string, listener: (...args: any[]) => void): this;
+  once(event: string, listener: (...args: any[]) => void): this {
     this.worker.once(event, listener);
     return this;
   }
 
-  off(event: any, listener: (...args: any[]) => void): this {
+  off<K extends keyof WorkerEventMap<T, R>>(event: K, listener: WorkerEventMap<T, R>[K]): this;
+  off(event: string, listener: (...args: any[]) => void): this;
+  off(event: string, listener: (...args: any[]) => void): this {
     this.worker.off(event, listener);
     return this;
   }

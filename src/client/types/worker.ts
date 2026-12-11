@@ -24,6 +24,8 @@ export interface WorkerOptions {
   concurrency?: number;
   autorun?: boolean;
   heartbeatInterval?: number;
+  /** BullMQ-compatible alias for `heartbeatInterval` (used when `heartbeatInterval` is omitted). */
+  lockRenewTime?: number;
   connection?: ConnectionOptions;
   embedded?: boolean;
   /** Must match the process-wide embedded manager when one is already active. */

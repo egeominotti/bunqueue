@@ -11,6 +11,8 @@ import type { TcpConnectionPool } from '../tcpPool';
 import { parseJobFromResponse } from '../worker/jobParser';
 import { progressUpdate } from '../queue/commandArgs';
 import { outcomeWasApplied } from '../worker/ackOutcome';
+import { isDefinitiveLeaseRejection } from '../worker/heartbeatFence';
+import { parseBatchStaleIds } from '../worker/workerHeartbeat';
 import { PullRefusedError } from '../worker/workerPull';
 
 /** Unified queue operations interface */
@@ -32,7 +34,7 @@ export interface QueueOps {
   updateProgress(id: JobId, progress: unknown): Promise<void>;
   addLog(id: JobId, message: string): void;
   streamChunk(id: JobId, data: unknown, event?: string, token?: string): Promise<void>;
-  sendHeartbeat(ids: string[], tokens: string[]): Promise<void>;
+  sendHeartbeat(ids: string[], tokens: string[]): Promise<string[]>;
   countWaiting(queue: string): Promise<number>;
 }
 
@@ -76,10 +78,11 @@ export function createEmbeddedOps(
       await manager.streamJobChunkAsync(id, data, event, token);
     },
     sendHeartbeat: (ids, tokens) => {
+      const stale: string[] = [];
       for (let i = 0; i < ids.length; i++) {
-        manager.jobHeartbeat(jobId(ids[i]), tokens[i]);
+        if (!manager.jobHeartbeat(jobId(ids[i]), tokens[i])) stale.push(ids[i]);
       }
-      return Promise.resolve();
+      return Promise.resolve(stale);
     },
     countWaiting: (queue) => {
       const counts = manager.getQueueJobCounts(queue);
@@ -165,12 +168,39 @@ export function createTcpOps(
       }
     },
     async sendHeartbeat(ids, tokens) {
-      if (ids.length === 0) return;
+      if (ids.length === 0) return [];
       if (ids.length === 1) {
-        await tcp.send({ cmd: 'JobHeartbeat', id: ids[0], token: tokens[0] || undefined });
-      } else {
-        await tcp.send({ cmd: 'JobHeartbeatB', ids, tokens });
+        const res = await tcp.send({
+          cmd: 'JobHeartbeat',
+          id: ids[0],
+          token: tokens[0] || undefined,
+        });
+        if (res?.ok === false) {
+          if (isDefinitiveLeaseRejection(res.error)) return [ids[0]];
+          throw new Error(typeof res.error === 'string' ? res.error : 'JobHeartbeat failed');
+        }
+        return [];
       }
+      const res = await tcp.send({ cmd: 'JobHeartbeatB', ids, tokens });
+      if (res?.ok === false) {
+        throw new Error(typeof res.error === 'string' ? res.error : 'JobHeartbeatB failed');
+      }
+      const parsed = parseBatchStaleIds(res ?? {}, ids);
+      if (parsed !== null) return Array.from(parsed);
+      const stale: string[] = [];
+      for (let i = 0; i < ids.length; i++) {
+        const probe = await tcp.send({
+          cmd: 'JobHeartbeat',
+          id: ids[i],
+          token: tokens[i] || undefined,
+        });
+        if (probe?.ok === false) {
+          if (isDefinitiveLeaseRejection(probe.error)) stale.push(ids[i]);
+          else
+            throw new Error(typeof probe.error === 'string' ? probe.error : 'JobHeartbeat failed');
+        }
+      }
+      return stale;
     },
     async countWaiting(queue) {
       const res = await tcp.send({ cmd: 'GetJobCounts', queue });

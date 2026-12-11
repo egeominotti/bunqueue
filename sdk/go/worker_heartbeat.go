@@ -84,6 +84,99 @@ func (w *Worker) stopHeartbeat() {
 	}
 }
 
+type hbEntry struct {
+	seq   uint64
+	jobID string
+	token string
+}
+
+func parseBatchStaleIDs(res map[string]any, batchLen int) (map[string]struct{}, bool) {
+	payload := res
+	if data, ok := res["data"].(map[string]any); ok {
+		payload = data
+	}
+	if rawStale, ok := payload["stale"].([]any); ok {
+		stale := make(map[string]struct{}, len(rawStale))
+		for _, item := range rawStale {
+			if s, ok := item.(string); ok {
+				stale[s] = struct{}{}
+			}
+		}
+		return stale, true
+	}
+	if rawCount, exists := payload["count"]; exists {
+		var count int
+		switch v := rawCount.(type) {
+		case int:
+			count = v
+		case int8:
+			count = int(v)
+		case int16:
+			count = int(v)
+		case int32:
+			count = int(v)
+		case int64:
+			count = int(v)
+		case uint:
+			count = int(v)
+		case uint8:
+			count = int(v)
+		case uint16:
+			count = int(v)
+		case uint32:
+			count = int(v)
+		case uint64:
+			count = int(v)
+		case float32:
+			count = int(v)
+		case float64:
+			count = int(v)
+		default:
+			count = batchLen
+		}
+		if count < batchLen {
+			return nil, false
+		}
+	}
+	return map[string]struct{}{}, true
+}
+
+func partitionHeartbeatEntries(entries []hbEntry, maxBatch int) [][]hbEntry {
+	var batches [][]hbEntry
+	var cur []hbEntry
+	seen := make(map[string]struct{})
+	for _, entry := range entries {
+		if _, dup := seen[entry.jobID]; dup || len(cur) >= maxBatch {
+			batches = append(batches, cur)
+			cur = nil
+			seen = make(map[string]struct{})
+		}
+		cur = append(cur, entry)
+		seen[entry.jobID] = struct{}{}
+	}
+	if len(cur) > 0 {
+		batches = append(batches, cur)
+	}
+	return batches
+}
+
+func isDefinitiveLeaseRejection(err error) bool {
+	var cmdErr *CommandError
+	if !errors.As(err, &cmdErr) {
+		return false
+	}
+	msg := strings.ToLower(cmdErr.Message)
+	for _, marker := range []string{
+		"job not found", "not active", "invalid token",
+		"invalid lock", "lock expired", "lock not found",
+	} {
+		if strings.Contains(msg, marker) {
+			return true
+		}
+	}
+	return false
+}
+
 func (w *Worker) sendHeartbeat(stopCh ...<-chan struct{}) {
 	var stop <-chan struct{}
 	if len(stopCh) > 0 {
@@ -96,16 +189,19 @@ func (w *Worker) sendHeartbeat(stopCh ...<-chan struct{}) {
 		return
 	}
 	w.mu.Lock()
-	ids := make([]any, 0, len(w.active))
-	tokens := make([]any, 0, len(w.active))
-	for _, entry := range w.active {
+	entries := make([]hbEntry, 0, len(w.active))
+	activeCount := 0
+	for seq, entry := range w.active {
 		if entry.transitioned {
 			continue
 		}
-		ids = append(ids, entry.jobID)
-		tokens = append(tokens, entry.token)
+		activeCount++
+		if entry.lockLost {
+			continue
+		}
+		entries = append(entries, hbEntry{seq: seq, jobID: entry.jobID, token: entry.token})
 	}
-	activeCount, processed, failed := len(ids), w.processed, w.failed
+	processed, failed := w.processed, w.failed
 	w.mu.Unlock()
 
 	if !w.heartbeatConnection.IsConnected() ||
@@ -148,21 +244,78 @@ func (w *Worker) sendHeartbeat(stopCh ...<-chan struct{}) {
 		}
 	}
 	// Always renew active job leases independently of worker-level Heartbeat outcome,
-	// chunked to stay within the broker's batch command limit.
-	for start := 0; start < len(ids); start += maxBatchCommandItems {
+	// partitioned into unique-jobId chunks within the broker's batch command limit.
+	for _, chunk := range partitionHeartbeatEntries(entries, maxBatchCommandItems) {
 		if stopped() {
 			return
 		}
-		end := min(start+maxBatchCommandItems, len(ids))
-		if _, _, err := w.heartbeatConnection.callTimeoutWithGen(map[string]any{
-			"cmd": "JobHeartbeatB", "ids": ids[start:end], "tokens": tokens[start:end],
-		}, 0, w.hbStopCh); err != nil {
+		ids := make([]any, len(chunk))
+		tokens := make([]any, len(chunk))
+		for i, e := range chunk {
+			ids[i] = e.jobID
+			tokens[i] = e.token
+		}
+		res, _, err := w.heartbeatConnection.callTimeoutWithGen(map[string]any{
+			"cmd": "JobHeartbeatB", "ids": ids, "tokens": tokens,
+		}, 0, w.hbStopCh)
+		if err != nil {
 			if !stopped() {
 				w.emit("error", err)
 			}
 			if stopped() || isConnectionOrTimeoutError(err) {
 				return
 			}
+			continue
+		}
+		staleSet, hasExplicit := parseBatchStaleIDs(res, len(chunk))
+		if !hasExplicit {
+			staleSet = make(map[string]struct{})
+			probeAborted := false
+			for _, e := range chunk {
+				if stopped() {
+					return
+				}
+				_, _, probeErr := w.heartbeatConnection.callTimeoutWithGen(map[string]any{
+					"cmd": "JobHeartbeat", "id": e.jobID, "token": e.token,
+				}, 0, w.hbStopCh)
+				if probeErr != nil {
+					if isDefinitiveLeaseRejection(probeErr) {
+						staleSet[e.jobID] = struct{}{}
+					} else {
+						if !stopped() {
+							w.emit("error", probeErr)
+						}
+						probeAborted = true
+						break
+					}
+				}
+			}
+			if probeAborted {
+				return
+			}
+		}
+		var failedIDs []string
+		var renewedIDs []string
+		w.mu.Lock()
+		for _, e := range chunk {
+			cur, ok := w.active[e.seq]
+			if !ok || cur.transitioned || cur.lockLost {
+				continue
+			}
+			if _, isStale := staleSet[e.jobID]; isStale {
+				cur.lockLost = true
+				w.active[e.seq] = cur
+				failedIDs = append(failedIDs, e.jobID)
+			} else {
+				renewedIDs = append(renewedIDs, e.jobID)
+			}
+		}
+		w.mu.Unlock()
+		if len(failedIDs) > 0 {
+			w.emit("lockRenewalFailed", failedIDs)
+		}
+		if len(renewedIDs) > 0 {
+			w.emit("locksRenewed", map[string]any{"count": len(renewedIDs), "jobIds": renewedIDs})
 		}
 	}
 }

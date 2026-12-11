@@ -1,6 +1,7 @@
 import { safeTimeout } from '../../../shared/timers';
 import { getSharedPool, releaseSharedPool } from '../../tcpPool';
 import { WORKER_CONSTANTS } from '../../worker/constants';
+import { safeEmitWorkerEvent } from '../../worker/safeEmit';
 import { createTcpOps } from '../queueOps';
 import type { WorkerProcess } from '../types';
 import { cleanupWrapperScript, createWrapperScript } from '../wrapper';
@@ -165,6 +166,7 @@ export abstract class SandboxedLifecycle<T = unknown> extends SandboxedState<T> 
     worker.busy = false;
     worker.currentJob = null;
     worker.currentToken = null;
+    worker.lockLost = false;
     worker.pendingStream = undefined;
     worker.lastIdleAt = Date.now();
   }
@@ -192,9 +194,13 @@ export abstract class SandboxedLifecycle<T = unknown> extends SandboxedState<T> 
   /** Stop pulling, drain and terminate the threads; concurrent callers share one run. */
   private teardown(force: boolean): Promise<void> {
     if (force) this.forceStop = true;
+    const startingTeardown = !this.stopping && !this.closedEmitted;
     this.running = false;
     // A pull loop waiting out pollInterval (all threads busy) ends at once.
     this.wakePullLoop();
+    if (startingTeardown) {
+      safeEmitWorkerEvent(this, 'closing', 'closing-listener', '', 'closing queue');
+    }
     this.stopping ??= this.terminateThreads().finally(() => {
       this.stopping = null;
     });
@@ -282,7 +288,7 @@ export abstract class SandboxedLifecycle<T = unknown> extends SandboxedState<T> 
   private emitClosedOnce(): void {
     if (this.closedEmitted) return;
     this.closedEmitted = true;
-    this.emit('closed');
+    safeEmitWorkerEvent(this, 'closed', 'closed-listener', '');
   }
 
   protected abstract spawnWorker(index: number): Promise<void>;

@@ -1021,6 +1021,15 @@
       "issue": null
     },
     {
+      "id": "rust-audit-v2-server-start-15s-flake",
+      "name": "SDK sandbox flake: Rust audit_v2_regressions::v2_cloned_worker_rejects_concurrent_run 15s server startup timeout",
+      "description": "Reproduce first: observed on 2026-12-11 during parallel Proxmox Debian 13 test:sandbox:sdk Run #1 on tree a701416b (all 4 SDK containers peaking >2600% CPU concurrently): sdk/rust/tests/audit_v2_regressions.rs v2_cloned_worker_rejects_concurrent_run panicked at tests/support/mod.rs:151 ('bunqueue server did not start within 15 seconds'). Passed immediately on rerun (artifacts/test-sandbox-sdk/2026-12-11T14-43-27.258Z/summary.md: 198/0/1, 24/24 CONFORMANT, 0 anomalies). Investigate tests/support/mod.rs server startup diagnostics/backoff under parallel container contention.",
+      "dependencies": [],
+      "status": "not-started",
+      "evidence": "Observed 2026-12-11 in artifacts/test-sandbox-sdk/2026-12-11T14-32-15.936Z/rust.log (rerun artifacts/test-sandbox-sdk/2026-12-11T14-43-27.258Z/summary.md passed 198/0/1 with 0 anomalies).",
+      "issue": null
+    },
+    {
       "id": "rust-worker-ack-fallback-resolve-batch-error-ci-flake",
       "name": "CI flake: Rust worker_ack_fallback_tests::resolve_batch_error_notifies_every_waiter_in_multi_item_batch",
       "description": "Reproduce first: observed on 2026-12-11 in CI run 48705870469 (attempt 1, job Official SDKs / Rust) on d537917e: sdk/rust/src/worker_ack_fallback_tests.rs:203 failed with 'waiter 2 must receive Err(Command), got Ok(())'. Passed locally (cargo test --locked), twice in Proxmox Debian 13 test:sandbox:sdk, and on CI run 48705870469 attempt 2 (ci-watch.sh exit 3). Investigate scheduling/race order in multi-item ack-fallback error notification without weakening the multi-waiter error contract.",
@@ -1322,6 +1331,16 @@
       "branch": "fix-worker-heartbeat-catchup-and-pg-lease-retry",
       "evidence": "2026-12-09, landed on main in commit 8d06139c10ffdd3a90ea898f90d22daa7e61eecf (base 49e0ed9d, branch fix-worker-heartbeat-catchup-and-pg-lease-retry, gated tree 1d9c992f762c3d4edf43367ace8dc825b069a08b, Pre-Commit Skeptic R2 PASS, Pre-Push Skeptic PASS, CI run 48197963129 attempt 1 GREEN in 4m22s / ci-watch.sh exit 0; https://github.com/egeominotti/bunqueue/actions/runs/48197963129; verified live on 5-VM Proxmox Soak v3 across 10h+ / 37.38M+ jobs with 0 violations and 0 TimeoutErrors). Gates PASS on 1d9c992f: bun run typecheck (990 + 2,414), bun run format:check (2,604), bun run check:client-parity (482/636), bun run test:model (12/0, 102,263 expects), bun run test:sandbox PASS (5.16 min, unit 12462/0/517, tcp 553/0/0, embedded 349/0/0, anomalies none; artifacts/test-sandbox/2026-12-09T00-17-21.250Z/summary.md), ./init.sh GREEN (180/0).",
       "issue": null
+    },
+    {
+      "id": "worker-lock-renewal-failed",
+      "name": "Emit lockRenewalFailed (#223), locksRenewed, worker lifecycle events, and BullMQ control-flow errors with zero breaking changes",
+      "description": "BullMQ Parity Block 1 (zero breaking changes): add backward-compatible optional stale?: string[] to JobHeartbeatB across Core, TCP, and PostgreSQL HA; emit delivery-fenced lockRenewalFailed(jobIds) (at most once per lost delivery, unique-jobId batch partitioning, never on local completion race or transient broker/transport errors, no spurious error events) and locksRenewed({ count, jobIds }) across Worker (Embedded/TCP/PG), SandboxedWorker, Bunqueue, all 4 official SDKs (TS/Python/Go/Rust), and Conformance C24; expose Worker.id, WorkerOptions.lockRenewTime, isolated paused/resumed/closing events; export WaitingChildrenError and WaitingError and intercept RateLimitError/WaitingError/WaitingChildrenError (including cross-realm errors) in processorOutcome without failing jobs.",
+      "dependencies": [],
+      "status": "in-progress",
+      "branch": "feat-bullmq-worker-parity-223",
+      "evidence": "PARTIAL 2026-12-11, base f9f50fc8, branch feat-bullmq-worker-parity-223, gated tree a701416b3f8e14a50356f2ef71051e01d10cfa03 (pending authorized commit, Pre-Commit/Pre-Push Skeptic, push, and CI): TLA+/TLC 2.19 WorkerLockRenewalFailed.tla PASS (31,455 states generated, 8,041 distinct, depth 23, 0 errors, 0 deadlocks; 2/2 mutants caught: MutantNoGenFence 2,470 states, MutantNoOnceFence 5,122 states). Implemented zero-breaking-change JobHeartbeatB optional stale?: string[] across Core, TCP, and PostgreSQL HA; delivery-fenced lockRenewalFailed(jobIds) and locksRenewed({ count, jobIds }) with unique-jobId batch partitioning, definitive lease rejection classification, and older-broker per-ID fallback across Worker (Embedded/TCP/PG), SandboxedWorker, Bunqueue, all 4 SDKs (TS canonical + legacy, Python, Go, Rust), and Conformance C24; Worker.id, WorkerOptions.lockRenewTime, isolated paused/resumed/closing events; WaitingError/WaitingChildrenError/RateLimitError cross-realm interception in processorOutcome.ts (all src/ <= 300L, sdk/typescript/src/ <= 246L). Verified on exact tree a701416b3f8e: Code Skeptic R2 PASS; bun run typecheck PASS (1,032 + 2,533 files, 0 errors); bun run format:check PASS (2,690 files); bun run check:client-parity PASS (509/665, 104/55 exports, 0 diffs); sdk/conformance typecheck PASS (14 files); bun run test:model PASS (12/0, 102,087 expects, 60.37s); Proxmox Debian 13 KVM VM (240 destroyed+purged rc=0, qm list empty): bun run test:sandbox PASS in 5.19 min (unit 12,674/0/562 peak 1.60 GiB, tcp 553/0/0, embedded 349/0/0, anomalies none; artifacts/test-sandbox/2026-12-11T14-26-25.714Z/summary.md), stock PG 19.0 PASS (PG_SMOKE_RC=0, PG_WF_RC=0 incl. test/repro-postgres-lock-renewal-failed.test.ts), bun run test:sandbox:sdk PASS in 8.10 min (ts 1,189/0, py 362/0, go 215/0/1, rust 198/0/1, 0 anomalies, 0 survivors, 24/24 CONFORMANT on SQLite + PG 18.6 across all 4 SDKs; artifacts/test-sandbox-sdk/2026-12-11T14-43-27.258Z/summary.md; earlier parallel Rust server-start flake recorded as rust-audit-v2-server-start-15s-flake); ./init.sh GREEN (183/0).",
+      "issue": 223
     },
     {
       "id": "worker-name-and-job-processed-by",
