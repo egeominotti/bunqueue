@@ -8,7 +8,7 @@ import type { TlsOption } from '../connection.js';
 import type { Job } from '../job.js';
 import type { KeepJobsPolicy } from '../keep-jobs.js';
 import type { JobOptions } from '../types.js';
-import type { Processor } from '../worker-types.js';
+import type { AdvancedWorkerOptions, Processor } from '../worker-types.js';
 
 /** Connection options accepted by Simple Mode (mirrors ConnectionOptions). */
 export interface BunqueueConnection {
@@ -199,4 +199,6 @@ export interface BunqueueOptions<T = unknown, R = unknown> {
   dlq?: BunqueueDlqConfig;
   /** Namespace prefix prepended to the queue name on the server. */
   prefixKey?: string;
+  /** BullMQ-compatible advanced worker settings (e.g. custom `backoffStrategy`). */
+  settings?: AdvancedWorkerOptions;
 }

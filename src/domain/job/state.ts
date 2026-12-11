@@ -1,6 +1,7 @@
 import type { Job } from '../types/jobs/model';
 import { DEFAULT_MAX_BACKOFF, JOB_DEFAULTS } from './constants';
-import { parseMaxDelay } from './create';
+import { parseJitter, parseMaxDelay } from './create';
+import { clampDuration } from './optionBounds';
 import { processingDeadline } from './timeoutRule';
 
 /** 2^1023 is the largest finite power of two: a higher exponent would give 0 * Infinity. */
@@ -51,7 +52,8 @@ export function isTimedOut(job: Job, now: number = Date.now()): boolean {
 
 /** A usable retry base: >= 0 (Infinity is capped later); anything else is the default. */
 function retryBase(value: unknown): number {
-  return typeof value === 'number' && value >= 0 ? value : JOB_DEFAULTS.backoff;
+  if (typeof value !== 'number' || !(value >= 0)) return JOB_DEFAULTS.backoff;
+  return value === 0 ? 0 : value;
 }
 
 /**
@@ -61,15 +63,27 @@ function retryBase(value: unknown): number {
  * `backoff.maxDelay` (default 1 hour). A zero base retries at once for any attempt
  * count (no `0 * 2^1024 = NaN`), and a NaN or missing base uses the 1000 ms default.
  */
+function applyBullmqJitter(delay: number, jitter: number): number {
+  if (jitter === 0 || delay <= 0) return delay;
+  const minDelay = delay * (1 - jitter);
+  return Math.floor(Math.random() * delay * jitter + minDelay);
+}
+
 export function calculateBackoff(job: Job): number {
   const config = job.backoffConfig;
   const maxDelay = parseMaxDelay(config?.maxDelay) ?? DEFAULT_MAX_BACKOFF;
   const base = retryBase(config ? config.delay : job.backoff);
+  const jitter = parseJitter(config?.jitter);
   if (config?.type === 'fixed') {
+    if (jitter !== undefined) return applyBullmqJitter(Math.min(base, maxDelay), jitter);
     return Math.min(base * (0.8 + Math.random() * 0.4), maxDelay);
   }
   if (base === 0) return 0;
   const exponent = job.attempts > 0 ? Math.min(job.attempts, MAX_BACKOFF_EXPONENT) : 0;
+  if (jitter !== undefined) {
+    const capped = Math.min(Math.round(base * Math.pow(2, exponent)), maxDelay);
+    return applyBullmqJitter(capped, jitter);
+  }
   return Math.min(base * Math.pow(2, exponent) * (0.5 + Math.random()), maxDelay);
 }
 
@@ -87,8 +101,11 @@ export function preserveReadyRunAt(runAt: number, now: number): number {
  * A zero backoff keeps the job immediately ready without advancing `runAt` past
  * newer waiting siblings (`Math.min(job.runAt, now)`), preserving FIFO head order.
  */
-export function computeRetryRunAt(job: Job, now: number): number {
-  const delay = calculateBackoff(job);
+export function computeRetryRunAt(job: Job, now: number, overrideDelay?: number): number {
+  const delay =
+    overrideDelay !== undefined && Number.isFinite(overrideDelay) && overrideDelay >= 0
+      ? Math.round(clampDuration(overrideDelay))
+      : calculateBackoff(job);
   if (delay > 0) return now + delay;
   return preserveReadyRunAt(job.runAt, now);
 }

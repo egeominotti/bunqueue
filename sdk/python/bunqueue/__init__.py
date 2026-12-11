@@ -19,6 +19,7 @@ Usage::
 
 import logging as _logging
 
+from .backoff_strategy import BackoffStrategy
 from .connection import Connection
 from .errors import (
     AuthError,
@@ -49,6 +50,7 @@ __version__ = "0.2.1"
 
 __all__ = [
     "AuthError",
+    "BackoffStrategy",
     "Bunqueue",
     "BunqueueError",
     "CancelSignal",

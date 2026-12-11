@@ -5,7 +5,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use bunqueue_client::{
-    ConnectionOptions, Job, ProcessError, Queue, Value, Worker, WorkerOptions, json_to_value,
+    BackoffStrategy, ConnectionOptions, Job, ProcessError, Queue, Value, Worker, WorkerOptions,
+    json_to_value,
 };
 use serde_json::{Value as Json, json};
 
@@ -80,6 +81,26 @@ pub fn process_until(
     )?;
     let remove_on_fail =
         crate::conformance_options::parse_keep_jobs(&request["removeOnFail"], "removeOnFail")?;
+    let backoff_strategy: Option<BackoffStrategy> = match &request["backoffStrategy"] {
+        Json::Null => None,
+        Json::String(name) => match name.as_str() {
+            "linear150" => Some(Arc::new(|attempts, _kind, _err, _job| {
+                attempts.saturating_mul(150)
+            })),
+            "zero" => Some(Arc::new(|_attempts, _kind, _err, _job| 0)),
+            "abort" => Some(Arc::new(|_attempts, _kind, _err, _job| -1)),
+            other => {
+                return Err(bunqueue_client::Error::Command(format!(
+                    "unknown backoffStrategy: {other}"
+                )));
+            }
+        },
+        _ => {
+            return Err(bunqueue_client::Error::Command(
+                "backoffStrategy must be a string".into(),
+            ));
+        }
+    };
     let timeout_ms = request["timeoutMs"].as_i64().unwrap_or(20_000).max(0) as u64;
     let worker = Worker::new(
         queue_name,
@@ -94,6 +115,7 @@ pub fn process_until(
             tags,
             remove_on_complete,
             remove_on_fail,
+            backoff_strategy,
             ..Default::default()
         },
     );

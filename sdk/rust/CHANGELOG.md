@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Add BullMQ-compatible custom backoff strategy and `jitter` support:
+  add non-breaking `Backoff::Custom { kind, delay, max_delay, jitter }` alongside
+  ergonomic helpers (`Backoff::fixed`, `Backoff::exponential`, `Backoff::custom`,
+  `with_delay`, `with_max_delay`, `with_jitter`) and `Backoff::validate()` across
+  `PUSH`/`PUSHB`, `PUSHF`, and `Cron`; add `BackoffStrategy` and
+  `WorkerOptions::backoff_strategy` (`with_backoff_strategy`) evaluated inside
+  `catch_unwind` on retryable custom-backoff failures with `FAIL.retryDelay`,
+  `-1` unrecoverable escalation, and safe broker-backoff fallback on `< -1` or
+  panics; and wire `jitter`, optional `delay`, and `backoffStrategy` in
+  `sdk/rust/examples/conformance_driver/`.
 - Add BullMQ-compatible `KeepJobs` retention support (`Bool(bool)`, `Count(i64)`,
   and `Policy { age, count, limit }` with `Serialize`/`Deserialize`, `From`
   conversions, `validate`, `normalize`, and `is_active`, conformance C25): add

@@ -138,6 +138,7 @@ export abstract class BunqueueRuntime<T, R> {
       limiter: options.rateLimit ?? options.limiter,
       removeOnComplete: options.removeOnComplete,
       removeOnFail: options.removeOnFail,
+      settings: options.settings,
       prefixKey: options.prefixKey,
     };
   }

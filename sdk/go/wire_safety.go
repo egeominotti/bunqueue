@@ -88,6 +88,23 @@ func jsSafeFast(value any, visiting []jsSafeVisit, depth int) (any, bool, error)
 		}
 		out, _, err := jsSafeFast(wireVal, visiting, depth)
 		return out, true, err
+	case BackoffOptions:
+		wireVal, err := v.wireValue()
+		if err != nil {
+			return nil, false, err
+		}
+		out, _, err := jsSafeFast(wireVal, visiting, depth)
+		return out, true, err
+	case *BackoffOptions:
+		if v == nil {
+			return nil, true, nil
+		}
+		wireVal, err := v.wireValue()
+		if err != nil {
+			return nil, false, err
+		}
+		out, _, err := jsSafeFast(wireVal, visiting, depth)
+		return out, true, err
 	case []any:
 		return jsSafeSliceAny(value, v, visiting, depth)
 	case map[string]any:

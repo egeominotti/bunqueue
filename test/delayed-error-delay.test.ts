@@ -143,8 +143,15 @@ describe('parseJobFromResponse backoffConfig', () => {
     expect(parse(null, 500).backoffConfig).toBeNull();
   });
 
+  test('reads a custom backoff type and jitter for WorkerOptions.settings.backoffStrategy', () => {
+    const job = parse({ type: 'linear', delay: 1_000, jitter: 0.25 }, 1_000);
+    expect(job.backoffConfig).toEqual({ type: 'linear', delay: 1_000, jitter: 0.25 });
+  });
+
   test('a malformed config yields null', () => {
-    expect(parse({ type: 'linear', delay: 1_000 }).backoffConfig).toBeNull();
+    expect(parse({ type: '', delay: 1_000 }).backoffConfig).toBeNull();
+    expect(parse({ type: '   ', delay: 1_000 }).backoffConfig).toBeNull();
+    expect(parse({ type: 123, delay: 1_000 }).backoffConfig).toBeNull();
     expect(parse({ type: 'fixed', delay: '1000' }).backoffConfig).toBeNull();
     expect(parse({ type: 'fixed', delay: Number.NaN }).backoffConfig).toBeNull();
     expect(parse({ type: 'fixed' }).backoffConfig).toBeNull();

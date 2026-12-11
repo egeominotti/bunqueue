@@ -35,6 +35,7 @@ import { legacyDelay, numericString } from '../legacy-coercion.js';
 import { clampPollTimeout } from '../sdk-clamps.js';
 import { assertDuration, describeValue } from '../timing.js';
 import type { WorkerOptions } from '../worker-types.js';
+import { resolveWorkerSettings } from '../worker-validation.js';
 import type { BunqueueOptions } from './types.js';
 
 type Fields = Readonly<Record<string, unknown>>;
@@ -53,6 +54,7 @@ export function validateBunqueueOptions<T, R>(options: BunqueueOptions<T, R>): v
   if (poll !== undefined && poll !== null) clampPollTimeout(poll, 'Worker: pollTimeout');
   resolveKeepJobsOption(options.removeOnComplete, 'removeOnComplete', 'Bunqueue: ');
   resolveKeepJobsOption(options.removeOnFail, 'removeOnFail', 'Bunqueue: ');
+  resolveWorkerSettings(options.settings, 'Bunqueue: ');
 }
 
 /** Build WorkerOptions forwarded from Simple Mode options. */
@@ -71,6 +73,7 @@ export function buildBunqueueWorkerOptions<T, R>(opts: BunqueueOptions<T, R>): W
     tags: opts.tags,
     removeOnComplete: opts.removeOnComplete,
     removeOnFail: opts.removeOnFail,
+    settings: opts.settings,
   };
 }
 

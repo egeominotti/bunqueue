@@ -9,9 +9,11 @@
 import { AckBatcher } from './ack-batcher.js';
 import { Job } from './job.js';
 import type { PulledJobsResponse } from './responses.js';
+import { buildWorkerFailCommand } from './worker-backoff.js';
 import { WorkerBase } from './worker-base.js';
 import {
   buildAckCommand,
+  enqueueBatchedAck,
   invokeProcessor,
   needsWorkerRegistration,
   nextPollErrorBackoff,
@@ -22,7 +24,6 @@ import {
 import { SlotSignal } from './worker-slot-signal.js';
 import {
   type ActiveDelivery,
-  buildFailCommand,
   buildPullCommand,
   buildRegisterCommand,
   EMPTY_PULL_DELAY_MS,
@@ -162,14 +163,15 @@ export class Worker<T = unknown, R = unknown> extends WorkerBase<T, R> {
     try {
       if (this.ackBatcher) {
         handedToBatcher = true;
-        this.ackBatcher.add({
-          id: job.id,
-          token: delivery.token,
+        enqueueBatchedAck(
+          this.ackBatcher,
+          job.id,
+          delivery.token,
           result,
-          removeOnComplete: this.removeOnComplete,
-          onSettled: (e, ok) => this.onAckSettled(delivery, job, result, e, ok),
-        });
-        if (this.stopped) void this.ackBatcher.flush();
+          this.stopped,
+          (e, ok) => this.onAckSettled(delivery, job, result, e, ok),
+          this.removeOnComplete
+        );
         return;
       }
       const cmd = buildAckCommand(job.id, delivery.token, result, this.removeOnComplete);
@@ -196,7 +198,11 @@ export class Worker<T = unknown, R = unknown> extends WorkerBase<T, R> {
 
   private async settleFailure(job: Job<T>, delivery: ActiveDelivery, err: unknown): Promise<void> {
     try {
-      const { error, command } = buildFailCommand(job.id, delivery.token, err, this.removeOnFail);
+      const { error, command } = await buildWorkerFailCommand(job, delivery.token, err, {
+        removeOnFail: this.removeOnFail,
+        backoffStrategy: this.backoffStrategy,
+        onError: (e) => this.emitError(e),
+      });
       const failed = await this.settleCall(command);
       this.finishJob(delivery);
       if (failed) {

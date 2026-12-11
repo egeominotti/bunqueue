@@ -22,13 +22,53 @@ pub fn parse(value: &Json) -> bunqueue_client::Result<JobOptions> {
             .and_then(Json::as_str)
             .unwrap_or("exponential")
             .to_owned();
-        let delay = obj.get("delay").and_then(Json::as_i64).unwrap_or(1_000);
-        let max_delay = obj.get("maxDelay").and_then(Json::as_i64);
-        Some(Backoff::Strategy {
-            kind,
-            delay,
-            max_delay,
-        })
+        let delay = match obj.get("delay") {
+            None | Some(Json::Null) => None,
+            Some(raw) => match raw.as_i64() {
+                Some(ms) => Some(ms),
+                None => {
+                    return Err(bunqueue_client::Error::Command(
+                        "backoff.delay must be a non-negative integer".into(),
+                    ));
+                }
+            },
+        };
+        let max_delay = match obj.get("maxDelay") {
+            None | Some(Json::Null) => None,
+            Some(raw) => match raw.as_i64() {
+                Some(ms) => Some(ms),
+                None => {
+                    return Err(bunqueue_client::Error::Command(
+                        "backoff.maxDelay must be a non-negative integer".into(),
+                    ));
+                }
+            },
+        };
+        let jitter = match obj.get("jitter") {
+            None | Some(Json::Null) => None,
+            Some(raw) => match raw.as_f64() {
+                Some(fraction) => Some(fraction),
+                None => {
+                    return Err(bunqueue_client::Error::Command(
+                        "backoff.jitter must be a finite number between 0 and 1".into(),
+                    ));
+                }
+            },
+        };
+        if jitter.is_some() || delay.is_none() {
+            Some(Backoff::Custom {
+                kind,
+                delay,
+                max_delay,
+                jitter,
+            })
+        } else {
+            Some(Backoff::Strategy {
+                kind,
+                delay: delay.unwrap_or(1_000),
+                max_delay,
+            })
+        }
     } else {
         None
     };

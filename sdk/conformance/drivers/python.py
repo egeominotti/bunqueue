@@ -82,6 +82,16 @@ def process_until(req: dict) -> None:
         worker_opts["remove_on_complete"] = req["removeOnComplete"]
     if req.get("removeOnFail") is not None:
         worker_opts["remove_on_fail"] = req["removeOnFail"]
+    strategy_name = req.get("backoffStrategy")
+    if strategy_name is not None:
+        strategies = {
+            "linear150": lambda attempts, _t, _e, _j: attempts * 150,
+            "zero": lambda _a, _t, _e, _j: 0,
+            "abort": lambda _a, _t, _e, _j: -1,
+        }
+        if strategy_name not in strategies:
+            raise RuntimeError(f"unknown backoffStrategy: {strategy_name}")
+        worker_opts["backoff_strategy"] = strategies[strategy_name]
     worker = Worker(req["queue"], processor, **worker_opts)
     worker.on("error", lambda e: None)
 

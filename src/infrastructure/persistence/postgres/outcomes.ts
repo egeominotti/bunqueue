@@ -99,9 +99,10 @@ async function persistRetry(
   tx: TransactionSQL,
   ctx: PostgresContext,
   job: Job,
-  now: number
+  now: number,
+  retryDelay?: number
 ): Promise<'waiting' | 'prioritized' | 'delayed'> {
-  job.runAt = computeRetryRunAt(job, now);
+  job.runAt = computeRetryRunAt(job, now, retryDelay);
   job.startedAt = null;
   const state = job.runAt > now ? 'delayed' : job.priority > 0 ? 'prioritized' : 'waiting';
   if (job.timeline.length < MAX_TIMELINE_ENTRIES) {
@@ -201,7 +202,7 @@ export async function failPostgresJob(
     }
     if (willRetry) {
       recordJobFailureAttempt(job, reason, input.error ?? null, now);
-      nextState = await persistRetry(tx, ctx, job, now);
+      nextState = await persistRetry(tx, ctx, job, now, input.retryDelay);
     } else {
       job.completedAt = now;
       failRetention = resolveEffectiveKeepJobs(job.removeOnFail, input.removeOnFail);

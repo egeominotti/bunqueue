@@ -3,7 +3,7 @@
  * Parses job data from TCP responses
  */
 
-import { parseMaxDelay } from '../../domain/job/create';
+import { parseJitter, parseMaxDelay } from '../../domain/job/create';
 import type { BackoffConfig, Job as InternalJob } from '../../domain/types/job';
 import { jobId, normalizeLegacyJobPayload } from '../../domain/types/job';
 import { normalizeKeepJobs } from '../../domain/types/jobs/retention';
@@ -17,11 +17,17 @@ import { normalizeKeepJobs } from '../../domain/types/jobs/retention';
  */
 function parseBackoffConfig(value: unknown): BackoffConfig | null {
   if (typeof value !== 'object' || value === null) return null;
-  const { type, delay, maxDelay } = value as Record<string, unknown>;
-  if (type !== 'fixed' && type !== 'exponential') return null;
+  const { type, delay, maxDelay, jitter } = value as Record<string, unknown>;
+  if (typeof type !== 'string' || type.trim().length === 0) return null;
   if (typeof delay !== 'number' || !Number.isFinite(delay)) return null;
   const cap = parseMaxDelay(maxDelay);
-  return cap === undefined ? { type, delay } : { type, delay, maxDelay: cap };
+  const parsedJitter = parseJitter(jitter);
+  return {
+    type,
+    delay,
+    ...(cap !== undefined && { maxDelay: cap }),
+    ...(parsedJitter !== undefined && { jitter: parsedJitter }),
+  };
 }
 
 /**

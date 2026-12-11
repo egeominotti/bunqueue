@@ -7,7 +7,12 @@ import { type KeepJobsPolicy, resolveKeepJobsOption } from './keep-jobs.js';
 import { legacyDelay, numericString } from './legacy-coercion.js';
 import { clampBatchSize, clampPollTimeout, heartbeatSeconds } from './sdk-clamps.js';
 import { assertDuration, assertInteger, describeValue } from './timing.js';
-import type { WorkerGroupOptions, WorkerOptions } from './worker-types.js';
+import type {
+  AdvancedWorkerOptions,
+  BackoffStrategy,
+  WorkerGroupOptions,
+  WorkerOptions,
+} from './worker-types.js';
 
 /** Maximum batch items accepted by broker batch commands (ACKB, JobHeartbeatB). */
 export const MAX_BATCH_COMMAND_ITEMS = 10_000;
@@ -38,6 +43,8 @@ export interface ResolvedWorkerOptions {
   removeOnComplete: KeepJobsPolicy | undefined;
   /** Worker-level failure retention policy (`undefined` = unset). */
   removeOnFail: KeepJobsPolicy | undefined;
+  /** BullMQ-compatible custom backoff strategy (`undefined` = unset). */
+  backoffStrategy: BackoffStrategy | undefined;
 }
 
 export function resolveWorkerOptions(opts: WorkerOptions): ResolvedWorkerOptions {
@@ -63,7 +70,28 @@ export function resolveWorkerOptions(opts: WorkerOptions): ResolvedWorkerOptions
     tags: resolvePullTags(opts.tags),
     removeOnComplete: resolveKeepJobsOption(opts.removeOnComplete, 'removeOnComplete', 'Worker: '),
     removeOnFail: resolveKeepJobsOption(opts.removeOnFail, 'removeOnFail', 'Worker: '),
+    backoffStrategy: resolveWorkerSettings(opts.settings, 'Worker: ')?.backoffStrategy,
   };
+}
+
+/** Validate BullMQ-compatible `settings` (`{ backoffStrategy? }`) as a plain object. */
+export function resolveWorkerSettings(
+  value: unknown,
+  prefix = 'Worker: '
+): AdvancedWorkerOptions | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new TypeError(`${prefix}settings must be a plain object`);
+  }
+  const proto = Object.getPrototypeOf(value) as unknown;
+  if (proto !== Object.prototype && proto !== null) {
+    throw new TypeError(`${prefix}settings must be a plain object`);
+  }
+  const strategy = (value as Record<string, unknown>).backoffStrategy;
+  if (strategy !== undefined && typeof strategy !== 'function') {
+    throw new TypeError(`${prefix}settings.backoffStrategy must be a function`);
+  }
+  return strategy !== undefined ? { backoffStrategy: strategy as BackoffStrategy } : {};
 }
 
 function resolveWorkerName(value: unknown): string | undefined {

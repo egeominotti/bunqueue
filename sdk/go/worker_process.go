@@ -112,9 +112,26 @@ func (w *Worker) failJob(deliveryID uint64, job *Job, token string, procErr erro
 	if len(stack) > cap {
 		stack = stack[:cap]
 	}
+	var retryDelay any
+	if unrecoverable == nil && w.backoffStrategy != nil {
+		attemptsMade := job.AttemptsMade() + 1
+		maxAttempts := asIntDefault(job.Raw["maxAttempts"], 3)
+		if attemptsMade < maxAttempts {
+			if backoffType, ok := customBackoffType(job.Raw); ok {
+				delay, strategyErr := evalBackoffStrategy(w.backoffStrategy, attemptsMade, backoffType, procErr, job)
+				if strategyErr != nil {
+					w.emit("error", strategyErr)
+				} else if delay == -1 {
+					unrecoverable = true
+				} else {
+					retryDelay = delay
+				}
+			}
+		}
+	}
 	failCmd := compact(map[string]any{
 		"cmd": "FAIL", "id": job.ID(), "token": nonEmpty(token), "error": message,
-		"stack": stack, "unrecoverable": unrecoverable,
+		"stack": stack, "unrecoverable": unrecoverable, "retryDelay": retryDelay,
 	})
 	if w.retention.removeOnFailWire != nil {
 		failCmd["removeOnFail"] = w.retention.removeOnFailWire

@@ -16,6 +16,15 @@ pub type LockRenewalFailedCallback = Arc<dyn Fn(Vec<String>) + Send + Sync + 'st
 /// Callback invoked when one or more active job leases are renewed.
 pub type LocksRenewedCallback = Arc<dyn Fn(Vec<String>) + Send + Sync + 'static>;
 
+/// Custom retry backoff strategy evaluated for retryable failures whose
+/// `backoffConfig.type` is custom (not `"fixed"` or `"exponential"`).
+///
+/// Arguments are `(attempts_made, backoff_type, error, job)`. Return `-1` to
+/// mark the job unrecoverable, `>= 0` for the next retry delay in milliseconds,
+/// or any other value to fall back to broker backoff.
+pub type BackoffStrategy =
+    Arc<dyn Fn(i64, &str, &ProcessError, &Job) -> i64 + Send + Sync + 'static>;
+
 #[derive(Clone)]
 pub struct WorkerOptions {
     pub connection: ConnectionOptions,
@@ -49,6 +58,8 @@ pub struct WorkerOptions {
     /// Optional worker-level failure retention policy (`removeOnFail`),
     /// forwarded on `FAIL` when active.
     pub remove_on_fail: Option<KeepJobs>,
+    /// Optional custom retry backoff strategy for jobs with a custom `backoff.type`.
+    pub backoff_strategy: Option<BackoffStrategy>,
 }
 
 impl WorkerOptions {
@@ -61,6 +72,15 @@ impl WorkerOptions {
     /// Sets the worker-level failure retention policy (`removeOnFail`).
     pub fn with_remove_on_fail(mut self, policy: impl Into<KeepJobs>) -> Self {
         self.remove_on_fail = Some(policy.into());
+        self
+    }
+
+    /// Sets a custom retry backoff strategy for jobs with a custom `backoff.type`.
+    pub fn with_backoff_strategy(
+        mut self,
+        strategy: impl Fn(i64, &str, &ProcessError, &Job) -> i64 + Send + Sync + 'static,
+    ) -> Self {
+        self.backoff_strategy = Some(Arc::new(strategy));
         self
     }
 
@@ -92,6 +112,7 @@ impl Default for WorkerOptions {
             on_locks_renewed: None,
             remove_on_complete: None,
             remove_on_fail: None,
+            backoff_strategy: None,
         }
     }
 }
@@ -117,6 +138,7 @@ impl fmt::Debug for WorkerOptions {
             .field("on_locks_renewed", &self.on_locks_renewed.is_some())
             .field("remove_on_complete", &self.remove_on_complete)
             .field("remove_on_fail", &self.remove_on_fail)
+            .field("backoff_strategy", &self.backoff_strategy.is_some())
             .finish()
     }
 }

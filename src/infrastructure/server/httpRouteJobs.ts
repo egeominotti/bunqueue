@@ -110,6 +110,7 @@ export async function routeJobRoutes(
         unrecoverable: body['unrecoverable'] as boolean | undefined,
         stack: body['stack'] as string[] | undefined,
         removeOnFail: body['removeOnFail'] as KeepJobsPolicy | undefined,
+        retryDelay: body['retryDelay'] as number | undefined,
       },
       context
     );

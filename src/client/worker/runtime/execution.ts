@@ -132,6 +132,7 @@ export class WorkerExecution<T = unknown, R = unknown> extends WorkerPolling<T, 
         ? this.opts.removeOnComplete
         : undefined,
       removeOnFail: hasActiveKeepJobs(this.opts.removeOnFail) ? this.opts.removeOnFail : undefined,
+      backoffStrategy: this.opts.settings?.backoffStrategy,
       onAckQueued: () => this.queueAckCandidate(delivery),
       onAckUnavailable: () => this.retireAckCandidate(delivery),
       shouldAbandonOutcome: () => timedOut || this._forceClose || !this.isCurrentDelivery(delivery),

@@ -54,7 +54,11 @@ function withNormalized<T extends object>(
 
 function normalizedBackoff(backoff: JobInput['backoff']): JobInput['backoff'] {
   if (typeof backoff === 'object' && backoff !== null) {
-    return withNormalized(withNormalized(backoff, 'delay', null), 'maxDelay', null);
+    return withNormalized(
+      withNormalized(withNormalized(backoff, 'delay', null), 'maxDelay', null),
+      'jitter',
+      null
+    );
   }
   return backoff === undefined || backoff === null
     ? backoff

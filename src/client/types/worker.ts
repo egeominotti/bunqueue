@@ -1,5 +1,19 @@
 import type { ConnectionOptions } from './connection';
+import type { Job } from './job';
 import type { KeepJobs } from './options';
+
+/** BullMQ-compatible custom backoff strategy (`-1` cancels retry immediately). */
+export type BackoffStrategy = (
+  attemptsMade: number,
+  type?: string,
+  err?: Error,
+  job?: Job
+) => Promise<number> | number;
+
+/** BullMQ-compatible advanced worker settings (`WorkerOptions.settings`). */
+export interface AdvancedWorkerOptions {
+  backoffStrategy?: BackoffStrategy;
+}
 
 export interface RateLimiterOptions {
   max: number;
@@ -51,6 +65,8 @@ export interface WorkerOptions {
   minWaiting?: number;
   /** Only claim jobs carrying every specified tag (`job.tags @> tags`, non-empty strings). */
   tags?: readonly string[];
+  /** BullMQ-compatible advanced worker settings (e.g. custom `backoffStrategy`). */
+  settings?: AdvancedWorkerOptions;
 }
 
 export interface StallConfig {

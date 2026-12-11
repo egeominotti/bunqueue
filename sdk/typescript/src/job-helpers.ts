@@ -1,7 +1,7 @@
 /** Pure payload/name/option decoding helpers for raw server job records. */
 
 import { normalizeKeepJobs } from './keep-jobs.js';
-import type { JobOptions } from './types.js';
+import type { BackoffOptions, JobOptions } from './types.js';
 
 export type JobRaw = Record<string, unknown>;
 
@@ -19,11 +19,35 @@ export function readJobWeight(raw: JobRaw): number | undefined {
     : undefined;
 }
 
+function parseBackoffObject(value: unknown): BackoffOptions | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const { type, delay, maxDelay, jitter } = value as Record<string, unknown>;
+  if (typeof type !== 'string' || type.length === 0) return undefined;
+  return {
+    type,
+    ...(typeof delay === 'number' && Number.isFinite(delay) ? { delay } : {}),
+    ...(typeof maxDelay === 'number' && Number.isFinite(maxDelay) ? { maxDelay } : {}),
+    ...(typeof jitter === 'number' && Number.isFinite(jitter) && jitter >= 0 && jitter <= 1
+      ? { jitter: jitter === 0 ? 0 : jitter }
+      : {}),
+  };
+}
+
+function readJobBackoff(raw: JobRaw): JobOptions['backoff'] {
+  const fromConfig = parseBackoffObject(raw.backoffConfig);
+  if (fromConfig !== undefined) return fromConfig;
+  const rawBackoff = raw.backoff;
+  if (typeof rawBackoff === 'number' && Number.isFinite(rawBackoff)) return rawBackoff;
+  return parseBackoffObject(rawBackoff);
+}
+
 /** Build effective JobOptions view from a raw job record (includes `weight` when > 1). */
 export function readJobOpts(raw: JobRaw): JobOptions {
   const opts: JobOptions = {};
   if (raw.priority !== undefined) opts.priority = Number(raw.priority);
   if (raw.maxAttempts !== undefined) opts.attempts = Number(raw.maxAttempts);
+  const backoff = readJobBackoff(raw);
+  if (backoff !== undefined) opts.backoff = backoff;
   if (raw.customId !== undefined && raw.customId !== null) opts.jobId = String(raw.customId);
   if (raw.groupId !== undefined && raw.groupId !== null) opts.groupId = String(raw.groupId);
   const weight = readJobWeight(raw);

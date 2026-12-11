@@ -1,8 +1,11 @@
+import type { EventEmitter } from 'node:events';
 import type { Job as InternalJob } from '../../../domain/types/job';
 import { hasActiveKeepJobs, type KeepJobsPolicy } from '../../../domain/types/jobs/retention';
-import { UnrecoverableError } from '../../errors';
+import { isUnrecoverableError } from '../../errors';
 import { getSharedManager } from '../../manager';
+import type { BackoffStrategy, FlowJobData, Job } from '../../types';
 import type { AckBatcher } from '../ackBatcher';
+import { resolveCustomBackoff } from '../backoffStrategy';
 import type { TcpConnection } from '../types';
 import { outcomeWasApplied } from '../ackOutcome';
 
@@ -26,6 +29,9 @@ interface MoveToFailedHandlerOptions {
   internalJob: InternalJob;
   token: string | null | undefined;
   removeOnFail: KeepJobsPolicy | undefined;
+  backoffStrategy?: BackoffStrategy;
+  emitter?: EventEmitter;
+  jobHolder?: { current: Job<FlowJobData> | null };
   onCalled: (error: Error) => void;
   onIgnored: () => void;
 }
@@ -33,10 +39,33 @@ interface MoveToFailedHandlerOptions {
 export function createMoveToFailedHandler(
   options: MoveToFailedHandlerOptions
 ): (id: string, error: Error, _lockToken?: string) => Promise<void> {
-  const { embedded, tcp, internalJob, token, removeOnFail, onCalled, onIgnored } = options;
+  const {
+    embedded,
+    tcp,
+    internalJob,
+    token,
+    removeOnFail,
+    backoffStrategy,
+    emitter,
+    jobHolder,
+    onCalled,
+    onIgnored,
+  } = options;
   return async (_id: string, error: Error, _lockToken?: string) => {
     const { wireStack } = computeStackLines(error);
-    const unrecoverable = error instanceof UnrecoverableError;
+    let unrecoverable = isUnrecoverableError(error);
+    let retryDelay: number | undefined;
+    if (!unrecoverable && backoffStrategy && emitter && jobHolder?.current) {
+      const custom = await resolveCustomBackoff(
+        internalJob,
+        error,
+        jobHolder.current,
+        backoffStrategy,
+        emitter
+      );
+      if (custom.unrecoverable) unrecoverable = true;
+      else retryDelay = custom.retryDelay;
+    }
     let applied = true;
     if (embedded) {
       const manager = getSharedManager();
@@ -46,7 +75,8 @@ export function createMoveToFailedHandler(
         token ?? undefined,
         unrecoverable,
         wireStack,
-        removeOnFail
+        removeOnFail,
+        retryDelay
       );
       applied = outcome?.applied !== false;
     } else if (tcp) {
@@ -58,6 +88,7 @@ export function createMoveToFailedHandler(
         ...(token ? { token } : {}),
         ...(unrecoverable ? { unrecoverable: true } : {}),
         ...(hasActiveKeepJobs(removeOnFail) ? { removeOnFail } : {}),
+        ...(!unrecoverable && retryDelay !== undefined ? { retryDelay } : {}),
       });
       if (response.ok !== true) {
         throw new Error(typeof response.error === 'string' ? response.error : 'FAIL failed');

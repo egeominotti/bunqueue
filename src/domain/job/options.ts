@@ -67,6 +67,8 @@ const ANY_DURATION: Bounds = { ...FINITE, max: MAX_JOB_DURATION_MS, clamp: true 
 const BACKOFF: Bounds = { min: 0, max: Number.POSITIVE_INFINITY };
 /** `backoff.maxDelay`: 0 to 24 hours (2.9.10 silently replaced a larger cap with 1 hour). */
 const MAX_DELAY: Bounds = { min: 0, max: MAX_BACKOFF_DELAY };
+/** `backoff.jitter`: BullMQ jitter fraction in [0, 1]. */
+const JITTER: Bounds = { min: 0, max: 1 };
 const TIMESTAMP: Bounds = { min: -MAX_JOB_TIMESTAMP_MS, max: MAX_JOB_TIMESTAMP_MS };
 
 /** Legacy callers of validateNumericField rely on these names being integers. */
@@ -105,10 +107,15 @@ export function validateNumericField(
 export function validateBackoffField(value: unknown, prefix = ''): string | null {
   if (value === undefined || value === null) return null;
   if (typeof value === 'object') {
+    if (Array.isArray(value)) return `${prefix}backoff must be a number or object`;
     const object = value as Record<string, unknown>;
+    if (typeof object['type'] !== 'string' || object['type'].trim().length === 0) {
+      return `${prefix}backoff.type must be a non-empty string`;
+    }
     return (
       numberError(object['delay'], prefix, 'backoff.delay', BACKOFF) ??
-      numberError(object['maxDelay'], prefix, 'backoff.maxDelay', MAX_DELAY)
+      numberError(object['maxDelay'], prefix, 'backoff.maxDelay', MAX_DELAY) ??
+      numberError(object['jitter'], prefix, 'backoff.jitter', JITTER)
     );
   }
   return numberError(value, prefix, 'backoff', BACKOFF);

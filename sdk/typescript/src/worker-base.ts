@@ -1,12 +1,9 @@
-/**
- * WorkerBase: lifecycle state, cooperative cancellation and safe command
- * dispatch shared by the Worker pull loop (worker.ts).
- */
+/** WorkerBase: lifecycle state, cancellation and command dispatch for Worker. */
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { EventEmitter } from 'node:events';
 import type { Connection } from './connection.js';
-import type { Response } from './connection-types.js';
+import type { Command, Response } from './connection-types.js';
 import { ConnectionClosedError } from './errors.js';
 import type { KeepJobsPolicy } from './keep-jobs.js';
 import type { SafeTimer } from './timing.js';
@@ -28,6 +25,7 @@ import {
 } from './worker-slot-signal.js';
 import type {
   ActiveDelivery,
+  BackoffStrategy,
   WorkerEventMap,
   WorkerGroupOptions,
   WorkerOptions,
@@ -46,6 +44,7 @@ export class WorkerBase<T = unknown, R = unknown> extends EventEmitter {
   readonly tags: readonly string[] | undefined;
   readonly removeOnComplete: KeepJobsPolicy | undefined;
   readonly removeOnFail: KeepJobsPolicy | undefined;
+  readonly backoffStrategy: BackoffStrategy | undefined;
   readonly workerId: string;
   readonly name: string;
   readonly customName: string | undefined;
@@ -90,6 +89,7 @@ export class WorkerBase<T = unknown, R = unknown> extends EventEmitter {
     this.tags = resolved.tags;
     this.removeOnComplete = resolved.removeOnComplete;
     this.removeOnFail = resolved.removeOnFail;
+    this.backoffStrategy = resolved.backoffStrategy;
     this.ackBatchOptions = resolved.ackBatch;
     this.workerId = createWorkerId();
     this.customName = resolved.name;
@@ -225,7 +225,7 @@ export class WorkerBase<T = unknown, R = unknown> extends EventEmitter {
     emitWorkerEvent(this, event, args);
   }
   protected safeCall(
-    command: Record<string, unknown> & { cmd: string },
+    command: Command,
     outcome: (response: Response) => boolean = () => true,
     retry = false,
     onError?: (err: unknown) => void
@@ -240,7 +240,7 @@ export class WorkerBase<T = unknown, R = unknown> extends EventEmitter {
       },
     });
   }
-  protected settleCall(command: Record<string, unknown> & { cmd: string }): Promise<boolean> {
+  protected settleCall(command: Command): Promise<boolean> {
     return this.safeCall(command, (r) => terminalOutcomeWasApplied(r.data), true);
   }
   protected onStopRequested(): void {}

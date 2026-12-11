@@ -1,4 +1,3 @@
-use std::any::Any;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -7,6 +6,7 @@ use rmpv::Value;
 
 use crate::wire::{Map, as_map, command, get, id_string, map, value_as_i64};
 use crate::worker::Worker;
+use crate::worker_backoff::{CustomBackoffOutcome, maybe_resolve_custom_backoff, panic_message};
 use crate::worker_lifecycle::WorkerHeartbeatGuard;
 use crate::worker_pool::{PoolCore, ReservedDelivery};
 use crate::worker_runtime::{ProcessorThreadGuard, jittered_duration};
@@ -126,6 +126,11 @@ pub(crate) fn process_reserved_delivery(core: &PoolCore, delivery: ReservedDeliv
         token.clone(),
         lease_handle,
     );
+    let strategy_job = if ctx.options.backoff_strategy.is_some() {
+        Some(job.clone())
+    } else {
+        None
+    };
 
     match catch_unwind(AssertUnwindSafe(|| (ctx.processor)(job))) {
         Ok(Ok(value)) => {
@@ -141,12 +146,19 @@ pub(crate) fn process_reserved_delivery(core: &PoolCore, delivery: ReservedDeliv
             if transitioned.load(Ordering::Acquire) {
                 return Ok(());
             }
+            let backoff_outcome = maybe_resolve_custom_backoff(
+                ctx.options.backoff_strategy.as_ref(),
+                strategy_job.as_ref(),
+                &error,
+                ctx.options.connection.telemetry.as_ref(),
+            );
             let fail = build_fail_command(
                 id,
                 token,
                 &error,
                 limit,
                 ctx.options.remove_on_fail.as_ref(),
+                backoff_outcome,
             );
             let outcome = settle_with_retry(&ctx.command_connection, &ctx.sync, fail);
             ctx.sync.remove_active_lease(delivery_id);
@@ -167,6 +179,7 @@ pub(crate) fn process_reserved_delivery(core: &PoolCore, delivery: ReservedDeliv
                     &panic_error,
                     limit,
                     ctx.options.remove_on_fail.as_ref(),
+                    CustomBackoffOutcome::default(),
                 );
                 if let Ok(response) = settle_with_retry(&ctx.command_connection, &ctx.sync, fail) {
                     if terminal_outcome_applied(&response) {
@@ -196,6 +209,7 @@ where
             &error,
             10,
             worker.options.remove_on_fail.as_ref(),
+            CustomBackoffOutcome::default(),
         );
         if let Ok(response) = settle_with_retry(&worker.command_connection, &worker.sync, fail) {
             if terminal_outcome_applied(&response) {
@@ -211,7 +225,9 @@ fn build_fail_command(
     error: &ProcessError,
     limit: usize,
     remove_on_fail: Option<&KeepJobs>,
+    backoff_outcome: CustomBackoffOutcome,
 ) -> Map {
+    let unrecoverable = error.is_unrecoverable() || backoff_outcome.unrecoverable;
     let mut fields = map([
         ("id", Value::from(id)),
         ("token", Value::from(token)),
@@ -220,8 +236,13 @@ fn build_fail_command(
             "stack",
             Value::Array(error.stack(limit).into_iter().map(Value::from).collect()),
         ),
-        ("unrecoverable", Value::from(error.is_unrecoverable())),
+        ("unrecoverable", Value::from(unrecoverable)),
     ]);
+    if !unrecoverable {
+        if let Some(delay) = backoff_outcome.retry_delay {
+            fields.push((Value::from("retryDelay"), Value::from(delay)));
+        }
+    }
     if let Some(policy) = remove_on_fail {
         if policy.is_active() {
             fields.push((Value::from("removeOnFail"), policy.normalize().to_value()));
@@ -273,14 +294,4 @@ pub(crate) fn terminal_outcome_applied(response: &Map) -> bool {
         .and_then(|data| get(data, "applied"))
         .and_then(Value::as_bool)
         != Some(false)
-}
-
-fn panic_message(payload: Box<dyn Any + Send>) -> String {
-    if let Some(text) = payload.downcast_ref::<&str>() {
-        (*text).to_owned()
-    } else if let Some(text) = payload.downcast_ref::<String>() {
-        text.clone()
-    } else {
-        "unexpected panic".to_owned()
-    }
 }

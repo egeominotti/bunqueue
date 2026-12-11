@@ -181,6 +181,7 @@ pub(crate) fn next_job_count(count: usize) -> Result<usize> {
 
 fn validate_options(options: &JobOptions, has_parent: bool) -> Result<()> {
     options.validate_retention()?;
+    options.validate_backoff()?;
     if options.repeat.is_some() {
         return invalid("repeat is not supported inside an atomic flow");
     }

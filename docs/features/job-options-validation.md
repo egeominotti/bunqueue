@@ -22,7 +22,7 @@ Numeric strings coerce before job-option rules and `ChangeDelay`/`MoveToDelayed`
 | `ttl`, `timeout` | Finite `>= 0`, clamped to `MAX_JOB_DURATION_MS` |
 | `stallTimeout`, `stackTraceLimit`, `keepLogs`, `sizeLimit` | Finite |
 | `maxAttempts` (`attempts`) | Any number incl. `±Infinity`; `<= 1` -> `1`, fractions round up, capped at `2_147_483_647` |
-| `backoff` | Finite `>= 0`, or `{ type, delay?, maxDelay? }`: missing `delay` defaults to `1000` ms, `delay >= 0`, `maxDelay` in `0..86_400_000` ms (`'fixed'` fixed, all others exponential) |
+| `backoff` | Finite `>= 0`, or `{ type, delay?, maxDelay?, jitter? }`: missing `delay` defaults to `1000` ms, `delay >= 0`, `maxDelay` in `0..86_400_000` ms, `jitter` in `0..1` (`'fixed'` fixed, `'exponential'` exponential, custom `type` delegates to `WorkerOptions.settings.backoffStrategy` or falls back to exponential) |
 | `timestamp` | Finite within `±MAX_JOB_DURATION_MS` |
 | `groupMaxSize` / `weight` | Positive safe integer (`weight` default `1`, omitted on wire/CompactJob when `1`) |
 | `removeOnComplete` / `removeOnFail` | `boolean`, safe integer `>= -1` (`0` = immediate removal, `-1` = keep all, `N > 0` = keep newest `N`), or `{ age?: number >= 0, count?: int >= -1, limit?: int >= 1 }` (`age` in seconds, default `limit = 1000`); persisted via SQLite `extended_options` and PostgreSQL `payload` with zero schema migrations |

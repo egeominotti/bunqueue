@@ -175,29 +175,21 @@ export async function handleAckBatch(
   ctx: HandlerContext,
   reqId?: string
 ): Promise<Response> {
-  if (!Array.isArray(cmd.ids)) {
-    return resp.error('ACKB ids must be an array', reqId);
-  }
+  if (!Array.isArray(cmd.ids)) return resp.error('ACKB ids must be an array', reqId);
   if (cmd.ids.length > MAX_BATCH_COMMAND_ITEMS) {
     return resp.error(`ACKB exceeds maximum batch size of ${MAX_BATCH_COMMAND_ITEMS}`, reqId);
   }
-  if (cmd.tokens !== undefined && !Array.isArray(cmd.tokens)) {
-    return resp.error('ACKB tokens must be an array', reqId);
-  }
-  if (cmd.results !== undefined && !Array.isArray(cmd.results)) {
-    return resp.error('ACKB results must be an array', reqId);
-  }
-  if (cmd.removeOnCompletes !== undefined && !Array.isArray(cmd.removeOnCompletes)) {
-    return resp.error('ACKB removeOnCompletes must be an array', reqId);
-  }
-  if (cmd.tokens && cmd.tokens.length !== cmd.ids.length) {
-    return resp.error('ACKB tokens length must match ids length', reqId);
-  }
-  if (cmd.results && cmd.results.length !== cmd.ids.length) {
-    return resp.error('ACKB results length must match ids length', reqId);
-  }
-  if (cmd.removeOnCompletes && cmd.removeOnCompletes.length !== cmd.ids.length) {
-    return resp.error('ACKB removeOnCompletes length must match ids length', reqId);
+  for (const [field, arr] of [
+    ['tokens', cmd.tokens],
+    ['results', cmd.results],
+    ['removeOnCompletes', cmd.removeOnCompletes],
+  ] as const) {
+    if (arr !== undefined && !Array.isArray(arr)) {
+      return resp.error(`ACKB ${field} must be an array`, reqId);
+    }
+    if (arr && arr.length !== cmd.ids.length) {
+      return resp.error(`ACKB ${field} length must match ids length`, reqId);
+    }
   }
   if (cmd.removeOnCompletes) {
     for (let i = 0; i < cmd.removeOnCompletes.length; i++) {
@@ -268,11 +260,15 @@ export async function handleFail(
   }
   const rofError = validateKeepJobs(cmd.removeOnFail, 'removeOnFail');
   if (rofError) return resp.error(rofError, reqId);
+  if (
+    cmd.retryDelay !== undefined &&
+    (typeof cmd.retryDelay !== 'number' || !Number.isFinite(cmd.retryDelay) || cmd.retryDelay < 0)
+  ) {
+    return resp.error('FAIL retryDelay must be a non-negative finite number', reqId);
+  }
   try {
     const jid = jobId(cmd.id);
-    // #74: the wire is not type-safe — accept stack only as string[], cap at
-    // 100 elements before it reaches the domain (authoritative cap happens in
-    // failJob at job.stackTraceLimit).
+    // #74: wire stack is string[] capped at 100 (authoritative cap in failJob).
     const stack = Array.isArray(cmd.stack)
       ? cmd.stack.filter((line): line is string => typeof line === 'string').slice(0, 100)
       : undefined;
@@ -286,7 +282,8 @@ export async function handleFail(
       cmd.token,
       cmd.unrecoverable,
       stack && stack.length > 0 ? stack : undefined,
-      removeOnFail
+      removeOnFail,
+      cmd.retryDelay
     );
     if (!outcome) releaseEndedClientJob(ctx, jid);
     return outcome ? resp.data(outcome, reqId) : resp.ok(undefined, reqId);

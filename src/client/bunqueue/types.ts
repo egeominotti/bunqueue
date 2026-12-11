@@ -175,6 +175,8 @@ export interface BunqueueOptions<T = unknown, R = unknown> {
   limiter?: WorkerOptions['limiter'];
   removeOnComplete?: WorkerOptions['removeOnComplete'];
   removeOnFail?: WorkerOptions['removeOnFail'];
+  /** BullMQ-compatible advanced worker settings (e.g. custom `backoffStrategy`). */
+  settings?: WorkerOptions['settings'];
   retry?: RetryConfig;
   circuitBreaker?: CircuitBreakerConfig;
   ttl?: JobTtlConfig;

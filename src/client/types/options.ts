@@ -4,8 +4,10 @@ export interface ParentOpts {
 }
 
 export interface BackoffOptions {
-  type: 'fixed' | 'exponential';
-  delay: number;
+  type: 'fixed' | 'exponential' | (string & {});
+  delay?: number;
+  /** BullMQ jitter fraction in [0, 1] (`0` = deterministic exact delay; omitted = default bunqueue jitter). */
+  jitter?: number;
   /** Upper bound for one retry delay in ms (0 to 86,400,000). Defaults to 1 hour. */
   maxDelay?: number;
 }

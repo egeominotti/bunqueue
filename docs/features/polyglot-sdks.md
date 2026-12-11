@@ -37,13 +37,14 @@ The four official network clients under `sdk/` share one production contract agr
 | Job groups / Simple all-in-one mode | Full / Full | `QueueGroupsApi` / Full | - / Full | - | - |
 | Workflow/saga engine & embedded SQLite | Bun-only | Bun-only | Bun-only | Bun-only | Bun-only |
 
-Cross-SDK protocol feature conventions (verified by conformance checks `C19`–`C25` on SQLite and PostgreSQL):
+Cross-SDK protocol feature conventions (verified by conformance checks `C19`-`C26` on SQLite and PostgreSQL):
 - **Pull predicates (`minWaitMs`, `minWaiting`, `C19`):** omitted from `PULLB` when `0`.
 - **Weighted rate limiting (`weight`, `C20`):** positive safe integer, default `1` (omitted on `PUSH`/`PUSHB`/`PUSHF` when unset/`1`), paired with weighted client limiters.
 - **Capability routing (`tags`, `C21`):** deduplicated ALL (`@>`) containment; omitted from `PULLB` when empty/unset.
 - **Worker attribution (`name` / `processedBy`, `C23`):** trimmed `1..256` UTF-16 code units, no NUL `\0`; sent in `RegisterWorker` and `PULL`/`PULLB` (`workerName` omitted when unnamed in Python/Go/Rust/legacy/SandboxedWorker; canonical TS defaults to `queueKey`).
 - **Lease-loss signaling (`lockRenewalFailed` / `JobHeartbeatB.stale`, `C24`):** broker includes `data.stale: string[]` only when one or more leases fail renewal (omitted on full success); all four SDKs partition batches by unique `jobId`, fence rejections by delivery generation, emit `lockRenewalFailed` at most once per lost delivery (ignoring local completion races and transient broker/transport errors), emit `locksRenewed`, and probe per-ID when an older broker omits `stale` with `count < ids.length`.
 - **`KeepJobs` retention (`removeOnComplete` / `removeOnFail`, `C25`):** accepts `boolean`, integer `>= -1` (`0` = immediate removal, `-1` = keep all, `N > 0` = keep newest `N`), or `{ age?, count?, limit? }` (`age` in seconds, default `limit = 1000`) on jobs, flows, cron templates, and worker options (`ACK.removeOnComplete`, `ACKB.removeOnCompletes`, `FAIL.removeOnFail`); validated client- and server-side with zero breaking changes to existing boolean fields.
+- **Custom backoff strategy & `jitter` (`C26`):** `BackoffOptions` accepts optional `jitter` (`0..1`, `0` = exact deterministic delay, omitted = existing default jitter) and custom `type` names; workers accept custom `backoffStrategy(attemptsMade, type, err, job)` sending `FAIL.retryDelay` (ms `>= 0`) or `FAIL.unrecoverable: true` when returning `-1`, with safe broker fallback on throw/panic or invalid values.
 
 ## Required Production Invariants
 
@@ -83,6 +84,6 @@ Language idioms for omitted/zero values:
 ## Verification & Gates
 
 - **Native suites:** unit, codec, TLS, duration/clamp validation, concurrent custom-ID/lease races, restart durability, invoice-reconciliation checksums, and native property-based flow-planner tests (fast-check in TS, ecosystem equivalents in Python/Go/Rust; Go adds `-race` + fuzzing).
-- **Conformance (`sdk/conformance/`):** 25 public protocol checks (`C01`–`C25`) run twice per SDK (SQLite + PostgreSQL 19.0) with credential-stripped driver environments and isolated PG namespaces.
+- **Conformance (`sdk/conformance/`):** 26 public protocol checks (`C01`-`C26`) run twice per SDK (SQLite + PostgreSQL 19.0) with credential-stripped driver environments and isolated PG namespaces.
 - **Authoritative gate:** `bun run test:sandbox:sdk` runs all 4 pinned toolchain containers in parallel on an isolated Docker-internal network alongside a disposable PostgreSQL container, measuring quiescent cgroup memory checkpoints ([Quiescent checkpoints](../testing.md#quiescent-checkpoints-sdk-suites)) and writing artifacts under `artifacts/test-sandbox-sdk/<timestamp>/`. Required in addition to `bun run test:sandbox` for any `sdk/` change.
 - **CI & scheduled suites:** `.github/workflows/sdk.yml` gates root `quality-gate` (Python matrix tests `3.10` and `3.13` on `ubuntu-latest`). Weekly CI runs 15-minute sustained connection profiles, compatibility matrices, dependency advisories, and planner mutation tests for Python/Go/Rust (TS uses `fast-check` only, avoiding dev-only mutation transitive advisories). Delivery contract is at-least-once; broker storage fault testing remains in the core suite.

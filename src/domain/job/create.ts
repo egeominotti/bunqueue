@@ -16,6 +16,13 @@ export function parseMaxDelay(value: unknown): number | undefined {
   return value >= 0 && value <= MAX_BACKOFF_DELAY ? value : undefined;
 }
 
+/** Keep a caller-supplied BullMQ jitter fraction only when finite in [0, 1]. */
+export function parseJitter(value: unknown): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return undefined;
+  if (value < 0 || value > 1) return undefined;
+  return value === 0 ? 0 : value;
+}
+
 function numberOr(value: unknown, fallback: number): number {
   return typeof value === 'number' && value === value ? value : fallback;
 }
@@ -44,11 +51,14 @@ function applyNonDefaultOptions(job: CompactJob, input: JobInput): void {
     if (typeof rawBackoff === 'object') {
       const delay = numberOr(rawBackoff.delay, JOB_DEFAULTS.backoff);
       const maxDelay = parseMaxDelay(rawBackoff.maxDelay);
+      const jitter = parseJitter(rawBackoff.jitter);
       if (delay !== JOB_DEFAULTS.backoff) (job as { backoff: number }).backoff = delay;
-      (job as { backoffConfig: Job['backoffConfig'] }).backoffConfig =
-        maxDelay === undefined
-          ? { type: rawBackoff.type, delay }
-          : { type: rawBackoff.type, delay, maxDelay };
+      (job as { backoffConfig: Job['backoffConfig'] }).backoffConfig = {
+        type: rawBackoff.type,
+        delay,
+        ...(maxDelay !== undefined && { maxDelay }),
+        ...(jitter !== undefined && { jitter }),
+      };
     } else {
       const b = numberOr(rawBackoff, JOB_DEFAULTS.backoff);
       if (b !== JOB_DEFAULTS.backoff) (job as { backoff: number }).backoff = b;

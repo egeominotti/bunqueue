@@ -11,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Dict, Optional, Sequence, Tuple
 
 from .ack_batcher import AckBatcher
+from .backoff_strategy import BackoffStrategy, resolve_backoff_strategy
 from .connection import Connection, TlsOption
 from .events import EventEmitter, Listener
 from .job import Job
@@ -62,12 +63,17 @@ class Worker(EventEmitter, WorkerRuntime):
         tags: Optional[Sequence[str]] = None,
         remove_on_complete: Optional[KeepJobsPolicy] = None,
         remove_on_fail: Optional[KeepJobsPolicy] = None,
+        backoff_strategy: Optional[BackoffStrategy] = None,
+        settings: Optional[Dict[str, Any]] = None,
     ) -> None:
         super().__init__()
         if concurrency < 1:
             raise ValueError("concurrency must be >= 1")
         if group is not None and not isinstance(group, dict):
             raise TypeError(f"group must be a dict or None (got {type(group).__name__})")
+        self._backoff_strategy: Optional[BackoffStrategy] = resolve_backoff_strategy(
+            backoff_strategy, settings
+        )
         validate_keep_jobs(remove_on_complete, "remove_on_complete", "Worker: ")
         validate_keep_jobs(remove_on_fail, "remove_on_fail", "Worker: ")
         self.remove_on_complete: Optional[KeepJobsPolicy] = (

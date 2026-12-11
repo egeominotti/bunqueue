@@ -145,9 +145,15 @@ export class QueueManagerAck extends QueueManagerDelivery {
     token?: string,
     unrecoverable = false,
     stack?: string[],
-    removeOnFail?: KeepJobsPolicy
+    removeOnFail?: KeepJobsPolicy,
+    retryDelay?: number
   ): Promise<AckOutcome> {
-    return this.failWithOptions(jobId, error, token, { unrecoverable, stack, removeOnFail });
+    return this.failWithOptions(jobId, error, token, {
+      unrecoverable,
+      stack,
+      removeOnFail,
+      retryDelay,
+    });
   }
 
   async failWithReason(

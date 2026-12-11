@@ -9,6 +9,7 @@ impl JobOptions {
     pub(crate) fn validate_cron_options(&self) -> Result<()> {
         self.validate_dedup()?;
         self.validate_retention()?;
+        self.validate_backoff()?;
         let Self {
             priority: _,
             delay: _,

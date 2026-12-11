@@ -12,6 +12,19 @@ export { isUnrecoverableError };
 
 export type Processor<T = unknown, R = unknown> = (job: Job<T>) => R | Promise<R>;
 
+/** BullMQ-compatible custom backoff strategy (`-1` cancels retry immediately). */
+export type BackoffStrategy = (
+  attemptsMade: number,
+  type?: string,
+  err?: Error,
+  job?: Job
+) => Promise<number> | number;
+
+/** BullMQ-compatible advanced worker settings (`WorkerOptions.settings`). */
+export interface AdvancedWorkerOptions {
+  backoffStrategy?: BackoffStrategy;
+}
+
 /**
  * Typed Worker event map: listeners registered via `on`/`once`/`off` for these
  * names get typed job/result/error parameters in strict mode. Unknown event
@@ -75,6 +88,8 @@ export interface WorkerOptions extends Observability {
   removeOnComplete?: KeepJobsPolicy;
   /** Retention policy on final failure: boolean, max count (0 = immediate), or `{ age?, count?, limit? }`. */
   removeOnFail?: KeepJobsPolicy;
+  /** BullMQ-compatible advanced worker settings (e.g. custom `backoffStrategy`). */
+  settings?: AdvancedWorkerOptions;
 }
 
 export interface ActiveDelivery {
@@ -86,41 +101,58 @@ export interface ActiveDelivery {
   selfClosing?: boolean;
 }
 
-/** Build a FAIL command preserving leading stack lines and unrecoverable intent. */
-export function buildFailCommand(
-  id: string,
-  token: string,
-  processorError: unknown,
-  removeOnFail?: KeepJobsPolicy
-): { error: Error; command: Record<string, unknown> & { cmd: string } } {
+/** Normalize any thrown processor value into an Error instance (cross-realm safe). */
+export function normalizeProcessorError(processorError: unknown): Error {
+  if (processorError instanceof Error) return processorError;
   const isCrossRealmError =
     typeof processorError === 'object' &&
     processorError !== null &&
     Object.prototype.toString.call(processorError) === '[object Error]';
-  const error =
-    processorError instanceof Error
-      ? processorError
-      : isCrossRealmError
-        ? Object.assign(
-            new Error(String((processorError as { message?: unknown }).message ?? '')),
-            {
-              name: String((processorError as { name?: unknown }).name ?? 'Error'),
-              stack:
-                typeof (processorError as { stack?: unknown }).stack === 'string'
-                  ? (processorError as { stack: string }).stack
-                  : undefined,
-            }
-          )
-        : new Error(String(processorError));
+  if (isCrossRealmError) {
+    return Object.assign(
+      new Error(String((processorError as { message?: unknown }).message ?? '')),
+      {
+        name: String((processorError as { name?: unknown }).name ?? 'Error'),
+        stack:
+          typeof (processorError as { stack?: unknown }).stack === 'string'
+            ? (processorError as { stack: string }).stack
+            : undefined,
+      }
+    );
+  }
+  return new Error(String(processorError));
+}
+
+/** Build a FAIL command preserving leading stack lines, custom retryDelay, and unrecoverable intent. */
+export function buildFailCommand(
+  id: string,
+  token: string,
+  processorError: unknown,
+  removeOnFail?: KeepJobsPolicy,
+  retryDelay?: number,
+  forceUnrecoverable?: boolean
+): { error: Error; command: Record<string, unknown> & { cmd: string } } {
+  const error = normalizeProcessorError(processorError);
   const stack = (error.stack ?? error.message).split('\n').slice(0, MAX_STACK_LINES);
+  const unrecoverable = forceUnrecoverable === true || isUnrecoverableError(processorError);
+  const resolvedRetryDelay =
+    !unrecoverable &&
+    typeof retryDelay === 'number' &&
+    Number.isFinite(retryDelay) &&
+    retryDelay >= 0
+      ? retryDelay === 0
+        ? 0
+        : Math.round(retryDelay)
+      : undefined;
   const command = compact({
     cmd: 'FAIL',
     id,
     token,
     error: error.message || error.name,
     stack,
-    unrecoverable: isUnrecoverableError(processorError) ? true : undefined,
+    unrecoverable: unrecoverable ? true : undefined,
     removeOnFail: hasActiveKeepJobs(removeOnFail) ? removeOnFail : undefined,
+    retryDelay: resolvedRetryDelay,
   }) as Record<string, unknown> & { cmd: string };
   return { error, command };
 }

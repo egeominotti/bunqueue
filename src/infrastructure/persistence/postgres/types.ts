@@ -171,6 +171,7 @@ export interface PostgresFailureInput {
   readonly stack?: string[];
   readonly unrecoverable?: boolean;
   readonly removeOnFail?: KeepJobsPolicy;
+  readonly retryDelay?: number;
   readonly failureReason?: string;
 }
 

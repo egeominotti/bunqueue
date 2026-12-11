@@ -221,17 +221,22 @@ def build_fail_command(
     token: Optional[str] = None,
     stack_limit: int = MAX_STACK_LINES,
     remove_on_fail: Optional[KeepJobsPolicy] = None,
+    retry_delay: Optional[int] = None,
+    force_unrecoverable: bool = False,
 ) -> Dict[str, Any]:
-    """Build a FAIL command with bounded trailing traceback and unrecoverable flag."""
+    """Build a FAIL command with bounded traceback, retryDelay, and unrecoverable flag."""
     if isinstance(error, BaseException):
         message = str(error) or error.__class__.__name__
         cap = stack_limit if isinstance(stack_limit, int) and stack_limit > 0 else MAX_STACK_LINES
         stack = "".join(
             traceback.format_exception(type(error), error, error.__traceback__)
         ).splitlines()[-cap:]
-        unrecoverable = True if isinstance(error, UnrecoverableError) else None
+        unrecoverable = (
+            True if (force_unrecoverable or isinstance(error, UnrecoverableError)) else None
+        )
     else:
-        message, stack, unrecoverable = error, None, None
+        message, stack = error, None
+        unrecoverable = True if force_unrecoverable else None
     cmd = _compact(
         {
             "cmd": "FAIL",
@@ -242,6 +247,8 @@ def build_fail_command(
             "token": token,
         }
     )
+    if not unrecoverable and retry_delay is not None:
+        cmd["retryDelay"] = retry_delay
     if has_active_keep_jobs(remove_on_fail):
         cmd["removeOnFail"] = remove_on_fail
     return cmd

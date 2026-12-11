@@ -37,10 +37,11 @@ export class PostgresQueueManagerTerminalDelivery extends PostgresQueueManagerQu
     token?: string,
     unrecoverable = false,
     stack?: string[],
-    removeOnFail?: KeepJobsPolicy
+    removeOnFail?: KeepJobsPolicy,
+    retryDelay?: number
   ): Promise<AckOutcome> {
     return await this.runPostgresOperation(
-      () => this.failPostgres(id, error, token, { unrecoverable, stack, removeOnFail }),
+      () => this.failPostgres(id, error, token, { unrecoverable, stack, removeOnFail, retryDelay }),
       'critical'
     );
   }
@@ -261,6 +262,7 @@ export class PostgresQueueManagerTerminalDelivery extends PostgresQueueManagerQu
       unrecoverable?: boolean;
       stack?: string[];
       removeOnFail?: KeepJobsPolicy;
+      retryDelay?: number;
       failureReason?: FailureReason;
     }
   ): Promise<AckOutcome> {

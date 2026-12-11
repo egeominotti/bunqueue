@@ -162,9 +162,10 @@ the shapes and the rules a client MUST get right. All commands below answer
 | `PUSHB` | `queue`, `jobs: [{name, data, ...JobInput}]`      | `{ids: []}` |
 
 Job options on `PUSH` (all optional, exact names): `priority`, `delay`,
-`maxAttempts`, `backoff` (ms or `{type, delay?, maxDelay?}`; `delay` is a finite
-number `>= 0`, 1000 when missing, `maxDelay` is `0..86400000` ms and defaults to a 1 h
-cap), `ttl`, `timeout`,
+`maxAttempts`, `backoff` (ms or `{type, delay?, maxDelay?, jitter?}`; `type` is `'fixed'`,
+`'exponential'`, or any custom strategy name; `delay` is a finite number `>= 0`, 1000 when missing;
+`maxDelay` is `0..86400000` ms and defaults to a 1 h cap; `jitter` is an optional BullMQ fraction
+in `0..1`), `ttl`, `timeout`,
 `jobId`, `uniqueKey`, `dedup {ttl, extend, replace}`, `dependsOn: []`,
 `parentId`, `childrenIds: []`, `tags: []`, `groupId`, `groupMaxSize`, `lifo`,
 `removeOnComplete` (`boolean | int >= -1 | {age?, count?, limit?}`),
@@ -318,7 +319,7 @@ subscription automatically so clients do not need to send `UnsubscribeJobStream`
 | `PULLB`            | `queue`, `count` (**1..1000**), `timeout?` (0..60000), `owner`, `lockTtl?`, `group?`, `minWaitMs?`, `minWaiting?`, `tags?` (string[]), `workerName?` (1..256 chars) | `{jobs: [], tokens: []}`                                        |
 | `ACK`              | `id`, `token`, `result?`, `removeOnComplete?` (`KeepJobsPolicy`)                     | `{}` or `{data: {applied: false, reason: "already-finalized"}}` |
 | `ACKB`             | `ids: []`, `tokens: []`, `results?`, `removeOnCompletes?: (KeepJobsPolicy \| null)[]` | `{}` or `{data: {ignoredIds, ignoredIndices}}`                  |
-| `FAIL`             | `id`, `token`, `error`, `stack?: string[]`, `unrecoverable?: bool`, `removeOnFail?` (`KeepJobsPolicy`) | `{}` or `{data: {applied: false, reason: "already-finalized"}}` |
+| `FAIL`             | `id`, `token`, `error`, `stack?: string[]`, `unrecoverable?: bool`, `removeOnFail?` (`KeepJobsPolicy`), `retryDelay?: number` (`>= 0` finite ms) | `{}` or `{data: {applied: false, reason: "already-finalized"}}` |
 | `Heartbeat`        | `id` (= workerId), `activeJobs?`, `processed?`, `failed?`                            | `{data: {ok: true}}`                                            |
 | `JobHeartbeat`     | `id`, `token?`, `duration?`                                                          | `{data: {ok: true}}` (renews single job lock; `0` = ping only)  |
 | `JobHeartbeatB`    | `ids: []`, `tokens: []`                                                              | `{data: {ok, count, stale?}}` (`stale` omitted when empty)      |

@@ -132,7 +132,12 @@ Key identity & supporting invariants:
   admission.
 - **Flow metadata:** `__parentId`, `__parentQueue`, `__childrenIds`, `__flowParentId`,
   and `__flowParentIds` live inside `data` and are protected from overwrite on `Update`.
-- **Backoff (`BackoffConfig`):** `{ type: 'fixed' | 'exponential'; delay; maxDelay? }`.
+- **Backoff (`BackoffConfig`):** `{ type: 'fixed' | 'exponential' | string; delay?; maxDelay?; jitter? }`.
+  When `jitter` is omitted, `'fixed'` uses `+/-20%` jitter and exponential uses `+/-50%` jitter;
+  when `jitter` is explicitly set in `[0, 1]`, BullMQ's exact formula applies (`jitter: 0` = exact
+  deterministic delay, `0 < jitter <= 1` = `Math.floor(rand * d * jitter + d * (1 - jitter))`),
+  capped at `maxDelay ?? DEFAULT_MAX_BACKOFF`. Workers with `settings.backoffStrategy` can compute
+  custom per-attempt delays (sent as `FAIL.retryDelay`, or `-1` mapped to `unrecoverable: true`).
   `DEFAULT_MAX_BACKOFF = 3_600_000` (1 h), `MAX_BACKOFF_DELAY = 86_400_000` (24 h).
   `calculateBackoff`: fixed uses `+/-20%` jitter, exponential uses `delay * 2^attempts`
   with `+/-50%` jitter, capped at `maxDelay ?? DEFAULT_MAX_BACKOFF` (`0` makes retries
@@ -183,7 +188,7 @@ normalizes `id` (non-empty `<= 256` chars, no `\0`) to `groupId`.
 | `priority` | `number` (`0`) | Finite (grouped: integer `0..2_097_151`) |
 | `delay` | `number` (`0`) | Finite; clamped to `+/-MAX`; negative keeps past `runAt` (ready immediately) |
 | `maxAttempts` | `number` (`3`) | Any number (`<= 1` -> `1`, fractional rounded up, capped `2_147_483_647`) |
-| `backoff` | `number \| BackoffConfig` (`1000`) | Finite `>= 0`; object `maxDelay` in `0..86_400_000` |
+| `backoff` | `number \| BackoffConfig` (`1000`) | Finite `>= 0`; object `maxDelay` in `0..86_400_000`, `jitter` in `0..1`, custom `type` allowed |
 | `ttl`, `timeout` | `number \| null` (`null`) | Finite `>= 0`, clamped |
 | `stallTimeout` | `number \| null` (`null`) | Finite |
 | `uniqueKey` / `customId` | `string \| null` (`null`) | Deduplication key / global job ID |

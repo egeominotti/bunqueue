@@ -145,6 +145,7 @@ export interface FailJobOptions {
   stack?: string[];
   failureReason?: FailureReason;
   removeOnFail?: KeepJobsPolicy;
+  retryDelay?: number;
   leaseToken?: string;
   enforceLease?: boolean;
   /** Runs synchronously while the exact processing generation is claimed. */

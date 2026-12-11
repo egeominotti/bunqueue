@@ -7,6 +7,7 @@ from typing import Any, Dict, Optional
 
 from .ack_batcher import AckItem
 from .ack_outcome import transition_was_applied
+from .backoff_strategy import resolve_custom_backoff
 from .errors import DelayedError
 from .job import Job
 from .retention import has_active_keep_jobs
@@ -139,6 +140,9 @@ class WorkerRuntime(WorkerLifecycle):
                     return
                 cap = raw.get("stackTraceLimit")
                 cap = cap if isinstance(cap, int) and cap > 0 else MAX_STACK_LINES
+                retry_delay, force_unrecoverable = resolve_custom_backoff(
+                    self, job, exc, getattr(self, "_backoff_strategy", None)
+                )
                 failure_applied = self._safe_transition(
                     build_fail_command(
                         job.id,
@@ -146,6 +150,8 @@ class WorkerRuntime(WorkerLifecycle):
                         token=token,
                         stack_limit=cap,
                         remove_on_fail=self.remove_on_fail,
+                        retry_delay=retry_delay,
+                        force_unrecoverable=force_unrecoverable,
                     )
                 )
                 release_slot()

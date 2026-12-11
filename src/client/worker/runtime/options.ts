@@ -157,6 +157,23 @@ export function resolveWorkerOptions(
       : undefined;
   const removeOnFail =
     options.removeOnFail !== undefined ? normalizeKeepJobs(options.removeOnFail) : undefined;
+  let settings: WorkerOptions['settings'];
+  if (options.settings !== undefined) {
+    if (
+      typeof options.settings !== 'object' ||
+      options.settings === null ||
+      Array.isArray(options.settings)
+    ) {
+      throw new TypeError('Worker: settings must be an object');
+    }
+    if (
+      options.settings.backoffStrategy !== undefined &&
+      typeof options.settings.backoffStrategy !== 'function'
+    ) {
+      throw new TypeError('Worker: settings.backoffStrategy must be a function');
+    }
+    settings = { backoffStrategy: options.settings.backoffStrategy };
+  }
   const durations = resolveDurations(options);
   // It gates starts and sizes the TCP pool (min(concurrency, 8)).
   const concurrency = resolveWorkerConcurrency(options.concurrency ?? 1, 'Worker: concurrency');
@@ -209,6 +226,7 @@ export function resolveWorkerOptions(
         }
       : undefined,
     pullFilter,
+    settings,
   };
 }
 

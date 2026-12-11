@@ -24,9 +24,14 @@ export type JobOptionSource = { readonly [K in OptionKey]?: unknown };
 function backoffOf(job: JobOptionSource): McpBackoff | undefined {
   const config = job.backoffConfig;
   if (config !== null && typeof config === 'object') {
-    const { type, delay, maxDelay } = config as Record<string, unknown>;
-    if ((type === 'fixed' || type === 'exponential') && typeof delay === 'number') {
-      return typeof maxDelay === 'number' ? { type, delay, maxDelay } : { type, delay };
+    const { type, delay, maxDelay, jitter } = config as Record<string, unknown>;
+    if (typeof type === 'string' && type.length > 0 && typeof delay === 'number') {
+      return {
+        type,
+        delay,
+        ...(typeof maxDelay === 'number' ? { maxDelay } : {}),
+        ...(typeof jitter === 'number' ? { jitter } : {}),
+      };
     }
   }
   return typeof job.backoff === 'number' ? job.backoff : undefined;

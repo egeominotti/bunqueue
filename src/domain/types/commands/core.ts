@@ -117,4 +117,5 @@ export interface FailCommand extends BaseCommand {
   readonly unrecoverable?: boolean;
   readonly stack?: string[];
   readonly removeOnFail?: KeepJobsPolicy;
+  readonly retryDelay?: number;
 }

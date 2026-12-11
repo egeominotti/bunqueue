@@ -45,7 +45,7 @@ func groupPullToWire(opts *GroupPullOptions) map[string]any {
 
 var optionPassthrough = map[string]bool{
 	"jobId": true, "uniqueKey": true,
-	"priority": true, "delay": true, "backoff": true, "ttl": true, "timeout": true,
+	"priority": true, "delay": true, "ttl": true, "timeout": true,
 	"dependsOn": true, "parentId": true, "childrenIds": true, "tags": true,
 	"groupId": true, "groupMaxSize": true, "lifo": true,
 	"stallTimeout": true, "durable": true, "repeat": true, "stackTraceLimit": true,
@@ -180,6 +180,14 @@ func optionsToWire(opts JobOptions) (map[string]any, error) {
 			out["groupId"] = normalized
 		case key == "group":
 			groupRaw = value
+		case key == "backoff":
+			wireVal, ok, err := backoffOptionToWire(value)
+			if err != nil {
+				return nil, err
+			}
+			if ok {
+				out["backoff"] = wireVal
+			}
 		case key == "removeOnComplete" || key == "removeOnFail":
 			wireVal, ok, err := keepJobsOptionToWire(value, key)
 			if err != nil {
@@ -254,7 +262,15 @@ func applySchedulerJobOpts(command map[string]any, jobOpts JobOptions) error {
 			dedupRaw = value
 		case "attempts":
 			cronOpts["maxAttempts"] = value
-		case "backoff", "timeout", "delay", "stallTimeout":
+		case "backoff":
+			wireVal, ok, err := backoffOptionToWire(value)
+			if err != nil {
+				return err
+			}
+			if ok {
+				cronOpts[key] = wireVal
+			}
+		case "timeout", "delay", "stallTimeout":
 			cronOpts[key] = value
 		case "removeOnComplete", "removeOnFail":
 			wireVal, ok, err := keepJobsOptionToWire(value, key)

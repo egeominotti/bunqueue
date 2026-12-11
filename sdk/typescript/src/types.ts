@@ -6,8 +6,11 @@ import { type KeepJobs, type KeepJobsPolicy, resolveKeepJobsOption } from './kee
 export type { KeepJobs, KeepJobsPolicy };
 
 export interface BackoffOptions {
-  type: 'fixed' | 'exponential';
-  delay: number;
+  type: 'fixed' | 'exponential' | (string & {});
+  delay?: number;
+  /** BullMQ jitter fraction in [0, 1] (`0` = deterministic exact delay; omitted = default bunqueue jitter). */
+  jitter?: number;
+  /** Upper bound for one retry delay in ms (0 to 86,400,000). Defaults to 1 hour. */
   maxDelay?: number;
 }
 
@@ -84,15 +87,47 @@ export function normalizeJobWeight(value: unknown, prefix = ''): number | undefi
   return value > 1 ? value : undefined;
 }
 
+/**
+ * Validate and normalize an optional job `backoff` option without mutating caller objects.
+ * Validates `backoff.jitter` when defined (must be a finite number in `[0, 1]`).
+ */
+export function normalizeBackoffOption(
+  backoff: JobOptions['backoff'],
+  prefix = ''
+): number | Record<string, unknown> | undefined {
+  if (backoff === undefined) return undefined;
+  if (typeof backoff !== 'object' || backoff === null) return backoff;
+  if (Array.isArray(backoff)) {
+    throw new TypeError(`${prefix}backoff must be a number or object`);
+  }
+  const raw = backoff as unknown as Record<string, unknown>;
+  if (typeof raw.type !== 'string') {
+    throw new TypeError(`${prefix}backoff.type must be a non-empty string`);
+  }
+  if (raw.type.trim().length === 0) {
+    throw new RangeError(`${prefix}backoff.type must be a non-empty string`);
+  }
+  const jitter = raw.jitter;
+  if (jitter !== undefined) {
+    if (typeof jitter !== 'number') {
+      throw new TypeError(`${prefix}backoff.jitter must be a finite number in [0, 1]`);
+    }
+    if (!Number.isFinite(jitter) || jitter < 0 || jitter > 1) {
+      throw new RangeError(`${prefix}backoff.jitter must be a finite number in [0, 1]`);
+    }
+  }
+  return compact({
+    ...raw,
+    ...(jitter !== undefined ? { jitter: jitter === 0 ? 0 : jitter } : {}),
+  });
+}
+
 /** Map SDK JobOptions to the PUSH/PUSHB wire fields (undefined keys dropped). */
 export function wireJobOptions(opts: JobOptions = {}, prefix = ''): Record<string, unknown> {
   const weight = normalizeJobWeight(opts.weight, prefix);
   const removeOnComplete = resolveKeepJobsOption(opts.removeOnComplete, 'removeOnComplete', prefix);
   const removeOnFail = resolveKeepJobsOption(opts.removeOnFail, 'removeOnFail', prefix);
-  const backoff =
-    opts.backoff && typeof opts.backoff === 'object'
-      ? compact({ ...(opts.backoff as unknown as Record<string, unknown>) })
-      : opts.backoff;
+  const backoff = normalizeBackoffOption(opts.backoff, prefix);
   const repeat = opts.repeat
     ? compact({ ...(opts.repeat as unknown as Record<string, unknown>) })
     : undefined;

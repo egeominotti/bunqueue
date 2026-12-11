@@ -1,4 +1,5 @@
 import type {
+  AdvancedWorkerOptions,
   BatchWorkerOptions,
   ConnectionOptions,
   GroupWorkerOptions,
@@ -26,4 +27,5 @@ export interface ExtendedWorkerOptions {
   group?: GroupWorkerOptions;
   batch?: Required<BatchWorkerOptions>;
   pullFilter?: PullFilterOptions;
+  settings?: AdvancedWorkerOptions;
 }

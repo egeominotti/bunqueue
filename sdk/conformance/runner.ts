@@ -9,6 +9,7 @@
  */
 
 import { assertCondition as assert, queueName as q } from './check-support';
+import { BACKOFF_CHECKS } from './checks-backoff';
 import { JOB_STREAM_CHECKS } from './checks-job-stream';
 import { KEEP_JOBS_CHECKS } from './checks-keepjobs';
 import { LOCK_RENEWAL_CHECKS } from './checks-lock-renewal';
@@ -30,6 +31,7 @@ const CHECKS = [
   ...PROCESSED_BY_CHECKS,
   ...LOCK_RENEWAL_CHECKS,
   ...KEEP_JOBS_CHECKS,
+  ...BACKOFF_CHECKS,
 ];
 
 async function stopServer(driver: Driver | null, server: ConformanceServer): Promise<void> {

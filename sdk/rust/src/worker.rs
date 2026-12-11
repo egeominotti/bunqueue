@@ -6,7 +6,7 @@ use rmpv::Value;
 use crate::worker_limits::{idle_delay, normalize_options, validate_pull_tags};
 use crate::worker_name::validate_worker_name;
 pub use crate::worker_options::{
-    LockRenewalFailedCallback, LocksRenewedCallback, Processor, WorkerOptions,
+    BackoffStrategy, LockRenewalFailedCallback, LocksRenewedCallback, Processor, WorkerOptions,
 };
 use crate::worker_pool::{PoolContext, WorkerPoolHandle};
 use crate::worker_pull::RunStepError;

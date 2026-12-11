@@ -1,34 +1,8 @@
 use rmpv::Value;
 
+pub use crate::backoff::Backoff;
 use crate::wire::{MAX_SAFE_INT, Map, map};
 use crate::{Error, KeepJobs, Result};
-
-#[derive(Clone, Debug)]
-pub enum Backoff {
-    Milliseconds(i64),
-    Strategy {
-        kind: String,
-        delay: i64,
-        max_delay: Option<i64>,
-    },
-}
-
-impl Backoff {
-    pub(crate) fn to_value(&self) -> Value {
-        match self {
-            Self::Milliseconds(delay) => Value::from(*delay),
-            Self::Strategy {
-                kind,
-                delay,
-                max_delay,
-            } => Value::Map(map([
-                ("type", Value::from(kind.clone())),
-                ("delay", Value::from(*delay)),
-                ("maxDelay", max_delay.map(Value::from).unwrap_or(Value::Nil)),
-            ])),
-        }
-    }
-}
 
 #[derive(Clone, Debug, Default)]
 pub struct Deduplication {
@@ -208,12 +182,20 @@ impl JobOptions {
         Ok((unique_key, dedup_value))
     }
 
+    pub(crate) fn validate_backoff(&self) -> Result<()> {
+        if let Some(backoff) = &self.backoff {
+            backoff.validate()?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn to_wire(&self, bulk: bool) -> Result<Map> {
         if self.is_all_default() {
             return Ok(Vec::new());
         }
         self.validate_weight()?;
         self.validate_retention()?;
+        self.validate_backoff()?;
         let (unique_key, dedup_value) = self.dedup_wire()?;
         let custom_key = if bulk { "customId" } else { "jobId" };
         let mut out = Vec::new();

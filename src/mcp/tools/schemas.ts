@@ -93,13 +93,16 @@ const BACKOFF_FIELD = z
   .union([
     BACKOFF_MS,
     z.object({
-      type: z.enum(['fixed', 'exponential']),
-      delay: BACKOFF_MS.describe('Base delay in ms'),
+      type: z
+        .string()
+        .refine((s) => s.trim().length > 0, { message: 'backoff.type must be a non-empty string' }),
+      delay: BACKOFF_MS.optional().describe('Base delay in ms'),
       maxDelay: BACKOFF_MS.optional().describe('Cap of one retry delay in ms (default: 1 hour)'),
+      jitter: z.number().min(0).max(1).optional().describe('BullMQ jitter fraction in [0, 1]'),
     }),
   ])
   .describe(
-    'Retry backoff in ms: a number is an exponential base (retry n waits about base × 2^n, capped at 1 hour; default 1000), or { type: "fixed" | "exponential", delay, maxDelay? }'
+    'Retry backoff in ms: a number is an exponential base (retry n waits about base × 2^n, capped at 1 hour; default 1000), or { type, delay?, maxDelay?, jitter? }'
   );
 
 /** Retry backoff: a base delay, or an explicit fixed/exponential strategy. */

@@ -81,6 +81,7 @@ export function buildBackoffOpts(job: InternalJob): JobOptions['backoff'] {
         type: config.type,
         delay: config.delay,
         ...(typeof config.maxDelay === 'number' ? { maxDelay: config.maxDelay } : {}),
+        ...(typeof config.jitter === 'number' ? { jitter: config.jitter } : {}),
       }
     : job.backoff;
 }

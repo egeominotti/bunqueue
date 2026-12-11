@@ -29,9 +29,10 @@ export interface RepeatConfig {
 }
 
 export interface BackoffConfig {
-  readonly type: 'fixed' | 'exponential';
-  readonly delay: number;
+  readonly type: 'fixed' | 'exponential' | (string & {});
+  readonly delay?: number;
   readonly maxDelay?: number;
+  readonly jitter?: number;
 }
 
 export interface JobTimelineEntry {

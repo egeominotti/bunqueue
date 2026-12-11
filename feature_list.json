@@ -75,6 +75,16 @@
       "issue": null
     },
     {
+      "id": "bullmq-backoff-strategy-jitter",
+      "name": "BullMQ WorkerOptions.settings.backoffStrategy and BackoffOptions.jitter (0..1)",
+      "description": "Implement BullMQ v5 WorkerOptions.settings.backoffStrategy(attemptsMade, type, err, job) (sync/async, -1 cancels retry, 0 immediate retry, positive ms delay via FAIL.retryDelay, safe fallback on throw/invalid) and BackoffOptions.jitter (0..1, deterministic when 0, exact BullMQ jitter formula when >0, preserving existing default jitter when omitted) across Domain, Memory, SQLite (zero DDL), PostgreSQL HA (zero schema migration), TCP, HTTP, MCP, Client SDK (Worker, Queue, Bunqueue), all 4 official SDKs (TypeScript, Python, Go, Rust), and Conformance C26 with zero breaking changes.",
+      "dependencies": [],
+      "status": "in-progress",
+      "branch": "feat-bullmq-backoff-strategy-jitter",
+      "evidence": "GATED 2026-12-11 (tree 93c48dbbb39d5238dc5e4a478d09adc2e4208ef3, base e4f7fc7c): (1) bun run typecheck PASS (1,036 src + 2,542 test files), bun run format:check PASS (2,700 files), bun run check:client-parity PASS (107 client + 55 workflow exports, 0 diffs), ./init.sh GREEN (183/0); (2) bun run test:model PASS (12/0, 96,098 expects, 49.24s); (3) Proxmox Debian 13 KVM VM (destroyed+purged rc=0, qm list empty): bun run test:sandbox PASS (5.21 min, unit 12,704/0/566, tcp 553/0/0, embedded 349/0/0, anomalies none; artifacts/test-sandbox/2026-12-11T17-14-36.027Z/summary.md); bun run test:sandbox:sdk PASS (8.32 min, typescript 1,215/0/0, python 366/0/0, go 229/0/1, rust 213/0/1, 0 anomalies, 0 survivors, 26/26 CONFORMANT SQLite + PG 18.6 across all 4 SDKs; artifacts/test-sandbox-sdk/2026-12-11T17-20-32.010Z/summary.md); stock PostgreSQL 19.0 PASS (PG_SMOKE_RC=0, PG_WF_RC=0 incl. test/repro-postgres-backoff-strategy-jitter.test.ts); (4) Code Skeptic R2 PASS (0 SEVERE, 0 MEDIUM).",
+      "issue": null
+    },
+    {
       "id": "bullmq-keepjobs-retention",
       "name": "BullMQ KeepJobs retention (number and { age, count, limit }) for removeOnComplete and removeOnFail",
       "description": "Implement full BullMQ v5 KeepJobs retention semantics (boolean, integer >= -1, or { age?, count?, limit? } with age in seconds and default limit 1000) for removeOnComplete and removeOnFail across Domain, Memory, SQLite (zero DDL via extended_options), PostgreSQL HA (zero schema migration via payload + removed/dlq-pruned convergence), TCP (PUSH/PUSHB/ACK/ACKB/FAIL), HTTP, Cron, MCP, Cloud snapshots, Client SDK (Queue, Worker, FlowProducer, Bunqueue), all 4 official SDKs (TypeScript, Python, Go, Rust), and Conformance C25 with zero breaking changes.",

@@ -80,6 +80,9 @@ export type { ConnectionHealth } from './tcpClient';
 export { TcpConnectionPool, getSharedPool, closeAllSharedPools } from './tcpPool';
 export type { HelloResponse, PoolHealth } from './tcpPool';
 export type {
+  AdvancedWorkerOptions,
+  BackoffOptions,
+  BackoffStrategy,
   Job,
   JobOptions,
   GroupJobOptions,

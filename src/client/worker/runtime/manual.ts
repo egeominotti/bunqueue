@@ -186,6 +186,7 @@ export abstract class WorkerManual<T = unknown, R = unknown> extends WorkerContr
         ackBatcher: this.ackBatcher,
         emitter: this,
         token: this.opts.useLocks ? delivery.token : undefined,
+        backoffStrategy: this.opts.settings?.backoffStrategy,
         onAckQueued: () => this.queueAckCandidate(delivery),
         onAckUnavailable: () => this.retireAckCandidate(delivery),
         shouldAbandonOutcome: () =>

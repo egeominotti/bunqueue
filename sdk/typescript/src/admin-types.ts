@@ -8,6 +8,7 @@ import type {
   TlsOption,
 } from './connection-types.js';
 import type { KeepJobsPolicy } from './keep-jobs.js';
+import type { BackoffOptions } from './types.js';
 
 export type {
   AddWebhookInput,
@@ -116,7 +117,7 @@ export interface AddCronDedup {
 
 export interface AddCronJobOptions {
   maxAttempts?: number;
-  backoff?: number | { type: 'fixed' | 'exponential'; delay?: number; maxDelay?: number };
+  backoff?: number | BackoffOptions;
   timeout?: number;
   delay?: number;
   stallTimeout?: number;

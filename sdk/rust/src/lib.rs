@@ -3,6 +3,7 @@
 //! The broker owns scheduling, retry, DLQ, and persistence semantics. This
 //! crate provides typed producer, worker, administration, and flow APIs.
 
+mod backoff;
 mod connection;
 mod connection_connect;
 mod connection_frame;
@@ -30,6 +31,7 @@ mod wire_depth;
 mod worker;
 mod worker_ack_batch;
 mod worker_ack_outcome;
+mod worker_backoff;
 mod worker_lifecycle;
 mod worker_limits;
 mod worker_name;
@@ -41,6 +43,8 @@ mod worker_pull;
 mod worker_runtime;
 mod worker_state;
 
+#[cfg(test)]
+mod backoff_strategy_tests;
 #[cfg(test)]
 mod error_tests;
 #[cfg(test)]
@@ -103,5 +107,6 @@ pub use rmpv::Value;
 pub use telemetry::{TelemetryCallback, TelemetryEvent};
 pub use wire::{MAX_FRAME_SIZE, Message, PROTOCOL_VERSION, json_to_value, value_to_json};
 pub use worker::{
-    LockRenewalFailedCallback, LocksRenewedCallback, Processor, Worker, WorkerOptions,
+    BackoffStrategy, LockRenewalFailedCallback, LocksRenewedCallback, Processor, Worker,
+    WorkerOptions,
 };

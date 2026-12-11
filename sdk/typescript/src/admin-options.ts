@@ -10,6 +10,7 @@ import type { ConnectionLike, ConnectionOptions } from './connection-types.js';
 import { CommandError } from './errors.js';
 import { compactDeep } from './frame.js';
 import { resolveKeepJobsOption } from './keep-jobs.js';
+import { normalizeBackoffOption } from './types.js';
 
 export const isConnectionLike = (v: unknown): v is ConnectionLike =>
   typeof v === 'object' &&
@@ -84,6 +85,9 @@ export function normalizeCronJobOptions(
 ): Record<string, unknown> | undefined {
   if (!raw) return undefined;
   const compacted = compactDeep(raw as Record<string, unknown>);
+  if (raw.backoff !== undefined) {
+    compacted.backoff = normalizeBackoffOption(raw.backoff, 'jobOptions.');
+  }
   if (raw.removeOnComplete !== undefined) {
     compacted.removeOnComplete = resolveKeepJobsOption(
       raw.removeOnComplete,

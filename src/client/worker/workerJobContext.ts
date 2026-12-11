@@ -187,6 +187,9 @@ export class WorkerJobContext<T, R> implements CreatePublicJobOptions {
       internalJob: this.job,
       token: this.config.token,
       removeOnFail: this.config.removeOnFail,
+      backoffStrategy: this.config.backoffStrategy,
+      emitter: this.config.emitter,
+      jobHolder: this.jobHolder as { current: Job<FlowJobData> | null },
       onCalled: (error: Error) => {
         this.config.onAckUnavailable?.();
         this.manualMove.result = { type: 'failed', error };

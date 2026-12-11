@@ -39,6 +39,20 @@ function deepThrow(n: number): never {
   return deepThrow(n - 1);
 }
 
+function buildBackoffStrategy(name: unknown): WorkerOptions['settings'] | undefined {
+  if (name === undefined || name === null) return undefined;
+  switch (String(name)) {
+    case 'linear150':
+      return { backoffStrategy: (attemptsMade: number) => attemptsMade * 150 };
+    case 'zero':
+      return { backoffStrategy: () => 0 };
+    case 'abort':
+      return { backoffStrategy: () => -1 };
+    default:
+      throw new Error(`unknown backoffStrategy: ${String(name)}`);
+  }
+}
+
 async function processUntil(req: Req): Promise<void> {
   const queueName = String(req.queue);
   const behavior = String(req.behavior);
@@ -56,6 +70,7 @@ async function processUntil(req: Req): Promise<void> {
   const streamChunks = Array.isArray(req.streamChunks)
     ? (req.streamChunks as Array<{ data?: unknown; event?: unknown }>)
     : null;
+  const settings = buildBackoffStrategy(req.backoffStrategy);
 
   const worker = new Worker(
     queueName,
@@ -94,6 +109,7 @@ async function processUntil(req: Req): Promise<void> {
       ...(req.removeOnFail !== undefined
         ? { removeOnFail: req.removeOnFail as WorkerOptions['removeOnFail'] }
         : {}),
+      ...(settings !== undefined ? { settings } : {}),
     }
   );
   worker.on('error', () => {});

@@ -15,6 +15,7 @@ import type { FlowJobData, Job } from '../types';
 import { computeStackLines } from './processorHandlers';
 import type { FailureContext, ProcessorConfig } from './types';
 import { outcomeWasApplied } from './ackOutcome';
+import { resolveCustomBackoff } from './backoffStrategy';
 import { isJobNotFoundError, sendTcpOutcomeWithRetry } from './outcomeRetry';
 import { safeEmitWorkerError, safeEmitWorkerEvent } from './safeEmit';
 import type { ManualMove } from './types';
@@ -124,60 +125,30 @@ async function handleDelayedError<T, R>(
   }
 }
 
-async function handleMoveBackToWait<T, R>(
+async function handleSimpleActiveMove<T, R>(
   internalJob: InternalJob,
   config: ProcessorConfig<T, R>,
-  context: { jobIdStr: string; token?: string | null }
-): Promise<void> {
-  const { embedded, tcp, emitter } = config;
-  if (config.shouldAbandonOutcome?.()) return;
-  try {
-    if (embedded) {
-      await getSharedManager().moveActiveToWait(internalJob.id, context.token ?? undefined);
-    } else if (tcp) {
-      const result = await sendTcpOutcomeWithRetry(
-        tcp,
-        {
-          cmd: 'MoveToWait',
-          id: internalJob.id,
-          ...(context.token ? { token: context.token } : {}),
-        },
-        'MoveToWait failed',
-        config
-      );
-      if (result.abandoned) return;
-    }
-  } catch (moveError) {
-    if (config.shouldAbandonOutcome?.()) return;
-    const wrappedError = moveError instanceof Error ? moveError : new Error(String(moveError));
-    if (!isJobNotFoundError(wrappedError)) {
-      safeEmitWorkerError(
-        emitter,
-        Object.assign(wrappedError, { context: 'move-to-wait', jobId: context.jobIdStr })
-      );
-    }
+  context: { jobIdStr: string; token?: string | null },
+  op: {
+    cmd: 'MoveToWait' | 'MoveToWaitingChildren';
+    errorContext: 'move-to-wait' | 'move-to-waiting-children';
+    runEmbedded: (id: InternalJob['id'], token?: string) => Promise<unknown>;
   }
-}
-
-async function handleMoveToWaitingChildren<T, R>(
-  internalJob: InternalJob,
-  config: ProcessorConfig<T, R>,
-  context: { jobIdStr: string; token?: string | null }
 ): Promise<void> {
   const { embedded, tcp, emitter } = config;
   if (config.shouldAbandonOutcome?.()) return;
   try {
     if (embedded) {
-      await getSharedManager().moveToWaitingChildren(internalJob.id, context.token ?? undefined);
+      await op.runEmbedded(internalJob.id, context.token ?? undefined);
     } else if (tcp) {
       const result = await sendTcpOutcomeWithRetry(
         tcp,
         {
-          cmd: 'MoveToWaitingChildren',
+          cmd: op.cmd,
           id: internalJob.id,
           ...(context.token ? { token: context.token } : {}),
         },
-        'MoveToWaitingChildren failed',
+        `${op.cmd} failed`,
         config
       );
       if (result.abandoned) return;
@@ -188,10 +159,7 @@ async function handleMoveToWaitingChildren<T, R>(
     if (!isJobNotFoundError(wrappedError)) {
       safeEmitWorkerError(
         emitter,
-        Object.assign(wrappedError, {
-          context: 'move-to-waiting-children',
-          jobId: context.jobIdStr,
-        })
+        Object.assign(wrappedError, { context: op.errorContext, jobId: context.jobIdStr })
       );
     }
   }
@@ -224,19 +192,45 @@ export async function handleJobFailure<T, R>(
     isControlFlowError(err, RateLimitError, 'RateLimitError') ||
     isControlFlowError(err, WaitingError, 'WaitingError')
   ) {
-    await handleMoveBackToWait(internalJob, config, { jobIdStr, token });
+    await handleSimpleActiveMove(
+      internalJob,
+      config,
+      { jobIdStr, token },
+      {
+        cmd: 'MoveToWait',
+        errorContext: 'move-to-wait',
+        runEmbedded: (id, lockToken) => getSharedManager().moveActiveToWait(id, lockToken),
+      }
+    );
     return;
   }
   if (isControlFlowError(err, WaitingChildrenError, 'WaitingChildrenError')) {
-    await handleMoveToWaitingChildren(internalJob, config, { jobIdStr, token });
+    await handleSimpleActiveMove(
+      internalJob,
+      config,
+      { jobIdStr, token },
+      {
+        cmd: 'MoveToWaitingChildren',
+        errorContext: 'move-to-waiting-children',
+        runEmbedded: (id, lockToken) => getSharedManager().moveToWaitingChildren(id, lockToken),
+      }
+    );
     return;
   }
-  const unrecoverable = isUnrecoverableError(error) || isUnrecoverableError(err);
-  if (unrecoverable) {
-    (internalJob as { maxAttempts: number }).maxAttempts = 1;
-    (internalJob as { attempts: number }).attempts = 0;
+  let unrecoverable = isUnrecoverableError(error) || isUnrecoverableError(err);
+  let retryDelay: number | undefined;
+  if (!unrecoverable && config.backoffStrategy) {
+    const custom = await resolveCustomBackoff(
+      internalJob,
+      err,
+      job,
+      config.backoffStrategy,
+      emitter
+    );
+    if (config.shouldAbandonOutcome?.()) return;
+    if (custom.unrecoverable) unrecoverable = true;
+    else retryDelay = custom.retryDelay;
   }
-
   const { stackLines, wireStack } = computeStackLines(err);
   try {
     let applied = true;
@@ -245,9 +239,10 @@ export async function handleJobFailure<T, R>(
         internalJob.id,
         err.message,
         token ?? undefined,
-        undefined,
+        unrecoverable,
         wireStack,
-        config.removeOnFail
+        config.removeOnFail,
+        retryDelay
       );
       applied = outcome?.applied !== false;
     } else if (tcp) {
@@ -261,6 +256,7 @@ export async function handleJobFailure<T, R>(
           ...(token ? { token } : {}),
           ...(unrecoverable ? { unrecoverable: true } : {}),
           ...(hasActiveKeepJobs(config.removeOnFail) ? { removeOnFail: config.removeOnFail } : {}),
+          ...(!unrecoverable && retryDelay !== undefined ? { retryDelay } : {}),
         },
         'FAIL failed',
         config

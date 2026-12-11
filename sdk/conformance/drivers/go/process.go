@@ -208,6 +208,28 @@ func processUntil(req map[string]any) error {
 		}
 		workerOpts.RemoveOnFail = policy
 	}
+	if rawVal, exists := req["backoffStrategy"]; exists && rawVal != nil {
+		name, ok := rawVal.(string)
+		if !ok {
+			return fmt.Errorf("backoffStrategy must be a string")
+		}
+		switch name {
+		case "linear150":
+			workerOpts.BackoffStrategy = func(attemptsMade int, _ string, _ error, _ *bunqueue.Job) int {
+				return attemptsMade * 150
+			}
+		case "zero":
+			workerOpts.BackoffStrategy = func(int, string, error, *bunqueue.Job) int {
+				return 0
+			}
+		case "abort":
+			workerOpts.BackoffStrategy = func(int, string, error, *bunqueue.Job) int {
+				return -1
+			}
+		default:
+			return fmt.Errorf("unknown backoffStrategy: %s", name)
+		}
+	}
 	var processed atomic.Int64
 	worker := bunqueue.NewWorker(queueName, processor, workerOpts)
 	worker.On("error", func(...any) {})

@@ -8,7 +8,7 @@ from typing import Any, Dict, Optional, Sequence, Union
 from .connection import _compact
 from .retention import normalize_keep_jobs, validate_keep_jobs
 
-Backoff = Union[int, Dict[str, Any]]  # ms or {"type": "fixed"|"exponential", "delay", "maxDelay"}
+Backoff = Union[int, Dict[str, Any]]  # ms or {"type": str, "delay"?, "maxDelay"?, "jitter"?}
 _MAX_SAFE_INT = (1 << 53) - 1
 _CRON_JOB_OPT_KEYS = frozenset(
     {
@@ -67,6 +67,38 @@ def resolve_weight(value: Any) -> int:
     return 1
 
 
+def validate_backoff(value: Any) -> Any:
+    """Validate optional backoff option (numeric ms or BullMQ backoff dict)."""
+    if value is None or not isinstance(value, dict):
+        return value
+    btype = value.get("type")
+    if not isinstance(btype, str) or not btype.strip():
+        raise ValueError(f"backoff.type must be a non-empty string (got {btype!r})")
+    out: Dict[str, Any] = {"type": btype}
+    delay = value.get("delay")
+    if delay is not None:
+        out["delay"] = delay
+    max_delay = value.get("maxDelay")
+    if max_delay is None:
+        max_delay = value.get("max_delay")
+    if max_delay is not None:
+        out["maxDelay"] = max_delay
+    jitter = value.get("jitter")
+    if jitter is not None:
+        if (
+            isinstance(jitter, bool)
+            or not isinstance(jitter, (int, float))
+            or not math.isfinite(jitter)
+            or jitter < 0
+            or jitter > 1
+        ):
+            raise ValueError(
+                f"backoff.jitter must be a finite number between 0 and 1 (got {jitter!r})"
+            )
+        out["jitter"] = 0 if jitter == 0 else jitter
+    return out
+
+
 def job_payload(name: str, data: Any) -> Dict[str, Any]:
     """Build protocol-owned name and data fields without changing user data."""
     return {"name": name, "data": data}
@@ -90,7 +122,7 @@ def build_cron_job_options(job_opts: Optional[Dict[str, Any]]) -> Optional[Dict[
     if job_opts.get("attempts") is not None:
         out["maxAttempts"] = job_opts["attempts"]
     if job_opts.get("backoff") is not None:
-        out["backoff"] = job_opts["backoff"]
+        out["backoff"] = validate_backoff(job_opts["backoff"])
     if job_opts.get("timeout") is not None:
         out["timeout"] = job_opts["timeout"]
     if job_opts.get("delay") is not None:
@@ -110,7 +142,6 @@ _DIRECT_JOB_OPT_MAP: Dict[str, str] = {
     "priority": "priority",
     "delay": "delay",
     "attempts": "maxAttempts",
-    "backoff": "backoff",
     "ttl": "ttl",
     "timeout": "timeout",
     "job_id": "jobId",
@@ -172,6 +203,9 @@ def job_options(
             gid = _normalize_group_id(val)
             if gid is not None:
                 out["groupId"] = gid
+        elif key == "backoff":
+            if val is not None:
+                out["backoff"] = validate_backoff(val)
         elif key == "weight":
             w = normalize_weight(val)
             if w is not None:

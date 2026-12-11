@@ -59,6 +59,8 @@ export type {
   RepeatOptions,
 } from './options';
 export type {
+  AdvancedWorkerOptions,
+  BackoffStrategy,
   BatchWorkerOptions,
   GroupWorkerOptions,
   RateLimiterOptions,

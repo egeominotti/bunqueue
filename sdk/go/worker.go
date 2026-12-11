@@ -9,12 +9,10 @@ import (
 )
 
 // Processor handles one job; return a result to ACK or an error to FAIL.
-// Return (or panic with) *UnrecoverableError to skip retries straight to the
-// DLQ.
+// Return or panic with *UnrecoverableError to skip retries straight to the DLQ.
 type Processor func(job *Job) (any, error)
 
-// WorkerOptions configures a Worker. Concurrency > 1 runs jobs on a bounded
-// goroutine pool.
+// WorkerOptions configures a Worker (Concurrency > 1 uses a bounded goroutine pool).
 type WorkerOptions struct {
 	Host               string
 	Port               int
@@ -33,6 +31,7 @@ type WorkerOptions struct {
 	Tags               []string          // only claim jobs carrying every specified tag (ALL/@> containment; 1..64 entries, 1..256 chars, no NUL)
 	RemoveOnComplete   *KeepJobsPolicy   // optional worker-level completed-job retention policy (nil or false = keep all)
 	RemoveOnFail       *KeepJobsPolicy   // optional worker-level failed-job retention policy (nil or false = keep all)
+	BackoffStrategy    BackoffStrategy   // optional custom backoff strategy for non-built-in backoff types
 	OnEvent            TelemetryCallback
 }
 
@@ -60,6 +59,7 @@ type Worker struct {
 	tags                []string
 	tagsErr             error
 	retention           workerRetention
+	backoffStrategy     BackoffStrategy
 
 	mu                   sync.Mutex
 	active               map[uint64]activeDelivery // unique delivery seq -> (job id, lock token)
@@ -166,6 +166,7 @@ func NewWorker(queue string, processor Processor, opts WorkerOptions) *Worker {
 		tags:                 tags,
 		tagsErr:              tagsErr,
 		retention:            initWorkerRetention(opts.RemoveOnComplete, opts.RemoveOnFail),
+		backoffStrategy:      opts.BackoffStrategy,
 		active:               map[uint64]activeDelivery{},
 		listeners:            map[string][]func(...any){},
 		stopCh:               stopCh,
@@ -256,8 +257,7 @@ func (w *Worker) Stop() {
 }
 
 // Close stops polling, drains in-flight jobs while keeping job heartbeats alive,
-// stops heartbeats, unregisters when connected, closes all sockets, and emits
-// "closed" exactly once outside closeOnce so re-entrant Close calls cannot deadlock.
+// stops heartbeats, unregisters, closes sockets, and emits "closed" once.
 func (w *Worker) Close() {
 	var emitClosing bool
 	w.mu.Lock()

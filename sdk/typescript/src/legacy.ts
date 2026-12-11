@@ -136,6 +136,8 @@ export type {
 export { Worker } from './worker.js';
 export type {
   AckBatchOptions,
+  AdvancedWorkerOptions,
+  BackoffStrategy,
   Processor,
   WorkerEventMap,
   WorkerGroupOptions,

@@ -9,7 +9,7 @@ use rmpv::Value;
 use crate::worker_pool_tests::{mock_field, mock_ok_reply, read_mock_frame, write_mock_frame};
 use crate::{ConnectionOptions, Error, KeepJobs, ProcessError, Worker, WorkerOptions};
 
-fn spawn_mock_server(
+pub(crate) fn spawn_mock_server(
     handler: impl Fn(&str, String, &Value) -> Value + Send + Sync + 'static,
 ) -> (u16, Arc<AtomicBool>, thread::JoinHandle<()>) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind mock");

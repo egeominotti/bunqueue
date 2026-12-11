@@ -55,6 +55,7 @@ export async function failJob(
     stack,
     failureReason,
     removeOnFail,
+    retryDelay,
     leaseToken,
     enforceLease = false,
   } = options;
@@ -109,7 +110,7 @@ export async function failJob(
       : resolveEffectiveKeepJobs(job.removeOnFail, removeOnFail);
     if (willRetry) {
       const now = Date.now();
-      job.runAt = computeRetryRunAt(job, now);
+      job.runAt = computeRetryRunAt(job, now, retryDelay);
       job.startedAt = null;
       if (job.timeline.length < MAX_TIMELINE_ENTRIES) {
         job.timeline.push({ state: 'waiting', timestamp: now, attempt: job.attempts + 1 });
