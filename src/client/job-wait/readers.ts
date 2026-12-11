@@ -33,10 +33,10 @@ export function missingJob(id: string): Outcome {
  * still retains its result (memory only, for a short time): before settling as missing
  * the read asks the engine's completion lookup, as `brokerReader` does over TCP.
  */
-export function managerReader(manager: SharedManager, id: string): OutcomeReader {
+export function managerReader(manager: SharedManager, id: string, isCustom = false): OutcomeReader {
   const key = jobId(id);
   const shutDown = (): Outcome => ({ error: new Error(ENGINE_SHUT_DOWN) });
-  const alive = () => peekSharedManager() === manager;
+  const alive = () => isCustom || peekSharedManager() === manager;
 
   async function readState(): Promise<Outcome | null> {
     const state = await manager.getJobState(key);

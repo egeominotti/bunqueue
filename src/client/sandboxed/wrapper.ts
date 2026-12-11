@@ -70,21 +70,27 @@ export async function createWrapperScript(
   // top-level await, so the thread dies with that error: the pool counts it a crash.
   const wrapperCode = `
 // Sandboxed Worker Wrapper
-const loaded = import(${serializedPath}).then((module) =>
-  typeof module.default === 'function' ? module.default : module.default?.default ?? module.default
-);
+const loaded = import(${serializedPath}).then((module) => {
+  const fn = typeof module.default === 'function' ? module.default : module.default?.default ?? module.default;
+  if (typeof fn !== 'function') {
+    throw new TypeError('SandboxedWorker processor module must export a default function');
+  }
+  return fn;
+});
 
 self.onmessage = async (event) => {
   const { type, job } = event.data;
   if (type !== 'job') return;
 
   let failed = false;
+  let result;
+  let completed = false;
   try {
     const processor = await loaded;
     const reportProgress = (value) => {
       if (!failed) self.postMessage({ type: 'progress', jobId: job.id, progress: value });
     };
-    const result = await processor({
+    result = await processor({
       id: job.id,
       name: job.name,
       data: job.data,
@@ -106,17 +112,48 @@ self.onmessage = async (event) => {
         if (failed) return;
         failed = true;
         const msg = typeof error === 'string' ? error : error instanceof Error ? error.message : String(error);
-        self.postMessage({ type: 'fail', jobId: job.id, error: msg });
+        const errorName = error instanceof Error && typeof error.name === 'string' ? error.name : undefined;
+        const stack = error instanceof Error && typeof error.stack === 'string' ? error.stack : undefined;
+        const unrec = errorName === 'UnrecoverableError' || (typeof error === 'object' && error !== null && error[Symbol.for('bunqueue.unrecoverable')] === true);
+        self.postMessage({
+          type: 'fail',
+          jobId: job.id,
+          error: msg,
+          errorName,
+          stack,
+          unrecoverable: unrec ? true : undefined,
+        });
       },
     });
-
-    if (!failed) self.postMessage({ type: 'result', jobId: job.id, result });
+    completed = !failed;
   } catch (err) {
     if (!failed) {
+      const errorName = err instanceof Error && typeof err.name === 'string' ? err.name : undefined;
+      const stack = err instanceof Error && typeof err.stack === 'string' ? err.stack : undefined;
+      const unrec = errorName === 'UnrecoverableError' || (typeof err === 'object' && err !== null && err[Symbol.for('bunqueue.unrecoverable')] === true);
       self.postMessage({
         type: 'error',
         jobId: job.id,
         error: err instanceof Error ? err.message : String(err),
+        errorName,
+        stack,
+        unrecoverable: unrec ? true : undefined,
+      });
+    }
+  }
+  if (completed) {
+    try {
+      self.postMessage({ type: 'result', jobId: job.id, result });
+    } catch (cloneErr) {
+      const errorName = cloneErr instanceof Error && typeof cloneErr.name === 'string' ? cloneErr.name : 'DataCloneError';
+      const stack = cloneErr instanceof Error && typeof cloneErr.stack === 'string' ? cloneErr.stack : undefined;
+      self.postMessage({
+        type: 'error',
+        jobId: job.id,
+        error: 'Job result is not cloneable: ' + (cloneErr instanceof Error ? cloneErr.message : String(cloneErr)),
+        errorName,
+        stack,
+        unrecoverable: true,
       });
     }
   }

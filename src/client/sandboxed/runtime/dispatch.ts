@@ -1,118 +1,127 @@
 import type { Job as DomainJob } from '../../../domain/types/job';
 import { safeTimeout } from '../../../shared/timers';
 import type { Job } from '../../types';
-import type { IPCRequest, IPCResponse, WorkerProcess } from '../types';
+import { safeEmitWorkerEvent } from '../../worker/safeEmit';
+import type { IPCResponse, WorkerProcess } from '../types';
+import {
+  buildFailureError,
+  buildIpcJobRequest,
+  clearWorkerTimer,
+  resolveEffectiveTimeout,
+  type FailDetails,
+} from './dispatchHelpers';
 import { log } from './log';
 import { SandboxedPool } from './pool';
+
+export type { FailDetails };
 
 export abstract class SandboxedDispatch<T = unknown> extends SandboxedPool<T> {
   protected dispatch(worker: WorkerProcess, job: DomainJob, token: string | null): void {
     this.lastActivityTime = Date.now();
     worker.busy = true;
+    worker.settling = false;
+    worker.ipcCancelled = false;
     worker.currentJob = job;
     worker.currentToken = token;
     worker.lockLost = false;
+    worker.pendingIpc = undefined;
 
-    // Finite and >= 0 by construction (0 = disabled). safeTimeout honours a timeout
-    // above the 2^31 - 1 ms native limit instead of firing it after ~1 ms.
-    if (this.options.timeout > 0) {
+    const effectiveTimeout = resolveEffectiveTimeout(this.options.timeout, job);
+    if (effectiveTimeout !== null) {
       worker.timeoutId = safeTimeout(() => {
-        void this.handleTimeout(worker, job);
-      }, this.options.timeout);
+        void this.trackOutcome(this.handleTimeout(worker, job, effectiveTimeout));
+      }, effectiveTimeout);
     }
 
-    this.emit('active', this.createEventJob(job));
-    const jobData = job.data as Record<string, unknown> | null;
-    const parentId = jobData?.__flowParentId as string | undefined;
-    const request: IPCRequest = {
-      type: 'job',
-      job: {
-        id: String(job.id),
-        name: job.name,
-        data: job.data,
-        queue: job.queue,
-        attempts: job.attempts,
-        ...(parentId ? { parentId } : {}),
-        ...(job.processedBy ? { processedBy: job.processedBy } : {}),
-      },
-    };
+    safeEmitWorkerEvent(
+      this,
+      'active',
+      'active-listener',
+      String(job.id),
+      this.createEventJob(job)
+    );
+    if (this.isForceStopping() || worker.terminated || worker.currentJob !== job) {
+      if (this.isForceStopping() && worker.currentJob === job) {
+        this.resetWorkerState(worker);
+      }
+      return;
+    }
+
     try {
-      worker.worker.postMessage(request);
+      worker.worker.postMessage(buildIpcJobRequest(job));
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error);
-      log('error', 'Failed to dispatch job', {
-        jobId: String(job.id),
-        error: errorMessage,
-      });
-      this.safeEmitError(
-        Object.assign(new Error(`Dispatch failed: ${errorMessage}`), {
-          jobId: String(job.id),
-          context: 'dispatch' as const,
-        })
-      );
-      this.resetWorkerState(worker);
-      this.ops
-        .fail(job.id, 'Dispatch failed: worker terminated', token ?? undefined)
-        .catch((failure: unknown) => {
-          log('error', 'Failed to mark dispatched job as failed', {
-            jobId: String(job.id),
-            error: failure instanceof Error ? failure.message : String(failure),
-          });
-        });
+      const reason = `Dispatch failed: ${errorMessage}`;
+      this.reportOpError('Failed to dispatch job', 'dispatch', String(job.id), new Error(reason));
+      void this.trackOutcome(this.fail(worker, reason));
     }
   }
 
   protected handleMessage(worker: WorkerProcess, message: IPCResponse): void {
     if (message.type === 'ready') return;
-    if (!worker.currentJob || message.jobId !== String(worker.currentJob.id)) return;
+    if (!worker.currentJob || worker.settling || message.jobId !== String(worker.currentJob.id)) {
+      return;
+    }
+    const currentJob = worker.currentJob;
+    const id = String(currentJob.id);
 
     switch (message.type) {
       case 'result':
-        void this.complete(worker, message.result);
+        void this.trackOutcome(this.complete(worker, message.result));
         break;
       case 'error':
-        void this.fail(worker, message.error ?? 'Unknown error');
+      case 'fail': {
+        const fallback = message.type === 'fail' ? 'Job explicitly failed' : 'Unknown error';
+        void this.trackOutcome(
+          this.fail(worker, message.error ?? fallback, {
+            errorName: message.errorName,
+            stack: message.stack,
+            unrecoverable: message.unrecoverable,
+          })
+        );
         break;
-      case 'fail':
-        void this.fail(worker, message.error ?? 'Job explicitly failed');
-        break;
+      }
       case 'progress':
         if (message.progress !== undefined) {
-          const id = String(worker.currentJob.id);
-          // Mapped like any job object's progress; a value the broker refuses (not a
-          // number nor an object) is reported, not only logged.
-          this.ops
-            .updateProgress(worker.currentJob.id, message.progress)
-            .catch((cause: unknown) => {
-              const error = cause instanceof Error ? cause : new Error(String(cause));
-              log('error', 'Failed to update job progress', { jobId: id, error: error.message });
-              this.safeEmitError(Object.assign(error, { context: 'progress' as const, jobId: id }));
-            });
-          this.emit('progress', this.createEventJob(worker.currentJob), message.progress);
+          const progress = message.progress;
+          this.enqueueIpc(worker, currentJob, () =>
+            this.ops
+              .updateProgress(currentJob.id, progress)
+              .catch((c) => this.reportOpError('Failed to update job progress', 'progress', id, c))
+          );
+          safeEmitWorkerEvent(
+            this,
+            'progress',
+            'progress-listener',
+            id,
+            this.createEventJob(currentJob),
+            progress
+          );
         }
         break;
       case 'log':
-        if (message.message) {
-          this.ops.addLog(worker.currentJob.id, message.message);
-          this.emit('log', this.createEventJob(worker.currentJob), message.message);
+        if (typeof message.message === 'string') {
+          const logMessage = message.message;
+          this.enqueueIpc(worker, currentJob, () =>
+            this.ops.addLog(currentJob.id, logMessage).catch(() => undefined)
+          );
+          safeEmitWorkerEvent(
+            this,
+            'log',
+            'log-listener',
+            id,
+            this.createEventJob(currentJob),
+            logMessage
+          );
         }
         break;
       case 'stream': {
-        const currentJob = worker.currentJob;
-        const id = String(currentJob.id);
-        if (message.jobId !== id) break;
         const token = worker.currentToken ?? undefined;
-        const prev = worker.pendingStream ?? Promise.resolve();
-        worker.pendingStream = prev.then(() => {
-          if (worker.terminated) return;
-          return this.ops
+        this.enqueueIpc(worker, currentJob, () =>
+          this.ops
             .streamChunk(currentJob.id, message.data, message.event, token)
-            .catch((cause: unknown) => {
-              const error = cause instanceof Error ? cause : new Error(String(cause));
-              log('error', 'Failed to stream job chunk', { jobId: id, error: error.message });
-              this.safeEmitError(Object.assign(error, { context: 'stream' as const, jobId: id }));
-            });
-        });
+            .catch((c) => this.reportOpError('Failed to stream job chunk', 'stream', id, c))
+        );
         break;
       }
     }
@@ -121,105 +130,156 @@ export abstract class SandboxedDispatch<T = unknown> extends SandboxedPool<T> {
   protected async complete(worker: WorkerProcess, result: unknown): Promise<void> {
     this.lastActivityTime = Date.now();
     const job = worker.currentJob;
-    if (!job) return;
+    if (!job || worker.settling) return;
+    worker.settling = true;
+    this.settlingWorkers.add(worker);
     const token = worker.currentToken ?? undefined;
-    // Claim this result message locally before awaiting the broker so duplicate
-    // thread messages cannot send a second outcome for the same generation.
-    worker.currentJob = null;
-    if (worker.timeoutId) {
-      worker.timeoutId.clear();
-      worker.timeoutId = null;
-    }
-    const pendingStream = worker.pendingStream;
-    worker.pendingStream = undefined;
+    const outcomeController = this.outcomeAbort;
+    const outcomeSignal = outcomeController?.signal;
+    clearWorkerTimer(worker);
+    const pendingIpc = worker.pendingIpc;
+    worker.pendingIpc = undefined;
     try {
-      if (pendingStream) await pendingStream;
-      const applied = await this.ops.ack(job.id, result, token);
-      if (applied) {
+      if (pendingIpc) await pendingIpc;
+      if (worker.lockLost || outcomeSignal?.aborted) return;
+      const applied = await this.ops.ack(job.id, result, token, {
+        shouldAbandon: () => worker.lockLost || Boolean(outcomeSignal?.aborted),
+        abortController: outcomeController ?? undefined,
+        removeOnComplete: this.options.removeOnComplete,
+      });
+      if (applied && !outcomeSignal?.aborted) {
+        if (!worker.crashed && !worker.terminated) worker.consecutiveCrashes = 0;
         const eventJob = this.createEventJob(job);
         (eventJob as { returnvalue?: unknown }).returnvalue = result;
-        this.emit('completed', eventJob, result);
+        safeEmitWorkerEvent(
+          this,
+          'completed',
+          'completed-listener',
+          String(job.id),
+          eventJob,
+          result
+        );
       }
     } catch (error) {
-      const ackError = error instanceof Error ? error : new Error(String(error));
-      log('error', 'Failed to ack job', {
-        jobId: String(job.id),
-        error: ackError.message,
-      });
-      this.safeEmitError(Object.assign(ackError, { context: 'ack', jobId: String(job.id) }));
-    } finally {
-      this.resetWorkerState(worker);
-    }
-  }
-
-  protected async fail(worker: WorkerProcess, error: string): Promise<void> {
-    const job = worker.currentJob;
-    if (!job) return;
-    const token = worker.currentToken ?? undefined;
-    worker.currentJob = null;
-    if (worker.timeoutId) {
-      worker.timeoutId.clear();
-      worker.timeoutId = null;
-    }
-    const pendingStream = worker.pendingStream;
-    worker.pendingStream = undefined;
-    try {
-      if (pendingStream) await pendingStream;
-      const applied = await this.ops.fail(job.id, error, token);
-      if (applied) {
-        const eventJob = this.createEventJob(job);
-        (eventJob as { failedReason?: string }).failedReason = error;
-        this.emit('failed', eventJob, new Error(error));
+      if (!outcomeSignal?.aborted) {
+        this.reportOpError('Failed to ack job', 'ack', String(job.id), error);
       }
-    } catch (failure) {
-      const failError = failure instanceof Error ? failure : new Error(String(failure));
-      log('error', 'Failed to mark job as failed', {
-        jobId: String(job.id),
-        error: failError.message,
-      });
-      this.safeEmitError(Object.assign(failError, { context: 'fail', jobId: String(job.id) }));
     } finally {
+      this.settlingWorkers.delete(worker);
       this.resetWorkerState(worker);
     }
   }
 
-  protected async handleTimeout(worker: WorkerProcess, job: DomainJob): Promise<void> {
-    if (worker.currentJob !== job) return;
+  protected async fail(worker: WorkerProcess, error: string, details?: FailDetails): Promise<void> {
+    const job = worker.currentJob;
+    if (!job || worker.settling) return;
+    worker.settling = true;
+    this.settlingWorkers.add(worker);
     const token = worker.currentToken ?? undefined;
-    worker.currentJob = null;
-    worker.pendingStream = undefined;
-    if (worker.timeoutId) {
-      worker.timeoutId.clear();
-      worker.timeoutId = null;
+    const outcomeController = this.outcomeAbort;
+    const outcomeSignal = outcomeController?.signal;
+    clearWorkerTimer(worker);
+    const pendingIpc = worker.pendingIpc;
+    worker.pendingIpc = undefined;
+    try {
+      if (pendingIpc) await pendingIpc;
+      if (worker.lockLost || outcomeSignal?.aborted) return;
+      const applied = await this.ops.fail(job.id, error, token, {
+        shouldAbandon: () => worker.lockLost || Boolean(outcomeSignal?.aborted),
+        abortController: outcomeController ?? undefined,
+        removeOnFail: this.options.removeOnFail,
+        unrecoverable: details?.unrecoverable,
+        stack: details?.stack,
+      });
+      if (applied && !outcomeSignal?.aborted) this.emitJobFailed(job, error, details);
+    } catch (failure) {
+      if (!outcomeSignal?.aborted) {
+        this.reportOpError('Failed to mark job as failed', 'fail', String(job.id), failure);
+      }
+    } finally {
+      this.settlingWorkers.delete(worker);
+      this.resetWorkerState(worker);
     }
-    // Marked first, so the `close` this termination raises is not taken for a crash;
-    // handleCrash below decides on a restart once the outcome has settled.
+  }
+
+  protected async handleTimeout(
+    worker: WorkerProcess,
+    job: DomainJob,
+    timeoutMs: number
+  ): Promise<void> {
+    if (worker.currentJob !== job || worker.settling) return;
+    worker.settling = true;
+    worker.ipcCancelled = true;
+    this.settlingWorkers.add(worker);
+    const token = worker.currentToken ?? undefined;
+    const outcomeController = this.outcomeAbort;
+    const outcomeSignal = outcomeController?.signal;
+    worker.pendingIpc = undefined;
+    clearWorkerTimer(worker);
     worker.terminated = true;
     worker.worker.terminate();
-    const errorMessage = `Job timed out after ${this.options.timeout}ms`;
-    let applied = false;
+    const errorMessage = `Job timed out after ${timeoutMs}ms`;
     try {
-      applied = await this.ops.fail(job.id, errorMessage, token);
-      if (applied) {
-        const eventJob = this.createEventJob(job);
-        (eventJob as { failedReason?: string }).failedReason = errorMessage;
-        this.emit('failed', eventJob, new Error(errorMessage));
-      }
-    } catch (error) {
-      const failError = error instanceof Error ? error : new Error(String(error));
-      log('error', 'Failed to mark timed-out job as failed', {
-        jobId: String(job.id),
-        error: failError.message,
+      if (worker.lockLost || outcomeSignal?.aborted) return;
+      const applied = await this.ops.fail(job.id, errorMessage, token, {
+        shouldAbandon: () => worker.lockLost || Boolean(outcomeSignal?.aborted),
+        abortController: outcomeController ?? undefined,
+        removeOnFail: this.options.removeOnFail,
       });
-      this.safeEmitError(
-        Object.assign(failError, { context: 'timeout-fail', jobId: String(job.id) })
-      );
+      if (applied && !outcomeSignal?.aborted) this.emitJobFailed(job, errorMessage);
+    } catch (error) {
+      if (!outcomeSignal?.aborted) {
+        this.reportOpError(
+          'Failed to mark timed-out job as failed',
+          'timeout-fail',
+          String(job.id),
+          error
+        );
+      }
     } finally {
+      this.settlingWorkers.delete(worker);
       this.resetWorkerState(worker);
-      this.handleCrash(worker, `job timed out after ${this.options.timeout}ms`, applied);
+      this.handleTimeoutRespawn(worker, timeoutMs);
     }
   }
 
+  protected emitJobFailed(job: DomainJob, error: string, details?: FailDetails): void {
+    const eventJob = this.createEventJob(job);
+    (eventJob as { failedReason?: string }).failedReason = error;
+    safeEmitWorkerEvent(
+      this,
+      'failed',
+      'failed-listener',
+      String(job.id),
+      eventJob,
+      buildFailureError(error, details)
+    );
+  }
+
+  private reportOpError(msg: string, context: string, jobId: string, cause: unknown): void {
+    const error = cause instanceof Error ? cause : new Error(String(cause));
+    log('error', msg, { jobId, error: error.message });
+    this.safeEmitError(Object.assign(error, { context, jobId }));
+  }
+
+  private enqueueIpc(worker: WorkerProcess, job: DomainJob, task: () => Promise<void>): void {
+    const outcomeSignal = this.outcomeAbort?.signal;
+    const prev = worker.pendingIpc ?? Promise.resolve();
+    worker.pendingIpc = prev.then(() => {
+      if (
+        worker.currentJob !== job ||
+        worker.ipcCancelled ||
+        worker.lockLost ||
+        outcomeSignal?.aborted ||
+        (!worker.settling && worker.terminated)
+      ) {
+        return;
+      }
+      return task();
+    });
+  }
+
+  protected abstract handleTimeoutRespawn(worker: WorkerProcess, timeoutMs: number): void;
   protected abstract safeEmitError(error: Error): void;
   protected abstract createEventJob(domainJob: DomainJob): Job;
 }

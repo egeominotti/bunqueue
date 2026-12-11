@@ -22,7 +22,7 @@
  */
 
 import { EventType, type JobEvent } from '../domain/types/queue';
-import { peekSharedManager } from './manager';
+import { peekSharedManager, type SharedManager } from './manager';
 import { waitThroughBroker } from './job-wait/brokerWait';
 import {
   emitterReady,
@@ -51,6 +51,7 @@ import {
 export interface JobWaitContext {
   embedded?: boolean;
   tcp?: CommandTransport | null;
+  manager?: SharedManager | null;
 }
 
 /** Without QueueEvents an omitted TTL is 30 s, as the broker's WaitJob default. */
@@ -69,7 +70,7 @@ export function waitJobUntilFinished(
 ): Promise<unknown> {
   const events = isFinishEvents(queueEvents) ? queueEvents : null;
   const limit = waitLimit(id, ttl, events !== null);
-  if (ctx.embedded) return waitEmbedded(id, events, limit);
+  if (ctx.embedded) return waitEmbedded(id, events, limit, ctx.manager);
   if (ctx.tcp) return waitOverTcp(ctx.tcp, id, events, limit);
   return Promise.reject(new Error('waitUntilFinished: no connection'));
 }
@@ -115,13 +116,18 @@ function onManagerEvent(session: JobWaitSession, event: JobEvent): void {
 }
 
 /** Embedded: the manager's events for the job are authoritative and synchronous. */
-function waitEmbedded(id: string, events: FinishEvents | null, limit: WaitLimit) {
+function waitEmbedded(
+  id: string,
+  events: FinishEvents | null,
+  limit: WaitLimit,
+  customManager?: SharedManager | null
+) {
   // Never getSharedManager(): after shutdownManager() it would start a new engine.
-  const manager = peekSharedManager();
+  const manager = customManager ?? peekSharedManager();
   if (!manager) return Promise.reject(new Error(ENGINE_SHUT_DOWN));
   return new Promise<unknown>((resolve, reject) => {
     const session = new JobWaitSession({
-      reader: managerReader(manager, id),
+      reader: managerReader(manager, id, Boolean(customManager)),
       finish: settleWith(resolve, reject),
       scheduler: readSchedulerFor(manager, EMBEDDED_READS_PER_SECOND),
     });

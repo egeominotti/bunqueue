@@ -33,11 +33,7 @@ export abstract class SandboxedPool<T = unknown> extends SandboxedLifecycle<T> {
   /** Rate limit of the console line for pull failures nobody listens to. */
   private readonly pullFailureLog = new PullFailureLog();
 
-  /**
-   * Start a thread in slot `index`, replacing the slot's previous thread record. The
-   * record is `loading`, given no job, until the thread posts `ready`; the promise is
-   * watchThread's (ready, at most READY_TIMEOUT_MS, or a rejection if it dies first).
-   */
+  /** Start a thread in slot `index`, replacing its record until it posts `ready`. */
   protected spawnWorker(index: number): Promise<void> {
     if (!this.wrapperPath) return Promise.resolve();
     const { maxMemory } = this.options;
@@ -48,6 +44,7 @@ export abstract class SandboxedPool<T = unknown> extends SandboxedLifecycle<T> {
       currentJob: null,
       currentToken: null,
       restarts: this.workers[index]?.restarts ?? 0,
+      consecutiveCrashes: this.workers[index]?.consecutiveCrashes ?? 0,
       timeoutId: null,
       lastIdleAt: Date.now(),
       terminated: false,
@@ -64,13 +61,7 @@ export abstract class SandboxedPool<T = unknown> extends SandboxedLifecycle<T> {
     });
   }
 
-  /**
-   * Pull and dispatch until stopped. A failed pass (a rejected or refused pull, a
-   * thread that fails to respawn) never ends the loop: as the Worker's pull loop does,
-   * it waits 100 ms doubling to 30 s before the next pass and reports `error`
-   * (`context` 'pull' or 'spawn', `queue`, `consecutiveErrors`). stop() ends that wait
-   * at once. See `reportLoopError` for who hears the report.
-   */
+  /** Pull and dispatch until stopped, backing off on pull/spawn failures. */
   protected async pullLoop(): Promise<void> {
     while (this.running) {
       const step: PullStep = { stage: 'spawn', job: null, token: null };
@@ -82,16 +73,19 @@ export abstract class SandboxedPool<T = unknown> extends SandboxedLifecycle<T> {
     }
   }
 
-  /**
-   * One pass of the pull loop; true when the loop ends (an idle stop took over, or
-   * every thread is retired). It pulls only for a thread that is loaded and idle.
-   */
+  /** One pass of the pull loop; true when the loop ends. */
   private async pullOnce(step: PullStep): Promise<boolean> {
     const idle = this.liveIdleThread();
     if (!idle) return this.awaitThread();
 
     step.stage = 'pull';
-    const pulled = await this.ops.pull(this.queueName, this.workerId, 1000).catch(quietPullOrThrow);
+    const pulled = await this.ops
+      .pull(this.queueName, this.workerId, 1000, {
+        lockTtl: this.options.lockDuration,
+        useLocks: this.options.useLocks,
+        signal: this.pullAbort?.signal,
+      })
+      .catch(quietPullOrThrow);
     this.pullErrors = 0;
     if (pulled === QUIET_PULL) {
       if (!this.running || this.afterEmptyPull()) return true;
@@ -123,11 +117,7 @@ export abstract class SandboxedPool<T = unknown> extends SandboxedLifecycle<T> {
     return this.workers.find((worker) => isIdle(worker));
   }
 
-  /**
-   * No thread can take a job now. Respawn a recycled slot (pulled for on a later pass,
-   * once its processor has loaded), stop when every thread is retired, or wait
-   * pollInterval: for a busy thread to finish or a new one to load.
-   */
+  /** No thread can take a job now: respawn a recycled slot, stop if exhausted, or wait. */
   private async awaitThread(): Promise<boolean> {
     const recycled = this.recyclableSlot();
     if (recycled) {
@@ -148,12 +138,7 @@ export abstract class SandboxedPool<T = unknown> extends SandboxedLifecycle<T> {
     return this.workers.find((worker) => worker.terminated && !worker.retired && !worker.busy);
   }
 
-  /**
-   * The thread for a job just pulled for `preferred`. That thread may have died during
-   * the pull, its slot then restarting (a new thread still loading) or retired. Then
-   * another loaded idle thread, or one that finishes loading (a recyclable slot is
-   * respawned) within READY_TIMEOUT_MS. With none, the job is failed, not left leased.
-   */
+  /** Find a live loaded thread for a pulled job within READY_TIMEOUT_MS. */
   private async threadForJob(preferred: WorkerProcess): Promise<WorkerProcess> {
     if (!preferred.terminated) return preferred;
     const deadline = Date.now() + READY_TIMEOUT_MS;
@@ -175,7 +160,9 @@ export abstract class SandboxedPool<T = unknown> extends SandboxedLifecycle<T> {
 
   /** Start a new thread in `worker`'s slot; it takes jobs once its processor loaded. */
   private respawn(worker: WorkerProcess): Promise<void> {
-    return this.spawnWorker(this.workers.indexOf(worker));
+    const index = this.workers.indexOf(worker);
+    if (index === -1) return Promise.resolve();
+    return this.spawnWorker(index);
   }
   /** Recycle spare threads and apply idleTimeout; true when an idle stop began. */
   private afterEmptyPull(): boolean {
@@ -199,15 +186,28 @@ export abstract class SandboxedPool<T = unknown> extends SandboxedLifecycle<T> {
       if (!this.running) {
         await releasePulledJob(this.ops, step.job.id, step.token);
       } else {
-        const id = step.job.id;
-        this.ops
-          .fail(id, `Dispatch failed: ${error.message}`, step.token ?? undefined)
-          .catch((failure: unknown) => {
-            log('error', 'Failed to mark undispatched job as failed', {
-              jobId: String(id),
-              error: failure instanceof Error ? failure.message : String(failure),
-            });
-          });
+        const failedJob = step.job;
+        const id = failedJob.id;
+        const reason = `Dispatch failed: ${error.message}`;
+        const outcomeController = this.outcomeAbort;
+        const outcomeSignal = outcomeController?.signal;
+        void this.trackOutcome(
+          this.ops
+            .fail(id, reason, step.token ?? undefined, {
+              removeOnFail: this.options.removeOnFail,
+              abortController: outcomeController ?? undefined,
+              shouldAbandon: () => Boolean(outcomeSignal?.aborted),
+            })
+            .then((applied) => {
+              if (applied && !outcomeSignal?.aborted) this.emitJobFailed(failedJob, reason);
+            })
+            .catch((failure: unknown) => {
+              log('error', 'Failed to mark undispatched job as failed', {
+                jobId: String(id),
+                error: failure instanceof Error ? failure.message : String(failure),
+              });
+            })
+        );
       }
     }
     if (!this.running) return;
@@ -244,12 +244,7 @@ export abstract class SandboxedPool<T = unknown> extends SandboxedLifecycle<T> {
     }
   }
 
-  /**
-   * Wait `ms` (pollInterval, or a pull-error backoff) before the next pass. A
-   * safeTimeout rather than Bun.sleep: it honours a period above the 2^31 - 1 ms
-   * native limit in every runtime (bunqueue-client maps Bun.sleep to a native
-   * setTimeout), and stop() can end it early through wakePullLoop().
-   */
+  /** Wait `ms` before the next pass; wakePullLoop() cancels it early. */
   private waitPull(ms: number): Promise<void> {
     return new Promise((resolve) => {
       const resume = (): void => {
@@ -286,6 +281,7 @@ export abstract class SandboxedPool<T = unknown> extends SandboxedLifecycle<T> {
   }
 
   protected abstract dispatch(worker: WorkerProcess, job: DomainJob, token: string | null): void;
+  protected abstract emitJobFailed(job: DomainJob, error: string): void;
   protected abstract handleMessage(worker: WorkerProcess, message: IPCResponse): void;
   /** A thread died (an error, an exit, a job timeout): fail its job, restart or retire it. */
   protected abstract handleCrash(

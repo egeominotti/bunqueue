@@ -51,6 +51,15 @@
       "issue": null
     },
     {
+      "id": "block5-pg-keep-last-if-active-test-race",
+      "name": "Fix timing race in Block 5 PostgreSQL keepLastIfActive concurrent stress test",
+      "description": "In CI run 48862079651 (commit 274d8d3e, attempt 1 failed PostgreSQL 19.0 Integration Tests; attempt 2 GREEN), test/repro-postgres-parity-block5.test.ts:274 timed out waiting for raceSeen.length >= 2 because all 12 Promise.all(raceQ.add(...)) pushes raced ahead of raceW pulling the first job, collapsing into 1 waiting job instead of hitting active keepLastIfActive. Synchronize job 1 active state before firing the concurrent batch.",
+      "dependencies": [],
+      "status": "not-started",
+      "evidence": "",
+      "issue": null
+    },
+    {
       "id": "blog-ram-gc-isometric-deep-dive",
       "name": "Publish isometric Before/After RAM and GC optimization engineering blog post",
       "description": "Write a technical engineering blog post at docs/src/content/docs/blog/cutting-memory-footprint-60-percent.md with 4 animated 2.5D isometric Before/After SVG diagrams (1M-job RAM tower, CompactJob anatomy, PriorityHeapStorage/TemporalIndex/JobLocation pillars, and GC pause compression + TCP 10k/s latency & throughput bars), exact verified benchmarks from commit 0def20f6, zero em dashes, zero unmeasured claims, and full Astro/discovery/SEO/Markdown-twin verification.",
@@ -1105,6 +1114,16 @@
       "dependencies": [],
       "status": "done",
       "evidence": "2026-11-13, base 2f1ad824; lands in the commit that adds this entry. bun run test:sandbox green on tree 4ab265ea (unit 11750 pass / 0 fail / 402 skip, tcp 553/0, embedded 349/0; artifacts/test-sandbox/2026-11-13T15-06-14.213Z/), the only change after it being this state update; skeptic CONDITIONAL on this gate and this state fix, both now done. Host checks before the gate: 2026-11-13, base 2f1ad824, working tree, not committed; no src/ change. New test/sandboxed-graceful-stop.test.ts (3 tests: one and three gated jobs, stop() pending 300 ms while they run then every result stored; concurrency 2, a thread that finishes during the drain pulls nothing, the third job stays waiting) and test/sandboxed-wrapper-names-chaining.test.ts (5 tests: ten simultaneous createWrapperScript calls, calls in a frozen millisecond for one and two queues, two SandboxedWorkers on one queue started in a frozen millisecond keep separate wrappers and one stop leaves the other working, every on()/once() overload returns the worker, a chained once() runs once), both with real Bun Workers. Mutation proof in a scratch git worktree of 2f1ad824 (each mutant applied alone): drain loop removed in lifecycle.ts terminateThreads 0 pass / 3 fail; running kept true until after the drain (pull while draining) the no-pull test failed 10 of 10 runs; wrapper name without the random suffix 2 pass / 3 fail (the live two-worker test 10 of 10); on() not returning this 3 / 2; once() not returning this 3 / 2; once() registered as on() 4 / 1. Same change: test/s3-restore-header-guard.test.ts (5 tests) with the header check deleted 2 pass / 3 fail (an empty legacy payload returned success: true, size 0, and left a 0-byte live database), and test/mcp-tcp-unregister-worker.test.ts (3 tests) with the adapter sending id 0 pass / 3 fail (unregisterWorker returned false), with id and workerId both 2 / 1; both files 5 of 5 runs green (8 / 0). Stability (macOS host, Bun 1.4.4, diagnostic): both files 30 of 30 sequential runs green (8 tests each run); bun test --parallel=4 with test/issue38-sandboxed-processor-cleanup.test.ts and test/repro-sandboxed-*.test.ts 10 of 10 green (103 / 0 across 11 files); 10 of 10 green under 8 busy CPU loops (18 cores). bun run typecheck clean (890 and 2,098 files), bun run format:check clean (2,297 files). bun run test:model and test:sandbox:sdk not triggered (no src/ or sdk/ change)",
+      "issue": null
+    },
+    {
+      "id": "sandboxed-worker-phase1-reliability",
+      "name": "SandboxedWorker Production-Grade Phase 1 (P0 reliability, lease safety, durable outcomes, restart hygiene)",
+      "description": "Eliminate all P0 reliability, lease/lock, crash-recovery, and event-isolation gaps in SandboxedWorker with zero breaking changes: durable ACK/FAIL retries via sendTcpOutcomeWithRetry with removeOnComplete/removeOnFail/unrecoverable/stack forwarding; separate job timeouts from crash restart budgets and reset consecutive restarts after healthy completions; wrap all event emissions in safeEmitWorkerEvent; track pendingOutcomes separately so stop(false) awaits crashed-slot FAIL after autoRestart; keep leases renewable during settling and abandon ACK on lockLost or forced stop; add lockDuration/lockRenewTime/useLocks/skipLockRenewal/removeOnComplete/removeOnFail and per-job processingTimeoutDelay enforcement; chain progress/log/stream sequentially before ACK/FAIL (allowing empty logs); validate processor export, maxMemory, maxRestarts, and lockDuration; wire custom options.manager into createEventJob; abort blocking PULL on stop(true) and report real dispatch errors.",
+      "dependencies": [],
+      "status": "in-progress",
+      "branch": "feat-sandboxed-worker-phase1",
+      "evidence": "2026-12-11, base 274d8d3e, gated tree 69e394eda4d8eaa85456fb23a27f6ed03a51706e (0 files under sdk/): Code Skeptic R3 PASS (0 SEVERE, 0 MEDIUM, all src/ <= 293 lines); bun run typecheck PASS (1,053 src + 2,570 test files); bun run format:check PASS (2,728 files); bun run check:client-parity PASS (529 shared modules, 119 client + 55 workflow exports, 0 diffs); cd sdk/typescript && bun run check PASS; bun run test:core-e2e PASS (698/0); BUNQUEUE_EMBEDDED=1 bun test test/sandboxed-phase1-reliability.test.ts PASS (19/0); Proxmox clean Debian 13 KVM VM 240 (destroyed+purged rc=0, qm list empty): bun run test:sandbox PASS in 5.13 min (unit 12,797/0/568, tcp 553/0/0, embedded 349/0/0, anomalies none; artifacts/test-sandbox/2026-12-11T20-48-07.309Z/summary.md), stock PostgreSQL 19.0 PASS (PG_SMOKE_RC=0, PG_SW_RC=0 incl. test/repro-postgres-sandboxed-phase1.test.ts 2.70s + test/repro-postgres-lock-renewal-failed.test.ts); ./init.sh GREEN (183/0).",
       "issue": null
     },
     {

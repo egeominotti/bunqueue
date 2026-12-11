@@ -143,14 +143,14 @@ when `useLocks: false`, `batchSize` under native `batch`) are skipped. All timer
 | `name` | `undefined` | Trimmed non-empty string (`1..256` UTF-16 units, no `\0`). Sent as `workerName` (`job.processedBy`) and `RegisterWorker`; `worker.name` stays the queue name. |
 | `concurrency` | `1` | `Worker`: `> 0` (rounded up) or `Infinity`. `SandboxedWorker`: finite number (rounded up, min `1`; `Infinity`/`NaN` throw). |
 | `heartbeatInterval` | `10000` (Sandboxed embedded: `5000`) | `<= 0` disables heartbeats (`Worker` also disables on `NaN`; `SandboxedWorker` rejects `NaN`); otherwise finite `>= 1`. |
-| `lockRenewTime` | `undefined` | BullMQ-compatible alias for `Worker` `heartbeatInterval` (used when `heartbeatInterval` is omitted; same validation). |
+| `lockRenewTime` | `undefined` | BullMQ-compatible alias for `Worker` and `SandboxedWorker` `heartbeatInterval` (used when `heartbeatInterval` is omitted; skipped on `SandboxedWorker` when `skipLockRenewal: true`). |
 | `pollTimeout` | `0` | `>= 0` or `Infinity` (clamped to `30000`; negative/`NaN` -> `0`). |
 | `drainDelay` | `50` | Finite `>= 1` (checked only when `pollTimeout === 0`). |
-| `lockDuration` | `30000` | Finite `1..Number.MAX_SAFE_INTEGER` (checked only when `useLocks` is true). |
+| `lockDuration` | `30000` | Finite `1..Number.MAX_SAFE_INTEGER` (checked only when `useLocks` is true; honored by both `Worker` and `SandboxedWorker`). |
 | `batchSize` | `10` | `> 0` (rounded up) or `Infinity`, clamped to `1000` (ignored under native `batch`). |
 | `minWaitMs` / `minWaiting` | `0` / `0` | Non-negative safe integers; composed with `AND` server-side; omitted on wire when `0`. |
 | `tags` | `undefined` | Up to 64 non-empty strings (`1..256` chars, no `\0`); deduplicated; server enforces `job.tags @> worker.tags` (ALL containment). |
-| `SandboxedWorker` extras | `maxMemory=256` (`<=64` -> `smol`), `timeout=30000`, `autoRestart=true`, `maxRestarts=10`, `pollInterval=10`, `idleTimeout=0`, `idleRecycleMs=30000`, `autoStart=false`, `autoStartPollMs=5000` | `timeout`/`idleTimeout`/`idleRecycleMs`: finite `> 0` or `0`/non-positive/`NaN`/`Infinity` to disable. `pollInterval`/`autoStartPollMs`: finite `>= 1`. |
+| `SandboxedWorker` extras | `maxMemory=256` (`<=64` -> `smol`), `timeout=30000`, `autoRestart=true`, `maxRestarts=10`, `pollInterval=10`, `idleTimeout=0`, `idleRecycleMs=30000`, `autoStart=false`, `autoStartPollMs=5000`, `useLocks=true`, `skipLockRenewal=false`, `removeOnComplete`/`removeOnFail` | `processor` must be a non-empty string; `maxMemory` finite `> 0`; `maxRestarts` non-negative integer; `timeout`/`idleTimeout`/`idleRecycleMs` finite `> 0` or `0`/non-positive/`NaN`/`Infinity` to disable; `pollInterval`/`autoStartPollMs` finite `>= 1`. |
 
 ## Control Flow
 
@@ -235,14 +235,26 @@ when `useLocks: false`, `batchSize` under native `batch`) are skipped. All timer
   pool reference (`stopAndWatch()` retains it; terminal stops release it once).
   `autoStart` chains one-shot `Count` checks (exponential backoff up to `30 s` on failed
   restart). `closed` fires once per start/stop cycle.
-- **Thread readiness & crashes (`thread.ts`, `recovery.ts`):** new threads start `loading`
-  and receive jobs only after posting `ready` (awaited up to `READY_TIMEOUT_MS = 5 s`;
-  wrapper also queues early messages behind import). Unplanned exit triggers `handleCrash`
-  once: terminates thread, fails running job (`Worker crashed: <reason>`), emits `error`
-  (`context: 'crash'`), and respawns while `restarts < maxRestarts` (otherwise retires the
-  slot). When all slots retire, `stopExhausted()` emits `context: 'exhausted'` and stops
-  without arming `autoStart`. `SandboxedWorker` flushes pending IPC `StreamChunk` frames
-  before `ACK`/`FAIL`.
+- **Thread readiness, crashes & timeouts (`thread.ts`, `dispatch.ts`, `recovery.ts`):** new
+  threads start `loading`, validate `typeof default === 'function'` before posting `ready`
+  (awaited up to `READY_TIMEOUT_MS = 5 s`), and serialize non-cloneable results outside the
+  processor `try/catch` as unrecoverable `DataCloneError` failures so already-executed side
+  effects never retry. Unplanned exit triggers `handleCrash` once (respecting `settling` so
+  in-flight `complete()`/`fail()` settlements are never double-failed), emits `error`
+  (`context: 'crash'`), and respawns while `consecutiveCrashes < maxRestarts`; healthy
+  completions reset `worker.consecutiveCrashes = 0` while `getStats().restarts` tracks
+  total thread respawns. Per-job timeouts honor `Math.min(options.timeout,
+  processingTimeoutDelay(job))` and respawn via `handleTimeoutRespawn` without consuming
+  `maxRestarts`.
+- **Outcome durability, IPC ordering & event isolation (`tcpQueueOps.ts`, `eventJob.ts`):**
+  TCP `ACK`/`FAIL` use `sendTcpOutcomeWithRetry` with `lockLost`/force-stop abandonment,
+  `lockTtl = lockDuration`, `removeOnComplete`/`removeOnFail`, and `stack`/`unrecoverable`
+  forwarding while keeping `currentJob` lease-renewable (`settling = true`) with heartbeat
+  missed-tick catch-up. Pending `progress`, `log` (including `""`), and `stream` messages
+  drain sequentially on `pendingIpc` before `ACK`/`FAIL`. All lifecycle/job listeners run
+  through `safeEmitWorkerEvent`, `eventJob.ts` honors injected `options.manager`,
+  `stop(false)` awaits `pendingOutcomes`, and `stop(true)` (plus embedded `stop(false)`)
+  aborts blocking `PULL` via `AbortController`.
 
 ## Concurrency, Locking & Failure Modes
 

@@ -1,5 +1,5 @@
 import type { SharedManager } from '../../manager';
-import type { ConnectionOptions } from '../../types';
+import type { ConnectionOptions, KeepJobs } from '../../types';
 
 /**
  * Duration options are milliseconds, validated by the constructor: an invalid one
@@ -22,6 +22,18 @@ export interface SandboxedWorkerOptions {
   connection?: ConnectionOptions;
   /** Lease renewal period. Default 5000 embedded, 10000 TCP; <= 0 disables, else >= 1. */
   heartbeatInterval?: number;
+  /** BullMQ-compatible alias for `heartbeatInterval` when `heartbeatInterval` is omitted. */
+  lockRenewTime?: number;
+  /** Lock TTL in ms requested from the broker on lock-based pulls (default: broker 30000ms). */
+  lockDuration?: number;
+  /** Whether to claim jobs with broker leases (default: true). */
+  useLocks?: boolean;
+  /** Disable automatic lease renewal heartbeats when true (BullMQ v5). */
+  skipLockRenewal?: boolean;
+  /** Default completion retention policy applied when acknowledging jobs. */
+  removeOnComplete?: boolean | number | KeepJobs;
+  /** Default failure retention policy applied when failing jobs. */
+  removeOnFail?: boolean | number | KeepJobs;
   /** Stop the pool after this long idle. Default 0; `0` or `Infinity` disables it. */
   idleTimeout?: number;
   /** Recycle a spare idle thread after this long. Default 30000; `0` or `Infinity` disables it. */
@@ -45,4 +57,8 @@ export interface RequiredSandboxedWorkerOptions {
   autoRestart: boolean;
   maxRestarts: number;
   pollInterval: number;
+  lockDuration: number | undefined;
+  useLocks: boolean;
+  removeOnComplete: boolean | number | KeepJobs | undefined;
+  removeOnFail: boolean | number | KeepJobs | undefined;
 }

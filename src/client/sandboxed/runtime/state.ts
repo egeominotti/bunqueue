@@ -8,7 +8,7 @@ import {
 } from '../../../domain/types/pullFilter';
 import type { ConnectionOptions, Job } from '../../types';
 import { rejectLegacyConnectionOptions } from '../../legacyConnectionOptions';
-import { getSharedManager } from '../../manager';
+import { getSharedManager, type SharedManager } from '../../manager';
 import { resolveToken } from '../../resolveToken';
 import { getSharedPool, type TcpConnectionPool } from '../../tcpPool';
 import { resolveWorkerName } from '../../worker/runtime/options';
@@ -18,7 +18,13 @@ import type {
   SandboxedWorkerOptions,
   WorkerProcess,
 } from '../types';
-import { resolveConcurrency, resolveSandboxedDurations } from './options';
+import {
+  resolveConcurrency,
+  resolveMaxMemory,
+  resolveMaxRestarts,
+  resolveProcessorPath,
+  resolveSandboxedDurations,
+} from './options';
 
 export abstract class SandboxedState<T = unknown> extends EventEmitter {
   on(event: 'ready' | 'closed', listener: () => void): this;
@@ -64,6 +70,16 @@ export abstract class SandboxedState<T = unknown> extends EventEmitter {
   protected ops: QueueOps;
   /** The shared TCP pool (null embedded). Kept after release, for late event jobs. */
   protected tcp: TcpConnectionPool | null = null;
+  /** Custom embedded QueueManager if injected via `options.manager`. */
+  protected readonly customManager: SharedManager | null = null;
+  /** In-flight settlement promises (ACK/FAIL/timeout/dispatch-fail) scoped per run. */
+  protected pendingOutcomes = new Set<Promise<void>>();
+  /** Settling workers retained for lease renewal even if their slot was replaced on crash. */
+  protected readonly settlingWorkers = new Set<WorkerProcess>();
+  /** Aborts blocking PULL long-polls immediately on teardown. */
+  protected pullAbort: AbortController | null = null;
+  /** Aborts retrying ACK/FAIL backoff loops immediately on forced stop. */
+  protected outcomeAbort: AbortController | null = null;
   /** TCP connection options; start() re-acquires the shared pool with them. */
   protected readonly connection: ConnectionOptions | undefined;
   /** Whether this worker holds its one reference on the shared TCP pool. */
@@ -87,10 +103,13 @@ export abstract class SandboxedState<T = unknown> extends EventEmitter {
     // Without `connection` this class runs embedded, so flat keys are rejected
     // unless an embedded manager was injected explicitly.
     rejectLegacyConnectionOptions('SandboxedWorker', options, options.manager !== undefined);
-    // Validate every numeric option before a shared pool or manager is acquired, so
+    // Validate every option before a shared pool or manager is acquired, so
     // an invalid option leaks nothing.
+    const processor = resolveProcessorPath(options.processor);
     const durations = resolveSandboxedDurations(options, Boolean(options.connection));
     const concurrency = resolveConcurrency(options.concurrency);
+    const maxMemory = resolveMaxMemory(options.maxMemory);
+    const maxRestarts = resolveMaxRestarts(options.maxRestarts);
     this.workerName = resolveWorkerName(options.name, 'SandboxedWorker');
     const minWaitMs = assertPullFilterField(options.minWaitMs, 'minWaitMs', 'SandboxedWorker: ');
     const minWaiting = assertPullFilterField(options.minWaiting, 'minWaiting', 'SandboxedWorker: ');
@@ -107,8 +126,9 @@ export abstract class SandboxedState<T = unknown> extends EventEmitter {
       this.holdsPool = true;
       this.ops = createTcpOps(this.tcp, this.pullFilter, this.workerName);
     } else {
+      this.customManager = options.manager ?? null;
       this.ops = createEmbeddedOps(
-        options.manager ?? getSharedManager(),
+        this.customManager ?? getSharedManager(),
         this.pullFilter,
         this.workerName
       );
@@ -120,13 +140,31 @@ export abstract class SandboxedState<T = unknown> extends EventEmitter {
     this.autoStart = options.autoStart ?? false;
     this.autoStartPollMs = durations.autoStartPollMs;
     this.options = {
-      processor: options.processor,
+      processor,
       concurrency,
-      maxMemory: options.maxMemory ?? 256,
+      maxMemory,
       timeout: durations.timeout,
       autoRestart: options.autoRestart ?? true,
-      maxRestarts: options.maxRestarts ?? 10,
+      maxRestarts,
       pollInterval: durations.pollInterval,
+      lockDuration: durations.lockDuration,
+      useLocks: options.useLocks ?? true,
+      removeOnComplete: options.removeOnComplete,
+      removeOnFail: options.removeOnFail,
     };
+  }
+
+  /** Track an in-flight outcome settlement on the current run so graceful stop waits for it. */
+  protected trackOutcome(promise: Promise<void>): Promise<void> {
+    const outcomes = this.pendingOutcomes;
+    const tracked = promise.then(
+      () => undefined,
+      () => undefined
+    );
+    outcomes.add(tracked);
+    void tracked.then(() => {
+      outcomes.delete(tracked);
+    });
+    return tracked;
   }
 }

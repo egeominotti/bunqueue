@@ -1,72 +1,42 @@
-import { jobId, type Job as DomainJob } from '../../../domain/types/job';
+import type { Job as DomainJob } from '../../../domain/types/job';
 import { safeInterval } from '../../../shared/timers';
-import { getSharedManager } from '../../manager';
-import { createPublicJob } from '../../jobConversion';
-import { buildFailCommand, failEmbeddedArgs } from '../../queue/failWire';
+import { isClientClosedError } from '../../tcp/errors';
 import type { Job } from '../../types';
-import {
-  createChangeDelayHandler,
-  createChangePriorityHandler,
-  createClearLogsHandler,
-  createDiscardHandler,
-  createExtendLockHandler,
-  createGetChildrenValuesHandler,
-  createGetDependenciesCountHandler,
-  createGetDependenciesHandler,
-  createGetFailedChildrenValuesHandler,
-  createGetIgnoredChildrenFailuresHandler,
-  createGetStateHandler,
-  createLogHandler,
-  createMoveToDelayedHandler,
-  createMoveToWaitHandler,
-  createMoveToWaitingChildrenHandler,
-  createProgressHandler,
-  createPromoteHandler,
-  createRemoveChildDependencyHandler,
-  createRemoveDeduplicationKeyHandler,
-  createRemoveHandler,
-  createRemoveUnprocessedChildrenHandler,
-  createRetryHandler,
-  createUpdateDataHandler,
-  createWaitUntilFinishedHandler,
-} from '../../worker/processorHandlers';
 import { partitionUniqueBatches } from '../../worker/heartbeatFence';
 import { emitHeartbeatEvents } from '../../worker/workerHeartbeat';
 import type { WorkerProcess } from '../types';
 import { SandboxedDispatch } from './dispatch';
+import { buildSandboxedEventJob } from './eventJob';
 import { log } from './log';
 
 export class SandboxedRecovery<T = unknown> extends SandboxedDispatch<T> {
   /**
-   * A thread died: an uncaught error, an exit, a processor module that failed to load,
-   * or a job timeout that terminated it. Handled once per thread. Its job is failed at
-   * once (retried per its attempts), never left holding its lease. Within the restart
-   * budget (`autoRestart`, and the counter, incremented first, below `maxRestarts`) the
-   * slot gets a new thread, given jobs only once its processor has loaded; otherwise it
-   * is retired: never respawned, never given a job. The pull loop stops the worker when
-   * every slot is retired (`stopExhausted`).
+   * A thread died: an uncaught error, an exit, or a processor module that failed to load.
+   * Handled once per thread. Its active job is failed immediately unless already settling,
+   * and within the restart budget the slot spawns a fresh thread; otherwise it retires.
    */
   protected handleCrash(worker: WorkerProcess, reason: string, reportError = true): void {
     const index = this.workers.indexOf(worker);
     if (index === -1 || worker.crashed) return;
     worker.crashed = true;
     worker.terminated = true;
-    // A thread that raised an error may still run: nothing more of it is wanted.
     worker.worker.terminate();
     const message = `Worker crashed: ${reason}`;
-    if (worker.currentJob) void this.fail(worker, message);
-    else this.resetWorkerState(worker);
+    if (worker.currentJob && !worker.settling) {
+      void this.trackOutcome(this.fail(worker, message));
+    } else if (!worker.settling) {
+      this.resetWorkerState(worker);
+    }
     if (reportError) {
       this.safeEmitError(
         Object.assign(new Error(message), { workerIndex: index, context: 'crash' as const })
       );
     }
     worker.restarts++;
+    worker.consecutiveCrashes = (worker.consecutiveCrashes ?? 0) + 1;
     if (!this.running) return;
-    if (this.options.autoRestart && worker.restarts < this.options.maxRestarts) {
+    if (this.options.autoRestart && worker.consecutiveCrashes < this.options.maxRestarts) {
       this.spawnWorker(index).catch((error: unknown) => {
-        // A new thread that dies while loading is handled as its own crash; one that a
-        // stop() terminated while it loaded is no failure to report.
         if (!this.running) return;
         log('error', 'Failed to restart worker', {
           workerIndex: index,
@@ -79,10 +49,32 @@ export class SandboxedRecovery<T = unknown> extends SandboxedDispatch<T> {
     log('error', 'Sandbox thread retired', {
       workerIndex: index,
       restarts: worker.restarts,
+      consecutiveCrashes: worker.consecutiveCrashes,
       maxRestarts: this.options.maxRestarts,
       autoRestart: this.options.autoRestart,
     });
-    // A pull loop waiting for a free thread re-checks now, so it never pulls for none.
+    this.wakePullLoop();
+  }
+
+  /**
+   * Respawn a slot after a job timeout without consuming the crash restart budget.
+   * Increments `restarts` for `getStats()` observability without touching `consecutiveCrashes`.
+   */
+  protected handleTimeoutRespawn(worker: WorkerProcess, _timeoutMs: number): void {
+    const index = this.workers.indexOf(worker);
+    if (index === -1 || !this.running) return;
+    if (this.options.autoRestart) {
+      worker.restarts++;
+      this.spawnWorker(index).catch((error: unknown) => {
+        if (!this.running) return;
+        log('error', 'Failed to respawn worker after timeout', {
+          workerIndex: index,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+      return;
+    }
+    worker.retired = true;
     this.wakePullLoop();
   }
 
@@ -112,42 +104,55 @@ export class SandboxedRecovery<T = unknown> extends SandboxedDispatch<T> {
   }
 
   private heartbeatInFlight = false;
+  private heartbeatMissedTick = false;
 
   protected startHeartbeat(): void {
-    // 0 = disabled; otherwise a finite period >= 1 ms by construction. safeInterval
-    // honours one above the 2^31 - 1 ms native limit instead of spinning.
     if (this.heartbeatInterval <= 0) return;
+    this.heartbeatMissedTick = false;
     this.heartbeatTimer?.clear();
     this.heartbeatTimer = safeInterval(() => void this.sendHeartbeat(), this.heartbeatInterval);
   }
 
   protected async sendHeartbeat(): Promise<void> {
-    if (this.heartbeatInFlight) return;
-    const entries = this.workers
-      .filter(
-        (worker) => worker.busy && worker.currentJob && !worker.terminated && !worker.lockLost
-      )
-      .map((worker) => ({
-        worker,
-        job: worker.currentJob!,
-        id: String(worker.currentJob!.id),
-        token: worker.currentToken ?? '',
-      }));
+    if (this.heartbeatInFlight) {
+      this.heartbeatMissedTick = true;
+      return;
+    }
+    const candidates = new Set<WorkerProcess>([...this.workers, ...this.settlingWorkers]);
+    const entries: Array<{ worker: WorkerProcess; job: DomainJob; id: string; token: string }> = [];
+    for (const worker of candidates) {
+      if (
+        worker.busy &&
+        worker.currentJob &&
+        (!worker.terminated || worker.settling) &&
+        !worker.lockLost
+      ) {
+        entries.push({
+          worker,
+          job: worker.currentJob,
+          id: String(worker.currentJob.id),
+          token: worker.currentToken ?? '',
+        });
+      }
+    }
     if (entries.length === 0) return;
+    const outcomeSignal = this.outcomeAbort?.signal;
     this.heartbeatInFlight = true;
     try {
       for (const batch of partitionUniqueBatches(entries, (entry) => entry.id)) {
         const staleIds = new Set(
           await this.ops.sendHeartbeat(
             batch.map((entry) => entry.id),
-            batch.map((entry) => entry.token)
+            this.options.useLocks ? batch.map((entry) => entry.token) : undefined
           )
         );
+        if (outcomeSignal?.aborted || this.isForceStopping()) return;
         const renewed: string[] = [];
         const failed: string[] = [];
         for (const entry of batch) {
           const w = entry.worker;
-          if (!w.busy || w.currentJob !== entry.job || w.terminated || w.lockLost) continue;
+          if (!w.busy || w.currentJob !== entry.job || w.lockLost) continue;
+          if (w.terminated && !w.settling) continue;
           if (staleIds.has(entry.id)) {
             w.lockLost = true;
             failed.push(entry.id);
@@ -158,6 +163,7 @@ export class SandboxedRecovery<T = unknown> extends SandboxedDispatch<T> {
         emitHeartbeatEvents(this, { renewed, failed });
       }
     } catch (error) {
+      if (outcomeSignal?.aborted || (!this.running && isClientClosedError(error))) return;
       this.safeEmitError(
         Object.assign(error instanceof Error ? error : new Error(String(error)), {
           context: 'heartbeat' as const,
@@ -165,68 +171,27 @@ export class SandboxedRecovery<T = unknown> extends SandboxedDispatch<T> {
       );
     } finally {
       this.heartbeatInFlight = false;
+      if (this.heartbeatMissedTick && this.running && !outcomeSignal?.aborted) {
+        this.heartbeatMissedTick = false;
+        void this.sendHeartbeat();
+      } else {
+        this.heartbeatMissedTick = false;
+      }
     }
   }
 
   protected safeEmitError(error: Error): void {
-    if (this.listenerCount('error') > 0) this.emit('error', error);
+    if (this.listenerCount('error') === 0) return;
+    try {
+      this.emit('error', error);
+    } catch (listenerError) {
+      log('error', 'An error listener threw', {
+        error: listenerError instanceof Error ? listenerError.message : String(listenerError),
+      });
+    }
   }
 
   protected createEventJob(domainJob: DomainJob): Job {
-    const embedded = !this.tcp;
-    const tcp = this.tcp;
-    const moveToCompleted = async (
-      id: string,
-      returnValue: unknown,
-      token?: string
-    ): Promise<unknown> => {
-      if (embedded) await getSharedManager().ack(jobId(id), returnValue, token);
-      else if (tcp) {
-        const response = await tcp.send({
-          cmd: 'ACK',
-          id,
-          result: returnValue,
-          ...(token === undefined ? {} : { token }),
-        });
-        if (response.ok !== true) {
-          throw new Error(typeof response.error === 'string' ? response.error : 'ACK failed');
-        }
-      }
-      return null;
-    };
-    const moveToFailed = async (id: string, error: Error, token?: string): Promise<void> => {
-      if (embedded) await getSharedManager().fail(jobId(id), ...failEmbeddedArgs(error, token));
-      else if (tcp) await tcp.send(buildFailCommand(id, error, token));
-    };
-    return createPublicJob({
-      job: domainJob,
-      name: domainJob.name,
-      updateProgress: createProgressHandler(embedded, tcp, this, { current: null }),
-      log: createLogHandler(embedded, tcp, this, { current: null }),
-      getState: createGetStateHandler(embedded, tcp),
-      getChildrenValues: createGetChildrenValuesHandler(embedded, tcp),
-      getFailedChildrenValues: createGetFailedChildrenValuesHandler(embedded, tcp),
-      getIgnoredChildrenFailures: createGetIgnoredChildrenFailuresHandler(embedded, tcp),
-      removeChildDependency: createRemoveChildDependencyHandler(embedded, tcp),
-      removeUnprocessedChildren: createRemoveUnprocessedChildrenHandler(embedded, tcp),
-      remove: createRemoveHandler(embedded, tcp),
-      retry: createRetryHandler(embedded, tcp, { internalJob: domainJob }),
-      updateData: createUpdateDataHandler(embedded, tcp),
-      promote: createPromoteHandler(embedded, tcp),
-      changeDelay: createChangeDelayHandler(embedded, tcp),
-      changePriority: createChangePriorityHandler(embedded, tcp),
-      extendLock: createExtendLockHandler(embedded, tcp),
-      clearLogs: createClearLogsHandler(embedded, tcp),
-      moveToWait: createMoveToWaitHandler(embedded, tcp),
-      moveToDelayed: createMoveToDelayedHandler(embedded, tcp),
-      moveToWaitingChildren: createMoveToWaitingChildrenHandler(embedded, tcp),
-      waitUntilFinished: createWaitUntilFinishedHandler(embedded, tcp),
-      discard: createDiscardHandler(embedded, tcp),
-      getDependencies: createGetDependenciesHandler(embedded, tcp, domainJob),
-      getDependenciesCount: createGetDependenciesCountHandler(embedded, tcp, domainJob),
-      removeDeduplicationKey: createRemoveDeduplicationKeyHandler(embedded, tcp),
-      moveToCompleted,
-      moveToFailed,
-    });
+    return buildSandboxedEventJob(domainJob, this.tcp, this.customManager, this);
   }
 }

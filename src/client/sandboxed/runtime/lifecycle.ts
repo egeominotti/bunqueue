@@ -7,41 +7,17 @@ import type { WorkerProcess } from '../types';
 import { cleanupWrapperScript, createWrapperScript } from '../wrapper';
 import { SandboxedState } from './state';
 
-/**
- * Start, stop, idle stop and the `autoStart` idle watch.
- *
- * - The thread teardown is shared: concurrent stops await the same one.
- * - Each stop() supersedes all lifecycle work begun before it. That work captured
- *   `epoch` (an idle stop, a watch check, the restart it began, a start()) and
- *   abandons itself once the epoch moves, so a user stop always wins.
- * - The worker holds at most one shared TCP pool reference. A terminal stop releases
- *   it once; the idle watch keeps it for its Count polls; start() re-acquires it.
- * - A failed start() leaves nothing running and rejects. Begun from the idle watch,
- *   it keeps the pool reference and resumes watching after a backoff; otherwise it
- *   releases the reference, as a stop() would.
- * - `closed` fires once per cycle; a cycle begins at construction and at start().
- */
+/** Start, stop, idle stop, and `autoStart` idle watch with epoch fencing. */
 export abstract class SandboxedLifecycle<T = unknown> extends SandboxedState<T> {
-  /** Moved by start() and stop(); lifecycle work from an older epoch abandons. */
   private epoch = 0;
   private starting: Promise<void> | null = null;
   private stopping: Promise<void> | null = null;
-  /** A stop(true) cuts short a graceful drain that is already running. */
   private forceStop = false;
   private closedEmitted = false;
-  /**
-   * The `autoStart` idle watch is on: a chain of one-shot checks, each armed only after
-   * the previous one finished, so at most one Count request is ever in flight.
-   */
   private watching = false;
-  /** Consecutive failed restarts from the idle watch; a successful start resets it. */
   private restartFailures = 0;
 
-  /**
-   * Start the pool. A failure rejects and leaves nothing running: threads, wrapper
-   * and heartbeat are torn down. Begun while idle-watching, the worker keeps watching
-   * (retrying after a backoff); otherwise it releases its TCP pool reference.
-   */
+  /** Start the worker pool; rejects cleanly with full teardown on failure. */
   async start(): Promise<void> {
     // Never start into a teardown: it would terminate the new threads.
     if (this.stopping) await this.stopping;
@@ -52,6 +28,10 @@ export abstract class SandboxedLifecycle<T = unknown> extends SandboxedState<T> 
     this.running = true;
     this.forceStop = false;
     this.closedEmitted = false;
+    this.pendingOutcomes = new Set();
+    this.settlingWorkers.clear();
+    this.pullAbort = new AbortController();
+    this.outcomeAbort = new AbortController();
     this.lastActivityTime = Date.now();
     this.acquirePool();
     const starting = this.startPool(epoch);
@@ -158,16 +138,22 @@ export abstract class SandboxedLifecycle<T = unknown> extends SandboxedState<T> 
     }
   }
 
+  protected isForceStopping(): boolean {
+    return this.forceStop;
+  }
+
   protected resetWorkerState(worker: WorkerProcess): void {
     if (worker.timeoutId) {
       worker.timeoutId.clear();
       worker.timeoutId = null;
     }
     worker.busy = false;
+    worker.settling = false;
+    worker.ipcCancelled = false;
     worker.currentJob = null;
     worker.currentToken = null;
     worker.lockLost = false;
-    worker.pendingStream = undefined;
+    worker.pendingIpc = undefined;
     worker.lastIdleAt = Date.now();
   }
 
@@ -187,16 +173,22 @@ export abstract class SandboxedLifecycle<T = unknown> extends SandboxedState<T> 
     }
     if (epoch !== this.epoch) return;
     this.startHeartbeat();
-    this.emit('ready');
+    safeEmitWorkerEvent(this, 'ready', 'ready-listener', '');
     this.pullPromise = this.pullLoop();
   }
 
-  /** Stop pulling, drain and terminate the threads; concurrent callers share one run. */
+  /** Stop pulling, drain and terminate threads; concurrent callers share one run. */
   private teardown(force: boolean): Promise<void> {
-    if (force) this.forceStop = true;
+    if (force) {
+      this.forceStop = true;
+      this.outcomeAbort?.abort();
+    }
     const startingTeardown = !this.stopping && !this.closedEmitted;
     this.running = false;
-    // A pull loop waiting out pollInterval (all threads busy) ends at once.
+    // In embedded mode, aborting pullAbort cancels the manager waiter synchronously;
+    // in TCP mode, only forced stop aborts an in-flight long-poll (graceful stop lets
+    // the broker waiter return cleanly so it cannot steal subsequent jobs on a shared pool).
+    if (force || !this.tcp) this.pullAbort?.abort();
     this.wakePullLoop();
     if (startingTeardown) {
       safeEmitWorkerEvent(this, 'closing', 'closing-listener', '', 'closing queue');
@@ -208,35 +200,39 @@ export abstract class SandboxedLifecycle<T = unknown> extends SandboxedState<T> 
   }
 
   private async terminateThreads(): Promise<void> {
-    // A start() in progress returns at its next step; its threads are torn down here.
     await this.starting?.catch(() => undefined);
     await this.pullPromise?.catch(() => undefined);
-    // A busy slot is a running job, or a dead thread's FAIL still settling.
-    while (!this.forceStop && this.workers.some((worker) => worker.busy)) {
-      await Bun.sleep(50);
+    // Drain active threads and any in-flight ACK/FAIL outcomes (including crashed slots).
+    while (!this.forceStop && (this.workers.some((w) => w.busy) || this.pendingOutcomes.size > 0)) {
+      await Bun.sleep(20);
     }
     if (this.heartbeatTimer) {
       this.heartbeatTimer.clear();
       this.heartbeatTimer = null;
     }
     for (const worker of this.workers) {
-      if (worker.timeoutId) {
-        worker.timeoutId.clear();
-        worker.timeoutId = null;
+      if (!worker.terminated) {
+        worker.terminated = true;
+        worker.worker.terminate();
       }
-      if (!worker.terminated) worker.worker.terminate();
+      this.resetWorkerState(worker);
     }
+    for (const worker of this.settlingWorkers) {
+      worker.terminated = true;
+      this.resetWorkerState(worker);
+    }
+    this.settlingWorkers.clear();
     this.workers.length = 0;
+    this.pullAbort?.abort();
+    this.pullAbort = null;
+    this.outcomeAbort?.abort();
+    this.outcomeAbort = null;
     const wrapperPath = this.wrapperPath;
     this.wrapperPath = null;
     await cleanupWrapperScript(wrapperPath);
   }
 
-  /**
-   * Undo a start() that failed: tear down what it created, then either resume the
-   * idle watch after a backoff (period x 2^failures, at most max(period, 30 s)) or
-   * release the TCP pool reference.
-   */
+  /** Undo a failed start(), resuming idle watch with backoff or releasing TCP pool. */
   private async abandonStart(epoch: number, resumeWatch: boolean): Promise<void> {
     await this.teardown(true);
     if (epoch !== this.epoch) return;
@@ -250,11 +246,7 @@ export abstract class SandboxedLifecycle<T = unknown> extends SandboxedState<T> 
     this.armWatch(epoch, Math.min(period * 2 ** this.restartFailures, cap));
   }
 
-  /**
-   * Arm the next idle-watch check. The delay is autoStartPollMs (a finite period >= 1
-   * ms by construction) or a restart backoff; safeTimeout honours one above the
-   * 2^31 - 1 ms native limit instead of firing it after ~1 ms.
-   */
+  /** Arm the next idle-watch check with safeTimeout. */
   private armWatch(epoch: number, delayMs: number): void {
     this.watching = true;
     this.autoStartTimer?.clear();

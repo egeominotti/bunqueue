@@ -16,7 +16,10 @@ export interface WorkerProcess {
   busy: boolean;
   currentJob: DomainJob | null;
   currentToken: string | null;
+  /** Total thread respawns for this slot (reported in `getStats().restarts`). */
   restarts: number;
+  /** Consecutive unplanned crashes since the last healthy completion (checked against `maxRestarts`). */
+  consecutiveCrashes?: number;
   /** The per-job timeout armed for `currentJob`; cancel it with `clear()`. */
   timeoutId: SafeTimer | null;
   lastIdleAt: number;
@@ -26,8 +29,12 @@ export interface WorkerProcess {
   crashed: boolean;
   /** Crashed beyond the restart budget: never respawned and never given a job. */
   retired: boolean;
-  /** In-flight chunk stream chain awaited before ACK/FAIL to preserve chunk ordering. */
-  pendingStream?: Promise<void>;
+  /** In-flight ordered IPC chain (progress/log/stream) awaited before ACK/FAIL. */
+  pendingIpc?: Promise<void>;
+  /** True while this delivery's IPC flush + ACK/FAIL outcome is settling (keeps lease renewable). */
+  settling?: boolean;
+  /** True when queued pre-timeout IPC frames must be skipped without blocking timeout settlement. */
+  ipcCancelled?: boolean;
   /** Set once a definitive lease-renewal rejection was emitted for the current delivery. */
   lockLost?: boolean;
   /**
@@ -55,6 +62,9 @@ export interface IPCResponse {
   jobId?: string;
   result?: unknown;
   error?: string;
+  errorName?: string;
+  stack?: string;
+  unrecoverable?: boolean;
   /** What the processor passed to `job.progress()`: a number, or a BullMQ-style object. */
   progress?: unknown;
   message?: string;

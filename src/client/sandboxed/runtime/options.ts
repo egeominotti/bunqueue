@@ -12,6 +12,7 @@
  */
 
 import { assertDuration, describeValue } from '../../../shared/durations';
+import { validateKeepJobs } from '../../../domain/types/jobs/retention';
 import { ceilAtLeast, coerceNumericString, isFiniteNumber } from '../../tcp/numeric';
 import type { SandboxedWorkerOptions } from '../types';
 
@@ -20,6 +21,7 @@ export interface SandboxedDurations {
   timeout: number;
   pollInterval: number;
   heartbeatInterval: number;
+  lockDuration: number | undefined;
   idleTimeout: number;
   idleRecycleMs: number;
   autoStartPollMs: number;
@@ -46,11 +48,11 @@ function period(raw: unknown, name: string, fallback: number): number {
   return assertDuration(coerceNumericString(raw ?? fallback), `${OWNER}: ${name}`, { min: 1 });
 }
 
-/** A non-positive heartbeatInterval disables heartbeats (documented); stored as 0. */
-function heartbeatPeriod(raw: unknown, fallback: number): number {
+/** A non-positive heartbeatInterval/lockRenewTime disables heartbeats; stored as 0. */
+function heartbeatPeriod(raw: unknown, fallback: number, name: string): number {
   const ms = coerceNumericString(raw ?? fallback);
   if (typeof ms === 'number' && ms <= 0) return 0;
-  return period(ms, 'heartbeatInterval', fallback);
+  return period(ms, name, fallback);
 }
 
 /**
@@ -69,14 +71,60 @@ export function resolveConcurrency(raw: number | undefined): number {
   throw typeof value === 'number' ? new RangeError(message) : new TypeError(message);
 }
 
+export function resolveProcessorPath(raw: unknown): string {
+  if (typeof raw !== 'string' || raw.trim().length === 0) {
+    throw new TypeError(`${OWNER}: processor must be a non-empty file path string`);
+  }
+  return raw;
+}
+
+export function resolveMaxMemory(raw: unknown): number {
+  if (raw === undefined) return 256;
+  const value = coerceNumericString(raw);
+  if (isFiniteNumber(value) && value > 0) return value;
+  const message = `${OWNER}: maxMemory must be a positive finite number (got ${describeValue(value)})`;
+  throw typeof value === 'number' ? new RangeError(message) : new TypeError(message);
+}
+
+export function resolveMaxRestarts(raw: unknown): number {
+  if (raw === undefined) return 10;
+  const value = coerceNumericString(raw);
+  if (isFiniteNumber(value) && value >= 0 && Number.isSafeInteger(value)) {
+    return value;
+  }
+  const message = `${OWNER}: maxRestarts must be a non-negative finite integer (got ${describeValue(value)})`;
+  throw typeof value === 'number' ? new RangeError(message) : new TypeError(message);
+}
+
 export function resolveSandboxedDurations(
   options: SandboxedWorkerOptions,
   tcp: boolean
 ): SandboxedDurations {
+  const rocError = validateKeepJobs(options.removeOnComplete, 'removeOnComplete');
+  if (rocError) throw new RangeError(`${OWNER}: ${rocError}`);
+  const rofError = validateKeepJobs(options.removeOnFail, 'removeOnFail');
+  if (rofError) throw new RangeError(`${OWNER}: ${rofError}`);
+  const heartbeatFallback = tcp ? 10000 : 5000;
+  const heartbeatLabel =
+    options.heartbeatInterval !== undefined ? 'heartbeatInterval' : 'lockRenewTime';
+  const rawHeartbeat =
+    options.skipLockRenewal === true
+      ? 0
+      : options.heartbeatInterval !== undefined
+        ? options.heartbeatInterval
+        : options.lockRenewTime;
+  const lockDuration =
+    options.useLocks !== false && options.lockDuration !== undefined
+      ? assertDuration(coerceNumericString(options.lockDuration), `${OWNER}: lockDuration`, {
+          min: 1,
+          max: Number.MAX_SAFE_INTEGER,
+        })
+      : undefined;
   return {
     timeout: delayOrNever(options.timeout, 'timeout', 30000),
     pollInterval: period(options.pollInterval, 'pollInterval', 10),
-    heartbeatInterval: heartbeatPeriod(options.heartbeatInterval, tcp ? 10000 : 5000),
+    heartbeatInterval: heartbeatPeriod(rawHeartbeat, heartbeatFallback, heartbeatLabel),
+    lockDuration,
     idleTimeout: delayOrNever(options.idleTimeout, 'idleTimeout', 0),
     idleRecycleMs: delayOrNever(options.idleRecycleMs, 'idleRecycleMs', 30000),
     autoStartPollMs: period(options.autoStartPollMs, 'autoStartPollMs', 5000),
