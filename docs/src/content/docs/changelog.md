@@ -11,6 +11,11 @@ head:
 
 ## [Unreleased]
 
+### Other improvements
+
+- **Prepared `bunqueue-client@0.2.7` TypeScript SDK release (`sdk/typescript/`):** Bumped `bunqueue-client` to `0.2.7` (`package.json`, `src/index.ts`, `src/legacy.ts`), dated `sdk/typescript/CHANGELOG.md` (`2026-12-12`) covering full BullMQ v5 parity (`C24-C26`, `lockRenewalFailed`, `KeepJobs`, `backoffStrategy`/`jitter`, runtime `class Job`, `QueueEventsProducer`, `keepLastIfActive`, `SandboxedWorker` GA), native MessagePack hotpaths, lazy `AbortController` (`+34.1%` Bun / `+36.0%` Node.js drain, `-16.3%` RSS), and lockless `ACKB` PostgreSQL fix, and aligned `sdk/typescript/README.md` (`C01-C26`) and `docs/features/polyglot-sdks.md`.
+- **Post-release `v2.9.29` metadata refresh:** Refreshed `docs/src/data/releaseMeta.json` (`266` versions, `197` tagged) after live npm, Docker, Homebrew, and GitHub Release publication of `v2.9.29` and closed issue `#223`.
+
 ## [2.9.29] - 2026-12-12
 
 ### Upgrade notes

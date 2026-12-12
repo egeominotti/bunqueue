@@ -15,7 +15,7 @@ One canonical API (`Queue`, `Worker`, `FlowProducer`, `QueueEvents`, `Bunqueue`,
 [![license](https://img.shields.io/badge/license-MIT-1a1a2e?style=flat-square)](https://github.com/egeominotti/bunqueue/blob/main/sdk/typescript/LICENSE)
 [![deps](https://img.shields.io/badge/runtime%20deps-0-2ea44f?style=flat-square)](#runtime-support)
 [![runtimes](https://img.shields.io/badge/runtimes-Node%2020%2B%20%7C%20Bun%20%7C%20Deno%202%2B%20%7C%20Workers-2ea44f?style=flat-square)](#runtime-support)
-[![conformance](https://img.shields.io/badge/protocol-v3%20C01--C23%20conformant-d3156d?style=flat-square)](https://github.com/egeominotti/bunqueue/tree/main/sdk/conformance)
+[![conformance](https://img.shields.io/badge/protocol-v3%20C01--C26%20conformant-d3156d?style=flat-square)](https://github.com/egeominotti/bunqueue/tree/main/sdk/conformance)
 
 [Docs](https://bunqueue.dev/guide/sdks/typescript/) · [Interactive Tutorial](https://bunqueue.dev/tutorial/) · [AI & GPU Guide](https://bunqueue.dev/guide/ai-gpu-queues/) · [Table of Content](https://bunqueue.dev/table-of-content/) · [Protocol Spec](https://github.com/egeominotti/bunqueue/blob/main/docs/protocol.md) · [Changelog](https://github.com/egeominotti/bunqueue/blob/main/sdk/typescript/CHANGELOG.md)
 
