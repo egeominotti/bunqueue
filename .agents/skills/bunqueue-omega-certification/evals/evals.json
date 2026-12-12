@@ -1,0 +1,121 @@
+{
+  "skill_name": "bunqueue-omega-certification",
+  "trigger_queries": [
+    {
+      "query": "Run the Omega certification suite to verify all of bunqueue end-to-end.",
+      "should_trigger": true
+    },
+    {
+      "query": "Execute bun run test:omega:proxmox on a clean Debian 13 Proxmox VM and check all 8 acts.",
+      "should_trigger": true
+    },
+    {
+      "query": "Act 7 PostgreSQL HA failover in scripts/omega/act7-postgres-ha.ts timed out — help me diagnose it.",
+      "should_trigger": true
+    },
+    {
+      "query": "Check the latest reports under artifacts/omega-certification and tell me if every invariant passed.",
+      "should_trigger": true
+    },
+    {
+      "query": "How do I run the 4-language polyglot cryptographic relay test across Go, Node, Python, Rust, and Bun?",
+      "should_trigger": true
+    },
+    {
+      "query": "Verify SIGKILL crash recovery conservation law, hostile SandboxedWorker process isolation, and TLS hot-reload together with bun run test:omega.",
+      "should_trigger": true
+    },
+    {
+      "query": "Why did bun run test:omega print PASS_WITH_SKIPPED for Act 7 locally?",
+      "should_trigger": true
+    },
+    {
+      "query": "Run the full zero-mock certification across SQLite WAL, PostgreSQL 19 HA, MCP HTTP, Workflows, and all SDKs before our next release.",
+      "should_trigger": true
+    },
+    {
+      "query": "Run bun run test:sandbox before I commit this bug fix.",
+      "should_trigger": false,
+      "note": "Standard Docker sandbox commit gate belongs to bunqueue-running-gates."
+    },
+    {
+      "query": "Run proxmox-gate.sh --tree HEAD to get the standard Debian 13 unit/TCP/embedded manifest under artifacts/machines.",
+      "should_trigger": false,
+      "note": "Standard Proxmox machine gate belongs to bunqueue-running-machine-gates."
+    },
+    {
+      "query": "Profile SQLite WAL CPU hotspots and capture a Chrome DevTools heap snapshot.",
+      "should_trigger": false,
+      "note": "Multi-layer profiling belongs to bunqueue-profiling."
+    },
+    {
+      "query": "Prepare and tag bunqueue v2.9.29 and draft the release blog post.",
+      "should_trigger": false,
+      "note": "Release preparation belongs to bunqueue-releasing."
+    },
+    {
+      "query": "Fix a regression where AckBatcher sends empty tokens on lockless ACKB flushes.",
+      "should_trigger": false,
+      "note": "Bug reproduction and fixing belongs to bunqueue-fixing-bugs."
+    },
+    {
+      "query": "Watch GitHub Actions CI after my push to main until it turns green.",
+      "should_trigger": false,
+      "note": "CI watching belongs to bunqueue-running-gates."
+    },
+    {
+      "query": "Where in src/ does PUSH flow through shards and SQLite WriteBuffer?",
+      "should_trigger": false,
+      "note": "Codebase orientation belongs to bunqueue-dev."
+    },
+    {
+      "query": "Start a new coding session, run ./init.sh, and claim the next item in feature_list.json.",
+      "should_trigger": false,
+      "note": "Session lifecycle belongs to bunqueue-working-sessions."
+    }
+  ],
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Run the full 8-Act Omega certification on a clean Linux host for the staged tree and summarize what each act verifies.",
+      "expected_output": "Explains how to freeze the tree with git write-tree, export BUNQUEUE_PROXMOX_HOST (never hardcoded, never OrbStack), run bun run test:omega:proxmox <tree>, verify omega-act1.json, omega-acts-2-8.json, orphans.json (orphanProcs=0), and DESTROY_CODES=0.",
+      "assertions": [
+        "Names scripts/proxmox-omega.sh or bun run test:omega:proxmox and BUNQUEUE_PROXMOX_HOST",
+        "Refuses OrbStack Machines and never hardcodes a private IP",
+        "Checks artifacts/omega-certification JSON outputs and confirmed VM destruction"
+      ],
+      "files": [
+        "scripts/proxmox-omega.sh",
+        "scripts/omega/run.ts",
+        "scripts/omega/act1-polyglot.sh"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "I ran bun run test:omega locally on macOS and saw PASS_WITH_SKIPPED for Act 7. Is that enough to certify PostgreSQL HA and the 4 SDKs?",
+      "expected_output": "Explains that local bun run test:omega is diagnostic only, skips Act 1 (polyglot relay) and Act 7 when BUNQUEUE_TEST_POSTGRES_URL is unset, and requires OMEGA_REQUIRE_POSTGRES=1 or bun run test:omega:proxmox on a clean Debian 13 KVM VM (and still never replaces test:sandbox or test:sandbox:sdk).",
+      "assertions": [
+        "Explains why Act 7 returned SKIPPED_NO_PG_URL locally",
+        "Names BUNQUEUE_TEST_POSTGRES_URL and OMEGA_REQUIRE_POSTGRES=1",
+        "States that Omega supplements and does not replace bun run test:sandbox or test:sandbox:sdk"
+      ],
+      "files": [
+        "scripts/omega/run.ts",
+        "scripts/omega/act7-postgres-ha.ts"
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "Act 3 failed in the Omega suite with an error on the observable job. How does Act 3 verify hostile SandboxedWorker isolation and where should I inspect?",
+      "expected_output": "Points to scripts/omega/act3-hostile-sandbox.ts, lists the 7 hostile modes (oom, hang, sigkill, nonclone, unrecoverable, delayed, observable) plus 120 healthy IPC jobs, and explains how the synchronous Observable return and cooperative cancelJob() assertion work.",
+      "assertions": [
+        "References scripts/omega/act3-hostile-sandbox.ts",
+        "Lists the hostile chaos modes including maxMemory OOM, hang, SIGKILL, DataCloneError, UnrecoverableError, DelayedError, and Observable cancelJob()",
+        "Explains that all 120 healthy jobs must complete across multiple OS PIDs without crashing the parent process"
+      ],
+      "files": [
+        "scripts/omega/act3-hostile-sandbox.ts"
+      ]
+    }
+  ]
+}

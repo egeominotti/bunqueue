@@ -72,6 +72,7 @@ Task-specific Agent Skills live in [`.agents/skills/`](../../.agents/skills/) (r
 | [bunqueue-profiling](../../.agents/skills/bunqueue-profiling/SKILL.md) | 5-layer CPU/heap/5-cycle leak proof (`heapStats`, V8 snapshots, `mimallocDump`, `smaps_rollup`), Linux `perf`/FlameGraph |
 | [bunqueue-running-gates](../../.agents/skills/bunqueue-running-gates/SKILL.md) | Gate selection, sandbox KPIs, failure classification, `gate-delta.sh`, read-only `ci-watch.sh` (exit `0` green, `1` failed, `3` flaky rerun, `4` no verdict) |
 | [bunqueue-running-machine-gates](../../.agents/skills/bunqueue-running-machine-gates/SKILL.md) | Proxmox clean Debian 13 KVM VM gate (`proxmox-gate.sh`), verified `qm destroy --purge` on every exit |
+| [bunqueue-omega-certification](../../.agents/skills/bunqueue-omega-certification/SKILL.md) | 8-Act zero-mock full-surface Omega Certification Suite (`test:omega`, `test:omega:proxmox`): 4-language polyglot relay, `SIGKILL` SQLite/PG19 HA failover, hostile sandbox, transports/TLS, Workflows/MCP/CLI, zero-leak/orphan proof |
 | [bunqueue-releasing](../../.agents/skills/bunqueue-releasing/SKILL.md) | Explicit-request-only release procedure (stops without user request; verified through tag, GitHub release, Docker, npm) |
 | [bunqueue-working-autonomously](../../.agents/skills/bunqueue-working-autonomously/SKILL.md) | Explicit-request-only unattended local work loop (one item/branch/worktree, gates, skeptic, hard stops for releases/destructive actions) |
 
