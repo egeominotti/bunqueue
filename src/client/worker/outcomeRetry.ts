@@ -3,6 +3,7 @@ import { safeTimeout, type SafeTimer } from '../../shared/timers';
 import { isTransientError } from '../job-wait/types';
 import { isClientClosedError } from '../tcp/errors';
 import { isPermanentAckError } from './ackOutcome';
+import type { AbortHandleLike } from './lazyAbort';
 import type { TcpConnection } from './types';
 
 const OUTCOME_MAX_RETRIES = 10;
@@ -33,7 +34,7 @@ const TRANSIENT_NETWORK_CODES: ReadonlySet<string> = new Set([
 
 export interface OutcomeRetryOptions {
   shouldAbandonOutcome?: () => boolean;
-  abortController?: AbortController;
+  abortController?: AbortController | AbortHandleLike;
 }
 
 export type OutcomeSendResult =

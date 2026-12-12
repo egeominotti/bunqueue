@@ -13,7 +13,7 @@ import { withWriteLock } from '../../shared/lock';
 import { shardIndex } from '../../shared/hash';
 import { applyCompletedKeepJobs } from '../completedCleanup';
 import { throughputTracker } from '../throughputTracker';
-import { commitRemovedCompletion } from '../dependencyCompletions';
+import { commitRemovedCompletionsBatch } from '../dependencyCompletions';
 import { batchedCompletionWriter } from './ackResultWrites';
 import type { BatchContext, ExtractedJob, FinalizeContext } from '../types/ack';
 import { takeOwnedDedupNextJob } from './dedupLifecycle';
@@ -153,6 +153,7 @@ export function finalizeBatchAck<T>(
   const removedResults = ctx.removedResults?.enabled ? ctx.removedResults : undefined;
   const recordedAt = removedResults ? removedResults.now() : 0;
   const prunePasses: Array<{ queue: string; retention: ResolvedKeepJobs }> = [];
+  const removedImmediately: Array<ExtractedJob<T>> = [];
   // Main loop
   // IMPORTANT: Order of operations matters for race condition prevention.
   // jobResults must be set BEFORE completedJobs.add() so that dependent jobs
@@ -190,11 +191,19 @@ export function finalizeBatchAck<T>(
       ctx.completedJobs.add(jobId);
       if (retention.mode === 'prune') prunePasses.push({ queue: job.queue, retention });
     } else {
-      commitRemovedCompletion(job, ctx, now);
+      removedImmediately.push(extractedJobs[i]);
+    }
+  }
+  if (removedImmediately.length > 0) {
+    commitRemovedCompletionsBatch(
+      removedImmediately.map((entry) => entry.job),
+      ctx,
+      now
+    );
+    for (let i = 0; i < removedImmediately.length; i++) {
+      const { id: jobId, job, result } = removedImmediately[i];
       removedResults?.record(jobId, job.queue, includeResults ? result : undefined, recordedAt);
       ctx.jobIndex.delete(jobId);
-      // The helper publishes payload-free dependency evidence only after its
-      // durable job-removal transaction commits.
     }
   }
   if (prunePasses.length > 0 && ctx.dependencyResults) {
@@ -211,11 +220,20 @@ export function finalizeBatchAck<T>(
       }
     }
     if (prunedIds.size > 0) {
+      const prunedEntries: Array<ExtractedJob<T>> = [];
       for (let i = 0; i < jobCount; i++) {
-        const { id: jobId, job, result } = extractedJobs[i];
-        if (!prunedIds.has(jobId)) continue;
-        commitRemovedCompletion(job, ctx, now);
-        removedResults?.record(jobId, job.queue, includeResults ? result : undefined, recordedAt);
+        if (prunedIds.has(extractedJobs[i].id)) prunedEntries.push(extractedJobs[i]);
+      }
+      if (prunedEntries.length > 0) {
+        commitRemovedCompletionsBatch(
+          prunedEntries.map((entry) => entry.job),
+          ctx,
+          now
+        );
+        for (let i = 0; i < prunedEntries.length; i++) {
+          const { id: jobId, job, result } = prunedEntries[i];
+          removedResults?.record(jobId, job.queue, includeResults ? result : undefined, recordedAt);
+        }
       }
     }
   }

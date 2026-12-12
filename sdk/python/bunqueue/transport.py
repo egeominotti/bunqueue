@@ -50,7 +50,8 @@ def _ext_hook(code: int, data: bytes) -> Any:
 def decode_frame(frame: bytes) -> Dict[str, Any]:
     """Validate and unpack one MessagePack map frame with ext-0 tolerance."""
     try:
-        validate_msgpack_frame(frame, require_map=True)
+        # C msgpack.unpackb(raw=False) strictly validates UTF-8 in C; skip redundant Python slice decodes.
+        validate_msgpack_frame(frame, require_map=True, validate_utf8=False)
         message = msgpack.unpackb(frame, raw=False, strict_map_key=False, ext_hook=_ext_hook)
     except Exception as exc:  # noqa: BLE001 - desynced stream must tear down
         raise ConnectionClosedError(f"malformed msgpack frame: {exc}") from exc

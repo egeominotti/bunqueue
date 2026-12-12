@@ -47,6 +47,7 @@ def validate_msgpack_frame(
     max_depth: int = MAX_MSGPACK_DEPTH,
     max_elements: int = MAX_MSGPACK_ELEMENTS,
     max_containers: int = MAX_MSGPACK_CONTAINERS,
+    validate_utf8: bool = True,
 ) -> None:
     """Validate one MessagePack frame without allocating decoded objects."""
     buf = data if isinstance(data, (bytes, bytearray)) else bytes(data)
@@ -96,7 +97,8 @@ def validate_msgpack_frame(
                 end = pos + size
                 if end > n:
                     raise ValueError("truncated msgpack fixstr")
-                buf[pos:end].decode("utf-8")
+                if validate_utf8:
+                    buf[pos:end].decode("utf-8")
                 pos = end
             if rem == 0:
                 while stack and stack[-1] == 0:
@@ -121,7 +123,7 @@ def validate_msgpack_frame(
             end = pos + size
             if end > n:
                 raise ValueError("truncated msgpack payload")
-            if size:
+            if size and validate_utf8:
                 buf[pos:end].decode("utf-8")
             pos = end
             if rem == 0:

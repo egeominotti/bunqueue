@@ -9,6 +9,7 @@ import { createPublicJob } from '../types';
 import type { Job as InternalJob } from '../../domain/types/job';
 import { getSharedManager } from '../manager';
 import type { ManualMove, ProcessorConfig } from './types';
+import { LazyAbortHandle } from './lazyAbort';
 import { handleJobFailure, handleManualMove, isJobNotFoundError } from './processorOutcome';
 import { resolveProcessorResult } from './processorResult';
 import { safeEmitWorkerError, safeEmitWorkerEvent } from './safeEmit';
@@ -63,11 +64,15 @@ export async function processJob<T, R, N extends string = string>(
 
   let result: R;
   try {
-    const abortController = config.abortController ?? new AbortController();
-    result = await resolveProcessorResult(
-      processor(job, { signal: abortController.signal }),
-      abortController.signal
-    );
+    const abortController = config.abortController ?? new LazyAbortHandle();
+    const processorCtx = {
+      get signal(): AbortSignal {
+        return abortController.signal;
+      },
+    };
+    const abortSource =
+      abortController instanceof LazyAbortHandle ? abortController : abortController.signal;
+    result = await resolveProcessorResult(processor(job, processorCtx), abortSource);
   } catch (error) {
     config.onAckUnavailable?.();
     if (config.shouldAbandonOutcome?.()) return;

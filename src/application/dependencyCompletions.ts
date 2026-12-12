@@ -229,6 +229,27 @@ export function commitRemovedCompletion(
   else ctx.depCompletions?.add(job.id, job.queue);
 }
 
+/** Persist a batch of removeOnComplete transitions in one transaction before publishing RAM evidence. */
+export function commitRemovedCompletionsBatch(
+  jobs: readonly Pick<Job, 'id' | 'queue'>[],
+  ctx: DependencyCompletionContext,
+  completedAt: number = Date.now()
+): void {
+  if (jobs.length === 0) return;
+  if (jobs.length === 1) return commitRemovedCompletion(jobs[0], ctx, completedAt);
+  const records = jobs.map((j) => ({
+    jobId: j.id,
+    queue: j.queue,
+    completedAt,
+    pinned: hasDependencyWaiters(ctx.shards, j.id),
+  }));
+  ctx.storage?.commitRemovedCompletionsBatch(records, ctx.maxDependencyCompletions);
+  for (const r of records) {
+    if (r.pinned) ctx.depCompletions?.pin(r.jobId, r.queue);
+    else ctx.depCompletions?.add(r.jobId, r.queue);
+  }
+}
+
 /**
  * Unpin candidates only after every shard has released its reverse edge.
  * Storage returns the complete retained set because pruning can also evict

@@ -85,6 +85,7 @@ Key `SqliteStorage` method groups:
   `updateFlowLink`, `removeFlowLink`, `updateFlowParentResolution`, `saveFlowFailure`,
   `loadFlowFailures`, `deleteFlowFailure`.
 - **Removed-completion proofs:** `commitRemovedCompletion(job, retentionLimit, pinned, completedAt?)`,
+  `commitRemovedCompletionsBatch(records, retentionLimit)`,
   `loadDependencyCompletions()`, `unpinDependencyCompletions(jobIds, retentionLimit)`,
   `reconcileDependencyCompletionPins(referenced, retentionLimit)`,
   `deleteDependencyCompletion(jobId)`, `deleteDependencyCompletionsForQueue(queue)`.
@@ -179,9 +180,10 @@ for full DDL.
 - `promoteJob`/`promoteJobs` and `changeDelay` persist `updateRunAt`/`updateRunAtBatch`
   inside `shardLocks` to prevent RAM/SQLite divergence.
 - `markActiveBatch` and `markCompletedBatch` stamp pending entries, run at most one
-  backoff-aware materialization, encode timelines outside the transaction, and run one
-  transaction (applying `progress = 100` and `dlq_retry_state = NULL` on completion). On
-  error, the transaction aborts and callers fall back to scalar writes.
+  backoff-aware materialization, and execute one pre-compiled `db.transaction()` wrapper
+  (reusing a cached `UPDATE_JOB_STATE_WITH_OPTIONS_SQL` prepared statement and encoding
+  timelines/options inline without intermediate row-clone arrays or per-batch wrapper
+  allocations). On error, the transaction aborts and callers fall back to scalar writes.
 - `commitCompletionWrites` batches result-bearing `ACKB` writes (`insertResult` +
   `completeJob`) into one deferred transaction, returning `{ failedAt, error } | null`
   or `undefined` (triggering scalar fallback) if any job is still buffered, closed, or
@@ -207,11 +209,12 @@ for full DDL.
   unbounded historical ID lists. `purgeDlqEntries` transactionally removes selected DLQ
   rows and generation-guarded terminal rows/results/outbox entries.
 - **Flow & removed-completion transactions:** `commitFailedJob` atomically commits job
-  removal, optional DLQ row, and `flow_failures` entry. `commitRemovedCompletion` (used by
-  single ACK, `ACKB`, late stall-ACK, and `Cancel` of completed jobs) atomically writes
-  the payload-free proof, prunes unpinned rows past `maxCompletedJobs`, deletes the job,
-  result, and parent-side `flow_failures`, and then drops pending buffer entries; RAM
-  publishes only after commit.
+  removal, optional DLQ row, and `flow_failures` entry. `commitRemovedCompletion` /
+  `commitRemovedCompletionsBatch` (used by single ACK, `ACKB`, late stall-ACK, and `Cancel`
+  of completed jobs) execute pre-compiled `db.transaction()` wrappers in
+  `DependencyCompletionStore` that atomically write payload-free proofs, delete job, result,
+  and parent-side `flow_failures` rows, and prune unpinned rows past `maxCompletedJobs` once
+  per batch before dropping pending buffer entries; RAM publishes only after commit.
 
 ### Recovery & migrations
 

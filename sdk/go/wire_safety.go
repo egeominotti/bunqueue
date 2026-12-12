@@ -42,26 +42,27 @@ func jsSafeFast(value any, visiting []jsSafeVisit, depth int) (any, bool, error)
 		}
 		return value, false, nil
 	case int:
-		return jsSafeInt64(int64(v)), true, nil
-	case int32:
-		return int64(v), true, nil
-	case int16:
-		return int64(v), true, nil
-	case int8:
-		return int64(v), true, nil
+		if int64(v) < int32Min || int64(v) > int32Max {
+			return float64(v), true, nil
+		}
+		return value, false, nil
+	case int32, int16, int8, uint16, uint8:
+		return value, false, nil
 	case uint64:
 		if v > int32Max {
 			return float64(v), true, nil
 		}
 		return value, false, nil
 	case uint:
-		return jsSafeUint64(uint64(v)), true, nil
+		if uint64(v) > int32Max {
+			return float64(v), true, nil
+		}
+		return value, false, nil
 	case uint32:
-		return jsSafeUint64(uint64(v)), true, nil
-	case uint16:
-		return uint64(v), true, nil
-	case uint8:
-		return uint64(v), true, nil
+		if uint64(v) > int32Max {
+			return float64(v), true, nil
+		}
+		return value, false, nil
 	case uintptr:
 		return jsSafeUint64(uint64(v)), true, nil
 	case []byte:

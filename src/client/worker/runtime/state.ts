@@ -8,6 +8,7 @@ import { AckBatcher } from '../ackBatcher';
 import { countImmediatelyStartableAckDeliveries } from '../ackFrontier';
 import { FORCE_EMBEDDED, WORKER_CONSTANTS } from '../constants';
 import { GroupConcurrencyLimiter } from '../groupConcurrency';
+import { DeliveryAbortRegistry, type AbortHandleLike } from '../lazyAbort';
 import type { HeartbeatDeps } from '../workerHeartbeat';
 import { WorkerRateLimiter } from '../workerRateLimiter';
 import type { ExtendedWorkerOptions, TcpConnection, WorkerEventMap } from '../types';
@@ -57,7 +58,7 @@ export abstract class WorkerState<
   protected readonly pulledJobIds = new Set<string>();
   protected readonly jobTokens = new Map<string, string>();
   protected readonly cancelledJobs = new Set<string>();
-  private readonly abortControllers = new Map<string, Set<AbortController>>();
+  private readonly abortControllers = new DeliveryAbortRegistry();
   private deliverySequence = 0;
   protected readonly currentDeliveries = new Map<string, WorkerDelivery>();
   private readonly activeDeliveries = new Map<string, Set<number>>();
@@ -234,34 +235,19 @@ export abstract class WorkerState<
     this.currentDeliveries.clear();
     this.activeDeliveries.clear();
     this.unqueuedAckCandidates.clear();
-    for (const controllers of this.abortControllers.values()) {
-      for (const controller of controllers) controller.abort(new Error('Worker closed'));
-    }
-    this.abortControllers.clear();
+    this.abortControllers.abortAll('Worker closed');
   }
 
-  protected createAbortController(jobId: string): AbortController {
-    const controller = new AbortController();
-    let controllers = this.abortControllers.get(jobId);
-    if (!controllers) {
-      controllers = new Set();
-      this.abortControllers.set(jobId, controllers);
-    }
-    controllers.add(controller);
-    return controller;
+  protected createAbortController(jobId: string): AbortHandleLike {
+    return this.abortControllers.create(jobId);
   }
 
-  protected releaseAbortController(jobId: string, controller: AbortController): void {
-    const controllers = this.abortControllers.get(jobId);
-    controllers?.delete(controller);
-    if (controllers?.size === 0) this.abortControllers.delete(jobId);
+  protected releaseAbortController(jobId: string, controller: AbortHandleLike): void {
+    this.abortControllers.release(jobId, controller);
   }
 
   protected abortJob(jobId: string, reason: string): boolean {
-    const controllers = this.abortControllers.get(jobId);
-    if (!controllers?.size) return false;
-    for (const controller of controllers) controller.abort(new Error(reason));
-    return true;
+    return this.abortControllers.abortJob(jobId, reason);
   }
 
   protected clearPollTimer(): void {

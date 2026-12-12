@@ -4,6 +4,8 @@ import type { BackoffStrategy, FlowJobData, Job, Processor } from '../../types';
 import type { AckBatcher } from '../ackBatcher';
 import type { TcpConnection } from './transport';
 
+import type { AbortHandleLike } from '../lazyAbort';
+
 export interface ProcessorConfig<T, R, N extends string = string> {
   name: string;
   processor: Processor<T, R, N>;
@@ -19,7 +21,7 @@ export interface ProcessorConfig<T, R, N extends string = string> {
   onAckQueued?: () => void;
   onAckUnavailable?: () => void;
   shouldAbandonOutcome?: () => boolean;
-  abortController?: AbortController;
+  abortController?: AbortController | AbortHandleLike;
 }
 
 export interface FailureContext<T extends FlowJobData, R = unknown, N extends string = string> {

@@ -1,3 +1,4 @@
+import type { AbortHandleLike } from './lazyAbort';
 import type { ObservableLike } from '../types';
 
 function isObservable<T>(value: unknown): value is ObservableLike<T> {
@@ -8,22 +9,23 @@ function isObservable<T>(value: unknown): value is ObservableLike<T> {
   );
 }
 
-function abortError(signal: AbortSignal): Error {
-  if (signal.reason instanceof Error) return signal.reason;
+function abortError(source: AbortSignal | AbortHandleLike): Error {
+  if (source.reason instanceof Error) return source.reason;
   return new DOMException('Job processing aborted', 'AbortError');
 }
 
 export async function resolveProcessorResult<T>(
   value: Promise<T> | ObservableLike<T> | T,
-  signal: AbortSignal
+  source: AbortSignal | AbortHandleLike
 ): Promise<T> {
-  if (signal.aborted) {
+  if (source.aborted) {
     if (value instanceof Promise) void value.catch(() => undefined);
-    throw abortError(signal);
+    throw abortError(source);
   }
   if (!isObservable<T>(value)) {
     return await value;
   }
+  const signal = 'signal' in source ? source.signal : source;
 
   return await new Promise<T>((resolve, reject) => {
     let settled = false;

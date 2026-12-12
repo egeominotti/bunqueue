@@ -6,6 +6,7 @@ import { safeInterval, safeTimeout, type SafeTimer } from '../../../shared/timer
 import { isClientClosedError } from '../../tcp/errors';
 import { getSharedManager } from '../../manager';
 import { BatchExecution } from '../batchExecution';
+import type { AbortHandleLike } from '../lazyAbort';
 import { processJob } from '../processor';
 import { safeEmitWorkerError } from '../safeEmit';
 import type { Processor } from '../../types';
@@ -112,7 +113,7 @@ export class WorkerExecution<
   private runDelivery(
     delivery: WorkerDelivery,
     processor: Processor<T, R, N>
-  ): { jobId: string; controller: AbortController; timer: SafeTimer | null; done: Promise<void> } {
+  ): { jobId: string; controller: AbortHandleLike; timer: SafeTimer | null; done: Promise<void> } {
     const jobId = String(delivery.job.id);
     const controller = this.createAbortController(jobId);
     let timedOut = false;

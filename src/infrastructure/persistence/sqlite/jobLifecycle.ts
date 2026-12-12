@@ -22,6 +22,9 @@ const UPDATE_JOB_STATE_WITH_OPTIONS_SQL =
 
 /** Buffered admission and lifecycle state persistence. */
 export abstract class SqliteJobLifecycle extends SqliteAdmission {
+  private markActiveBatchTx: ((updates: readonly ActiveJobWrite[]) => number) | null = null;
+  private markCompletedBatchTx: ((updates: readonly CompletedJobWrite[]) => number) | null = null;
+  private updateJobStateWithOptionsStmt: ReturnType<SqliteAdmission['db']['prepare']> | null = null;
   /**
    * Buffer a plain admission. A durable admission, or one that retires a previous
    * generation, commits the retirement and the successor row in one transaction.
@@ -118,6 +121,28 @@ export abstract class SqliteJobLifecycle extends SqliteAdmission {
     }
   }
 
+  private getActiveWithOptionsStmt() {
+    return (this.updateJobStateWithOptionsStmt ??= this.db.prepare(
+      UPDATE_JOB_STATE_WITH_OPTIONS_SQL
+    ));
+  }
+
+  private applyActiveToBuffered(
+    jobId: JobId,
+    startedAt: number | null,
+    timeline?: JobTimelineEntry[],
+    job?: Job
+  ): void {
+    this.writeBuffer.updatePending(jobId, (buffered) => {
+      buffered.startedAt = startedAt;
+      if (timeline) buffered.timeline = timeline;
+      if (job) {
+        if (job.processedBy !== undefined) buffered.processedBy = job.processedBy;
+        else delete buffered.processedBy;
+      }
+    });
+  }
+
   markActive(
     jobId: JobId,
     startedAt: number,
@@ -127,21 +152,18 @@ export abstract class SqliteJobLifecycle extends SqliteAdmission {
   ): void {
     this.writeBuffer.setPendingState(jobId, 'active');
     this.flushIfBuffered(jobId);
-    this.writeBuffer.updatePending(jobId, (buffered) => {
-      buffered.startedAt = startedAt;
-      if (timeline) buffered.timeline = timeline;
-      if (job) {
-        if (job.processedBy !== undefined) buffered.processedBy = job.processedBy;
-        else delete buffered.processedBy;
-      }
-    });
+    this.applyActiveToBuffered(jobId, startedAt, timeline, job);
     this.safeWrite(() => {
       const packedTimeline = timeline && timeline.length > 0 ? pack(timeline) : null;
       const shouldUpdateOptions = Boolean(job && (updateOptions || job.processedBy !== undefined));
       const res = shouldUpdateOptions
-        ? this.db
-            .query(UPDATE_JOB_STATE_WITH_OPTIONS_SQL)
-            .run('active', startedAt, packedTimeline, encodeJobOptions(job!), jobId)
+        ? this.getActiveWithOptionsStmt().run(
+            'active',
+            startedAt,
+            packedTimeline,
+            encodeJobOptions(job!),
+            jobId
+          )
         : this.statements.get('updateJobState')!.run('active', startedAt, packedTimeline, jobId);
       return res.changes > 0;
     });
@@ -155,39 +177,28 @@ export abstract class SqliteJobLifecycle extends SqliteAdmission {
     }
     if (hasPending) {
       this.flushPendingBatch();
-      for (const update of updates) {
-        this.writeBuffer.updatePending(update.jobId, (job) => {
-          job.startedAt = update.startedAt;
-          if (update.timeline) job.timeline = update.timeline;
-          if (update.job) {
-            if (update.job.processedBy !== undefined) job.processedBy = update.job.processedBy;
-            else delete job.processedBy;
-          }
-        });
-      }
+      for (const u of updates) this.applyActiveToBuffered(u.jobId, u.startedAt, u.timeline, u.job);
     }
-    const rows = updates.map((update) => ({
-      ...update,
-      timeline: update.timeline?.length ? pack(update.timeline) : null,
-      extendedOptions:
-        update.job && (update.updateOptions || update.job.processedBy !== undefined)
-          ? encodeJobOptions(update.job)
-          : null,
-    }));
-    this.safeWrite(() => {
-      let changes = 0;
-      this.db.transaction((batch: typeof rows) => {
+    const tx = (this.markActiveBatchTx ??= this.db.transaction(
+      (batch: readonly ActiveJobWrite[]) => {
         const statement = this.statements.get('updateJobState')!;
-        const withOptions = this.db.query(UPDATE_JOB_STATE_WITH_OPTIONS_SQL);
-        for (const row of batch) {
-          const res = row.extendedOptions
-            ? withOptions.run('active', row.startedAt, row.timeline, row.extendedOptions, row.jobId)
-            : statement.run('active', row.startedAt, row.timeline, row.jobId);
+        let changes = 0;
+        for (let i = 0; i < batch.length; i++) {
+          const u = batch[i];
+          const timeline = u.timeline?.length ? pack(u.timeline) : null;
+          const opts =
+            u.job && (u.updateOptions || u.job.processedBy !== undefined)
+              ? encodeJobOptions(u.job)
+              : null;
+          const res = opts
+            ? this.getActiveWithOptionsStmt().run('active', u.startedAt, timeline, opts, u.jobId)
+            : statement.run('active', u.startedAt, timeline, u.jobId);
           changes += res.changes;
         }
-      })(rows);
-      return changes > 0;
-    });
+        return changes;
+      }
+    ));
+    this.safeWrite(() => tx(updates) > 0);
   }
 
   /**
@@ -200,23 +211,13 @@ export abstract class SqliteJobLifecycle extends SqliteAdmission {
     const state = queuedJobState(job);
     this.writeBuffer.setPendingState(job.id, state);
     this.flushIfBuffered(job.id);
-    this.writeBuffer.updatePending(job.id, (buffered) => {
-      buffered.startedAt = null;
-      buffered.timeline = job.timeline;
-      if (job.processedBy !== undefined) buffered.processedBy = job.processedBy;
-      else delete buffered.processedBy;
-    });
+    this.applyActiveToBuffered(job.id, null, job.timeline, job);
     this.safeWrite(() => {
-      const res = this.db
-        .query(UPDATE_JOB_STATE_WITH_OPTIONS_SQL)
-        .run(
-          state,
-          null,
-          job.timeline.length > 0 ? pack(job.timeline) : null,
-          encodeJobOptions(job),
-          job.id
-        );
-      return res.changes > 0;
+      const timeline = job.timeline.length > 0 ? pack(job.timeline) : null;
+      return (
+        this.getActiveWithOptionsStmt().run(state, null, timeline, encodeJobOptions(job), job.id)
+          .changes > 0
+      );
     });
   }
 
@@ -282,19 +283,18 @@ export abstract class SqliteJobLifecycle extends SqliteAdmission {
         });
       }
     }
-    const rows = updates.map((update) => ({
-      ...update,
-      timeline: update.timeline?.length ? pack(update.timeline) : null,
-    }));
-    this.safeWrite(() => {
-      let changes = 0;
-      this.db.transaction((batch: typeof rows) => {
+    const tx = (this.markCompletedBatchTx ??= this.db.transaction(
+      (batch: readonly CompletedJobWrite[]) => {
         const statement = this.statements.get('completeJob')!;
-        for (const row of batch) {
-          changes += statement.run('completed', row.completedAt, row.timeline, row.jobId).changes;
+        let changes = 0;
+        for (let i = 0; i < batch.length; i++) {
+          const u = batch[i];
+          const timeline = u.timeline?.length ? pack(u.timeline) : null;
+          changes += statement.run('completed', u.completedAt, timeline, u.jobId).changes;
         }
-      })(rows);
-      return changes > 0;
-    });
+        return changes;
+      }
+    ));
+    this.safeWrite(() => tx(updates) > 0);
   }
 }

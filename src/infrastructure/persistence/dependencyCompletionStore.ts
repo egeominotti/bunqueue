@@ -26,8 +26,22 @@ export class DependencyCompletionStore {
   private readonly unpinAll: ReturnType<Database['prepare']>;
   private readonly loadQueue: ReturnType<Database['prepare']>;
   private readonly deleteQueue: ReturnType<Database['prepare']>;
+  private readonly commitOneTx: (record: DependencyCompletionRecord, limit: number) => void;
+  private readonly commitBatchTx: (
+    records: readonly DependencyCompletionRecord[],
+    limit: number
+  ) => void;
+  private readonly unpinTx: (
+    jobIds: Iterable<JobId>,
+    retentionLimit: number
+  ) => DependencyCompletionRecord[];
+  private readonly reconcilePinsTx: (
+    referenced: ReadonlySet<JobId>,
+    retentionLimit: number
+  ) => DependencyCompletionRecord[];
+  private readonly deleteForQueueTx: (queue: string) => JobId[];
 
-  constructor(private readonly db: Database) {
+  constructor(db: Database) {
     this.insert = db.prepare(
       `INSERT INTO dependency_completions (job_id, queue, completed_at, pinned)
        VALUES (?, ?, ?, ?)
@@ -59,11 +73,7 @@ export class DependencyCompletionStore {
       'SELECT job_id FROM dependency_completions WHERE queue = ? ORDER BY sequence'
     );
     this.deleteQueue = db.prepare('DELETE FROM dependency_completions WHERE queue = ?');
-  }
-
-  commit(record: DependencyCompletionRecord, retentionLimit: number): void {
-    const limit = Math.max(1, Math.trunc(retentionLimit));
-    this.db.transaction(() => {
+    this.commitOneTx = db.transaction((record: DependencyCompletionRecord, limit: number) => {
       const inserted = this.insert.get(
         record.jobId,
         record.queue,
@@ -75,7 +85,57 @@ export class DependencyCompletionStore {
       this.deleteJob.run(record.jobId);
       this.deleteResult.run(record.jobId);
       this.deleteFlowFailures.run(record.jobId);
-    })();
+    });
+    this.commitBatchTx = db.transaction(
+      (records: readonly DependencyCompletionRecord[], limit: number) => {
+        let maxSeq = 0;
+        for (let i = 0; i < records.length; i++) {
+          const record = records[i];
+          const inserted = this.insert.get(
+            record.jobId,
+            record.queue,
+            record.completedAt,
+            record.pinned ? 1 : 0
+          ) as { sequence: number } | null;
+          if (!inserted) {
+            throw new Error(`Failed to persist completion for ${String(record.jobId)}`);
+          }
+          if (inserted.sequence > maxSeq) maxSeq = inserted.sequence;
+          this.deleteJob.run(record.jobId);
+          this.deleteResult.run(record.jobId);
+          this.deleteFlowFailures.run(record.jobId);
+        }
+        if (maxSeq > 0) this.pruneThrough.run(maxSeq - limit);
+      }
+    );
+    this.unpinTx = db.transaction((jobIds: Iterable<JobId>, retentionLimit: number) => {
+      for (const jobId of jobIds) this.unpinOne.run(jobId);
+      this.prune(retentionLimit);
+      return this.loadRecords();
+    });
+    this.reconcilePinsTx = db.transaction(
+      (referenced: ReadonlySet<JobId>, retentionLimit: number) =>
+        this.reconcilePinsInTransaction(referenced, retentionLimit)
+    );
+    this.deleteForQueueTx = db.transaction((queue: string) => {
+      const rows = this.loadQueue.all(queue) as Array<{ job_id: string }>;
+      this.deleteQueue.run(queue);
+      return rows.map((row) => row.job_id as JobId);
+    });
+  }
+
+  commit(record: DependencyCompletionRecord, retentionLimit: number): void {
+    this.commitOneTx(record, Math.max(1, Math.trunc(retentionLimit)));
+  }
+
+  commitBatch(records: readonly DependencyCompletionRecord[], retentionLimit: number): void {
+    if (records.length === 0) return;
+    const limit = Math.max(1, Math.trunc(retentionLimit));
+    if (records.length === 1) {
+      this.commitOneTx(records[0], limit);
+      return;
+    }
+    this.commitBatchTx(records, limit);
   }
 
   load(): DependencyCompletionRecord[] {
@@ -98,18 +158,14 @@ export class DependencyCompletionStore {
   }
 
   unpin(jobIds: Iterable<JobId>, retentionLimit: number): DependencyCompletionRecord[] {
-    return this.db.transaction(() => {
-      for (const jobId of jobIds) this.unpinOne.run(jobId);
-      this.prune(retentionLimit);
-      return this.loadRecords();
-    })();
+    return this.unpinTx(jobIds, retentionLimit);
   }
 
   reconcilePins(
     referenced: ReadonlySet<JobId>,
     retentionLimit: number
   ): DependencyCompletionRecord[] {
-    return this.db.transaction(() => this.reconcilePinsInTransaction(referenced, retentionLimit))();
+    return this.reconcilePinsTx(referenced, retentionLimit);
   }
 
   /** Reconcile inside a transaction already owned by the caller. */
@@ -135,10 +191,6 @@ export class DependencyCompletionStore {
   }
 
   deleteForQueue(queue: string): JobId[] {
-    return this.db.transaction(() => {
-      const rows = this.loadQueue.all(queue) as Array<{ job_id: string }>;
-      this.deleteQueue.run(queue);
-      return rows.map((row) => row.job_id as JobId);
-    })();
+    return this.deleteForQueueTx(queue);
   }
 }

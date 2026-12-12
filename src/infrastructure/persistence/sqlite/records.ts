@@ -163,6 +163,17 @@ export abstract class SqliteRecords extends SqliteFlows {
     this.writeBuffer.removePending(job.id);
   }
 
+  commitRemovedCompletionsBatch(
+    records: readonly DependencyCompletionRecord[],
+    retentionLimit: number
+  ): void {
+    if (records.length === 0) return;
+    this.safeWrite(() => {
+      this.dependencyCompletionStore.commitBatch(records, retentionLimit);
+    });
+    for (let i = 0; i < records.length; i++) this.writeBuffer.removePending(records[i].jobId);
+  }
+
   loadDependencyCompletions(): DependencyCompletionRecord[] {
     return this.dependencyCompletionStore.load();
   }

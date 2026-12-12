@@ -583,3 +583,32 @@ func TestAuditRegressionZeroCopyFramedWrite(t *testing.T) {
 		t.Fatal("timed out waiting for server read")
 	}
 }
+
+func TestJsSafeFastPathUintptrAndIntTypes(t *testing.T) {
+	payload := map[string]any{
+		"uptrSmall": uintptr(42),
+		"uptrLarge": uintptr(int64(int32Max) + 1),
+		"i":         int(7),
+		"i32":       int32(-123),
+		"i16":       int16(16),
+		"i8":        int8(-8),
+		"u":         uint(9),
+		"u32":       uint32(32),
+		"u16":       uint16(16),
+		"u8":        uint8(8),
+	}
+	encoded, err := encodeFrame(payload)
+	if err != nil {
+		t.Fatalf("encodeFrame failed on uintptr/int fast-path payload: %v", err)
+	}
+	var decoded map[string]any
+	if err := msgpack.Unmarshal(encoded, &decoded); err != nil {
+		t.Fatalf("msgpack.Unmarshal failed: %v", err)
+	}
+	if decoded["uptrSmall"] != int64(42) && decoded["uptrSmall"] != uint64(42) && decoded["uptrSmall"] != int8(42) {
+		t.Fatalf("unexpected uptrSmall decoded value: %T(%#v)", decoded["uptrSmall"], decoded["uptrSmall"])
+	}
+	if got, ok := decoded["uptrLarge"].(float64); !ok || got != float64(int64(int32Max)+1) {
+		t.Fatalf("uptrLarge must travel as float64, got %T(%#v)", decoded["uptrLarge"], decoded["uptrLarge"])
+	}
+}

@@ -61,6 +61,8 @@ struct AckBatchState {
     pending_producers: usize,
     queue: VecDeque<PendingAck>,
     flushing: bool,
+    timer_armed: bool,
+    timer_epoch: u64,
     force_closing: bool,
 }
 
@@ -100,6 +102,8 @@ impl Drop for FlushLeaderGuard<'_> {
         }
         let mut guard = self.batcher.lock_state();
         guard.flushing = false;
+        guard.timer_armed = false;
+        guard.timer_epoch = guard.timer_epoch.wrapping_add(1);
         self.batcher.cv.notify_all();
     }
 }
@@ -118,6 +122,8 @@ impl AckBatcher {
                 pending_producers: 0,
                 queue: VecDeque::new(),
                 flushing: false,
+                timer_armed: false,
+                timer_epoch: 0,
                 force_closing: false,
             }),
             cv: Condvar::new(),
@@ -166,8 +172,8 @@ impl AckBatcher {
     pub(crate) fn release_non_ack_producer(&self) {
         let mut guard = self.lock_state();
         guard.pending_producers = guard.pending_producers.saturating_sub(1);
-        if guard.pending_producers == 0 {
-            self.cv.notify_all();
+        if guard.pending_producers == 0 && !guard.flushing && !guard.queue.is_empty() {
+            self.cv.notify_one();
         }
     }
 
@@ -219,7 +225,6 @@ impl AckBatcher {
             queued_at: Instant::now(),
             waiter: waiter.clone(),
         });
-        self.cv.notify_all();
 
         let max_batch = ctx
             .options
@@ -246,6 +251,8 @@ impl AckBatcher {
                     let take = guard.queue.len().min(max_batch);
                     let batch: Vec<PendingAck> = guard.queue.drain(..take).collect();
                     guard.flushing = true;
+                    guard.timer_armed = false;
+                    guard.timer_epoch = guard.timer_epoch.wrapping_add(1);
                     drop(guard);
                     let _ = catch_unwind(AssertUnwindSafe(|| {
                         let _leader = FlushLeaderGuard::new(self, ctx, &batch);
@@ -254,7 +261,16 @@ impl AckBatcher {
                     guard = self.lock_state();
                     continue;
                 }
-                guard = self.wait_timeout(guard, remaining);
+                if !guard.timer_armed {
+                    guard.timer_armed = true;
+                    let my_epoch = guard.timer_epoch;
+                    guard = self.wait_timeout(guard, remaining);
+                    if guard.timer_epoch == my_epoch {
+                        guard.timer_armed = false;
+                    }
+                } else {
+                    guard = self.wait(guard);
+                }
             } else {
                 guard = self.wait(guard);
             }
