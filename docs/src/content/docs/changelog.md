@@ -1,6 +1,6 @@
 ---
 title: 'bunqueue Changelog: Release History, Upgrade Notes & Fixes'
-description: 'Complete bunqueue release history and upgrade notes: v2.9.29 SandboxedWorker GA, BullMQ v5 parity, +44.5% SQLite WAL drain, and Omega Certification.'
+description: 'Complete bunqueue release history and upgrade notes: v2.9.30 bunqueue update self-updater, upgraded installers, SandboxedWorker GA, and BullMQ v5 parity.'
 tableOfContents: false
 head:
   - tag: meta
@@ -11,15 +11,30 @@ head:
 
 ## [Unreleased]
 
+## [2.9.30] - 2026-12-12
+
+### Upgrade notes
+
+- **Zero breaking API changes, zero schema migrations, and zero server/protocol changes:** Core SQLite stays on `SCHEMA_VERSION = 38`, PostgreSQL stays on `POSTGRES_SCHEMA_VERSION = 28` (`POSTGRES_MIN_COMPATIBLE_SCHEMA_VERSION = 28`), Workflow SQLite stays on `v3`, and Workflow PostgreSQL stays on `v2`. Upgrading from `v2.9.29` works in place with zero DDL changes.
+- **New CLI command `bunqueue update` (alias `bunqueue upgrade`) and `--version` ownership:** `parseGlobalOptions()` now passes `--version` through to `update` / `upgrade` (such as `bunqueue update --version 2.9.30`) instead of exiting early with the current CLI version, and skips unrelated `TCP_PORT` / `HOST` env-var warnings for `update` / `upgrade` (matching `healthcheck`). `bunqueue update` enforces HTTPS-only redirects fail-closed (localhost HTTP permitted only for tests via `BUNQUEUE_DOWNLOAD_BASE`), refuses to silently downgrade when running a newer build (`status: 'ahead'`) unless `--version` or `--force` is specified, and prints safe upgrade commands without modifying files on Homebrew, `bun`/`npm` global, or Docker installs.
+- **Upgraded `install.sh` and `install.ps1` already-up-to-date fast path (`--force` / `-Force`):** Re-running `install.sh` or `install.ps1` when the installed binary already matches the resolved release tag now exits `0` without re-downloading the archive (pass `--force` or `-Force` to force a reinstall, or `--systemd` on Linux to re-apply systemd provisioning).
+
 ### New in the CLI & installers
 
-- **`bunqueue update` (alias `bunqueue upgrade`) self-update command (`src/cli/commands/update*.ts`):** Added a zero-dependency CLI self-updater that auto-detects the install method (`standalone`, `homebrew` via symlink `realpathSync`, `bun-global`, `npm-global`, `docker`, `source-dev`), resolves the latest GitHub release (or `--version <ver>`) over HTTPS with strict semver comparison, supports `--check` (text and `--json`) everywhere, prints safe upgrade commands for package-manager and Docker installs without touching managed files, and self-updates standalone binaries with an already-up-to-date fast path (`--force` reinstalls), streaming TTY progress bar, fail-closed `SHA256SUMS` verification, optional `--verify-attestation`, safe single-entry archive extraction, pre-swap and post-swap `--version` smoke checks, and atomic binary replacement with automatic rollback (`.prev` on POSIX, `.old` rename-in-place on Windows).
-- **Upgraded `install.sh` and `install.ps1` terminal UX (`docs/public/install.{sh,ps1}`):** Added the cyber-gradient brand header (truecolor/16-color/`NO_COLOR` parity), already-up-to-date fast path (`--force` / `-Force` to reinstall), version upgrade diffs (`vOLD -> vNEW`), live TTY download progress (`curl -#`) with size and elapsed duration, aligned step output, copy-pasteable shell `PATH` reload hints (`source ~/.zshrc`, etc.), and a `Next steps` block (`bunqueue top --demo`, `bunqueue start`, `bunqueue update`) while preserving strict POSIX `sh`, PowerShell 5.1+, and all existing security invariants.
+- **`bunqueue update` (alias `bunqueue upgrade`) self-update command (`src/cli/commands/update*.ts`):** Added a zero-dependency CLI self-updater split across 6 leaf modules that auto-detects the install method (`standalone`, `homebrew` via symlink `realpathSync`, `bun-global`, `npm-global`, `docker`, `source-dev`), resolves the latest GitHub release (or `--version <ver>`) over HTTPS with hop-by-hop redirect validation (up to 5 hops) and strict semver comparison, supports `--check` (text and `--json`) everywhere, prints safe upgrade commands for package-manager and Docker installs without touching managed files, and self-updates standalone binaries with an already-up-to-date fast path (`--force` reinstalls), streaming TTY progress bar, fail-closed `SHA256SUMS` verification, optional `--verify-attestation`, safe single-entry archive extraction, pre-swap and post-swap `--version` smoke checks, and atomic binary replacement with automatic rollback (`.prev` on POSIX, `.old` rename-in-place on Windows).
+- **Upgraded `install.sh` and `install.ps1` terminal UX (`docs/public/install.{sh,ps1}`):** Added the cyber-gradient brand header (truecolor/16-color/`NO_COLOR` parity), already-up-to-date fast path (`--force` / `-Force` to reinstall), version upgrade diffs (`vOLD -> vNEW`), live TTY download progress (`curl -#`) with size and elapsed duration, aligned step output, copy-pasteable shell `PATH` reload hints (`source ~/.zshrc`, etc.), and a `Next steps` block (`bunqueue top --demo`, `bunqueue start`, `bunqueue update`) while preserving strict POSIX `sh`, pure-ASCII BOM-free PowerShell 5.1+/7+, and all existing security invariants.
 
 ### Other improvements
 
-- **Prepared `bunqueue-client@0.2.7` TypeScript SDK release (`sdk/typescript/`):** Bumped `bunqueue-client` to `0.2.7` (`package.json`, `src/index.ts`, `src/legacy.ts`), dated `sdk/typescript/CHANGELOG.md` (`2026-12-12`) covering full BullMQ v5 parity (`C24-C26`, `lockRenewalFailed`, `KeepJobs`, `backoffStrategy`/`jitter`, runtime `class Job`, `QueueEventsProducer`, `keepLastIfActive`, `SandboxedWorker` GA), native MessagePack hotpaths, lazy `AbortController` (`+34.1%` Bun / `+36.0%` Node.js drain, `-16.3%` RSS), and lockless `ACKB` PostgreSQL fix, and aligned `sdk/typescript/README.md` (`C01-C26`) and `docs/features/polyglot-sdks.md`.
+- **Published `bunqueue-client@0.2.7` TypeScript SDK (`sdk/typescript/`, tag `sdk-ts-v0.2.7`):** Shipped `bunqueue-client` `0.2.7` on npm with zero runtime dependencies (`625` files, `2.48 MB` unpacked), covering full BullMQ v5 parity (`C24-C26`, `lockRenewalFailed`, `KeepJobs`, `backoffStrategy`/`jitter`, runtime `class Job`, `QueueEventsProducer`, `keepLastIfActive`, `SandboxedWorker` GA), native MessagePack hotpaths, lazy `AbortController` (`+34.1%` Bun / `+36.0%` Node.js drain, `-16.3%` RSS), and the lockless `ACKB` PostgreSQL fix, and aligned `sdk/typescript/README.md` (`C01-C26`) and `docs/features/polyglot-sdks.md`.
 - **Post-release `v2.9.29` metadata refresh:** Refreshed `docs/src/data/releaseMeta.json` (`266` versions, `197` tagged) after live npm, Docker, Homebrew, and GitHub Release publication of `v2.9.29` and closed issue `#223`.
+
+### Bugfixes
+
+#### CLI & installers
+
+- Fixed: `parseGlobalOptions()` previously intercepted `--version` before subcommand dispatch and emitted unrelated `TCP_PORT` / `HOST` environment diagnostics for self-update runs; `update` and `upgrade` now receive `--version <ver>` directly and skip broker TCP env warnings.
+- Fixed: `install.ps1 -Uninstall` now also removes leftover `bunqueue.exe.old` rollback binaries created by Windows in-place updates, and quotes the `-VerifyAttestation` help snippet cleanly without PowerShell double-quoted here-string backtick escaping.
 
 ## [2.9.29] - 2026-12-12
 
