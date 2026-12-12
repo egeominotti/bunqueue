@@ -1,6 +1,6 @@
 # bunqueue production-grade Windows installer (PowerShell 5.1+ and PowerShell 7+)
 # Usage: irm https://bunqueue.dev/install.ps1 | iex
-#        & ([scriptblock]::Create((irm https://bunqueue.dev/install.ps1))) -Version 2.9.24
+#        & ([scriptblock]::Create((irm https://bunqueue.dev/install.ps1))) -Version 2.9.29
 [CmdletBinding()]
 param(
   [string]$Version = $(if ($env:BUNQUEUE_VERSION) { $env:BUNQUEUE_VERSION } else { 'latest' }),
@@ -9,12 +9,14 @@ param(
   [switch]$VerifyAttestation,
   [switch]$Uninstall,
   [switch]$DryRun,
+  [switch]$Force,
   [switch]$Help
 )
 
 $ErrorActionPreference = 'Stop'
 $Repo = 'egeominotti/bunqueue'
 $DownloadBase = if ($env:BUNQUEUE_DOWNLOAD_BASE) { $env:BUNQUEUE_DOWNLOAD_BASE.TrimEnd('/') } else { "https://github.com/$Repo" }
+$UseColor = [string]::IsNullOrEmpty($env:NO_COLOR)
 
 if ($env:BUNQUEUE_NO_MODIFY_PATH -eq '1') { $NoModifyPath = $true }
 if ($env:BUNQUEUE_VERIFY_ATTESTATION -eq '1') { $VerifyAttestation = $true }
@@ -24,12 +26,13 @@ if ($Help) {
 bunqueue Windows installer
 
 Parameters:
-  -Version <ver>       Install specific version (e.g. 2.9.24 or v2.9.24, default: latest)
+  -Version <ver>       Install specific version (e.g. 2.9.29 or v2.9.29, default: latest)
   -InstallDir <dir>    Install directory (default: `$env:LOCALAPPDATA\bunqueue\bin)
   -NoModifyPath        Do not add InstallDir to user PATH
-  -VerifyAttestation   Verify Sigstore build provenance via `gh attestation verify`
+  -VerifyAttestation   Verify Sigstore build provenance via 'gh attestation verify'
   -Uninstall           Remove bunqueue.exe from InstallDir
   -DryRun              Print resolved target, URLs, and actions without modifying disk
+  -Force               Reinstall even when already on the target version
   -Help                Show this help message
 "@ | Write-Output
   exit 0
@@ -38,6 +41,66 @@ Parameters:
 function Fail([string]$Message) {
   Write-Error "bunqueue install failed: $Message"
   exit 1
+}
+
+function Write-Step([string]$Label, [string]$Value) {
+  $padded = $Label.PadRight(10)
+  if ($UseColor) {
+    Write-Host -NoNewline "  "
+    Write-Host -NoNewline -ForegroundColor Green "$([char]0x2713) "
+    Write-Host -NoNewline -ForegroundColor DarkGray "$padded "
+    Write-Host $Value
+  } else {
+    Write-Output "  OK $padded $Value"
+  }
+}
+
+function Write-Banner([string]$Subtitle) {
+  if ($UseColor) {
+    Write-Host ''
+    Write-Host -ForegroundColor Magenta '  (\(\'
+    Write-Host -NoNewline -ForegroundColor Magenta '  ( -.-)      '
+    Write-Host -NoNewline -ForegroundColor White 'bunqueue installer  '
+    Write-Host -ForegroundColor DarkGray $Subtitle
+    Write-Host -NoNewline -ForegroundColor Cyan '  o_(")(")    '
+    Write-Host -ForegroundColor DarkGray 'One queue. Any language.'
+    Write-Host ''
+  } else {
+    Write-Output ''
+    Write-Output '  (\(\'
+    Write-Output "  ( -.-)      bunqueue installer  $Subtitle"
+    Write-Output '  o_(")(")    One queue. Any language.'
+    Write-Output ''
+  }
+}
+
+function Write-NextSteps([bool]$PathUpdated) {
+  if ($UseColor) {
+    Write-Host ''
+    if ($PathUpdated) {
+      Write-Host -ForegroundColor DarkGray '  Open a new terminal to apply the updated user PATH.'
+      Write-Host ''
+    }
+    Write-Host -ForegroundColor White '  Next steps:'
+    Write-Host -NoNewline -ForegroundColor Cyan '    bunqueue top --demo    '
+    Write-Host -ForegroundColor DarkGray 'Live terminal dashboard'
+    Write-Host -NoNewline -ForegroundColor Cyan '    bunqueue start         '
+    Write-Host -ForegroundColor DarkGray 'Start the queue broker'
+    Write-Host -NoNewline -ForegroundColor Cyan '    bunqueue update        '
+    Write-Host -ForegroundColor DarkGray 'Self-update in one command'
+    Write-Host ''
+  } else {
+    Write-Output ''
+    if ($PathUpdated) {
+      Write-Output '  Open a new terminal to apply the updated user PATH.'
+      Write-Output ''
+    }
+    Write-Output '  Next steps:'
+    Write-Output '    bunqueue top --demo    Live terminal dashboard'
+    Write-Output '    bunqueue start         Start the queue broker'
+    Write-Output '    bunqueue update        Self-update in one command'
+    Write-Output ''
+  }
 }
 
 # Enforce TLS 1.2+ on Windows PowerShell 5.1
@@ -77,7 +140,8 @@ if ($Uninstall) {
   }
   if (Test-Path $TargetBin) { Remove-Item -Force $TargetBin }
   if (Test-Path "$TargetBin.prev") { Remove-Item -Force "$TargetBin.prev" }
-  Write-Output "OK: Removed $TargetBin"
+  if (Test-Path "$TargetBin.old") { Remove-Item -Force "$TargetBin.old" }
+  Write-Step 'Removed' $TargetBin
   exit 0
 }
 
@@ -108,16 +172,59 @@ function Resolve-ReleaseTag {
   Fail "Could not resolve latest release tag from $latestUrl (pass -Version X.Y.Z)"
 }
 
+function Ensure-UserPath {
+  if ($NoModifyPath) { return $false }
+  $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+  $parts = if ($userPath) { $userPath.Split(';') } else { @() }
+  if ($parts -notcontains $InstallDir) {
+    $newPath = if ($userPath) { "$InstallDir;$userPath" } else { $InstallDir }
+    [Environment]::SetEnvironmentVariable('Path', $newPath, 'User')
+    Write-Step 'PATH' "added $InstallDir to user PATH"
+    return $true
+  }
+  return $false
+}
+
 $Tag = Resolve-ReleaseTag
+$PrevTag = $null
+if (Test-Path $TargetBin) {
+  try {
+    $prevRaw = (& $TargetBin --version 2>$null) -join ' '
+    if ($prevRaw -match 'v?([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)') {
+      $PrevTag = "v$($Matches[1])"
+    }
+  } catch {}
+}
+
+Write-Banner "$Tag $([char]0x00B7) windows/$arch"
+
+if ($PrevTag -and ($PrevTag -eq $Tag) -and (-not $Force)) {
+  Write-Step 'Version' "Already up to date ($Tag)"
+  Write-Step 'Installed' $TargetBin
+  $pathChanged = Ensure-UserPath
+  Write-NextSteps $pathChanged
+  exit 0
+}
+
+Write-Step 'Target' "windows/$arch ($ArchiveName)"
+if ($PrevTag -and ($PrevTag -ne $Tag)) {
+  Write-Step 'Version' "$PrevTag -> $Tag"
+} else {
+  Write-Step 'Version' $Tag
+}
+
 $TempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("bunqueue-install-" + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $TempDir -Force | Out-Null
 
 try {
   $archivePath = Join-Path $TempDir $ArchiveName
   $sumsPath = Join-Path $TempDir 'SHA256SUMS'
-  Write-Output "==> Installing bunqueue $Tag ($ArchiveName) -> $TargetBin"
-
+  $sw = [System.Diagnostics.Stopwatch]::StartNew()
   Invoke-WebRequest -UseBasicParsing -TimeoutSec 60 -Uri "$DownloadBase/releases/download/$Tag/$ArchiveName" -OutFile $archivePath
+  $sw.Stop()
+  $sizeMb = [Math]::Round(((Get-Item $archivePath).Length / 1MB), 1)
+  $secs = [Math]::Round($sw.Elapsed.TotalSeconds, 1)
+  Write-Step 'Download' "$sizeMb MB in ${secs}s"
   Invoke-WebRequest -UseBasicParsing -TimeoutSec 60 -Uri "$DownloadBase/releases/download/$Tag/SHA256SUMS" -OutFile $sumsPath
 
   # Mandatory fail-closed SHA-256 verification
@@ -133,7 +240,8 @@ try {
   if (-not $expected) { Fail "Missing entry for $ArchiveName in SHA256SUMS" }
   $actual = (Get-FileHash -Path $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
   if ($actual -ne $expected) { Fail "SHA256 checksum mismatch for $ArchiveName (expected $expected, got $actual)" }
-  Write-Output "OK: Verified SHA-256 checksum ($expected)"
+  $shortHash = $expected.Substring(0, 8) + '...' + $expected.Substring($expected.Length - 6)
+  Write-Step 'Checksum' "sha256 verified ($shortHash)"
 
   if ($VerifyAttestation) {
     if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
@@ -141,7 +249,7 @@ try {
     }
     & gh attestation verify $archivePath --repo $Repo | Out-Null
     if ($LASTEXITCODE -ne 0) { Fail 'Sigstore attestation verification failed' }
-    Write-Output 'OK: Verified GitHub Sigstore build provenance'
+    Write-Step 'Provenance' 'GitHub Sigstore attestation verified'
   }
 
   # Safe zip extraction with explicit zip-slip traversal check
@@ -181,20 +289,10 @@ try {
     Fail 'Post-install smoke check failed; restored previous binary'
   }
   if (Test-Path $backup) { Remove-Item -Force $backup }
-  Write-Output "OK: Installed $verOut at $TargetBin"
+  Write-Step 'Installed' "$verOut -> $TargetBin"
 
-  if (-not $NoModifyPath) {
-    $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-    $parts = if ($userPath) { $userPath.Split(';') } else { @() }
-    if ($parts -notcontains $InstallDir) {
-      $newPath = if ($userPath) { "$InstallDir;$userPath" } else { $InstallDir }
-      [Environment]::SetEnvironmentVariable('Path', $newPath, 'User')
-      Write-Output "OK: Added $InstallDir to user PATH (open a new terminal to apply)"
-    }
-  }
-
-  Write-Output ''
-  Write-Output "Run 'bunqueue top --demo' to open the live terminal UI, or 'bunqueue start' to run a broker."
+  $pathChanged = Ensure-UserPath
+  Write-NextSteps $pathChanged
 } finally {
   if (Test-Path $TempDir) { Remove-Item -Recurse -Force $TempDir -ErrorAction SilentlyContinue }
 }

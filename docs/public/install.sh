@@ -1,7 +1,7 @@
 #!/bin/sh
 # bunqueue production-grade installer (macOS, Linux glibc & musl/Alpine)
 # Usage: curl -fsSL https://bunqueue.dev/install.sh | sh
-#        curl -fsSL https://bunqueue.dev/install.sh | sh -s -- --version 2.9.26
+#        curl -fsSL https://bunqueue.dev/install.sh | sh -s -- --version 2.9.29
 #        curl -fsSL https://bunqueue.dev/install.sh | sudo sh -s -- --systemd
 set -eu
 
@@ -14,8 +14,10 @@ VERIFY_ATTESTATION="${BUNQUEUE_VERIFY_ATTESTATION:-0}"
 SYSTEMD_MODE=0
 UNINSTALL_MODE=0
 DRY_RUN=0
+FORCE_INSTALL=0
 QUIET=0
 TMP_DIR=""
+RELOAD_HINT=""
 
 cleanup() {
   if [ -n "$TMP_DIR" ] && [ -d "$TMP_DIR" ]; then
@@ -25,10 +27,73 @@ cleanup() {
 trap cleanup EXIT INT TERM HUP
 
 use_color() { [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-}" != "dumb" ]; }
+
+use_truecolor() {
+  use_color || return 1
+  case "${COLORTERM:-}" in
+    truecolor|24bit|TRUECOLOR|24BIT) return 0 ;;
+  esac
+  case "${TERM_PROGRAM:-}" in
+    iTerm.app|WezTerm|ghostty|vscode|Hyper|Alacritty|kitty) return 0 ;;
+  esac
+  return 1
+}
+
+init_palette() {
+  if use_truecolor; then
+    C_RST="$(printf '\033[0m')"
+    C_BOLD="$(printf '\033[1m')"
+    C_DIM="$(printf '\033[2m')"
+    C_B1="$(printf '\033[38;2;244;114;182m')"
+    C_B2="$(printf '\033[38;2;217;70;239m')"
+    C_B3="$(printf '\033[38;2;129;140;248m')"
+    C_GRN="$(printf '\033[38;2;52;211;153m')"
+    C_CYN="$(printf '\033[38;2;56;189;248m')"
+    C_AMB="$(printf '\033[38;2;251;191;36m')"
+  elif use_color; then
+    C_RST="$(printf '\033[0m')"
+    C_BOLD="$(printf '\033[1m')"
+    C_DIM="$(printf '\033[2m')"
+    C_B1="$(printf '\033[35m')"
+    C_B2="$(printf '\033[35m')"
+    C_B3="$(printf '\033[35m')"
+    C_GRN="$(printf '\033[32m')"
+    C_CYN="$(printf '\033[36m')"
+    C_AMB="$(printf '\033[33m')"
+  else
+    C_RST=""; C_BOLD=""; C_DIM=""
+    C_B1=""; C_B2=""; C_B3=""
+    C_GRN=""; C_CYN=""; C_AMB=""
+  fi
+}
+
 log() { [ "$QUIET" -eq 1 ] && return 0; printf '%s\n' "$*"; }
-info() { [ "$QUIET" -eq 1 ] && return 0; if use_color; then printf '\033[1;36m==>\033[0m %s\n' "$*"; else printf '==> %s\n' "$*"; fi; }
-ok() { [ "$QUIET" -eq 1 ] && return 0; if use_color; then printf '\033[1;32m✓\033[0m %s\n' "$*"; else printf 'OK: %s\n' "$*"; fi; }
-die() { if [ -t 2 ] && [ -z "${NO_COLOR:-}" ]; then printf '\033[1;31mError:\033[0m %s\n' "$*" >&2; else printf 'Error: %s\n' "$*" >&2; fi; exit 1; }
+step() {
+  [ "$QUIET" -eq 1 ] && return 0
+  printf '  %s✓%s %s%-10s%s %s\n' "$C_GRN" "$C_RST" "$C_DIM" "$1" "$C_RST" "$2"
+}
+warn() {
+  [ "$QUIET" -eq 1 ] && return 0
+  printf '  %s!%s %s\n' "$C_AMB" "$C_RST" "$*"
+}
+die() {
+  if [ -t 2 ] && [ -z "${NO_COLOR:-}" ]; then
+    printf '\033[1;31mError:\033[0m %s\n' "$*" >&2
+  else
+    printf 'Error: %s\n' "$*" >&2
+  fi
+  exit 1
+}
+
+print_banner() {
+  [ "$QUIET" -eq 1 ] && return 0
+  subtitle="$1"
+  printf '\n'
+  printf '  %s(\\(\\%s\n' "$C_B1" "$C_RST"
+  printf '  %s( -.-)%s      %s%sbunqueue installer%s  %s%s%s\n' "$C_B2" "$C_RST" "$C_BOLD" "$C_B1" "$C_RST" "$C_DIM" "$subtitle" "$C_RST"
+  printf '  %so_(")(")%s    %sOne queue. Any language.%s\n' "$C_B3" "$C_RST" "$C_DIM" "$C_RST"
+  printf '\n'
+}
 
 usage() {
   cat <<'EOF'
@@ -38,13 +103,14 @@ Usage:
   install.sh [options]
 
 Options:
-  --version <ver>       Install specific version (e.g. 2.9.26 or v2.9.26, default: latest)
+  --version <ver>       Install specific version (e.g. 2.9.29 or v2.9.29, default: latest)
   --bin-dir <dir>       Install directory (default: $HOME/.bunqueue/bin, or /usr/local/bin for --systemd)
   --no-modify-path      Do not edit shell profile files (~/.zshrc, ~/.bashrc, ~/.profile)
   --verify-attestation  Verify GitHub Sigstore build provenance via `gh attestation verify`
   --systemd             Provision hardened Linux systemd service (/etc/bunqueue, /var/lib/bunqueue)
   --uninstall           Remove installed bunqueue binary (with --systemd: remove unit, keep data)
   --dry-run             Print resolved target, URLs, and actions without modifying disk
+  -f, --force           Reinstall even when already on the target version
   -q, --quiet           Suppress informational output
   -h, --help            Show this help message
 
@@ -66,6 +132,7 @@ parse_args() {
       --systemd) SYSTEMD_MODE=1; shift ;;
       --uninstall) UNINSTALL_MODE=1; shift ;;
       --dry-run) DRY_RUN=1; shift ;;
+      -f|--force) FORCE_INSTALL=1; shift ;;
       -q|--quiet) QUIET=1; shift ;;
       -h|--help) usage; exit 0 ;;
       *) die "Unknown option: $1 (run with --help)" ;;
@@ -80,7 +147,7 @@ validate_version() {
     *[!0-9A-Za-z.-]*|""|*..*|-*|*-) die "Invalid version: $VERSION" ;;
   esac
   if ! printf '%s' "$clean" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
-    die "Invalid version: $VERSION (expected semantic version like 2.9.26)"
+    die "Invalid version: $VERSION (expected semantic version like 2.9.29)"
   fi
   VERSION="v$clean"
 }
@@ -123,13 +190,41 @@ detect_platform() {
   ARCHIVE_NAME="${BIN_NAME}.tar.gz"
 }
 
+detect_installed_version() {
+  PREV_TAG=""
+  if [ -x "$TARGET_BIN" ] && [ ! -d "$TARGET_BIN" ]; then
+    raw_ver="$("$TARGET_BIN" --version 2>/dev/null || true)"
+    parsed_ver="$(printf '%s' "$raw_ver" | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?' | head -n 1 || true)"
+    if [ -n "$parsed_ver" ]; then PREV_TAG="v$parsed_ver"; fi
+  fi
+}
+
+format_size() {
+  bytes="$1"
+  if [ "$bytes" -ge 1048576 ]; then
+    awk -v b="$bytes" 'BEGIN { printf "%.1f MB", b / 1048576 }'
+  elif [ "$bytes" -ge 1024 ]; then
+    awk -v b="$bytes" 'BEGIN { printf "%.1f KB", b / 1024 }'
+  else
+    printf '%s B' "$bytes"
+  fi
+}
+
 fetch_file() {
-  url="$1"; dest="$2"
+  url="$1"; dest="$2"; show_progress="${3:-0}"
   if command -v curl >/dev/null 2>&1; then
-    if [ "$ALLOW_HTTP" -eq 1 ]; then
-      curl -fsSL --retry 3 --retry-delay 1 --connect-timeout 15 --max-time 300 -o "$dest" "$url" || die "Download failed: $url"
+    if [ "$show_progress" -eq 1 ] && use_color && [ "$QUIET" -eq 0 ]; then
+      if [ "$ALLOW_HTTP" -eq 1 ]; then
+        curl -fL -# --retry 3 --retry-delay 1 --connect-timeout 15 --max-time 300 -o "$dest" "$url" || die "Download failed: $url"
+      else
+        curl -fL -# --proto '=https' --tlsv1.2 --retry 3 --retry-delay 1 --connect-timeout 15 --max-time 300 -o "$dest" "$url" || die "Download failed: $url"
+      fi
     else
-      curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-delay 1 --connect-timeout 15 --max-time 300 -o "$dest" "$url" || die "Download failed: $url"
+      if [ "$ALLOW_HTTP" -eq 1 ]; then
+        curl -fsSL --retry 3 --retry-delay 1 --connect-timeout 15 --max-time 300 -o "$dest" "$url" || die "Download failed: $url"
+      else
+        curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-delay 1 --connect-timeout 15 --max-time 300 -o "$dest" "$url" || die "Download failed: $url"
+      fi
     fi
   elif command -v wget >/dev/null 2>&1; then
     wget -q -T 30 -O "$dest" "$url" || die "Download failed: $url"
@@ -180,7 +275,8 @@ verify_checksum() {
   printf '%s' "$expected" | grep -Eq '^[0-9a-f]{64}$' || die "Malformed SHA-256 digest in SHA256SUMS"
   actual="$(compute_sha256 "$archive")"
   [ "$actual" = "$expected" ] || die "SHA256 checksum mismatch for $ARCHIVE_NAME (expected $expected, got $actual)"
-  ok "Verified SHA-256 checksum ($expected)"
+  short_sha="$(printf '%s' "$expected" | cut -c1-8)...$(printf '%s' "$expected" | cut -c59-64)"
+  step "Checksum" "sha256 verified ($short_sha)"
 }
 
 verify_tar_entries() {
@@ -202,27 +298,47 @@ EOF
 }
 
 update_shell_path() {
-  if [ "$NO_MODIFY_PATH" -eq 1 ] || [ "$SYSTEMD_MODE" -eq 1 ]; then
+  RELOAD_HINT=""
+  if [ "$SYSTEMD_MODE" -eq 1 ]; then
     return 0
   fi
   case ":${PATH:-}:" in *":$BIN_DIR:"*) return 0 ;; esac
+  if [ "$NO_MODIFY_PATH" -eq 1 ]; then
+    RELOAD_HINT="export PATH=\"$BIN_DIR:\$PATH\""
+    return 0
+  fi
   [ -n "${HOME:-}" ] || return 0
   esc_dir="$(printf '%s' "$BIN_DIR" | sed "s/'/'\\\\''/g")"
   sh_name="$(basename "${SHELL:-sh}")"
   case "$sh_name" in
-    zsh) rc="$HOME/.zshrc"; line="export PATH='${esc_dir}':\$PATH # bunqueue" ;;
-    bash) rc="$HOME/.bashrc"; line="export PATH='${esc_dir}':\$PATH # bunqueue" ;;
-    fish) rc="$HOME/.config/fish/config.fish"; mkdir -p "$(dirname "$rc")" 2>/dev/null || return 0; line="fish_add_path '${esc_dir}' # bunqueue" ;;
-    *) rc="$HOME/.profile"; line="export PATH='${esc_dir}':\$PATH # bunqueue" ;;
+    zsh) rc="$HOME/.zshrc"; display_rc="~/.zshrc"; line="export PATH='${esc_dir}':\$PATH # bunqueue"; reload_cmd="source ~/.zshrc" ;;
+    bash) rc="$HOME/.bashrc"; display_rc="~/.bashrc"; line="export PATH='${esc_dir}':\$PATH # bunqueue"; reload_cmd="source ~/.bashrc" ;;
+    fish) rc="$HOME/.config/fish/config.fish"; display_rc="~/.config/fish/config.fish"; mkdir -p "$(dirname "$rc")" 2>/dev/null || return 0; line="fish_add_path '${esc_dir}' # bunqueue"; reload_cmd="source ~/.config/fish/config.fish" ;;
+    *) rc="$HOME/.profile"; display_rc="~/.profile"; line="export PATH='${esc_dir}':\$PATH # bunqueue"; reload_cmd=". ~/.profile" ;;
   esac
+  RELOAD_HINT="$reload_cmd"
   if [ -f "$rc" ] && grep -Fq "# bunqueue" "$rc"; then
     return 0
   fi
   if printf '\n%s\n' "$line" >> "$rc" 2>/dev/null; then
-    ok "Added $BIN_DIR to PATH in $rc"
+    step "PATH" "added $BIN_DIR to $display_rc"
   else
-    log "Note: could not update $rc; add $BIN_DIR to your PATH manually."
+    warn "Could not update $rc; add $BIN_DIR to your PATH manually."
   fi
+}
+
+print_next_steps() {
+  [ "$QUIET" -eq 1 ] && return 0
+  printf '\n'
+  if [ -n "$RELOAD_HINT" ]; then
+    printf '  %sReload PATH in this shell:%s\n' "$C_DIM" "$C_RST"
+    printf '    %s%s%s\n\n' "$C_CYN" "$RELOAD_HINT" "$C_RST"
+  fi
+  printf '  %sNext steps:%s\n' "$C_BOLD" "$C_RST"
+  printf '    %sbunqueue top --demo%s    %sLive terminal dashboard%s\n' "$C_CYN" "$C_RST" "$C_DIM" "$C_RST"
+  printf '    %sbunqueue start%s         %sStart the queue broker%s\n' "$C_CYN" "$C_RST" "$C_DIM" "$C_RST"
+  printf '    %sbunqueue update%s        %sSelf-update in one command%s\n' "$C_CYN" "$C_RST" "$C_DIM" "$C_RST"
+  printf '\n'
 }
 
 render_systemd_unit() {
@@ -284,9 +400,9 @@ AUTH_TOKENS=$token
 EOF
     chown root:bunqueue /etc/bunqueue/bunqueue.env
     chmod 0640 /etc/bunqueue/bunqueue.env
-    ok "Created /etc/bunqueue/bunqueue.env with generated AUTH_TOKENS (0640)"
+    step "Config" "created /etc/bunqueue/bunqueue.env with generated AUTH_TOKENS (0640)"
   else
-    ok "Preserved existing /etc/bunqueue/bunqueue.env"
+    step "Config" "preserved existing /etc/bunqueue/bunqueue.env"
   fi
   render_systemd_unit > /etc/systemd/system/bunqueue.service
   chmod 0644 /etc/systemd/system/bunqueue.service
@@ -309,7 +425,7 @@ EOF
     sleep 1
   done
   [ "$hc_ok" -eq 1 ] || die "Healthcheck failed at $hc_url; inspect: journalctl -u bunqueue -n 50"
-  ok "bunqueue.service enabled, running, and healthy ($hc_url)"
+  step "Systemd" "bunqueue.service enabled, running, and healthy ($hc_url)"
 }
 
 do_uninstall() {
@@ -323,18 +439,19 @@ do_uninstall() {
     systemctl disable --now bunqueue.service 2>/dev/null || true
     rm -f /etc/systemd/system/bunqueue.service
     systemctl daemon-reload 2>/dev/null || true
-    ok "Removed bunqueue.service (preserved /var/lib/bunqueue and /etc/bunqueue)"
+    step "Systemd" "removed bunqueue.service (preserved /var/lib/bunqueue and /etc/bunqueue)"
   fi
   if [ "$DRY_RUN" -eq 1 ]; then
     log "[dry-run] Would remove $TARGET_BIN"
     return 0
   fi
   rm -f "$TARGET_BIN" "${TARGET_BIN}.prev"
-  ok "Removed $TARGET_BIN"
+  step "Removed" "$TARGET_BIN"
 }
 
 main() {
   parse_args "$@"
+  init_palette
   validate_version
   validate_base_url
   detect_platform
@@ -358,19 +475,44 @@ main() {
     fi
     exit 0
   fi
+
   resolve_tag
-  info "Installing bunqueue ${TAG} (${BIN_NAME}) -> ${TARGET_BIN}"
+  detect_installed_version
+  print_banner "${TAG} · ${TARGET_OS}/${TARGET_ARCH}${LIBC_SUFFIX}"
+
+  if [ -n "$PREV_TAG" ] && [ "$PREV_TAG" = "$TAG" ] && [ "$FORCE_INSTALL" -eq 0 ] && [ "$SYSTEMD_MODE" -eq 0 ]; then
+    step "Version" "Already up to date (${TAG})"
+    step "Installed" "${TARGET_BIN}"
+    update_shell_path
+    print_next_steps
+    exit 0
+  fi
+
+  step "Target" "${TARGET_OS}/${TARGET_ARCH}${LIBC_SUFFIX} (${ARCHIVE_NAME})"
+  if [ -n "$PREV_TAG" ] && [ "$PREV_TAG" != "$TAG" ]; then
+    step "Version" "${PREV_TAG} -> ${TAG}"
+  else
+    step "Version" "${TAG}"
+  fi
+
   TMP_DIR="$(umask 077 && mktemp -d "${TMPDIR:-/tmp}/bunqueue-install.XXXXXX")"
   archive_path="$TMP_DIR/$ARCHIVE_NAME"
   sums_path="$TMP_DIR/SHA256SUMS"
-  fetch_file "${DOWNLOAD_BASE%/}/releases/download/${TAG}/${ARCHIVE_NAME}" "$archive_path"
-  fetch_file "${DOWNLOAD_BASE%/}/releases/download/${TAG}/SHA256SUMS" "$sums_path"
+  t_start="$(date +%s)"
+  fetch_file "${DOWNLOAD_BASE%/}/releases/download/${TAG}/${ARCHIVE_NAME}" "$archive_path" 1
+  t_end="$(date +%s)"
+  dl_secs=$((t_end - t_start))
+  dl_bytes="$(wc -c < "$archive_path" | tr -d '[:space:]')"
+  step "Download" "$(format_size "$dl_bytes") in ${dl_secs}s"
+  fetch_file "${DOWNLOAD_BASE%/}/releases/download/${TAG}/SHA256SUMS" "$sums_path" 0
   verify_checksum "$archive_path" "$sums_path"
+
   if [ "$VERIFY_ATTESTATION" -eq 1 ]; then
     command -v gh >/dev/null 2>&1 || die "--verify-attestation requires GitHub CLI (gh)"
     gh attestation verify "$archive_path" --repo "$REPO" >/dev/null || die "Sigstore attestation verification failed"
-    ok "Verified GitHub Sigstore build provenance"
+    step "Provenance" "GitHub Sigstore attestation verified"
   fi
+
   verify_tar_entries "$archive_path"
   tar -xzf "$archive_path" -C "$TMP_DIR"
   staged_bin="$TMP_DIR/$BIN_NAME"
@@ -382,6 +524,7 @@ main() {
     fi
     die "Smoke check failed: extracted binary could not run --version ($ver_out)"
   fi
+
   if [ "$SYSTEMD_MODE" -eq 1 ]; then
     install -d -m 0755 "$BIN_DIR"
   else
@@ -399,11 +542,10 @@ main() {
     die "Post-install smoke check failed; restored previous binary"
   fi
   rm -f "$backup"
-  ok "Installed $ver_out at $TARGET_BIN"
+  step "Installed" "$ver_out -> $TARGET_BIN"
   update_shell_path
-  [ "$SYSTEMD_MODE" -eq 1 ] && provision_systemd
-  log ""
-  log "Run 'bunqueue top --demo' to open the live terminal UI, or 'bunqueue start' to run a broker."
+  if [ "$SYSTEMD_MODE" -eq 1 ]; then provision_systemd; fi
+  print_next_steps
 }
 
 main "$@"

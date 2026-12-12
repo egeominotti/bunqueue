@@ -7,6 +7,8 @@ import { runDoctorCommand } from './commands/doctor';
 import { renderDoctorHelp } from './commands/doctorArgs';
 import { runServer } from './commands/server';
 import { runHealthcheck } from './commands/healthcheck';
+import { runUpdateCommand } from './commands/update';
+import { renderUpdateHelp } from './commands/updateArgs';
 import { renderTopHelp } from './top/args';
 import { runTopCommand } from './top/runner';
 import {
@@ -38,6 +40,7 @@ function helpFor(command: string | undefined, color: boolean): string {
   if (command === 'cron') return renderCronAddHelp();
   if (command === 'doctor') return renderDoctorHelp();
   if (command === 'top') return renderTopHelp();
+  if (command === 'update' || command === 'upgrade') return renderUpdateHelp();
   return renderHelp(color);
 }
 
@@ -70,6 +73,10 @@ async function executeLocalCommand(
 
   if (command === 'doctor') {
     process.exit(await runDoctorCommand(args, options));
+  }
+
+  if (command === 'update' || command === 'upgrade') {
+    process.exit(await runUpdateCommand(args, options));
   }
 
   if (!isBackupCommand(command)) return false;

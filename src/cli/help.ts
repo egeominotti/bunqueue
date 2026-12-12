@@ -95,6 +95,7 @@ MONITORING:
   version                         Show client and server version
   doctor [options]                Run diagnostics (--deep, --tcp, --sqlite, --pg, --systemd)
   top [options]                   Live terminal dashboard (TUI)
+  update [options]                Check for updates or self-update standalone binary (alias: upgrade)
 
 BACKUP (S3):
   backup now                      Create backup immediately

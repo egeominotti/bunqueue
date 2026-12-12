@@ -190,6 +190,7 @@ describe('production-grade installer: docs/public/install.sh', () => {
     expect(out).toContain('--verify-attestation');
     expect(out).toContain('--uninstall');
     expect(out).toContain('--dry-run');
+    expect(out).toContain('--force');
   });
 
   test('rejects invalid or hostile --version arguments before any network call', async () => {
@@ -354,10 +355,105 @@ describe('production-grade installer: docs/public/install.sh', () => {
     expect(shText).toContain('umask 077 && mktemp -d');
     expect(shText).toContain('[ ! -L "$staged_bin" ] && [ -f "$staged_bin" ]');
   });
+
+  test('fast-paths already-up-to-date installs unless --force is passed, shows upgrade diff, and prints shell reload + bunqueue update next steps', async () => {
+    const { binName, archiveName } = detectHostAsset();
+    let downloads = 0;
+    const archive23 = buildTarGz({ [binName]: '#!/bin/sh\necho "bunqueue v2.9.23"\n' });
+    const archive24 = buildTarGz({ [binName]: '#!/bin/sh\necho "bunqueue v2.9.24"\n' });
+    const sum23 = `${sha256Hex(archive23)}  ${archiveName}\n`;
+    const sum24 = `${sha256Hex(archive24)}  ${archiveName}\n`;
+    let port = 0;
+    const server = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      fetch(req): Response {
+        const url = new URL(req.url);
+        if (url.pathname === '/releases/latest') {
+          return Response.redirect(`http://127.0.0.1:${port}/releases/tag/v2.9.24`, 302);
+        }
+        if (url.pathname === '/releases/tag/v2.9.24') return new Response('ok', { status: 200 });
+        if (url.pathname === `/releases/download/v2.9.23/${archiveName}`) {
+          downloads++;
+          return new Response(Buffer.from(archive23));
+        }
+        if (url.pathname === '/releases/download/v2.9.23/SHA256SUMS') return new Response(sum23);
+        if (url.pathname === `/releases/download/v2.9.24/${archiveName}`) {
+          downloads++;
+          return new Response(Buffer.from(archive24));
+        }
+        if (url.pathname === '/releases/download/v2.9.24/SHA256SUMS') return new Response(sum24);
+        return new Response('not found', { status: 404 });
+      },
+    });
+    port = server.port ?? 0;
+    servers.push(server);
+    const base = `http://127.0.0.1:${port}`;
+    const home = makeTempDir('bq-ux-');
+    const binDir = join(home, '.bunqueue', 'bin');
+
+    // Fresh install of v2.9.23
+    const first = await runInstaller(['--version', '2.9.23', '--bin-dir', binDir], {
+      HOME: home,
+      SHELL: '/bin/zsh',
+      BUNQUEUE_DOWNLOAD_BASE: base,
+    });
+    expect(first.exitCode).toBe(0);
+    expect(downloads).toBe(1);
+    expect(first.stdout).toContain('bunqueue installer');
+    expect(first.stdout).toContain('bunqueue update');
+    expect(first.stdout).toContain('source');
+    expect(first.stdout).not.toContain('\x1b[');
+
+    // Upgrade v2.9.23 -> v2.9.24
+    const upg = await runInstaller(['--bin-dir', binDir], {
+      HOME: home,
+      SHELL: '/bin/zsh',
+      BUNQUEUE_DOWNLOAD_BASE: base,
+    });
+    expect(upg.exitCode).toBe(0);
+    expect(downloads).toBe(2);
+    expect(upg.stdout).toContain('v2.9.23 -> v2.9.24');
+
+    // Already up to date on v2.9.24 -> skips download
+    const same = await runInstaller(['--bin-dir', binDir], {
+      HOME: home,
+      SHELL: '/bin/zsh',
+      BUNQUEUE_DOWNLOAD_BASE: base,
+    });
+    expect(same.exitCode).toBe(0);
+    expect(downloads).toBe(2);
+    expect(same.stdout).toContain('Already up to date');
+
+    // --force bypasses up-to-date fast path and downloads again
+    const forced = await runInstaller(['--force', '--bin-dir', binDir], {
+      HOME: home,
+      SHELL: '/bin/zsh',
+      BUNQUEUE_DOWNLOAD_BASE: base,
+    });
+    expect(forced.exitCode).toBe(0);
+    expect(downloads).toBe(3);
+
+    // Reinstalling over an existing broken/non-semver binary must repair it instead of aborting under set -eu
+    writeFileSync(join(binDir, 'bunqueue'), '#!/bin/sh\nexit 1\n', 'utf8');
+    chmodSync(join(binDir, 'bunqueue'), 0o755);
+    const repair = await runInstaller(['--bin-dir', binDir, '--no-modify-path'], {
+      HOME: home,
+      SHELL: '/bin/zsh',
+      BUNQUEUE_DOWNLOAD_BASE: base,
+    });
+    expect(repair.exitCode).toBe(0);
+    expect(downloads).toBe(4);
+    expect(
+      Bun.spawnSync([join(binDir, 'bunqueue'), '--version'])
+        .stdout.toString()
+        .trim()
+    ).toBe('bunqueue v2.9.24');
+  });
 });
 
 describe('production-grade installer: docs/public/install.ps1', () => {
-  test('exists and enforces TLS 1.2, SHA256SUMS verification, zip safety, and Windows targets', () => {
+  test('exists and enforces TLS 1.2, SHA256SUMS verification, zip safety, UX flags, and Windows targets', () => {
     expect(existsSync(PS1_INSTALLER)).toBe(true);
     const script = readFileSync(PS1_INSTALLER, 'utf8');
     expect(script).toContain('Tls12');
@@ -370,6 +466,16 @@ describe('production-grade installer: docs/public/install.ps1', () => {
     expect(script).toContain('-VerifyAttestation');
     expect(script).toContain('-Uninstall');
     expect(script).toContain('-DryRun');
+    expect(script).toContain('-Force');
+    expect(script).toContain('Already up to date');
+    expect(script).toContain('bunqueue update');
+    expect(script).toContain('NO_COLOR');
     expect(script).toContain('GetFullPath');
+
+    // Pure ASCII without UTF-8 BOM guarantees `irm ... | iex` works identically on PS 5.1 & 7+.
+    const rawBytes = readFileSync(PS1_INSTALLER);
+    expect(rawBytes[0] === 0xef && rawBytes[1] === 0xbb && rawBytes[2] === 0xbf).toBe(false);
+    const firstNonAscii = rawBytes.findIndex((b) => b > 0x7f);
+    expect(firstNonAscii).toBe(-1);
   });
 });

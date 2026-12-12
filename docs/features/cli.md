@@ -4,7 +4,7 @@
 
 ## Purpose & Scope
 
-The `bunqueue` executable either boots the server (`bunqueue` bare, `start`, or leading `-flag`) or acts as a one-shot TCP client / local operator tool (`doctor`, `healthcheck`, `top`, `backup`, `version`). Network commands build schemaless MessagePack `{ cmd, ... }` payloads, send one command over a short-lived TCP+TLS+Auth socket, and render colorized tables or ANSI-free `--json`.
+The `bunqueue` executable either boots the server (`bunqueue` bare, `start`, or leading `-flag`) or acts as a one-shot TCP client / local operator tool (`doctor`, `healthcheck`, `top`, `backup`, `version`, `update`). Network commands build schemaless MessagePack `{ cmd, ... }` payloads, send one command over a short-lived TCP+TLS+Auth socket, and render colorized tables or ANSI-free `--json`.
 
 Delegated: queue logic (server), server bootstrap ([Configuration](./configuration.md)), wire framing (`FrameParser` / native MessagePack, [TCP Protocol](./tcp-protocol.md)), and SDK connection pooling ([Client Transport](./client-transport.md)).
 
@@ -24,7 +24,7 @@ Delegated: queue logic (server), server bootstrap ([Configuration](./configurati
 | `rate-limit set\|clear` · `concurrency set\|clear` | `RateLimit`, `RateLimitClear`, `SetConcurrency`, `ClearConcurrency` |
 | `stats` / `metrics` / `health` / `ping` | `Stats` / `Prometheus` / `Stats` / `Ping` |
 
-**Local commands:** `start` (server), `version`, `doctor`, `healthcheck`, `top`, `backup now|create|list|restore|status`.
+**Local commands:** `start` (server), `version`, `doctor`, `healthcheck`, `top`, `update` (alias `upgrade`), `backup now|create|list|restore|status`.
 
 ## Parsing, Transport & Local Commands
 
@@ -42,6 +42,7 @@ Delegated: queue logic (server), server bootstrap ([Configuration](./configurati
 - **`doctor` (`commands/doctor*.ts`):** HTTP `/health` check (brackets bare IPv6 hosts) plus optional deep checks: `--deep`, `--tcp` (TCP/TLS + `Auth` + `Hello` + `Ping` RTT), `--sqlite <path>` (WAL, `PRAGMA quick_check`, disk headroom), `--pg <url>` (PG 17+ connectivity & replay indexes, credentials stripped), `--systemd`, `--http-port`.
 - **`healthcheck [url]` (`commands/healthcheck.ts`):** shell-free container probe targeting `http://127.0.0.1:<HTTP_PORT>/health` (HTTP/HTTPS only, no redirects, 5 s deadline, requires `{ status: "healthy" }`, ignores unrelated TCP env vars, never opens storage).
 - **`backup` (`commands/backup.ts`):** resolves config file + SQLite `dataPath` (refuses memory/PostgreSQL) + `S3_*`/`AWS_*` credentials; `restore` requires explicit `--force` (`-f`), rejecting `--force=false`, surplus positionals, and short-option clusters.
+- **`update` / `upgrade` (`commands/update{,Args,Detect,Download,Archive,Render}.ts`):** checks latest GitHub release (`/releases/latest`) or explicit `--version <ver>` over HTTPS (`BUNQUEUE_DOWNLOAD_BASE` allows localhost HTTP only in tests), classifies install method (`standalone`, `homebrew` via `realpathSync`, `bun-global`, `npm-global`, `docker`, `source-dev`), supports `--check` (text & `--json`) everywhere without touching disk, prints safe package-manager guidance for non-standalone installs, and performs standalone self-updates with already-up-to-date fast path (`--force` overrides), streaming TTY progress bar, mandatory fail-closed `SHA256SUMS` verification, optional `--verify-attestation`, single-entry tar/zip path-traversal checks, pre-swap & post-swap `--version` smoke checks, and atomic binary swap with automatic rollback (`.prev` on POSIX, `.old` rename-in-place on Windows). Shares the cyber-gradient brand header and `NO_COLOR`/pipe policy with `docs/public/install.sh` and `docs/public/install.ps1`.
 - **`top` (`src/cli/top/*.ts`):** zero-dependency `k9s`/`btop`-style live TUI over persistent TCP+TLS+Auth (plus `--demo` 3-node PG cluster simulator, `--once` snapshot, and `--json`). Views: Queues, Workers, Crons, DLQ Triage (error clustering + scrubbing), Webhooks, Activity, `[7] Workflows` (read-only SQLite/PG workflow inspector + transactional `waitFor` signal sender), and `[8] Nodes` (automatic single-VIP PG peer discovery via `DashboardOverview.cluster` and direct `--nodes`/`BUNQUEUE_NODES` multi-node concurrent polling up to 64 endpoints with shared-PG deduplication, failover, node pinning, and `y/N`-gated live broker controls). Scrubs all ANSI/control sequences from server strings and restores terminal state idempotently on exit/signals.
 
 ## Invariants & Edge Cases

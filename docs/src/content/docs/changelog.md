@@ -11,6 +11,11 @@ head:
 
 ## [Unreleased]
 
+### New in the CLI & installers
+
+- **`bunqueue update` (alias `bunqueue upgrade`) self-update command (`src/cli/commands/update*.ts`):** Added a zero-dependency CLI self-updater that auto-detects the install method (`standalone`, `homebrew` via symlink `realpathSync`, `bun-global`, `npm-global`, `docker`, `source-dev`), resolves the latest GitHub release (or `--version <ver>`) over HTTPS with strict semver comparison, supports `--check` (text and `--json`) everywhere, prints safe upgrade commands for package-manager and Docker installs without touching managed files, and self-updates standalone binaries with an already-up-to-date fast path (`--force` reinstalls), streaming TTY progress bar, fail-closed `SHA256SUMS` verification, optional `--verify-attestation`, safe single-entry archive extraction, pre-swap and post-swap `--version` smoke checks, and atomic binary replacement with automatic rollback (`.prev` on POSIX, `.old` rename-in-place on Windows).
+- **Upgraded `install.sh` and `install.ps1` terminal UX (`docs/public/install.{sh,ps1}`):** Added the cyber-gradient brand header (truecolor/16-color/`NO_COLOR` parity), already-up-to-date fast path (`--force` / `-Force` to reinstall), version upgrade diffs (`vOLD -> vNEW`), live TTY download progress (`curl -#`) with size and elapsed duration, aligned step output, copy-pasteable shell `PATH` reload hints (`source ~/.zshrc`, etc.), and a `Next steps` block (`bunqueue top --demo`, `bunqueue start`, `bunqueue update`) while preserving strict POSIX `sh`, PowerShell 5.1+, and all existing security invariants.
+
 ### Other improvements
 
 - **Prepared `bunqueue-client@0.2.7` TypeScript SDK release (`sdk/typescript/`):** Bumped `bunqueue-client` to `0.2.7` (`package.json`, `src/index.ts`, `src/legacy.ts`), dated `sdk/typescript/CHANGELOG.md` (`2026-12-12`) covering full BullMQ v5 parity (`C24-C26`, `lockRenewalFailed`, `KeepJobs`, `backoffStrategy`/`jitter`, runtime `class Job`, `QueueEventsProducer`, `keepLastIfActive`, `SandboxedWorker` GA), native MessagePack hotpaths, lazy `AbortController` (`+34.1%` Bun / `+36.0%` Node.js drain, `-16.3%` RSS), and lockless `ACKB` PostgreSQL fix, and aligned `sdk/typescript/README.md` (`C01-C26`) and `docs/features/polyglot-sdks.md`.

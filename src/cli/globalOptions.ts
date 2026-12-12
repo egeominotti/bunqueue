@@ -229,7 +229,10 @@ export function parseGlobalOptions(allArgs = process.argv.slice(2)): {
       json = true;
     } else if (arg === '--help' || (arg === '-h' && commandArgs.length === 0)) {
       help = true;
-    } else if (arg === '--version' || (arg === '-v' && commandArgs.length === 0)) {
+    } else if (
+      (arg === '--version' && commandArgs[0] !== 'update' && commandArgs[0] !== 'upgrade') ||
+      (arg === '-v' && commandArgs.length === 0)
+    ) {
       version = true;
     } else if (arg.startsWith('--host=')) {
       // `--host=` / `--port=` (empty) mean "not given": env or default, as in 2.9.10.
@@ -249,8 +252,12 @@ export function parseGlobalOptions(allArgs = process.argv.slice(2)): {
     }
   }
 
-  // The HTTP-only probe never uses TCP settings or their diagnostics.
-  if (commandArgs[0] === 'healthcheck') {
+  // HTTP-only probe and self-updater never use TCP settings or their diagnostics.
+  if (
+    commandArgs[0] === 'healthcheck' ||
+    commandArgs[0] === 'update' ||
+    commandArgs[0] === 'upgrade'
+  ) {
     return {
       options: { host: 'localhost', port: DEFAULT_CLIENT_PORT, json, help, version },
       commandArgs,

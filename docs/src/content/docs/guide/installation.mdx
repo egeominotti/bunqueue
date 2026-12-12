@@ -27,7 +27,7 @@ Install `bunqueue` in Bun for embedded, server, and CLI usage, install a lightwe
 
 ## Single binary (no Bun required)
 
-Install one self-contained `bunqueue` executable (broker, CLI, `bunqueue top`, and `bunqueue doctor`). Every install verifies `SHA256SUMS` fail-closed, checks archive paths, smoke-tests `--version`, and swaps atomically with rollback.
+Install one self-contained `bunqueue` executable (broker, CLI, `bunqueue top`, `bunqueue doctor`, and `bunqueue update`). Every install verifies `SHA256SUMS` fail-closed, checks archive paths, smoke-tests `--version`, swaps atomically with rollback, and skips re-downloading when already up to date (`--force` / `-Force` reinstalls).
 
 <Tabs syncKey="installer-os">
 <TabItem label="macOS & Linux">
@@ -68,7 +68,8 @@ Pins an immutable release tag and verifies GitHub Sigstore SLSA build provenance
 </TabItem>
 </Tabs>
 
-- **Installer flags:** `--version` (`-Version`), `--bin-dir` (`-InstallDir`), `--no-modify-path` (`-NoModifyPath`), `--verify-attestation` (`-VerifyAttestation`), `--systemd` (Linux), `--uninstall` (`-Uninstall`), `--dry-run` (`-DryRun`).
+- **Self-update (`bunqueue update`):** standalone binaries self-update in one command (`bunqueue update` or `bunqueue upgrade`) with live progress, `SHA256SUMS` verification, `--check`, `--version <ver>`, `--force`, `--verify-attestation`, and `--json`. On Homebrew, `bun`/`npm` global, or Docker installs, `bunqueue update` detects the manager and prints the exact safe upgrade command without modifying managed files.
+- **Installer flags:** `--version` (`-Version`), `--bin-dir` (`-InstallDir`), `--force` (`-Force`), `--no-modify-path` (`-NoModifyPath`), `--verify-attestation` (`-VerifyAttestation`), `--systemd` (Linux), `--uninstall` (`-Uninstall`), `--dry-run` (`-DryRun`).
 - **Package managers & archives:** each [GitHub Release](https://github.com/egeominotti/bunqueue/releases) publishes `SHA256SUMS`, prebuilt archives for Linux (glibc/musl x64/arm64), macOS (x64/arm64), and Windows (x64/arm64), plus Homebrew (`bunqueue.rb`), Scoop (`bunqueue.json`), and Winget manifests.
 
 ## Docker
