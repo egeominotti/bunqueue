@@ -1,6 +1,6 @@
 # bunqueue
 
-> bunqueue (v2.9.28) is a free, MIT-licensed job queue and durable workflow engine for everyday background jobs, AI apps, LLM APIs, and GPU workers. Written in TypeScript for Bun, it runs in memory or on one-file SQLite WAL by default, scales to active-active multi-broker clusters on PostgreSQL 17-19, offers 4 official SDKs (TypeScript, Python, Go, Rust; C01-C23 conformant), and ships a native 79-tool MCP server with zero runtime dependencies.
+> bunqueue (v2.9.29) is a free, MIT-licensed job queue and durable workflow engine for everyday background jobs, AI apps, LLM APIs, and GPU workers. Written in TypeScript for Bun, it runs in memory or on one-file SQLite WAL by default, scales to active-active multi-broker clusters on PostgreSQL 17-19, offers 4 official SDKs (TypeScript, Python, Go, Rust; C01-C26 conformant), and ships a native 79-tool MCP server with zero runtime dependencies.
 
 Key facts:
 - AI & GPU primitives: 64-bit weighted TPM rate limiting (`weight`), stateless capability/GPU tag routing (`tags` with `@>` ALL containment and strict group FIFO), multi-tier overflow pull predicates (`minWaitMs`, `minWaiting`), and bounded worker-to-client incremental streaming (`job.stream()`, TCP `SubscribeJobStream`, HTTP SSE `GET /jobs/:id/stream` with `Last-Event-ID` replay and PostgreSQL v27 cross-broker fan-out).
@@ -123,6 +123,7 @@ Key facts:
 
 - [Changelog](https://bunqueue.dev/changelog/): Full release history (Markdown: https://bunqueue.dev/changelog.md)
 - [Blog Index](https://bunqueue.dev/blog/): Engineering articles and milestone release notes
+- [Blog: bunqueue v2.9.29](https://bunqueue.dev/blog/bunqueue-v2-9-29/): Production-grade `SandboxedWorker` GA with OS child-process isolation (`isolation: 'process'`) and hard RSS watchdog, 100% BullMQ v5 parity (`lockRenewalFailed`, `KeepJobs`, custom `backoffStrategy`/`jitter`, runtime `class Job`, `keepLastIfActive`, dynamic active-parent children), zero-decode TCP `job.data` pass-through (`+68.8%` to `+83.3%` 2KB bulk ingest, `-48.6%` broker RSS), `+44.5%` SQLite WAL drain, `+25.4%` to `+36.0%` drain across all 4 SDKs, and the 8-Act Omega Certification Suite
 - [Blog: bunqueue v2.9.28](https://bunqueue.dev/blog/bunqueue-v2-9-28/): Zero runtime dependencies with a native pure-TypeScript MessagePack codec, direct `CompactJob[MSGPACK_ENCODE]`, -40.7% SQLite WAL write amplification (schema v38), PostgreSQL v28 index cleanup, Elysia-style editorial docs, `/table-of-content/` hub, and 16-lesson Interactive Tutorial
 - [Blog: Cutting 1M-Job Memory Footprint by 60.5%](https://bunqueue.dev/blog/cutting-memory-footprint-60-percent/): CompactJob, parallel heap columns, Float64Array temporal chunks, flyweight JobLocation, -60.5% RSS (784 B/job), and -64.6% TCP p99 pickup latency
 - [Blog: bunqueue v2.9.27](https://bunqueue.dev/blog/bunqueue-v2-9-27/): Weighted TPM rate limits, capability tag routing, live SSE streaming, overflow tiers, worker attribution, -60.5% 1M-job RAM, -81.5% npm files, faster SQLite WAL / TCP / Workflows / MCP HTTP / 4-language SDK workers, and PostgreSQL HA v27

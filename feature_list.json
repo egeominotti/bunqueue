@@ -1071,6 +1071,18 @@
       "issue": null
     },
     {
+      "id": "release-2.9.29",
+      "name": "Release v2.9.29 (SandboxedWorker process isolation GA, 100% BullMQ v5 parity, zero-decode MessagePack, +44.5% SQLite WAL drain, 8-Act Omega Certification)",
+      "description": "User-authorized preparation of bunqueue v2.9.29 (15 commits since v2.9.28, zero breaking API changes, zero schema migrations): bump root package.json to 2.9.29, regenerate TypeDoc API reference from full clone (adding 9 internal helper types to typedoc.json intentionallyNotExported, BROKEN_DEFINED_IN=0), date docs/src/content/docs/changelog.md (## [2.9.29] - 2026-12-12) with code-audited Upgrade notes, align pinned Docker tags across README.md and all 5 guides plus HomeHero/HomeKubernetes/llms.txt, hand-write docs/src/content/docs/blog/bunqueue-v2-9-29.md (bun-v1.4.3 structure, 100% traced numbers, click-to-zoom .k8s-iso diagram, 0 em/en dashes), run all mandatory release gates (bun run test:sandbox, bun run test:sandbox:sdk, fresh disposable Proxmox Debian 13 KVM proxmox-gate.sh), pass Pre-Commit Release Skeptic, and commit locally pending explicit user push and npm_version=2.9.29 dispatch authorization.",
+      "dependencies": [
+        "release-2.9.28"
+      ],
+      "status": "in-progress",
+      "branch": "release-2.9.29",
+      "evidence": "PARTIAL 2026-12-12 (prepared and gated on main, base 1ed7a263, frozen gated tree 94beb287008d8d38cedbd00064416369ff2bdf7a, post-gate state-only delta verified via gate-delta.sh exit 3; pending Pre-Commit Release Skeptic PASS, local commit, and explicit user authorization for push & npm_version=2.9.29): bumped package.json to 2.9.29, added 9 internal helper types to typedoc.json intentionallyNotExported and regenerated TypeDoc docs:api on full clone (BROKEN_DEFINED_IN=0, check:docs-data OK: 141 assets, matches v2.9), dated changelog.md (## [2.9.29] - 2026-12-12) with audited Upgrade notes, aligned Docker tags across README.md/5 guides/HomeHero/HomeKubernetes/llms.txt, hand-wrote docs/src/content/docs/blog/bunqueue-v2-9-29.md (15 commits since v2.9.28, bun-v1.4.3 structure, 0 em/en dashes, 100% traced numbers, generate-release-posts.ts --check OK: 266 posts), Astro docs build PASS (372 pages + validate:discovery OK: 84 full-text pages, 115 sitemap URLs), docs+harness+pack tests 128/0, typecheck (1,063 + 2,587), format:check (2,757), ./init.sh GREEN (187/0). All 3 mandatory release gates PASS on exact tree 94beb287: (1) bun run test:sandbox PASS in 5.17 min (unit 12,861/0/571 483,487 expects, tcp 553/0/0, embedded 349/0/0, anomalies none; artifacts/test-sandbox/2026-12-12T11-34-29.793Z/summary.md); (2) bun run test:sandbox:sdk PASS in 9.70 min (typescript 1,221/0/0 incl. workerd 20/20, python 366/0/0, go 230/0/1, rust 213/0/1, 26/26 C01-C26 CONFORMANT SQLite + PG, 0 anomalies, 0 survivors; artifacts/test-sandbox-sdk/2026-12-12T11-40-44.008Z/summary.md); (3) fresh Proxmox Debian 13 KVM VM gate scripts/proxmox-gate.sh exit 0 in 9m45s (vmid 240 destroyed+purged rc=0, qm list empty; unit 13,146/0/571, tcp 553/553, embedded 349/349, typecheck, format, tinyfs 9/0; artifacts/machines/20261212T113427Z/manifest.md). Also note Omega 8/8 certification PASS on identical src/sdk tree at 0f7d4f94 (artifacts/omega-certification/2026-12-12T10-54-39Z/).",
+      "issue": null
+    },
+    {
       "id": "release-sdk-ts-0.2.5",
       "name": "Release bunqueue-client 0.2.5 to npm via sdk-release.yml",
       "description": "User-authorized npm release of bunqueue-client 0.2.5 (sdk/typescript): bump version from 0.2.4 to 0.2.5 in sdk/typescript/package.json, src/index.ts, and src/legacy.ts, date sdk/typescript/CHANGELOG.md (## [0.2.5] - 2026-12-04) with verified tarball stats, align docs/features/polyglot-sdks.md and docs/src/content/docs/changelog.md, pass test:sandbox + test:sandbox:sdk + Pre-Commit/Pre-Push Skeptic, merge PR to main, dispatch sdk-release.yml on main, and verify live npm publication and sdk-ts-v0.2.5 tag.",
@@ -1294,6 +1306,16 @@
       "status": "done",
       "branch": "feat-startup-banner-ux",
       "evidence": "2026-12-09, landed on main in commit 6d6caaea71e498c074c6841172e33b2b9d14f206 (base 30ff16e1, branch feat-startup-banner-ux, gated tree 1e7a5bed4fe805f7e61e76ee60b4a9cb25a4914f, Pre-Commit Skeptic R2 PASS, Pre-Push Skeptic PASS, CI run 48381761372 attempt 2 GREEN / ci-watch.sh exit 3: https://github.com/egeominotti/bunqueue/actions/runs/48381761372; attempt-1 PG timing flake tracked as postgres-pull-minwait-test-timing-flake): extracted pure unit-testable startup banner (src/infrastructure/server/banner.ts 295L) and leaf-only helpers/brand header (bannerFormat.ts 216L, imported directly by src/cli/help.ts 238L cutting help bundle from 1.48 MB to 11.4 KB with zero QueueManager dependency) from bootstrap.ts (295->252L, guarded with non-fatal try/catch), added PostgresQueueManager.getBrokerId() (cloud.ts 74L), added RED->GREEN test/startup-banner.test.ts (14 tests), remediated all 12 Pre-Commit Skeptic R1 findings, and updated docs/architecture.md, docs/features/{configuration,cli}.md, and changelog.md [Unreleased]. Gates PASS on 1e7a5bed: focused suites 59/0, bun run typecheck (1,013 + 2,475), bun run format:check (2,646), ./init.sh GREEN (180/0), bun run test:sandbox PASS in 5.28 min (unit 12541/0/535 447,410 expects, tcp 553/0/0 anomalies none, embedded 349/0/0 anomalies none; artifacts/test-sandbox/2026-12-09T18-49-30.715Z/summary.md).",
+      "issue": null
+    },
+    {
+      "id": "tcp-client-command-timeout-ci-flake",
+      "name": "Stabilize tight 650ms upper-bound timer assertion in test/tcp-client-command-timeout.test.ts on loaded CI runners",
+      "description": "CI run 48967760121 attempt 1 on docs-only commit 1ed7a263 failed Unit Tests (2/3) at test/tcp-client-command-timeout.test.ts:106 because a 500ms commandTimeout timer woke at 716ms on a loaded runner against expect(elapsed).toBeLessThan(650). Rerun attempt 2 passed GREEN. Relax or decouple the upper-bound wall-clock margin so loaded runners do not flake while still verifying the timeout fires promptly.",
+      "dependencies": [],
+      "status": "not-started",
+      "branch": null,
+      "evidence": "",
       "issue": null
     },
     {
