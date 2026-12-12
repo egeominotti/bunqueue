@@ -271,6 +271,63 @@ runs exit `5` and are never release evidence. CI script tests needing `node -p` 
 `node` to `process.execPath` inside their temp `PATH` so Bun-only VMs execute them
 without exceptions.
 
+### Omega Certification Suite (`test:omega` / `test:omega:proxmox`)
+
+Full-system zero-mock end-to-end certification spanning all runtimes, storage backends,
+transports, and failure modes across 8 interlocking acts (`scripts/omega/` and
+`scripts/proxmox-omega.sh`):
+
+```bash
+# Local diagnostic run (Acts 2-6 and 8; add BUNQUEUE_TEST_POSTGRES_URL for Act 7)
+bun run test:omega
+
+# Full 8-Act Linux certification on a clean disposable Debian 13 Proxmox KVM VM
+export BUNQUEUE_PROXMOX_HOST=root@<proxmox-host>
+bun run test:omega:proxmox HEAD
+```
+
+- **Act 1 (`scripts/omega/act1-polyglot.sh`):** Live 4-language relay on dynamic ports and
+  an isolated temp workspace (`Go` 200 orders + 10 decoys, `Node.js` `bunqueue-client` 100
+  orders -> `Python` tag-filtered worker with `ack_batch`, `job.stream()`, and SHA-256 ->
+  `Rust --release` worker in a standalone temp crate with FNV-1a chain and bounded 30s
+  timeout -> `Bun SandboxedWorker(process)` across 4 OS PIDs verifying 300/300
+  cryptographic chains and 10/10 untouched decoys).
+- **Act 2 (`scripts/omega/act2-crash-recovery.ts`, `act2-workflow-restart.ts`):** Mid-flight
+  broker `SIGKILL` and cold SQLite WAL restart verifying exact ledger sum conservation
+  (`1,000` jobs summing to `499,500`), `50` delayed jobs, `15` `FlowProducer` trees,
+  `10` `keepLastIfActive` keys with zero superseded runs, `5` crons, and cold SQLite
+  `Workflow` resume with exact-once step 1 execution.
+- **Act 3 (`scripts/omega/act3-hostile-sandbox.ts`):** `SandboxedWorker(process)` chaos
+  mixing `120` healthy IPC jobs with OOM (`maxMemory: 95` MB RSS kill), infinite loop
+  timeout, self-`SIGKILL`, `DataCloneError` (zero retries), `UnrecoverableError` (zero
+  retries), `DelayedError` (`updateData` across IPC + zero attempts burned + recovery),
+  and live `Observable` cancellation (`cancelJob()`).
+- **Act 4 (`scripts/omega/act4-bullmq-parity.ts`):** Strict FIFO groups (`5` tenants x
+  `15` jobs), dynamic active-parent `moveToWaitingChildren`, custom `backoffStrategy` with
+  `jitter: 0` delay-spacing verification, `KeepJobs { count: 3 }`, `class Job` /
+  `Job.fromId`, manual mode (`getNextJob` + `extendJobLocks` + `processJobManually`), and
+  Simple Mode `Bunqueue` middleware.
+- **Act 5 (`scripts/omega/act5-transports.ts`):** HTTP REST (strictly descending
+  `asc=false` ordering), `/prometheus`, `/dashboard`, 20-client SSE (`1.2s` silent TTFT,
+  `800` frames, bounded client timeouts), 10-client WebSocket, HMAC-SHA256 webhook
+  verification, native TLS with live `prepareTlsReload().commit()` certificate rotation,
+  `QueueEvents`/`QueueEventsProducer`, and `queue.forward()` edge store-and-forward with
+  central queue arrival verification.
+- **Act 6 (`scripts/omega/act6-durable-ai-cli.ts`):** Full Workflow DSL (`parallel`,
+  `branch`, `map`, `doWhile`, `sleep`, `subWorkflow`, `waitFor`/`signal` with every step
+  output asserted), reverse-order Saga compensation, `AgentJournal` exact-once
+  `runAgentEffect` across cold reopen, real MCP Streamable HTTP (`bunqueue_add_job`
+  JSON-RPC payload verified), and real CLI `push`/`stats` structured JSON checks.
+- **Act 7 (`scripts/omega/act7-postgres-ha.ts`):** 2-broker active-active PostgreSQL HA
+  (fails closed when `OMEGA_REQUIRE_POSTGRES=1`) with live Broker A `SIGKILL` failover
+  proving both Broker A pre-kill processing and Broker B post-kill takeover (`300/300`
+  jobs + `10/10` `FlowProducer` trees) plus `10` PostgreSQL workflows with output
+  verification.
+- **Act 8 (`scripts/omega/act8-hygiene.ts` + OS check):** Zero leaked `QueueManager`
+  collections across all 15 memory counters after `3x1,000` drains and `ORPHAN_PROCS=0`
+  kernel check. Reports are written under `artifacts/omega-certification/` (timestamped
+  per Proxmox run) and the VM is always destroyed+purged on exit.
+
 ## Model-based broker verification
 
 `bun run test:model` executes the `fast-check` state machine

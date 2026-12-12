@@ -132,6 +132,8 @@
     "test:postgres:ten-broker": "BUNQUEUE_POSTGRES_TEN_BROKER_SOAK=1 bun scripts/test-postgres.ts test/postgres-ten-processes.test.ts",
     "test:sandbox": "bun run scripts/test-sandbox.ts",
     "test:sandbox:sdk": "bun run scripts/test-sdk-sandbox.ts",
+    "test:omega": "bun run scripts/omega/run.ts",
+    "test:omega:proxmox": "bash scripts/proxmox-omega.sh",
     "bench": "bun run bench/comprehensive.ts",
     "bench:tcp": "bun run bench/tcp-bench.ts",
     "bench:autobatch": "bun run bench/local-autobatch.ts",
