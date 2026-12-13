@@ -1,8 +1,7 @@
 import { PROTOCOL_CAPABILITIES, PROTOCOL_VERSION } from '../../../domain/types/protocol';
 import type { HelloResponse } from '../../../domain/types/response';
-import { encodeFramedMessagePack } from '../../../shared/msgpack';
-import { safeTimeout } from '../../../shared/timers';
 import type { PendingCommand, SendOptions } from '../types';
+import { encodeClientFrame } from './encodeCommand';
 import { TcpClientHealth } from './health';
 
 /** A positive finite per-command timeout, or undefined for the connection default. */
@@ -39,14 +38,13 @@ export abstract class TcpClientCommands extends TcpClientHealth {
   protected sendDirect(command: Record<string, unknown>): Promise<Record<string, unknown>> {
     if (!this.socket) return Promise.reject(new Error('Not connected'));
 
-    const startTime = Date.now();
+    const startTime = performance.now();
     this.health.recordCommandSent();
     const reqId = this.generateReqId();
-    const commandWithReqId = { ...command, reqId };
 
     let frame: Uint8Array;
     try {
-      frame = encodeFramedMessagePack(commandWithReqId);
+      frame = encodeClientFrame(command, reqId);
     } catch (error) {
       this.health.recordError();
       return Promise.reject(error instanceof Error ? error : new Error(String(error)));
@@ -54,21 +52,24 @@ export abstract class TcpClientCommands extends TcpClientHealth {
 
     let pendingRef!: PendingCommand;
     const promise = new Promise<Record<string, unknown>>((resolve, reject) => {
-      const timeout = safeTimeout(() => {
-        const removed = this.commands.removeByReqId(reqId);
-        if (removed) {
-          this.health.recordError();
-          reject(new Error('Command timeout'));
-        }
-      }, this.options.commandTimeout);
+      const timeout = this.deadlineTimers.schedule(
+        () => {
+          const removed = this.commands.removeByReqId(reqId);
+          if (removed) {
+            this.health.recordError();
+            reject(new Error('Command timeout'));
+          }
+        },
+        this.options.commandTimeout,
+        startTime
+      );
 
       pendingRef = {
         id: 0,
         reqId,
-        command: commandWithReqId,
+        command,
         resolve: (result: Record<string, unknown>) => {
-          const now = Date.now();
-          this.health.recordSuccess(now - startTime, false, now);
+          this.health.recordSuccess(Math.max(0, performance.now() - startTime), false, Date.now());
           resolve(result);
         },
         reject: (error: Error) => {
@@ -108,13 +109,13 @@ export abstract class TcpClientCommands extends TcpClientHealth {
       next.timeout.clear();
       let frame: Uint8Array;
       try {
-        frame = encodeFramedMessagePack(next.command);
+        frame = encodeClientFrame(next.command);
       } catch (error) {
         next.reject(error instanceof Error ? error : new Error(String(error)));
         continue;
       }
 
-      next.timeout = safeTimeout(() => {
+      next.timeout = this.deadlineTimers.schedule(() => {
         const removed = this.commands.removeByReqId(next.reqId);
         if (removed) {
           this.health.recordError();
@@ -139,10 +140,9 @@ export abstract class TcpClientCommands extends TcpClientHealth {
    * for this command only, both while it is queued and once it is in flight.
    */
   send(command: Record<string, unknown>, options?: SendOptions): Promise<Record<string, unknown>> {
-    const startTime = Date.now();
+    const startTime = performance.now();
     this.health.recordCommandSent();
     const reqId = this.generateReqId();
-    const commandWithReqId = { ...command, reqId };
     const id = this.commands.nextId();
     const timeoutMs = resolveCommandTimeout(options, this.options.commandTimeout);
     const effectiveTimeout = timeoutMs ?? this.options.commandTimeout;
@@ -150,7 +150,7 @@ export abstract class TcpClientCommands extends TcpClientHealth {
     const maxInFlight = this.options.pipelining ? this.options.maxInFlight : 1;
 
     // Fast path: connected, no queued backlog, and in-flight budget available —
-    // encode, arm a single timer, and write directly without a throwaway queue timer.
+    // encode with inline reqId (zero object clone), arm coalesced deadline, and write.
     if (
       this.connected &&
       this.socket &&
@@ -159,7 +159,7 @@ export abstract class TcpClientCommands extends TcpClientHealth {
     ) {
       let frame: Uint8Array;
       try {
-        frame = encodeFramedMessagePack(commandWithReqId);
+        frame = encodeClientFrame(command, reqId);
       } catch (error) {
         this.health.recordError();
         return Promise.reject(error instanceof Error ? error : new Error(String(error)));
@@ -167,23 +167,30 @@ export abstract class TcpClientCommands extends TcpClientHealth {
 
       let pendingRef!: PendingCommand;
       const promise = new Promise<Record<string, unknown>>((resolve, reject) => {
-        const timeout = safeTimeout(() => {
-          if (this.commands.removeByReqId(reqId)) {
-            this.health.recordError();
-            reject(new Error('Command timeout'));
-            if (!skipTimeoutThreshold) this.handleCommandTimeout();
-          }
-        }, effectiveTimeout);
+        const timeout = this.deadlineTimers.schedule(
+          () => {
+            if (this.commands.removeByReqId(reqId)) {
+              this.health.recordError();
+              reject(new Error('Command timeout'));
+              if (!skipTimeoutThreshold) this.handleCommandTimeout();
+            }
+          },
+          effectiveTimeout,
+          startTime
+        );
 
         pendingRef = {
           id,
           reqId,
-          command: commandWithReqId,
+          command,
           timeoutMs,
           skipTimeoutThreshold,
           resolve: (result: Record<string, unknown>) => {
-            const now = Date.now();
-            this.health.recordSuccess(now - startTime, false, now);
+            this.health.recordSuccess(
+              Math.max(0, performance.now() - startTime),
+              false,
+              Date.now()
+            );
             resolve(result);
           },
           reject: (error: Error) => {
@@ -207,23 +214,28 @@ export abstract class TcpClientCommands extends TcpClientHealth {
       return promise;
     }
 
+    const commandWithReqId = { ...command, reqId };
     let pendingRef!: PendingCommand;
     const promise = new Promise<Record<string, unknown>>((resolve, reject) => {
-      // One native setTimeout for any delay up to 2^31 - 1 ms (the hot path); a longer
-      // one is chunked and Infinity (no deadline) arms nothing, so none fires early.
-      const timeout = safeTimeout(() => {
-        if (this.commands.remove(id)) {
-          this.health.recordError();
-          reject(new Error('Command timeout'));
-          return;
-        }
-        const removed = this.commands.removeByReqId(reqId);
-        if (removed) {
-          this.health.recordError();
-          reject(new Error('Command timeout'));
-          if (!skipTimeoutThreshold) this.handleCommandTimeout();
-        }
-      }, effectiveTimeout);
+      // One coalesced safeTimeout per connection covers pipelined bursts; delays above
+      // 2^31 - 1 ms chunk cleanly and Infinity arms nothing, so none fires early.
+      const timeout = this.deadlineTimers.schedule(
+        () => {
+          if (this.commands.remove(id)) {
+            this.health.recordError();
+            reject(new Error('Command timeout'));
+            return;
+          }
+          const removed = this.commands.removeByReqId(reqId);
+          if (removed) {
+            this.health.recordError();
+            reject(new Error('Command timeout'));
+            if (!skipTimeoutThreshold) this.handleCommandTimeout();
+          }
+        },
+        effectiveTimeout,
+        startTime
+      );
 
       pendingRef = {
         id,
@@ -232,8 +244,7 @@ export abstract class TcpClientCommands extends TcpClientHealth {
         timeoutMs,
         skipTimeoutThreshold,
         resolve: (result: Record<string, unknown>) => {
-          const now = Date.now();
-          this.health.recordSuccess(now - startTime, false, now);
+          this.health.recordSuccess(Math.max(0, performance.now() - startTime), false, Date.now());
           resolve(result);
         },
         reject: (error: Error) => {

@@ -1,7 +1,26 @@
 import type { Job, JobOptions, Queue } from '../../../src/client';
-import { jobId } from '../../../src/domain/types/job';
 import type { CoreE2eHarness } from './harness';
 import { ensure } from './tracker';
+
+export async function pullAndFailJob(
+  harness: CoreE2eHarness,
+  queue: Pick<Queue<unknown>, 'name'>,
+  expectedId: string,
+  reason = 'fixture failure'
+): Promise<void> {
+  const worker = harness.worker(
+    queue.name,
+    async () => {
+      throw new Error(reason);
+    },
+    { autorun: false, useLocks: true, lockDuration: 30_000 }
+  );
+  await worker.waitUntilReady();
+  const pulled = await worker.getNextJob();
+  ensure(pulled && String(pulled.id) === expectedId, `worker did not pull ${expectedId}`);
+  await worker.processJobManually(pulled, pulled.token);
+  await worker.close();
+}
 
 export async function createFailedJob<T>(
   harness: CoreE2eHarness,
@@ -15,27 +34,42 @@ export async function createFailedJob<T>(
     backoff: 0,
     durable: true,
   });
-  const pulled = await harness.brokerManager().pull(queue.name);
-  ensure(pulled?.id === jobId(added.id), `broker did not activate ${added.id}`);
-  await harness.brokerManager().fail(pulled.id, 'fixture failure');
+  await pullAndFailJob(harness, queue, added.id, 'fixture failure');
   const failed = await queue.getJob(added.id);
   ensure(failed, `failed job ${added.id} could not be read`);
   return failed;
 }
 
-export function retryFailedJob(harness: CoreE2eHarness, queueName: string, id: string): void {
-  const count = harness.brokerManager().retryDlq(queueName, jobId(id));
-  ensure(count === 1, `broker did not retry ${id}`);
+export async function retryFailedJob(
+  harness: CoreE2eHarness,
+  queueOrName: Queue<unknown> | string,
+  id: string
+): Promise<void> {
+  const owned = typeof queueOrName === 'string';
+  const queue = owned ? new harness.client.Queue(queueOrName, harness.queueOptions()) : queueOrName;
+  try {
+    const count = await queue.retryDlqAsync(id);
+    ensure(count === 1, `broker did not retry ${id}`);
+  } finally {
+    if (owned) await queue.disconnect();
+  }
 }
 
 export async function activateFailedJob(
   harness: CoreE2eHarness,
-  queueName: string,
+  queueOrName: Queue<unknown> | string,
   id: string
 ): Promise<string> {
-  retryFailedJob(harness, queueName, id);
-  const lease = await harness.brokerManager().pullWithLock(queueName, 'core-e2e-worker', 0, 30_000);
-  ensure(lease.job?.id === jobId(id), `broker did not lease ${id}`);
-  ensure(lease.token, `broker did not issue a lock token for ${id}`);
-  return lease.token;
+  await retryFailedJob(harness, queueOrName, id);
+  const queueName = typeof queueOrName === 'string' ? queueOrName : queueOrName.name;
+  const worker = harness.worker(queueName, async () => undefined, {
+    autorun: false,
+    useLocks: true,
+    lockDuration: 30_000,
+  });
+  await worker.waitUntilReady();
+  const pulled = await worker.getNextJob();
+  ensure(pulled && String(pulled.id) === id, `worker did not lease ${id}`);
+  ensure(pulled.token, `worker did not issue a lock token for ${id}`);
+  return pulled.token;
 }

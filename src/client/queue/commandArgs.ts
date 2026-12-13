@@ -26,6 +26,7 @@ import {
   PROGRESS_NOT_ACTIVE_ERROR,
 } from '../../domain/job/mutations';
 import { coerceNumericString } from '../../domain/job/optionBounds';
+import { assertTcpOk } from '../flowJobTypes';
 
 /**
  * `changeDelay(delay)`: any finite delay. A negative one (`runAt - Date.now()` once
@@ -167,4 +168,36 @@ export function requireDelayChanged(changed: boolean): void {
 /** Embedded updateData: a job that cannot be updated throws the broker's message. */
 export function requireDataUpdated(updated: boolean): void {
   if (!updated) throw new Error(DATA_NOT_UPDATED_ERROR);
+}
+
+const MOVE_TO_WAIT_NOT_APPLIED_RE =
+  /^(Job not found|Job not found or not active|Failed job not in DLQ|Cannot move job from state '.*' to waiting)$/;
+
+/**
+ * MoveToWait: returns true when moved, false only for explicit non-movable/not-found
+ * broker responses, and throws on lock-token, auth, server, or bare `{ ok: false }` errors.
+ */
+export function moveToWaitResult(response: Record<string, unknown>): boolean {
+  if (response?.ok === true) return true;
+  if (
+    typeof response?.error === 'string' &&
+    (response.error === JOB_NOT_DELAYED_ERROR || MOVE_TO_WAIT_NOT_APPLIED_RE.test(response.error))
+  ) {
+    return false;
+  }
+  assertTcpOk(response, 'MoveToWait');
+  return false;
+}
+
+/**
+ * MoveToWaitingChildren: returns moved boolean on ok, false only on `Job is not active`,
+ * and throws on lock-token, auth, server, or bare `{ ok: false }` errors.
+ */
+export function moveToWaitingChildrenResult(response: Record<string, unknown>): boolean {
+  if (response?.ok === true) {
+    return (response.data as { moved?: boolean } | undefined)?.moved ?? true;
+  }
+  if (response?.error === 'Job is not active') return false;
+  assertTcpOk(response, 'MoveToWaitingChildren');
+  return false;
 }

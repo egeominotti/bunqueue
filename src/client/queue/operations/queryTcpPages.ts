@@ -1,3 +1,4 @@
+import { assertTcpOk } from '../../flowJobTypes';
 import type { TcpConnectionPool } from '../../tcpPool';
 
 const QUERY_PAGE_SIZE = 1000;
@@ -19,7 +20,7 @@ async function fetchPage(
   options: TcpJobQueryOptions,
   offset: number,
   limit: number
-): Promise<Record<string, unknown>[] | null> {
+): Promise<Record<string, unknown>[]> {
   const response = await ctx.tcp.send({
     cmd: 'GetJobs',
     queue: ctx.name,
@@ -28,7 +29,10 @@ async function fetchPage(
     limit,
     asc: options.asc,
   });
-  if (!response.ok || !Array.isArray((response as { jobs?: unknown[] }).jobs)) return null;
+  assertTcpOk(response, 'GetJobs');
+  if (!Array.isArray((response as { jobs?: unknown[] }).jobs)) {
+    throw new Error('Invalid GetJobs response: missing jobs array');
+  }
   return (response as { jobs: Record<string, unknown>[] }).jobs;
 }
 
@@ -36,7 +40,7 @@ async function fetchPage(
 export async function fetchTcpJobRows(
   ctx: TcpQueryContext,
   options: TcpJobQueryOptions
-): Promise<Record<string, unknown>[] | null> {
+): Promise<Record<string, unknown>[]> {
   const start = options.start ?? 0;
   if (options.end !== -1) {
     const end = options.end !== undefined && options.end >= 0 ? options.end : 1000;
@@ -48,7 +52,6 @@ export async function fetchTcpJobRows(
   let offset = start;
   while (true) {
     const page = await fetchPage(ctx, options, offset, QUERY_PAGE_SIZE);
-    if (!page) return null;
     for (const row of page) {
       const id = String(row.id);
       if (!seen.has(id)) {

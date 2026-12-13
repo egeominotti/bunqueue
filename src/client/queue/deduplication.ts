@@ -2,6 +2,7 @@
  * Deduplication Operations
  */
 
+import { assertTcpOk } from '../flowJobTypes';
 import { getSharedManager } from '../manager';
 import type { TcpConnectionPool } from '../tcpPool';
 
@@ -25,7 +26,8 @@ export async function getDeduplicationJobId(
     queue: ctx.name,
     deduplicationId,
   });
-  return (response.data as { jobId: string | null }).jobId;
+  assertTcpOk(response, 'GetDeduplicationJobId');
+  return (response.data as { jobId?: string | null } | undefined)?.jobId ?? null;
 }
 
 /** Remove a deduplication key */
@@ -42,5 +44,6 @@ export async function removeDeduplicationKey(
     queue: ctx.name,
     deduplicationId,
   });
-  return (response.data as { count: number }).count;
+  assertTcpOk(response, 'RemoveDeduplicationKey');
+  return (response.data as { count?: number } | undefined)?.count ?? 0;
 }

@@ -1,9 +1,6 @@
-import { resolve } from 'node:path';
-import { SandboxedWorker, type Job } from '../../../src/client';
+import type { Job } from '../../../src/client';
 import { CoreE2eHarness, type CoreE2eMode } from '../support/harness';
 import { CoverageTracker, ensure, eventually } from '../support/tracker';
-
-const PROCESSOR_PATH = resolve(import.meta.dir, '../fixtures/sandbox-processor.ts');
 
 export async function runSandboxedWorkerContract(mode: CoreE2eMode): Promise<CoverageTracker> {
   const harness = await CoreE2eHarness.start(mode, 'sandboxed-worker');
@@ -11,8 +8,8 @@ export async function runSandboxedWorkerContract(mode: CoreE2eMode): Promise<Cov
 
   try {
     const queue = harness.queue<{ value: number }>('jobs');
-    const worker = new SandboxedWorker<{ value: number }>(queue.name, {
-      processor: PROCESSOR_PATH,
+    const worker = new harness.client.SandboxedWorker<{ value: number }>(queue.name, {
+      processor: harness.sandboxProcessorPath(),
       concurrency: 2,
       timeout: 10_000,
       pollInterval: 5,

@@ -1,4 +1,5 @@
 import type { FlowJobData, Job, Processor, QueueOptions, WorkerOptions } from '../types';
+import { UnrecoverableError } from '../errors';
 import { rejectLegacyConnectionOptions } from '../legacyConnectionOptions';
 import { errorEventListener, setBackgroundErrorListener } from '../queue/backgroundCommand';
 import { FORCE_EMBEDDED } from '../queue/helpers';
@@ -152,7 +153,9 @@ export abstract class BunqueueRuntime<T, R, N extends string = string> {
     workerSignal?: AbortSignal
   ): Promise<R> {
     if (this.ttlChecker?.isExpired(job.name, job.timestamp)) {
-      return Promise.reject(new Error(`Job expired (age: ${Date.now() - job.timestamp}ms)`));
+      return Promise.reject(
+        new UnrecoverableError(`Job expired (age: ${Date.now() - job.timestamp}ms)`)
+      );
     }
     let cbEpoch: number | null = null;
     if (this.cb) {
@@ -225,5 +228,30 @@ export abstract class BunqueueRuntime<T, R, N extends string = string> {
   use(middleware: BunqueueMiddleware<T, R, N>): this {
     this.middlewares.push(middleware);
     return this;
+  }
+
+  protected async closeRuntime(force: boolean): Promise<void> {
+    this.ager?.destroy();
+    if (force) {
+      this.cb?.destroy();
+      this.batchAcc?.destroy(true);
+      this.cancellation.destroyAll();
+      try {
+        await this.worker.close(true);
+      } finally {
+        await this.queue.disconnect();
+      }
+      return;
+    }
+    try {
+      const closing = this.worker.close(false);
+      this.batchAcc?.drain();
+      await closing;
+    } finally {
+      this.cb?.destroy();
+      this.batchAcc?.destroy(false);
+      this.cancellation.destroyAll();
+      await this.queue.disconnect();
+    }
   }
 }

@@ -1,6 +1,6 @@
-import { Bunqueue } from '../../../src/client';
 import type { WorkerOptions } from '../../../src/client';
 import { CoreE2eHarness, type CoreE2eMode } from '../support/harness';
+import { pullAndFailJob } from '../support/job-fixtures';
 import { CoverageTracker, ensure, eventually } from '../support/tracker';
 
 // Bunqueue's own `batch` option has a different shape than WorkerOptions.batch.
@@ -8,6 +8,7 @@ type AppWorkerOptions = Omit<WorkerOptions, 'batch'>;
 
 export async function runBunqueueContract(mode: CoreE2eMode): Promise<CoverageTracker> {
   const harness = await CoreE2eHarness.start(mode, 'bunqueue');
+  const { Bunqueue } = harness.client;
   const tracker = new CoverageTracker(mode, 'bunqueue-contract');
 
   try {
@@ -68,22 +69,15 @@ export async function runBunqueueContract(mode: CoreE2eMode): Promise<CoverageTr
       ])
     );
     ensure(bulk.length === 2, 'Bunqueue.addBulk did not add both jobs');
-    if (mode === 'embedded') {
-      const syncCount = tracker.call('Bunqueue', 'count', () => app.count());
-      ensure(syncCount === 3, `Bunqueue.count returned ${syncCount}`);
-    }
-    ensure(
-      (await tracker.invoke('Bunqueue', 'countAsync', () => app.countAsync())) === 3,
-      'bad count'
-    );
-    ensure(
-      (await tracker.invoke('Bunqueue', 'getJob', () => app.getJob(first.id)))?.id === first.id,
-      'getJob'
-    );
-    const syncCounts = await tracker.invoke(
-      'Bunqueue',
-      'getJobCounts',
-      async () => await app.getJobCounts()
+    const syncCount =
+      mode === 'embedded' ? tracker.call('Bunqueue', 'count', () => app.count()) : 3;
+    ensure(syncCount === 3, `Bunqueue.count returned ${syncCount}`);
+    const countAsync = await tracker.invoke('Bunqueue', 'countAsync', () => app.countAsync());
+    ensure(countAsync === 3, 'bad count');
+    const fetched = await tracker.invoke('Bunqueue', 'getJob', () => app.getJob(first.id));
+    ensure(fetched?.id === first.id, 'getJob');
+    const syncCounts = await tracker.invoke('Bunqueue', 'getJobCounts', async () =>
+      app.getJobCounts()
     );
     ensure(typeof syncCounts.waiting === 'number', 'getJobCounts did not return counters');
     const asyncCounts = await tracker.invoke('Bunqueue', 'getJobCountsAsync', () =>
@@ -91,10 +85,7 @@ export async function runBunqueueContract(mode: CoreE2eMode): Promise<CoverageTr
     );
     ensure(asyncCounts.waiting === 3, `getJobCountsAsync waiting=${asyncCounts.waiting}`);
 
-    ensure(
-      !tracker.call('Bunqueue', 'isRunning', () => app.isRunning()),
-      'autorun:false was running'
-    );
+    ensure(!tracker.call('Bunqueue', 'isRunning', () => app.isRunning()), 'autorun:false ran');
     app.worker.run();
     tracker.call('Bunqueue', 'pause', () => app.pause());
     ensure(
@@ -124,10 +115,7 @@ export async function runBunqueueContract(mode: CoreE2eMode): Promise<CoverageTr
     await tracker.invoke('Bunqueue', 'streamJob', async () => {
       for await (const ev of app.streamJob(first.id)) bqStreamTypes.push(ev.type);
     });
-    ensure(
-      bqStreamTypes.join(',') === 'chunk,done',
-      `Bunqueue.streamJob yielded ${bqStreamTypes.join(',')}`
-    );
+    ensure(bqStreamTypes.join(',') === 'chunk,done', `streamJob: ${bqStreamTypes.join(',')}`);
 
     const cronId = harness.unique('cron');
     const everyId = harness.unique('every');
@@ -241,10 +229,7 @@ export async function runBunqueueContract(mode: CoreE2eMode): Promise<CoverageTr
       );
     }
     const doomed = await dlq.add('doomed', { value: 1 }, { attempts: 1, durable: true });
-    const pulled = await harness.brokerManager().pull(dlq.name);
-    ensure(String(pulled?.id) === doomed.id, 'DLQ fixture was not pulled');
-    if (!pulled) throw new Error('DLQ fixture missing');
-    await harness.brokerManager().fail(pulled.id, 'simple DLQ failure');
+    await pullAndFailJob(harness, dlq.queue, doomed.id, 'simple DLQ failure');
     if (mode === 'embedded') {
       const syncDlq = tracker.call('Bunqueue', 'getDlq', () => dlq.getDlq());
       ensure(
@@ -271,18 +256,12 @@ export async function runBunqueueContract(mode: CoreE2eMode): Promise<CoverageTr
       (state) => state === 'waiting',
       'Bunqueue.retryDlq did not retry the job'
     );
-    const pulledAgain = await harness.brokerManager().pull(dlq.name);
-    ensure(String(pulledAgain?.id) === doomed.id, 'retried DLQ fixture was not pulled');
-    if (!pulledAgain) throw new Error('retried DLQ fixture missing');
-    await harness.brokerManager().fail(pulledAgain.id, 'simple DLQ failure again');
+    await pullAndFailJob(harness, dlq.queue, doomed.id, 'simple DLQ failure again');
     const retriedCount = await tracker.invoke('Bunqueue', 'retryDlqAsync', () =>
       dlq.retryDlqAsync(doomed.id)
     );
     ensure(retriedCount === 1, `Bunqueue.retryDlqAsync returned ${retriedCount}`);
-    const pulledThird = await harness.brokerManager().pull(dlq.name);
-    ensure(String(pulledThird?.id) === doomed.id, 'async-retried DLQ fixture was not pulled');
-    if (!pulledThird) throw new Error('async-retried DLQ fixture missing');
-    await harness.brokerManager().fail(pulledThird.id, 'simple DLQ failure third time');
+    await pullAndFailJob(harness, dlq.queue, doomed.id, 'simple DLQ failure third time');
     tracker.call('Bunqueue', 'purgeDlq', () => dlq.purgeDlq());
     await eventually(
       () => dlq.queue.getDlqAsync(),
@@ -294,13 +273,7 @@ export async function runBunqueueContract(mode: CoreE2eMode): Promise<CoverageTr
       { value: 2 },
       { attempts: 1, durable: true }
     );
-    const pulledForPurge = await harness.brokerManager().pull(dlq.name);
-    ensure(
-      String(pulledForPurge?.id) === purgeCandidate.id,
-      'async purge DLQ fixture was not pulled'
-    );
-    if (!pulledForPurge) throw new Error('async purge DLQ fixture missing');
-    await harness.brokerManager().fail(pulledForPurge.id, 'async purge failure');
+    await pullAndFailJob(harness, dlq.queue, purgeCandidate.id, 'async purge failure');
     const purgedCount = await tracker.invoke('Bunqueue', 'purgeDlqAsync', () =>
       dlq.purgeDlqAsync()
     );

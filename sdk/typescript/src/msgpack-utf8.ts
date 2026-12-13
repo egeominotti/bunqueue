@@ -76,19 +76,27 @@ export function validateStrictUtf8(buf: Uint8Array, start: number, end: number):
 
 function decodeShortAscii(buf: Uint8Array, pos: number, len: number): string | null {
   if (len === 0) return '';
-  if (len === 1) return buf[pos] < 0x80 ? fromCharCode(buf[pos]) : null;
-  if (len === 2) {
+  if (len <= 8) {
     const a = buf[pos];
+    if (len === 1) return a < 0x80 ? fromCharCode(a) : null;
     const b = buf[pos + 1];
-    return ((a | b) & 0x80) === 0 ? fromCharCode(a, b) : null;
-  }
-  if (len <= 4) {
-    const a = buf[pos];
-    const b = buf[pos + 1];
+    if (len === 2) return ((a | b) & 0x80) === 0 ? fromCharCode(a, b) : null;
     const c = buf[pos + 2];
     if (len === 3) return ((a | b | c) & 0x80) === 0 ? fromCharCode(a, b, c) : null;
     const d = buf[pos + 3];
-    return ((a | b | c | d) & 0x80) === 0 ? fromCharCode(a, b, c, d) : null;
+    if (len === 4) return ((a | b | c | d) & 0x80) === 0 ? fromCharCode(a, b, c, d) : null;
+    const e = buf[pos + 4];
+    if (len === 5) return ((a | b | c | d | e) & 0x80) === 0 ? fromCharCode(a, b, c, d, e) : null;
+    const f = buf[pos + 5];
+    if (len === 6)
+      return ((a | b | c | d | e | f) & 0x80) === 0 ? fromCharCode(a, b, c, d, e, f) : null;
+    const g = buf[pos + 6];
+    if (len === 7)
+      return ((a | b | c | d | e | f | g) & 0x80) === 0 ? fromCharCode(a, b, c, d, e, f, g) : null;
+    const h = buf[pos + 7];
+    return ((a | b | c | d | e | f | g | h) & 0x80) === 0
+      ? fromCharCode(a, b, c, d, e, f, g, h)
+      : null;
   }
   let acc = 0;
   let i = pos;

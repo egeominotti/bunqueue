@@ -270,13 +270,8 @@ export class Bunqueue<T = unknown, R = unknown, N extends string = string> exten
   getHealth(): PoolHealth | null {
     return this.queue.getHealth();
   }
-  async close(force = false): Promise<void> {
-    this.ager?.destroy();
-    this.cb?.destroy();
-    this.batchAcc?.destroy();
-    this.cancellation.destroyAll();
-    await this.worker.close(force);
-    await this.queue.disconnect();
+  close(force = false): Promise<void> {
+    return this.closeRuntime(force);
   }
   isRunning(): boolean {
     return this.worker.isRunning();

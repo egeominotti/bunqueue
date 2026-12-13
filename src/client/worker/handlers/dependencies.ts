@@ -1,7 +1,9 @@
 import { jobId, type Job as InternalJob } from '../../../domain/types/job';
+import { assertTcpOk } from '../../flowJobTypes';
 import { removeJobDeduplicationKey } from '../../jobDeduplication';
 import { waitJobUntilFinished } from '../../jobWait';
 import { getSharedManager } from '../../manager';
+import { mapJobState } from '../../queue/operations/query';
 import type { JobDependencies, JobDependenciesCount } from '../../types';
 import type { PendingTransitionSettlement, TcpConnection } from '../types';
 
@@ -69,10 +71,26 @@ export function createGetDependenciesHandler(
         if (state === 'completed') result = manager.getResult(childId);
       } else if (tcp) {
         const stateResponse = await tcp.send({ cmd: 'GetState', id: String(childId) });
-        state = (stateResponse as { state?: string }).state ?? 'unknown';
+        if (stateResponse?.ok !== true) {
+          if (typeof stateResponse?.error === 'string' && /not found/i.test(stateResponse.error)) {
+            state = 'unknown';
+          } else {
+            assertTcpOk(stateResponse, 'GetState');
+          }
+        } else {
+          state = mapJobState((stateResponse as { state?: string }).state);
+        }
         if (state === 'completed') {
           const resultResponse = await tcp.send({ cmd: 'GetResult', id: String(childId) });
-          result = (resultResponse as { result?: unknown }).result;
+          if (resultResponse?.ok !== true) {
+            if (!(
+              typeof resultResponse?.error === 'string' && /not found/i.test(resultResponse.error)
+            )) {
+              assertTcpOk(resultResponse, 'GetResult');
+            }
+          } else {
+            result = (resultResponse as { result?: unknown }).result;
+          }
         }
       }
       const key = `${internalJob.queue}:${String(childId)}`;

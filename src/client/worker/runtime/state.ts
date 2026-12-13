@@ -76,7 +76,7 @@ export abstract class WorkerState<
   protected processingScheduled = false;
   protected batchAffinity: string | null | undefined;
   protected pendingPull = 0;
-  protected lastDrainedEmit = 0;
+  protected lastDrainedEmit = Number.NEGATIVE_INFINITY;
   protected stalledUnsubscribe: (() => void) | null = null;
   protected stalledSubscription: TcpEventSubscription | null = null;
   get id(): string {
@@ -131,7 +131,7 @@ export abstract class WorkerState<
     );
     this.groupLimiter = GroupConcurrencyLimiter.fromOptions(options.limiter);
     this.ackBatcher = new AckBatcher({
-      batchSize: options.batchSize ?? 10,
+      batchSize: this.opts.batchSize,
       interval: WORKER_CONSTANTS.DEFAULT_ACK_INTERVAL,
       embedded: this.embedded,
       maxBatchSize: this.embedded

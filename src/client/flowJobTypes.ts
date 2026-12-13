@@ -26,8 +26,16 @@ export interface FlowJobRuntime {
   getState: () => Promise<JobStateType>;
 }
 
-export function assertFlowTcpOk(response: Record<string, unknown>, operation: string): void {
-  if (response.ok === true) return;
-  const detail = typeof response.error === 'string' ? response.error : `${operation} failed`;
+export function assertFlowTcpOk(
+  response: Record<string, unknown> | null | undefined,
+  operation: string
+): void {
+  if (response?.ok === true) return;
+  const detail =
+    typeof response?.error === 'string' && response.error.trim().length > 0
+      ? response.error
+      : `${operation} failed`;
   throw new Error(detail);
 }
+
+export const assertTcpOk = assertFlowTcpOk;

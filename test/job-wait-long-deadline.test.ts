@@ -214,7 +214,7 @@ const wait = new JobWaitSession({
   finish: (outcome) => console.log('settled', JSON.stringify(outcome)),
   scheduler: readSchedulerFor({}, 20),
 });
-wait.armDeadline({ deadline: Date.now() + ${30 * DAY_MS}, message: 'timed out' });
+wait.armDeadline({ deadline: performance.now() + ${30 * DAY_MS}, message: 'timed out' });
 `;
 
 test('a wait with a 30-day TTL keeps a script alive and does not settle early', async () => {

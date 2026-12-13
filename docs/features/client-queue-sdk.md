@@ -217,8 +217,8 @@ share one implementation under `client/job-wait/`:
 - **Settlement:** resolves on `completed` (including after retries); rejects with final
   `failedReason` (fallback `'Job already failed'`) on terminal `failed` (ignores
   `terminal: false`); settles exactly once and cleans up all listeners/timers/slots.
-- **TTL:** positive finite TTL arms a dedicated chunked `safeDeadline` timer (no 24.8-day
-  wrap); `0`/negative/`NaN`/`Infinity` means no timeout; omitted means no timeout with
+- **TTL:** positive finite TTL arms a dedicated monotonic chunked `safeTimeout` timer (no 24.8-day
+  wrap, immune to wall-clock jumps); `0`/negative/`NaN`/`Infinity` means no timeout; omitted means no timeout with
   `QueueEvents` and `30_000` ms without. On expiry, performs one bounded (<= 1 s) final
   read if budget allows before rejecting with timeout.
 - **Embedded:** one shared manager listener per `QueueManager` (`O(1)` per event). Uses

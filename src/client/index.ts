@@ -79,11 +79,19 @@ export type {
 export { QueueGroup } from './queueGroup';
 export { FlowProducer } from './flow';
 export {
-  UnrecoverableError,
+  AuthError,
+  BunqueueError,
+  CommandError,
+  CommandTimeoutError,
+  ConnectionClosedError,
   DelayedError,
+  isUnrecoverableError,
   RateLimitError,
-  WaitingError,
+  SerializationError,
+  UNRECOVERABLE_ERROR_BRAND,
+  UnrecoverableError,
   WaitingChildrenError,
+  WaitingError,
 } from './errors';
 export { shutdownManager } from './manager';
 export { closeSharedTcpClient } from './tcpClient';

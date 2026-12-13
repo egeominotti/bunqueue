@@ -2,11 +2,12 @@
  * Job Move Operations (BullMQ v5 compatible)
  */
 
+import { assertTcpOk } from '../flowJobTypes';
 import { getSharedManager } from '../manager';
 import type { TcpConnectionPool } from '../tcpPool';
 import { jobId } from '../../domain/types/job';
 import { buildFailCommand, failEmbeddedArgs } from './failWire';
-import { delayUntil } from './commandArgs';
+import { delayUntil, moveToWaitResult, moveToWaitingChildrenResult } from './commandArgs';
 
 interface JobMoveContext {
   name: string;
@@ -31,12 +32,6 @@ interface JobMoveContext {
 
 function responseError(response: Record<string, unknown>, fallback: string): Error {
   return new Error(typeof response.error === 'string' ? response.error : fallback);
-}
-
-function throwTokenResponse(response: Record<string, unknown>): void {
-  if (response.ok === false && /token/i.test(String(response.error))) {
-    throw responseError(response, 'Invalid lock token');
-  }
 }
 
 /** Move job to completed state */
@@ -120,8 +115,7 @@ export async function moveJobToWait(
     id,
     ...(token === undefined ? {} : { token }),
   });
-  throwTokenResponse(response);
-  return response.ok === true;
+  return moveToWaitResult(response);
 }
 
 /** Move job to delayed state */
@@ -167,9 +161,7 @@ export async function moveJobToDelayed(
     });
     // Surface server-side failures instead of silently ignoring the response
     // (e.g. the job was completed/removed before the command arrived).
-    if (response.ok === false) {
-      throw responseError(response, 'Failed to move job to delayed');
-    }
+    assertTcpOk(response, 'MoveToDelayed');
   }
 }
 
@@ -191,12 +183,5 @@ export async function moveJobToWaitingChildren(
     ...(token === undefined ? {} : { token }),
     ...(opts?.child ? { child: opts.child } : {}),
   });
-  throwTokenResponse(response);
-  if (!response.ok) {
-    if (typeof response.error === 'string' && response.error !== 'Job is not active') {
-      throw new Error(response.error);
-    }
-    return false;
-  }
-  return (response.data as { moved?: boolean } | undefined)?.moved ?? true;
+  return moveToWaitingChildrenResult(response);
 }

@@ -105,7 +105,7 @@ function applyCommonWireOptions(
     payload.weight = options.weight;
   }
   if (options.durable !== undefined) payload.durable = options.durable;
-  if (options.repeat !== undefined) payload.repeat = options.repeat;
+  if (options.repeat !== undefined) payload.repeat = compact(buildRepeatOptions(options.repeat));
   if (options.parent !== undefined) {
     payload.parentId = bulk ? jobId(options.parent.id) : options.parent.id;
   }

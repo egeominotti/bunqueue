@@ -4,11 +4,22 @@ function stripProtoReviver(key: string, value: unknown): unknown {
   return key === '__proto__' ? undefined : value;
 }
 
+/**
+ * Only JSON containing a literal `__proto__` or a `\uXXXX` escape can produce a
+ * `__proto__` key under RFC 8259. Skipping the reviver on all other strings lets
+ * V8/JSC stay on their native C++ JSON parser fast path.
+ */
+function mayContainProtoKey(value: string): boolean {
+  return value.includes('__proto__') || value.includes('\\u');
+}
+
 function tryParseJson<V>(value: unknown, fallback: V): V {
   if (typeof value !== 'string') return value === undefined ? fallback : (value as V);
   if (value.length === 0) return fallback;
   try {
-    return JSON.parse(value, stripProtoReviver) as V;
+    return (
+      mayContainProtoKey(value) ? JSON.parse(value, stripProtoReviver) : JSON.parse(value)
+    ) as V;
   } catch {
     return value as unknown as V;
   }
@@ -33,8 +44,12 @@ function parseStacktrace(value: unknown): string[] | null {
   if (typeof value === 'string') {
     if (value.length === 0) return null;
     try {
-      const parsed = JSON.parse(value);
-      return Array.isArray(parsed) ? parsed.map(String) : [value];
+      const parsed: unknown = JSON.parse(value);
+      if (!Array.isArray(parsed)) return [value];
+      for (let i = 0; i < parsed.length; i++) {
+        if (typeof parsed[i] !== 'string') parsed[i] = String(parsed[i]);
+      }
+      return parsed as string[];
     } catch {
       return [value];
     }
@@ -80,10 +95,12 @@ export interface ParsedJobFields<T, R, N extends string> {
   repeatJobKey?: string;
 }
 
-export function parseJobJsonFields<T, R, N extends string>(
+export function hydrateJobFromJson<T, R, N extends string>(
+  target: ParsedJobFields<T, R, N> & { queueName: string },
+  queueName: string,
   raw: JobJsonRaw | JobJson<T, R, N> | Record<string, unknown>,
   overrideId?: string
-): ParsedJobFields<T, R, N> {
+): void {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new TypeError('Job.fromJSON requires a non-null plain object');
   }
@@ -93,46 +110,48 @@ export function parseJobJsonFields<T, R, N extends string>(
     rawOpts && typeof rawOpts === 'object' && !Array.isArray(rawOpts)
       ? (rawOpts as JobOptions)
       : {};
-  const parentKey = typeof rec.parentKey === 'string' ? rec.parentKey : undefined;
   const attemptsMade = parseNumber(rec.attemptsMade ?? rec.atm, 0);
-  const priority = parseNumber(rec.priority ?? opts.priority, 0);
   const progressRaw = tryParseJson<unknown>(rec.progress, 0);
-  const progress =
+  const parentKey = typeof rec.parentKey === 'string' ? rec.parentKey : undefined;
+  const rawDedup = rec.deduplicationId ?? rec.deid;
+  const rawProcessedBy = rec.processedBy ?? rec.pb;
+  const rawRepeatJobKey = rec.repeatJobKey ?? rec.rjk;
+
+  target.id =
+    overrideId !== undefined ? String(overrideId) : rec.id !== undefined ? String(rec.id) : '';
+  target.name = (typeof rec.name === 'string' ? rec.name : '') as N;
+  target.data = tryParseJson<T>(rec.data, {} as T);
+  target.queueName = queueName;
+  target.attemptsMade = attemptsMade;
+  target.attemptsStarted = parseNumber(rec.attemptsStarted ?? rec.ats, attemptsMade);
+  target.timestamp = parseOptionalNumber(rec.timestamp) ?? Date.now();
+  target.progress =
     typeof progressRaw === 'number' && Number.isFinite(progressRaw) ? progressRaw : 0;
-  const returnvalue =
+  target.delay = parseNumber(rec.delay ?? opts.delay, 0);
+  target.stacktrace = parseStacktrace(rec.stacktrace);
+  target.stalledCounter = parseNumber(rec.stalledCounter ?? rec.stc, 0);
+  target.priority = parseNumber(rec.priority ?? opts.priority, 0);
+  target.opts = opts;
+  target.deduplicationId =
+    typeof rawDedup === 'string' ? rawDedup : (opts.jobId ?? opts.deduplication?.id);
+  target.returnvalue =
     rec.returnvalue === undefined ? undefined : tryParseJson<R>(rec.returnvalue, undefined as R);
-  return {
-    id: overrideId !== undefined ? String(overrideId) : rec.id !== undefined ? String(rec.id) : '',
-    name: (typeof rec.name === 'string' ? rec.name : '') as N,
-    data: tryParseJson<T>(rec.data, {} as T),
-    opts,
-    progress,
-    delay: parseNumber(rec.delay ?? opts.delay, 0),
-    timestamp: parseNumber(rec.timestamp, Date.now()),
-    attemptsMade,
-    attemptsStarted: parseNumber(rec.attemptsStarted ?? rec.ats, attemptsMade),
-    stalledCounter: parseNumber(rec.stalledCounter ?? rec.stc, 0),
-    priority,
-    stacktrace: parseStacktrace(rec.stacktrace),
-    returnvalue,
-    failedReason: typeof rec.failedReason === 'string' ? rec.failedReason : undefined,
-    finishedOn: parseOptionalNumber(rec.finishedOn),
-    processedOn: parseOptionalNumber(rec.processedOn),
-    parentKey,
-    parent: parseParentFromKey(rec.parent, parentKey),
-    processedBy:
-      typeof (rec.processedBy ?? rec.pb) === 'string'
-        ? String(rec.processedBy ?? rec.pb)
-        : undefined,
-    deduplicationId:
-      typeof (rec.deduplicationId ?? rec.deid) === 'string'
-        ? String(rec.deduplicationId ?? rec.deid)
-        : undefined,
-    repeatJobKey:
-      typeof (rec.repeatJobKey ?? rec.rjk) === 'string'
-        ? String(rec.repeatJobKey ?? rec.rjk)
-        : undefined,
-  };
+  target.failedReason = typeof rec.failedReason === 'string' ? rec.failedReason : undefined;
+  target.finishedOn = parseOptionalNumber(rec.finishedOn);
+  target.processedOn = parseOptionalNumber(rec.processedOn);
+  target.parentKey = parentKey;
+  target.parent = parseParentFromKey(rec.parent, parentKey);
+  target.processedBy = typeof rawProcessedBy === 'string' ? rawProcessedBy : undefined;
+  target.repeatJobKey = typeof rawRepeatJobKey === 'string' ? rawRepeatJobKey : undefined;
+}
+
+export function parseJobJsonFields<T, R, N extends string>(
+  raw: JobJsonRaw | JobJson<T, R, N> | Record<string, unknown>,
+  overrideId?: string
+): ParsedJobFields<T, R, N> {
+  const out = {} as ParsedJobFields<T, R, N> & { queueName: string };
+  hydrateJobFromJson(out, '', raw, overrideId);
+  return out;
 }
 
 export function buildBaseJobJson<T, R, N extends string>(job: {

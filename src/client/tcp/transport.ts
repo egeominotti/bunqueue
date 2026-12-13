@@ -6,7 +6,10 @@ import { SocketWriteQueue } from '../../infrastructure/server/socketWriteQueue';
 import { safeTimeout, type SafeTimer } from '../../shared/timers';
 import type { ClientTlsOptions, SocketWrapper } from './types';
 
-const CLIENT_MAX_WRITE_QUEUE_BYTES = 64 * 1024 * 1024;
+export const CLIENT_MAX_WRITE_QUEUE_BYTES = 64 * 1024 * 1024 + 4;
+
+export const stripBrackets = (host: string): string =>
+  host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
 
 /**
  * Socket events of one attempt. A failed attempt (refused, timed out, TLS rejected)
@@ -37,7 +40,7 @@ export function buildClientTls(
   host?: string
 ): true | Record<string, unknown> | undefined {
   if (!tls) return undefined;
-  const bareHost = host && host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
+  const bareHost = host ? stripBrackets(host) : host;
   const defaultServerName = bareHost && isIP(bareHost) === 0 ? bareHost : undefined;
   if (tls === true) return defaultServerName ? { serverName: defaultServerName } : true;
   const serverName = tls.servername ?? defaultServerName;
@@ -109,6 +112,7 @@ export function createConnection(
     let connectTimer: SafeTimer | null = null;
     const socketPath = target.socketPath || undefined;
     const host = target.host ?? 'localhost';
+    const bareHost = stripBrackets(host);
     const port = target.port ?? 6789;
     const tlsValue = buildClientTls(target.tls, socketPath ? undefined : host);
     const isTls = tlsValue !== undefined;
@@ -249,7 +253,7 @@ export function createConnection(
             socket: socketHandlers,
           }
         : {
-            hostname: host,
+            hostname: bareHost,
             port,
             ...(tlsValue !== undefined && { tls: tlsValue }),
             socket: socketHandlers,

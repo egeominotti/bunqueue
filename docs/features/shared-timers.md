@@ -59,7 +59,7 @@ All four also accept a trailing test-only `chunkMs` parameter (default `MAX_TIME
 | Server config (`src/config/`) | `numbers`, `envSetting`, `cliFlags`, `backup`, `schema*`, `logging` (`readEnvInteger`, `parseIntegerEnv`, `assertDuration`, `describeValue`) |
 | Engine & background (`src/application/`, `src/domain/`) | `background/lifecycle`, `workerManager` (`safeInterval`); `background/timeouts` (`clampTimerDelay`); `completionWaiters`, `waiterManager`, PG refresh/maintenance (`safeTimeout`, `assertDuration`) |
 | Server infrastructure (`src/infrastructure/`) | `cron/runtime` (`clampTimerDelay`); `rateLimiter`, `tcp/*`, `handlers/pull`, `statsLog`, `shutdownCoordinator`, `s3Backup*`, `postgres/*`, `cli/client` |
-| Client & workflow (`src/client/`) | `job-wait/session` (`safeDeadline`, `safeTimeout`); `addBatcher`, `tcp/*`, `worker/*`, `sandboxed/*`, `bunqueue/*` (`assertDuration`, `assertInteger`, `safeTimeout`, `safeInterval`); `workflow/*` (`clampTimerDelay`) |
+| Client & workflow (`src/client/`) | `job-wait/session` (`safeTimeout`); `addBatcher`, `tcp/*`, `worker/*`, `sandboxed/*`, `bunqueue/*` (`assertDuration`, `assertInteger`, `safeTimeout`, `safeInterval`); `workflow/*` (`clampTimerDelay`) |
 | MCP & TypeScript SDK (`src/mcp/`, `sdk/typescript/`) | MCP `BUNQUEUE_PORT`/`BUNQUEUE_POOL_SIZE`; portable `canonical-transport/runtime.ts`; legacy entry `timing.ts` (`legacy-coercion.ts`, `sdk-clamps.ts`) |
 
 Tests: `test/shared-timers*.test.ts` (fake clocks + real 30-day chunked/unref processes with zero `Timeout*Warning`) and `test/shared-durations.test.ts`.

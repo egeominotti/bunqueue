@@ -16,4 +16,4 @@ export { HealthTracker, type HealthConfig } from './health';
 export { ReconnectManager, type ReconnectConfig } from './reconnect';
 export { createConnection, CommandQueue } from './connection';
 export { TcpClient } from './client';
-export { getSharedTcpClient, closeSharedTcpClient } from './shared';
+export { getSharedTcpClient, releaseSharedTcpClient, closeSharedTcpClient } from './shared';

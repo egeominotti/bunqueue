@@ -3,12 +3,12 @@
 import type { Socket } from 'node:net';
 import { ConnectionBase } from './connection-base.js';
 import type { Command, Response } from './connection-types.js';
-import { awaitWriteQueueRoom, DrainController } from './connection-write.js';
+import { awaitWriteQueueRoom, DrainController, queuedWriteBytes } from './connection-write.js';
 import { CommandError, CommandTimeoutError, ConnectionClosedError } from './errors.js';
 import { PROTOCOL_VERSION } from './frame.js';
 import { nowMs } from './observability.js';
 import { serializeCommand } from './serialization.js';
-import { safeTimeout } from './timing.js';
+import { SocketCork } from './socket-cork.js';
 import { commandDeadline } from './validation.js';
 
 export type {
@@ -19,16 +19,19 @@ export type {
   TlsOption,
 } from './connection-types.js';
 
-/**
- * A pipelined connection with lifecycle events and an optional structured
- * telemetry sink.
- */
+/** Pipelined connection with lifecycle events and an optional telemetry sink. */
 export class Connection extends ConnectionBase {
   private readonly drain = new DrainController();
+  private readonly cork = new SocketCork((sock, err) => {
+    if (this.socket !== sock) return;
+    this.telemetry.error('write', err);
+    this.teardown(sock);
+  });
   private pendingWrites = 0;
 
   protected override clearDrainWaiter(): void {
     this.pendingWrites = 0;
+    this.cork.reset();
     this.drain.clear();
   }
 
@@ -55,11 +58,10 @@ export class Connection extends ConnectionBase {
       if (entry && this.pending.delete(reqId)) {
         timer.clear();
         if (counted) this.backpressure.release(bpEpoch);
-        if (!sync) {
+        if (!sync)
           entry.reject(
             new ConnectionClosedError(`send failed: ${error.message}`, { cause: error })
           );
-        }
       }
       this.teardown(socket);
       if (sync)
@@ -67,15 +69,14 @@ export class Connection extends ConnectionBase {
     };
     this.pendingWrites += 1;
     try {
+      this.cork.beforeWrite(socket, outbound.byteLength);
       socket.write(outbound, (err) => {
         if (this.socket !== socket) return;
-        if (err) {
-          failWrite(err, false);
-          return;
-        }
+        if (err) return failWrite(err, false);
         settleWrite();
         this.drain.notify();
       });
+      this.cork.afterWrite(socket);
     } catch (err) {
       failWrite(err, true);
     }
@@ -87,7 +88,7 @@ export class Connection extends ConnectionBase {
       serializeCommand({ cmd: 'Auth', token }, reqId)
     );
     return new Promise<void>((resolve, reject) => {
-      const timer = safeTimeout(() => {
+      const timer = this.deadlineTimers.schedule(() => {
         if (!this.pending.delete(reqId)) return;
         this.telemetry.timeout('Auth', reqId);
         reject(new CommandTimeoutError('no response for Auth within timeout'));
@@ -110,11 +111,7 @@ export class Connection extends ConnectionBase {
     });
   }
 
-  /**
-   * Send a command and await its response. Rejects with CommandError when
-   * the server answers ok=false. Reconnects lazily if the link was lost.
-   * `timeoutMs` (>= 1 ms, any length honoured; Infinity = none) overrides commandTimeoutMs.
-   */
+  /** Send a command and await its response (`timeoutMs` >= 1 ms or Infinity). */
   override async call<R = Response>(command: Command, timeoutMs?: number): Promise<R> {
     const deadlineMs = commandDeadline(timeoutMs, this.commandTimeoutMs);
     if (!this.connected) await this.connect();
@@ -125,23 +122,23 @@ export class Connection extends ConnectionBase {
       Number.isFinite(deadlineMs) ? deadlineMs - (nowMs() - opStartMs) : Number.POSITIVE_INFINITY;
 
     let slotHeld = false;
+    let waited = false;
     try {
-      // Acquire backpressure slot BEFORE serializing so parked/timed-out callers
-      // never allocate wire frames and caller deadline bounds wait + wire RTT.
       const gate = this.backpressure.acquire(undefined, deadlineMs, command.cmd);
-      if (gate) await gate;
+      if (gate) {
+        waited = true;
+        await gate;
+      }
       slotHeld = true;
 
       let socket = this.socket;
       if (!this.connected || !socket || bpEpoch !== this.backpressure.epoch) {
         throw new ConnectionClosedError('connection lost');
       }
-
       const reqId = this.nextReqId();
       const outbound = this.telemetry.capture('serialization', () =>
         serializeCommand(command, reqId)
       );
-
       if (outbound.byteLength > this.maxWriteQueueBytes) {
         throw new ConnectionClosedError(
           `outbound frame ${outbound.byteLength} exceeds maxWriteQueueBytes ${this.maxWriteQueueBytes}`
@@ -149,64 +146,68 @@ export class Connection extends ConnectionBase {
       }
 
       const gen = this.connectGeneration;
-      const onTimeout = () => {
+      if (queuedWriteBytes(socket) + outbound.byteLength > this.maxWriteQueueBytes) {
+        waited = true;
+        socket = await awaitWriteQueueRoom(socket, outbound.byteLength, command.cmd, {
+          drain: this.drain,
+          getSocket: () => this.socket,
+          isActive: () => this.connected && bpEpoch === this.backpressure.epoch,
+          getPendingWrites: () => this.pendingWrites,
+          maxWriteQueueBytes: this.maxWriteQueueBytes,
+          remainingMs,
+          onTimeout: () => {
+            this.telemetry.timeout(command.cmd, reqId);
+            this.noteTimeout(gen);
+          },
+        });
+      }
+
+      const wireStartMs = waited ? nowMs() : opStartMs;
+      const wireTimeoutMs =
+        waited && Number.isFinite(deadlineMs) ? deadlineMs - (wireStartMs - opStartMs) : deadlineMs;
+      if (wireTimeoutMs <= 0) {
         this.telemetry.timeout(command.cmd, reqId);
         this.noteTimeout(gen);
-      };
-
-      socket = await awaitWriteQueueRoom(socket, outbound.byteLength, command.cmd, {
-        drain: this.drain,
-        getSocket: () => this.socket,
-        isActive: () => this.connected && bpEpoch === this.backpressure.epoch,
-        getPendingWrites: () => this.pendingWrites,
-        maxWriteQueueBytes: this.maxWriteQueueBytes,
-        remainingMs,
-        onTimeout,
-      });
-
-      const wireTimeoutMs = remainingMs();
-      if (wireTimeoutMs <= 0) {
-        onTimeout();
         throw new CommandTimeoutError(`no response for ${command.cmd} within timeout`);
       }
 
-      const wireStartMs = nowMs();
       const activeSocket = socket;
       slotHeld = false;
-
       return await new Promise<R>((resolve, reject) => {
-        const timer = safeTimeout(() => {
-          if (this.pending.delete(reqId)) {
+        const timer = this.deadlineTimers.schedule(
+          () => {
+            if (!this.pending.delete(reqId)) return;
             this.backpressure.release(bpEpoch);
             this.telemetry.timeout(command.cmd, reqId);
             this.noteTimeout(gen);
             reject(new CommandTimeoutError(`no response for ${command.cmd} within timeout`));
-          }
-        }, wireTimeoutMs);
-
+          },
+          wireTimeoutMs,
+          wireStartMs
+        );
         this.pending.set(reqId, {
-          resolve: (response) => {
-            timer.clear();
+          resolve: (res) => {
             this.consecutiveTimeouts = 0;
-            const ok = response.ok === true;
-            this.telemetry.command(command.cmd, reqId, wireStartMs, ok);
-            if (!ok) {
-              const msg =
-                typeof response.error === 'string' ? response.error : 'unknown server error';
-              reject(new CommandError(msg));
-            } else {
-              resolve(response as R);
+            const ok = res.ok === true;
+            try {
+              this.telemetry.command(command.cmd, reqId, wireStartMs, ok);
+              if (ok) resolve(res as R);
+              else {
+                const msg = typeof res.error === 'string' ? res.error : 'unknown server error';
+                reject(new CommandError(msg));
+              }
+            } finally {
+              timer.clear();
             }
           },
           reject: (err) => {
-            timer.clear();
             reject(err);
+            timer.clear();
           },
           timer,
           counted: true,
           bpEpoch,
         });
-
         this.writeOutbound(activeSocket, reqId, outbound, timer, true, bpEpoch, reject);
       });
     } catch (err) {

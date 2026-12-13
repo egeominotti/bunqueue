@@ -15,9 +15,10 @@ import type {
 import { buildClientTls, stripBrackets, tlsRequiresVerification } from './tls.js';
 
 export type { ConnectionEvents, ConnectionResult, ConnectionTarget };
-export { buildClientTls, tlsRequiresVerification };
+export { buildClientTls, stripBrackets, tlsRequiresVerification };
 
-const MAX_WRITE_QUEUE_BYTES = 64 * 1024 * 1024 + 4;
+export const CLIENT_MAX_WRITE_QUEUE_BYTES = 64 * 1024 * 1024 + 4;
+const MAX_WRITE_QUEUE_BYTES = CLIENT_MAX_WRITE_QUEUE_BYTES;
 const CORK_FLUSH_BYTES = 64 * 1024;
 
 function toFrameError(error: unknown): Error {

@@ -25,6 +25,10 @@ export function ensureEqual(actual: unknown, expected: unknown, message: string)
   if (left !== right) throw new Error(`${message}: expected ${right}, received ${left}`);
 }
 
+export function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 export async function eventually(
   read: () => unknown | Promise<unknown>,
   predicate: (value: unknown) => boolean,
@@ -34,12 +38,15 @@ export async function eventually(
   const deadline = Date.now() + timeoutMs;
   let value = await read();
   while (!predicate(value) && Date.now() < deadline) {
-    await Bun.sleep(20);
+    await sleep(20);
     value = await read();
   }
   ensure(predicate(value), `${message}: last value was ${JSON.stringify(value)}`);
   return value;
 }
+
+const CONTRACT_SOURCE_PATTERN =
+  /((?:test\/core-e2e\/contracts|scripts\/sdk-certify\/contracts|sdk\/typescript\/tests\/workers)\/[^:)\s]+:\d+)(?::\d+)?/;
 
 export class CoverageTracker {
   private readonly entries = new Map<string, CoverageRecord[]>();
@@ -53,17 +60,19 @@ export class CoverageTracker {
     surface: CoreSurface,
     method: string,
     operation: CoverageOperation,
-    startedAt: number
+    startedAt: number,
+    explicitKey?: string
   ): void {
+    const key = explicitKey ?? `${surface}.${method}`;
     if (!this.mode || !this.contract) {
-      throw new Error(`Coverage context missing for ${surface}.${method}`);
+      throw new Error(`Coverage context missing for ${key}`);
     }
-    const key = `${surface}.${method}`;
     const stackLine = new Error().stack
       ?.split('\n')
-      .find((line) => line.includes('/test/core-e2e/contracts/'));
+      .map((line) => line.replaceAll('\\', '/'))
+      .find((line) => CONTRACT_SOURCE_PATTERN.test(line));
     const source =
-      stackLine?.match(/(test\/core-e2e\/contracts\/[^:)]+:\d+)(?::\d+)?/)?.[1] ??
+      stackLine?.match(CONTRACT_SOURCE_PATTERN)?.[1] ??
       `test/core-e2e/contracts/${this.contract}.ts`;
     const records = this.entries.get(key) ?? [];
     records.push({
@@ -90,6 +99,26 @@ export class CoverageTracker {
     const startedAt = performance.now();
     const result = operation();
     this.record(surface, method, 'sync-success', startedAt);
+    return result;
+  }
+
+  async invokeKey<T>(key: string, operation: () => Promise<T>): Promise<T> {
+    const startedAt = performance.now();
+    const result = await operation();
+    const dot = key.indexOf('.');
+    const surface = dot >= 0 ? key.slice(0, dot) : key;
+    const method = dot >= 0 ? key.slice(dot + 1) : '';
+    this.record(surface, method, 'async-success', startedAt, key);
+    return result;
+  }
+
+  callKey<T>(key: string, operation: () => T): T {
+    const startedAt = performance.now();
+    const result = operation();
+    const dot = key.indexOf('.');
+    const surface = dot >= 0 ? key.slice(0, dot) : key;
+    const method = dot >= 0 ? key.slice(dot + 1) : '';
+    this.record(surface, method, 'sync-success', startedAt, key);
     return result;
   }
 

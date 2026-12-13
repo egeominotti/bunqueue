@@ -3,6 +3,7 @@
  * Wraps dlqOps for Queue class usage
  */
 
+import { assertTcpOk } from '../flowJobTypes';
 import { getSharedManager } from '../manager';
 import type { TcpConnectionPool } from '../tcpPool';
 import type { Job, DlqConfig, DlqEntry, DlqStats, DlqFilter } from '../types';
@@ -17,6 +18,7 @@ import { createDlqJobMethods, type DlqJobContext } from './dlqJobMethods';
 import { resolvePublicJobPayload } from '../jobHelpers';
 import { toPublicDlqStats } from './dlqStats';
 import { sendInBackground, type BackgroundReporting } from './backgroundCommand';
+import { clearTcpQueueCache, tcpQueueCacheKey } from './helpers';
 import { LRUMap } from '../../shared/lru';
 
 /** The sync mutators send without awaiting; see backgroundCommand.ts for failures. */
@@ -32,8 +34,8 @@ const TCP_DLQ_CONFIG_CACHE_MAX = 10_000;
 const tcpDlqConfigCache = new LRUMap<string, Partial<DlqConfig>>(TCP_DLQ_CONFIG_CACHE_MAX);
 
 /** Clear cached TCP DLQ configuration for a queue */
-export function clearCachedDlqConfig(queue: string): void {
-  tcpDlqConfigCache.delete(queue);
+export function clearCachedDlqConfig(queue: string, tcp?: TcpConnectionPool | null): void {
+  clearTcpQueueCache(tcpDlqConfigCache as LRUMap<string, unknown>, queue, tcp);
 }
 
 /** Set DLQ configuration */
@@ -41,8 +43,9 @@ export function setDlqConfig(ctx: DlqContext, config: Partial<DlqConfig>): void 
   if (ctx.embedded) {
     dlqOps.setDlqConfig(ctx.name, config);
   } else if (ctx.tcp) {
-    const current = tcpDlqConfigCache.get(ctx.name) ?? {};
-    tcpDlqConfigCache.set(ctx.name, { ...current, ...config });
+    const key = tcpQueueCacheKey(ctx.tcp, ctx.name);
+    const current = tcpDlqConfigCache.get(key) ?? {};
+    tcpDlqConfigCache.set(key, { ...current, ...config });
     sendInBackground(ctx, { cmd: 'SetDlqConfig', queue: ctx.name, config });
   }
 }
@@ -57,16 +60,16 @@ export async function setDlqConfigAsync(
     return;
   }
   if (!ctx.tcp) return;
-  const current = tcpDlqConfigCache.get(ctx.name) ?? {};
-  tcpDlqConfigCache.set(ctx.name, { ...current, ...config });
-  await ctx.tcp.send({ cmd: 'SetDlqConfig', queue: ctx.name, config });
+  assertTcpOk(await ctx.tcp.send({ cmd: 'SetDlqConfig', queue: ctx.name, config }), 'SetDlqConfig');
+  const key = tcpQueueCacheKey(ctx.tcp, ctx.name);
+  const current = tcpDlqConfigCache.get(key) ?? {};
+  tcpDlqConfigCache.set(key, { ...current, ...config });
 }
 
 /** Get DLQ configuration */
 export function getDlqConfig(ctx: DlqContext): DlqConfig {
   if (ctx.embedded) return dlqOps.getDlqConfigEmbedded(ctx.name);
-  // Return cached config if available
-  const cached = tcpDlqConfigCache.get(ctx.name);
+  const cached = tcpDlqConfigCache.get(tcpQueueCacheKey(ctx.tcp, ctx.name));
   if (cached) return cached;
   return {};
 }
@@ -76,7 +79,7 @@ export async function getDlqConfigAsync(ctx: DlqContext): Promise<DlqConfig> {
   if (ctx.embedded) return dlqOps.getDlqConfigEmbedded(ctx.name);
   if (!ctx.tcp) return {};
   const response = await ctx.tcp.send({ cmd: 'GetDlqConfig', queue: ctx.name });
-  if (!response.ok) return {};
+  assertTcpOk(response, 'GetDlqConfig');
   return (response as { config: DlqConfig }).config;
 }
 
@@ -106,7 +109,7 @@ export async function getDlqAsync<T>(
     );
   } else if (ctx.tcp) {
     const response = await ctx.tcp.send({ cmd: 'Dlq', queue: ctx.name, filter });
-    if (!response.ok) return [];
+    assertTcpOk(response, 'Dlq');
     entries = (response.entries ?? []) as InternalDlqEntry[];
   } else {
     return [];
@@ -125,7 +128,7 @@ export async function getDlqJobsAsync<T>(ctx: DlqQueryContext, count?: number): 
     raw = getSharedManager().getDlq(ctx.name, count);
   } else if (ctx.tcp) {
     const response = await ctx.tcp.send({ cmd: 'Dlq', queue: ctx.name, count });
-    if (!response.ok) return [];
+    assertTcpOk(response, 'Dlq');
     raw = (response.jobs ?? []) as InternalJob[];
   } else {
     return [];
@@ -159,8 +162,8 @@ export async function getDlqStatsAsync(ctx: DlqContext): Promise<DlqStats> {
   if (ctx.embedded) return dlqOps.getDlqStatsEmbedded(ctx.name);
   if (!ctx.tcp) return getDlqStats(ctx);
   const response = await ctx.tcp.send({ cmd: 'GetDlqStats', queue: ctx.name });
-  if (!response.ok) return getDlqStats(ctx);
-  return toPublicDlqStats((response.data as { stats: DlqStats }).stats);
+  assertTcpOk(response, 'GetDlqStats');
+  return toPublicDlqStats((response.data as { stats?: DlqStats } | undefined)?.stats);
 }
 
 /** Retry DLQ entries */
@@ -179,7 +182,7 @@ export async function retryDlqAsync(ctx: DlqContext, id?: string): Promise<numbe
   if (ctx.embedded) return dlqOps.retryDlqEmbedded(ctx.name, id);
   if (!ctx.tcp) return 0;
   const response = await ctx.tcp.send({ cmd: 'RetryDlq', queue: ctx.name, jobId: id });
-  if (!response.ok) return 0;
+  assertTcpOk(response, 'RetryDlq');
   return (response.count ?? 0) as number;
 }
 
@@ -195,7 +198,7 @@ export async function retryDlqByFilterAsync(ctx: DlqContext, filter: DlqFilter):
   if (ctx.embedded) return dlqOps.retryDlqByFilterEmbedded(ctx.name, filter);
   if (!ctx.tcp) return 0;
   const response = await ctx.tcp.send({ cmd: 'RetryDlq', queue: ctx.name, filter });
-  if (!response.ok) return 0;
+  assertTcpOk(response, 'RetryDlq');
   return (response.count ?? 0) as number;
 }
 
@@ -215,7 +218,7 @@ export async function purgeDlqAsync(ctx: DlqContext): Promise<number> {
   if (ctx.embedded) return dlqOps.purgeDlqEmbedded(ctx.name);
   if (!ctx.tcp) return 0;
   const response = await ctx.tcp.send({ cmd: 'PurgeDlq', queue: ctx.name });
-  if (!response.ok) return 0;
+  assertTcpOk(response, 'PurgeDlq');
   return (response.count ?? 0) as number;
 }
 
@@ -248,6 +251,6 @@ export async function retryCompletedAsync(ctx: DlqContext, id?: string): Promise
   if (ctx.embedded) return retryCompleted(ctx, id);
   if (!ctx.tcp) return 0;
   const response = await ctx.tcp.send({ cmd: 'RetryCompleted', queue: ctx.name, id });
-  if (!response.ok) return 0;
+  assertTcpOk(response, 'RetryCompleted');
   return (response.count ?? 0) as number;
 }

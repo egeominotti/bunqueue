@@ -42,16 +42,6 @@ export type {
   ConnectionOptions as LowLevelConnectionOptions,
   TlsConfig,
 } from './connection-types.js';
-export {
-  AuthError,
-  BunqueueError,
-  CommandError,
-  CommandTimeoutError,
-  ConnectionClosedError,
-  isUnrecoverableError,
-  SerializationError,
-  UNRECOVERABLE_ERROR_BRAND,
-} from './errors.js';
 export { consoleLogger, noopLogger } from './observability.js';
 export type {
   Logger,

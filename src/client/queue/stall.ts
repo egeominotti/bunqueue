@@ -3,10 +3,12 @@
  * setStallConfig, getStallConfig
  */
 
+import { assertTcpOk } from '../flowJobTypes';
 import type { TcpConnectionPool } from '../tcpPool';
 import type { StallConfig } from '../types';
 import * as dlqOps from './dlqOps';
 import { sendInBackground, type BackgroundReporting } from './backgroundCommand';
+import { clearTcpQueueCache, tcpQueueCacheKey } from './helpers';
 import { LRUMap } from '../../shared/lru';
 
 /** The sync setter sends without awaiting; see backgroundCommand.ts for failures. */
@@ -29,8 +31,8 @@ const TCP_STALL_CONFIG_CACHE_MAX = 10_000;
 const tcpConfigCache = new LRUMap<string, StallConfig>(TCP_STALL_CONFIG_CACHE_MAX);
 
 /** Clear cached TCP stall configuration for a queue */
-export function clearCachedStallConfig(queue: string): void {
-  tcpConfigCache.delete(queue);
+export function clearCachedStallConfig(queue: string, tcp?: TcpConnectionPool | null): void {
+  clearTcpQueueCache(tcpConfigCache as LRUMap<string, unknown>, queue, tcp);
 }
 
 /** Set stall detection configuration */
@@ -38,9 +40,9 @@ export function setStallConfig(ctx: StallContext, config: Partial<StallConfig>):
   if (ctx.embedded) {
     dlqOps.setStallConfigEmbedded(ctx.name, config);
   } else if (ctx.tcp) {
-    // Cache locally so getStallConfig() returns the correct value
-    const current = tcpConfigCache.get(ctx.name) ?? { ...DEFAULT_STALL_CONFIG };
-    tcpConfigCache.set(ctx.name, { ...current, ...config });
+    const key = tcpQueueCacheKey(ctx.tcp, ctx.name);
+    const current = tcpConfigCache.get(key) ?? { ...DEFAULT_STALL_CONFIG };
+    tcpConfigCache.set(key, { ...current, ...config });
     sendInBackground(ctx, { cmd: 'SetStallConfig', queue: ctx.name, config });
   }
 }
@@ -55,9 +57,13 @@ export async function setStallConfigAsync(
     return;
   }
   if (!ctx.tcp) return;
-  const current = tcpConfigCache.get(ctx.name) ?? { ...DEFAULT_STALL_CONFIG };
-  tcpConfigCache.set(ctx.name, { ...current, ...config });
-  await ctx.tcp.send({ cmd: 'SetStallConfig', queue: ctx.name, config });
+  assertTcpOk(
+    await ctx.tcp.send({ cmd: 'SetStallConfig', queue: ctx.name, config }),
+    'SetStallConfig'
+  );
+  const key = tcpQueueCacheKey(ctx.tcp, ctx.name);
+  const current = tcpConfigCache.get(key) ?? { ...DEFAULT_STALL_CONFIG };
+  tcpConfigCache.set(key, { ...current, ...config });
 }
 
 /** Get stall detection configuration */
@@ -65,8 +71,7 @@ export function getStallConfig(ctx: StallContext): StallConfig {
   if (ctx.embedded) {
     return dlqOps.getStallConfigEmbedded(ctx.name);
   }
-  // Return cached config if available, otherwise defaults
-  return tcpConfigCache.get(ctx.name) ?? { ...DEFAULT_STALL_CONFIG };
+  return tcpConfigCache.get(tcpQueueCacheKey(ctx.tcp, ctx.name)) ?? { ...DEFAULT_STALL_CONFIG };
 }
 
 /** Get stall detection configuration (async, works in TCP mode) */
@@ -78,8 +83,6 @@ export async function getStallConfigAsync(ctx: StallContext): Promise<StallConfi
     return { enabled: true, stallInterval: 30000, maxStalls: 3, gracePeriod: 5000 };
   }
   const response = await ctx.tcp.send({ cmd: 'GetStallConfig', queue: ctx.name });
-  if (!response.ok) {
-    return { enabled: true, stallInterval: 30000, maxStalls: 3, gracePeriod: 5000 };
-  }
+  assertTcpOk(response, 'GetStallConfig');
   return (response as { config: StallConfig }).config;
 }

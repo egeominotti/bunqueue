@@ -1,5 +1,6 @@
 import { jobId } from '../../domain/types/job';
 import { hasActiveKeepJobs, type KeepJobsPolicy } from '../../domain/types/jobs/retention';
+import { ConnectionClosedError } from '../errors';
 import { getSharedManager } from '../manager';
 import { isClientClosedError } from '../tcp/errors';
 import type { PendingAck, TcpConnection } from './types';
@@ -86,6 +87,7 @@ export function isConnectionPermanentAckError(error: unknown): boolean {
   const message = errorMessage(error);
   return (
     message.includes('AckBatcher stopped') ||
+    message.includes('TCP connection unavailable for ACK') ||
     message.includes('Not authenticated') ||
     message.includes('Authentication required') ||
     message.includes('Authentication failed')
@@ -124,7 +126,7 @@ export async function executeAckBatchRequest(
     const outcome = await getSharedManager().ackBatchWithResults(items);
     return ignoredAckIndices(outcome, batch);
   }
-  if (!tcp) return EMPTY_IGNORED;
+  if (!tcp) throw new ConnectionClosedError('TCP connection unavailable for ACK');
   const len = batch.length;
   const ids = new Array<string>(len);
   const tokens = new Array<string>(len);
@@ -196,7 +198,8 @@ export async function sendSingleAckWithRetry(
           removeOnComplete: ack.removeOnComplete,
         });
         applied = outcome === undefined;
-      } else if (tcp) {
+      } else {
+        if (!tcp) throw new ConnectionClosedError('TCP connection unavailable for ACK');
         const response = await tcp.send({
           cmd: 'ACK',
           id: ack.id,
@@ -206,8 +209,8 @@ export async function sendSingleAckWithRetry(
             ? { removeOnComplete: ack.removeOnComplete }
             : {}),
         });
-        if (!response.ok) {
-          throw new Error((response.error as string | undefined) ?? 'ACK failed');
+        if (response?.ok !== true) {
+          throw new Error(typeof response?.error === 'string' ? response.error : 'ACK failed');
         }
         applied = outcomeWasApplied(response.data);
       }

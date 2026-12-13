@@ -14,6 +14,8 @@ import {
   assertPromoted,
   delayUntil,
   lockExtensionResult,
+  moveToWaitResult,
+  moveToWaitingChildrenResult,
   progressUpdate,
 } from '../commandArgs';
 import type { JobProxyContext, JobReflectionMeta } from '../types/job';
@@ -198,10 +200,7 @@ class TcpJobProxy<T, R = unknown, N extends string = string> extends Job<T, R, N
       id: this.id,
       ...(token === undefined ? {} : { token }),
     });
-    if (response.ok === false && /token/i.test(String(response.error))) {
-      assertFlowTcpOk(response, 'MoveToWait');
-    }
-    return response.ok === true;
+    return moveToWaitResult(response);
   }
   override async moveToDelayed(targetTimestamp: number, token?: string): Promise<void> {
     const delay = delayUntil(targetTimestamp);
@@ -225,13 +224,7 @@ class TcpJobProxy<T, R = unknown, N extends string = string> extends Job<T, R, N
       ...(token === undefined ? {} : { token }),
       ...(opts?.child ? { child: opts.child } : {}),
     });
-    if (response.ok !== true) {
-      if (typeof response.error === 'string' && response.error !== 'Job is not active') {
-        assertFlowTcpOk(response, 'MoveToWaitingChildren');
-      }
-      return false;
-    }
-    return (response.data as { moved?: boolean } | undefined)?.moved ?? true;
+    return moveToWaitingChildrenResult(response);
   }
   override waitUntilFinished(
     queueEvents: Parameters<Job<T, R, N>['waitUntilFinished']>[0],

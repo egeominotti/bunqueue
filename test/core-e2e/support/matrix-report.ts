@@ -1,4 +1,4 @@
-import { mkdir } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isCoverageModeApplicable } from './public-surface';
 import type { CoverageMode, CoverageRecord, CoverageTracker } from './tracker';
@@ -65,7 +65,11 @@ export async function writeCoverageMatrix(
 ): Promise<void> {
   await mkdir(outputDir, { recursive: true });
   await Promise.all([
-    Bun.write(join(outputDir, 'public-api-matrix.md'), renderCoverageMatrix(rows)),
-    Bun.write(join(outputDir, 'public-api-matrix.json'), `${JSON.stringify(rows, null, 2)}\n`),
+    writeFile(join(outputDir, 'public-api-matrix.md'), renderCoverageMatrix(rows), 'utf8'),
+    writeFile(
+      join(outputDir, 'public-api-matrix.json'),
+      `${JSON.stringify(rows, null, 2)}\n`,
+      'utf8'
+    ),
   ]);
 }

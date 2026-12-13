@@ -106,7 +106,7 @@ export abstract class WorkerPolling<
           this.schedulePoll(10);
           return;
         }
-        const now = Date.now();
+        const now = performance.now();
         if (!refused && now - this.lastDrainedEmit > 1000) {
           this.lastDrainedEmit = now;
           this.emit('drained');
@@ -177,7 +177,7 @@ export abstract class WorkerPolling<
    */
   private schedulePoll(delay: number): void {
     if (!this.running || this._closing || this.closed) return;
-    const deadline = Date.now() + delay;
+    const deadline = performance.now() + delay;
     if (this.pollTimer !== null && this.pollDeadline !== null && this.pollDeadline <= deadline) {
       return;
     }

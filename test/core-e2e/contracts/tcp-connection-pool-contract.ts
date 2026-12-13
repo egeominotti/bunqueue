@@ -1,4 +1,3 @@
-import { TcpConnectionPool } from '../../../src/client';
 import { CoreE2eHarness, type CoreE2eMode } from '../support/harness';
 import { CoverageTracker, ensure } from '../support/tracker';
 
@@ -6,6 +5,7 @@ export async function runTcpConnectionPoolContract(
   evidenceMode: CoreE2eMode
 ): Promise<CoverageTracker> {
   const harness = await CoreE2eHarness.start('tcp', `tcp-pool-${evidenceMode}`);
+  const { TcpConnectionPool } = harness.client;
   const tracker = new CoverageTracker('tcp', 'tcp-connection-pool-contract');
   const options = { ...harness.connection(), poolSize: 2 };
   const pool = new TcpConnectionPool(options);

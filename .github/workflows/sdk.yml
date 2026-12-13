@@ -210,11 +210,18 @@ jobs:
           pid_sqlite=$!
           (cd sdk/conformance && bun runner.ts --driver "bun drivers/typescript.ts") >"$logs/pg.log" 2>&1 &
           pid_pg=$!
+          bun scripts/certify-sdk-client.ts --skip-build --out-dir /tmp/sdk-certify-bun --runtimes bun-embedded,bun-tcp,postgres-tcp --postgres-url "$SDK_POSTGRES_URL" >"$logs/certify.log" 2>&1 &
+          pid_cert=$!
           rc=0
           wait "$pid_shared" || rc=1
           wait "$pid_sqlite" || rc=1
           wait "$pid_pg" || rc=1
-          for pair in "shared:Shared behavior contract" "sqlite:SQLite conformance" "pg:PostgreSQL conformance"; do
+          wait "$pid_cert" || rc=1
+          for pair in \
+            "shared:Shared behavior contract" \
+            "sqlite:SQLite conformance" \
+            "pg:PostgreSQL conformance" \
+            "certify:SDK client certification (bun + postgres)"; do
             key=${pair%%:*}
             title=${pair#*:}
             echo "=== $title ==="
@@ -405,11 +412,23 @@ jobs:
           pid_w=$!
           node tests/canonical-e2e.mjs >"$logs/e2e.log" 2>&1 &
           pid_e=$!
+          (cd ../.. && bun scripts/certify-sdk-client.ts --skip-build --out-dir /tmp/sdk-certify-node20 --runtimes node-tcp) >"$logs/certify.log" 2>&1 &
+          pid_cert=$!
           rc=0
           wait "$pid_q" || rc=1
           wait "$pid_w" || rc=1
           wait "$pid_e" || rc=1
-          cat "$logs/queue.log" "$logs/worker.log" "$logs/e2e.log"
+          wait "$pid_cert" || rc=1
+          for pair in \
+            "queue:Canonical Queue (Node 20)" \
+            "worker:Canonical Worker (Node 20)" \
+            "e2e:Canonical E2E (Node 20)" \
+            "certify:SDK client certification (Node 20)"; do
+            key=${pair%%:*}
+            title=${pair#*:}
+            echo "=== $title ==="
+            cat "$logs/$key.log"
+          done
           exit "$rc"
 
   # Non-Bun runtime legs and Bun e2e/workers never connect to PostgreSQL, so running
@@ -468,11 +487,18 @@ jobs:
           pid_i=$!
           node --experimental-strip-types tests/e2e.ts >"$logs/e2e.log" 2>&1 &
           pid_e=$!
+          (cd ../.. && bun scripts/certify-sdk-client.ts --skip-build --out-dir /tmp/sdk-certify-node22 --runtimes node-tcp) >"$logs/certify.log" 2>&1 &
+          pid_cert=$!
           rc=0
           wait "$pid_c" || rc=1
           wait "$pid_i" || rc=1
           wait "$pid_e" || rc=1
-          for pair in "canonical:Canonical Node" "integration:Integration Node" "e2e:E2E Node"; do
+          wait "$pid_cert" || rc=1
+          for pair in \
+            "canonical:Canonical Node" \
+            "integration:Integration Node" \
+            "e2e:E2E Node" \
+            "certify:SDK client certification (Node 22)"; do
             key=${pair%%:*}
             title=${pair#*:}
             echo "=== $title ==="
@@ -492,11 +518,18 @@ jobs:
           pid_i=$!
           deno run -A tests/e2e.ts >"$logs/e2e.log" 2>&1 &
           pid_e=$!
+          (cd ../.. && bun scripts/certify-sdk-client.ts --skip-build --out-dir /tmp/sdk-certify-deno --runtimes deno-tcp) >"$logs/certify.log" 2>&1 &
+          pid_cert=$!
           rc=0
           wait "$pid_c" || rc=1
           wait "$pid_i" || rc=1
           wait "$pid_e" || rc=1
-          for pair in "canonical:Canonical Deno" "integration:Integration Deno" "e2e:E2E Deno"; do
+          wait "$pid_cert" || rc=1
+          for pair in \
+            "canonical:Canonical Deno" \
+            "integration:Integration Deno" \
+            "e2e:E2E Deno" \
+            "certify:SDK client certification (Deno)"; do
             key=${pair%%:*}
             title=${pair#*:}
             echo "=== $title ==="
@@ -517,13 +550,16 @@ jobs:
           pid_i=$!
           bun tests/e2e.ts >"$logs/e2e.log" 2>&1 &
           pid_e=$!
-          bun run test:workers >"$logs/workers.log" 2>&1 &
+          (cd ../.. && bun scripts/certify-sdk-client.ts --skip-build --out-dir /tmp/sdk-certify-workers --runtimes workers-tcp) >"$logs/workers.log" 2>&1 &
           pid_w=$!
           rc=0
           wait "$pid_i" || rc=1
           wait "$pid_e" || rc=1
           wait "$pid_w" || rc=1
-          for pair in "integration:Integration Bun" "e2e:E2E Bun" "workers:Cloudflare Workers E2E"; do
+          for pair in \
+            "integration:Integration Bun" \
+            "e2e:E2E Bun" \
+            "workers:Cloudflare Workers E2E + Certification"; do
             key=${pair%%:*}
             title=${pair#*:}
             echo "=== $title ==="

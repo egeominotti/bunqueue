@@ -168,7 +168,7 @@ function normalizeTcpJobView<T extends TerminalJobView>(job: T): T {
 export async function getJobState(ctx: QueryContext, id: string): Promise<JobStateType> {
   if (ctx.embedded) {
     const state = await getSharedManager().getJobState(jobId(id));
-    return mapState(state);
+    return mapJobState(state);
   }
 
   const response = await ctx.tcp!.send({ cmd: 'GetState', id });
@@ -176,10 +176,10 @@ export async function getJobState(ctx: QueryContext, id: string): Promise<JobSta
     if (isNotFoundTcpResponse(response)) return 'unknown';
     throw tcpQueryError(response, 'Failed to get job state');
   }
-  return mapState(response.state as string | undefined);
+  return mapJobState(response.state as string | undefined);
 }
 
-function mapState(state: string | undefined): JobStateType {
+export function mapJobState(state: string | undefined): JobStateType {
   switch (state) {
     case 'waiting':
     case 'prioritized':

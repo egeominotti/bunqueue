@@ -4,6 +4,7 @@ import { EventType } from '../../../domain/types/queue';
 import { assertDuration } from '../../../shared/durations';
 import { safeInterval, safeTimeout, type SafeTimer } from '../../../shared/timers';
 import { getSharedManager } from '../../manager';
+import { assertTcpOk } from '../../flowJobTypes';
 import { coerceNumericString } from '../../tcp/numeric';
 import { TcpEventSubscription } from '../../queue-events/tcpSubscription';
 import type { PoolHealth } from '../../tcpPool';
@@ -181,7 +182,7 @@ export abstract class WorkerControl<
 
   async waitUntilReady(): Promise<void> {
     if (this.embedded) return;
-    if (this.tcpPool) await this.tcpPool.send({ cmd: 'Ping' });
+    if (this.tcpPool) assertTcpOk(await this.tcpPool.send({ cmd: 'Ping' }), 'Ping');
     if (this.stalledSubscription) await this.stalledSubscription.waitUntilReady();
   }
 

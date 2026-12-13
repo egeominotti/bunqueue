@@ -1,13 +1,42 @@
 import { withQuiescentCheckpoints } from './test-sandbox-checkpoints';
 
+const typescriptCommand = [
+  'cd sdk/typescript',
+  'bun run build',
+  'BUNQUEUE_REQUIRE_SDK_TYPES=1 bun run test:parity',
+  'bun run test:shared-contract',
+  'bun run test:canonical',
+  'node tests/canonical-queue.mjs',
+  'node tests/canonical-worker.mjs',
+  'node tests/canonical-e2e.mjs',
+  'node20 tests/canonical-queue.mjs',
+  'node20 tests/canonical-worker.mjs',
+  'node20 tests/canonical-e2e.mjs',
+  'deno run -A tests/canonical-queue.mjs',
+  'deno run -A tests/canonical-worker.mjs',
+  'deno run -A tests/canonical-e2e.mjs',
+  'bun run check',
+  'bun run test:property',
+  'mkdir -p /tmp/typescript-package',
+  'bun pm pack --ignore-scripts --destination /tmp/typescript-package',
+  'bun tests/integration.ts',
+  'bun tests/e2e.ts',
+  'node --experimental-strip-types tests/integration.ts',
+  'node --experimental-strip-types tests/e2e.ts',
+  'deno run -A tests/integration.ts',
+  '(if [ -n "${BUNQUEUE_CONFORMANCE_POSTGRES_URL:-}" ]; then bun ../../scripts/certify-sdk-client.ts --skip-build --out-dir /tmp/sdk-certify --runtimes bun-embedded,bun-tcp,node-tcp,deno-tcp,postgres-tcp,workers-tcp --postgres-url "$BUNQUEUE_CONFORMANCE_POSTGRES_URL"; else bun ../../scripts/certify-sdk-client.ts --skip-build --out-dir /tmp/sdk-certify --runtimes bun-embedded,bun-tcp,node-tcp,deno-tcp,workers-tcp; fi)',
+  'bun ../../scripts/certify-sdk-client.ts --skip-build --out-dir /tmp/sdk-certify-node20 --runtimes node-tcp --node-bin node20',
+  'rm -rf /tmp/sdk-certify /tmp/sdk-certify-node20',
+  'cd ../conformance',
+  'bun check --no-script .',
+  "env -u BUNQUEUE_CONFORMANCE_POSTGRES_URL bun runner.ts --driver 'bun drivers/typescript.ts'",
+  "bun runner.ts --driver 'bun drivers/typescript.ts'",
+].join(' && ');
+
 const suiteDefinitions = [
   {
     name: 'typescript',
-    command: [
-      'bash',
-      '-c',
-      "cd sdk/typescript && bun run build && BUNQUEUE_REQUIRE_SDK_TYPES=1 bun run test:parity && bun run test:shared-contract && bun run test:canonical && node tests/canonical-queue.mjs && node tests/canonical-worker.mjs && node tests/canonical-e2e.mjs && node20 tests/canonical-queue.mjs && node20 tests/canonical-worker.mjs && node20 tests/canonical-e2e.mjs && deno run -A tests/canonical-queue.mjs && deno run -A tests/canonical-worker.mjs && deno run -A tests/canonical-e2e.mjs && bun run check && bun run test:property && mkdir -p /tmp/typescript-package && bun pm pack --ignore-scripts --destination /tmp/typescript-package && bun tests/integration.ts && bun tests/e2e.ts && node --experimental-strip-types tests/integration.ts && node --experimental-strip-types tests/e2e.ts && deno run -A tests/integration.ts && bun run test:workers && cd ../conformance && bun check --no-script . && env -u BUNQUEUE_CONFORMANCE_POSTGRES_URL bun runner.ts --driver 'bun drivers/typescript.ts' && bun runner.ts --driver 'bun drivers/typescript.ts'",
-    ],
+    command: ['bash', '-c', typescriptCommand],
   },
   {
     name: 'python',

@@ -7,15 +7,17 @@
 
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { connect, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { unstable_dev } from 'wrangler';
+import { BASE_CHECKS, CERT_ROUTES } from './run-checks.mjs';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..');
 const AUTH_TOKEN = 'workers-secret';
+const COVERAGE_OUT = process.env.BUNQUEUE_WORKERS_COVERAGE_OUT || '';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -75,92 +77,24 @@ async function startServer(extraEnv = {}) {
   throw new Error('bunqueue server did not start');
 }
 
-const CHECKS = {
-  '/canonical-queue': (r) =>
-    r.namespaces.length === 1 &&
-    r.namespaces[0] === 'registered' &&
-    r.count === 1 &&
-    r.isolated === true &&
-    r.priority === 4 &&
-    r.attempts === 1 &&
-    r.deduplicated === true &&
-    r.groupConcurrency === 2 &&
-    r.rate.max === 3 &&
-    r.rate.duration === 2_000 &&
-    r.paused === true &&
-    r.concurrency === 3 &&
-    r.logs[0] === '[info] portable log' &&
-    r.logCount === 1 &&
-    r.schedulerShape === true &&
-    r.dlqShape === true &&
-    r.failed === 1 &&
-    r.metricCount === 1 &&
-    r.removed === true,
-  '/canonical-flow': (r) =>
-    r.children === 1 &&
-    r.state === 'waiting-children' &&
-    r.dependencies === 1 &&
-    r.portableIds === true &&
-    r.countAfter === 0,
-  '/canonical-auth': (r) => r.authedAdd === true && r.unauthedRejected === true,
-  '/canonical-admin': (r) =>
-    r.pong === true &&
-    r.hasStats === true &&
-    r.hasStorage === true &&
-    r.hasOverview === true &&
-    r.hasProm === true,
-  '/add-query': (r) =>
-    r.name === 'checkout' &&
-    r.priority === 9 &&
-    r.customMatch === true &&
-    ['waiting', 'prioritized'].includes(r.state) &&
-    r.missingIsNull === true &&
-    Array.isArray(r.tags) &&
-    r.tags[0] === 'cf',
-  '/bulk': (r) => r.created === 200 && r.count === 200 && r.uniqueIds === 200,
-  '/controls': (r) =>
-    r.paused === true &&
-    r.resumed === false &&
-    r.stateDelayed === 'delayed' &&
-    ['waiting', 'prioritized'].includes(r.statePromoted) &&
-    r.updatedV === 2 &&
-    r.updatedPriority === 77 &&
-    r.removed === true,
-  '/big': (r) => r.intact === true,
-  '/unicode': (r) => r.emoji === true && r.jp === true && r.deep === true,
-  '/pipeline': (r) => r.created === 100 && r.count === 100 && r.uniqueIds === 100,
-  '/consume': (r) => r.pulled === 10 && r.completed === 10 && r.sampleOk === true,
-  '/dlq': (r) =>
-    r.state === 'failed' &&
-    r.dlqSize === 1 &&
-    r.retried === 1 &&
-    ['waiting', 'prioritized'].includes(r.stateAfter),
-  '/flows': (r) =>
-    r.chainLength === 3 &&
-    r.children === 2 &&
-    r.parentWaitsChildren === true &&
-    r.portableIds === true,
-  '/cron': (r) => r.listed === true && r.spawned >= 1 && r.removed === true,
-  '/auth': (r) => r.authedAdd === true && r.unauthedRejected === true,
-  '/api-moves': (r) =>
-    r.failedState === 'failed' && r.completedState === 'completed' && r.dlqAfter === 0,
-  '/api-job-methods': (r) =>
-    r.delayed === 'delayed' && r.promotedOk === true && r.dataV === 2 && r.priority === 42,
-  '/api-children': (r) => r.surfaced >= 1 && r.childDetached === true,
-  '/api-admin-extras': (r) => r.schedulers === 1 && r.disabled === true,
-  '/simple-mode': (r) =>
-    r.settled === true &&
-    r.middlewareRan === true &&
-    r.receipt === 99 &&
-    r.retried === 3 &&
-    r.recovered === true &&
-    r.circuit === 'closed',
-};
+function mergeRecords(target, incoming) {
+  if (!incoming || typeof incoming !== 'object') return 0;
+  let keys = 0;
+  for (const [key, list] of Object.entries(incoming)) {
+    if (!Array.isArray(list)) continue;
+    keys += 1;
+    if (!target[key]) target[key] = [];
+    target[key].push(...list);
+  }
+  return keys;
+}
 
 let main;
 let authSrv;
 let worker;
 let failed = 0;
+const covered = {};
+const certErrors = [];
 
 try {
   main = await startServer();
@@ -176,7 +110,7 @@ try {
     experimental: { disableExperimentalWarning: true },
   });
 
-  for (const [route, check] of Object.entries(CHECKS)) {
+  for (const [route, check] of Object.entries(BASE_CHECKS)) {
     const started = Date.now();
     try {
       const resp = await worker.fetch(`http://w${route}`);
@@ -186,15 +120,49 @@ try {
       console.log(`PASS workers ${route} (${Date.now() - started}ms)`);
     } catch (err) {
       failed += 1;
-      console.error(`FAIL workers ${route}: ${err.message ?? err}`);
+      const message = err.message ?? String(err);
+      certErrors.push({ contract: route.slice(1), message });
+      console.error(`FAIL workers ${route}: ${message}`);
+    }
+  }
+
+  for (const route of CERT_ROUTES) {
+    const started = Date.now();
+    try {
+      const resp = await worker.fetch(`http://w${route}`);
+      const body = await resp.json();
+      const keyCount = mergeRecords(covered, body.records);
+      const routeErrors = Array.isArray(body.errors) ? body.errors : [];
+      if (routeErrors.length > 0) {
+        for (const message of routeErrors) {
+          certErrors.push({ contract: route.slice(1), message: String(message) });
+        }
+        throw new Error(routeErrors.join('; '));
+      }
+      if (!body.ok) throw new Error(body.error ?? `HTTP ${resp.status}`);
+      if (keyCount === 0) throw new Error('route recorded 0 coverage keys');
+      console.log(`PASS workers ${route} (${keyCount} keys, ${Date.now() - started}ms)`);
+    } catch (err) {
+      failed += 1;
+      const message = err.message ?? String(err);
+      if (!certErrors.some((e) => e.contract === route.slice(1))) {
+        certErrors.push({ contract: route.slice(1), message });
+      }
+      console.error(`FAIL workers ${route}: ${message}`);
     }
   }
 } finally {
+  if (COVERAGE_OUT) {
+    mkdirSync(dirname(COVERAGE_OUT), { recursive: true });
+    writeFileSync(COVERAGE_OUT, `${JSON.stringify({ covered, errors: certErrors }, null, 2)}\n`);
+  }
   if (worker) await worker.stop();
   if (main) await main.stop();
   if (authSrv) await authSrv.stop();
 }
 
-const total = Object.keys(CHECKS).length;
-console.log(`\n${total - failed}/${total} passed (inside workerd)`);
+const total = Object.keys(BASE_CHECKS).length + CERT_ROUTES.length;
+console.log(
+  `\n${total - failed}/${total} passed (inside workerd, ${Object.keys(covered).length} keys)`
+);
 process.exit(failed > 0 ? 1 : 0);

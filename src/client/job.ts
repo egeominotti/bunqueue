@@ -13,7 +13,7 @@ import type {
   RetryJobOpts,
 } from './types/job';
 import type { JobOptions } from './types/options';
-import { buildBaseJobJson, buildBaseJobJsonRaw, parseJobJsonFields } from './jobJson';
+import { buildBaseJobJson, buildBaseJobJsonRaw, hydrateJobFromJson } from './jobJson';
 
 export type { JobQueueLike, JobQueueMethods } from './types/job';
 
@@ -87,27 +87,9 @@ export class Job<T = unknown, R = unknown, N extends string = string> {
     json: JobJsonRaw | JobJson<T, R, N> | Record<string, unknown>,
     jobId?: string
   ): Job<T, R, N> {
-    const parsed = parseJobJsonFields<T, R, N>(json, jobId);
-    const job = new Job<T, R, N>(queue, parsed.name, parsed.data, parsed.opts, parsed.id);
-    Object.assign(job, {
-      progress: parsed.progress,
-      delay: parsed.delay,
-      timestamp: parsed.timestamp,
-      attemptsMade: parsed.attemptsMade,
-      attemptsStarted: parsed.attemptsStarted,
-      stalledCounter: parsed.stalledCounter,
-      priority: parsed.priority,
-      stacktrace: parsed.stacktrace,
-      returnvalue: parsed.returnvalue,
-      failedReason: parsed.failedReason,
-      finishedOn: parsed.finishedOn,
-      processedOn: parsed.processedOn,
-      parentKey: parsed.parentKey,
-      parent: parsed.parent,
-      processedBy: parsed.processedBy,
-      deduplicationId: parsed.deduplicationId ?? job.deduplicationId,
-      repeatJobKey: parsed.repeatJobKey,
-    });
+    const job = new Job<T, R, N>();
+    hydrateJobFromJson<T, R, N>(job, queue?.name ?? '', json, jobId);
+    if (queue) jobQueueBindings.set(job, queue);
     return job;
   }
 

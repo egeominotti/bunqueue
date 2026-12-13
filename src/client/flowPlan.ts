@@ -109,7 +109,11 @@ export function planFlows<T>(
       visit(child, { id, queue: queueKey }, depth + 1)
     );
     const childIds = children.map((child) => child.id);
-    const queueDefaults = options?.queuesOptions?.[node.queueName];
+    const queuesOptions = options?.queuesOptions;
+    const queueDefaults =
+      queuesOptions && Object.hasOwn(queuesOptions, node.queueName)
+        ? queuesOptions[node.queueName]
+        : undefined;
     const opts: JobOptions =
       producerDefaults || queueDefaults
         ? { ...producerDefaults, ...queueDefaults, ...node.opts }

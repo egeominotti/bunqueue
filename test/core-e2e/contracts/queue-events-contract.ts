@@ -1,9 +1,9 @@
-import { QueueEvents, QueueEventsProducer } from '../../../src/client';
 import { CoreE2eHarness, type CoreE2eMode } from '../support/harness';
 import { CoverageTracker, ensure, eventually } from '../support/tracker';
 
 export async function runQueueEventsContract(mode: CoreE2eMode): Promise<CoverageTracker> {
   const harness = await CoreE2eHarness.start(mode, 'queue-events');
+  const { QueueEvents, QueueEventsProducer } = harness.client;
   const tracker = new CoverageTracker(mode, 'queue-events-contract');
 
   try {

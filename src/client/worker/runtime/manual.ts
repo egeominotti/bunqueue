@@ -4,6 +4,7 @@ import { assertDuration } from '../../../shared/durations';
 import { safeTimeout } from '../../../shared/timers';
 import { resolvePublicJobPayload } from '../../jobHelpers';
 import { coerceNumericString } from '../../tcp/numeric';
+import { assertTcpOk } from '../../flowJobTypes';
 import { getSharedManager } from '../../manager';
 import { parseJobFromResponse } from '../jobParser';
 import { PullFailureLog } from '../pullFailureLog';
@@ -79,7 +80,7 @@ export abstract class WorkerManual<
           pullTimeout,
           this.opts.lockDuration,
           undefined,
-          undefined,
+          this.opts.group,
           this.opts.pullFilter,
           this.workerName
         );
@@ -89,7 +90,7 @@ export abstract class WorkerManual<
         this.queueKey,
         pullTimeout,
         undefined,
-        undefined,
+        this.opts.group,
         this.opts.pullFilter,
         this.workerName
       );
@@ -103,6 +104,7 @@ export abstract class WorkerManual<
       timeout: pullTimeout,
     };
     if (this.workerName) command.workerName = this.workerName;
+    if (this.opts.group) command.group = this.opts.group;
     if (this.opts.pullFilter?.minWaitMs) command.minWaitMs = this.opts.pullFilter.minWaitMs;
     if (this.opts.pullFilter?.minWaiting) command.minWaiting = this.opts.pullFilter.minWaiting;
     if (this.opts.pullFilter?.tags?.length) command.tags = this.opts.pullFilter.tags;
@@ -251,6 +253,7 @@ export abstract class WorkerManual<
       tokens,
       durations: jobIds.map(() => ttl ?? null),
     });
+    assertTcpOk(response, 'ExtendLocks');
     const extended = response.count as number | undefined;
     return extended ?? 0;
   }

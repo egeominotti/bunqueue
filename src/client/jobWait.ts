@@ -79,7 +79,7 @@ function waitLimit(id: string, ttl: number | null | undefined, withEvents: boole
   const ms = ttl ?? (withEvents ? undefined : DEFAULT_TTL_MS);
   const bounded = typeof ms === 'number' && Number.isFinite(ms) && ms > 0;
   return {
-    deadline: bounded ? Date.now() + ms : Number.POSITIVE_INFINITY,
+    deadline: bounded ? performance.now() + ms : Number.POSITIVE_INFINITY,
     message: withEvents
       ? `Job ${id} timed out after ${ms}ms`
       : `waitUntilFinished timed out after ${ms}ms`,

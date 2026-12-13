@@ -1,9 +1,9 @@
-import { QueueGroup } from '../../../src/client';
 import { CoreE2eHarness, type CoreE2eMode } from '../support/harness';
 import { CoverageTracker, ensure, eventually } from '../support/tracker';
 
 export async function runQueueGroupContract(mode: CoreE2eMode): Promise<CoverageTracker> {
   const harness = await CoreE2eHarness.start(mode, 'queue-group');
+  const { QueueGroup } = harness.client;
   const tracker = new CoverageTracker(mode, 'queue-group-contract');
 
   try {

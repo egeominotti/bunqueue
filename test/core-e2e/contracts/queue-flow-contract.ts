@@ -1,12 +1,10 @@
 import { EventEmitter } from 'node:events';
-import { QueueEvents, type Queue } from '../../../src/client';
-import type { Job as InternalJob } from '../../../src/domain/types/job';
+import type { Queue } from '../../../src/client';
 import { CoreE2eHarness, type CoreE2eMode } from '../support/harness';
-import { CoverageTracker, ensure, eventually } from '../support/tracker';
+import { CoverageTracker, ensure, eventually, sleep } from '../support/tracker';
 
 interface ActiveFixture {
   id: string;
-  internal: InternalJob;
   queue: Queue<{ value: number }>;
   token: string;
 }
@@ -18,13 +16,16 @@ export async function runQueueFlowContract(mode: CoreE2eMode): Promise<CoverageT
   const activeFixture = async (label: string): Promise<ActiveFixture> => {
     const queue = harness.queue<{ value: number }>(label);
     const job = await queue.add('active', { value: 1 }, { attempts: 1, durable: true });
-    const lease = await harness
-      .brokerManager()
-      .pullWithLock(queue.name, `core-e2e-${label}`, 0, 30_000);
-    const { job: internal, token } = lease;
-    ensure(internal && String(internal.id) === job.id, `${label} was not pulled manually`);
-    ensure(token, `${label} did not receive a lock token`);
-    return { id: job.id, internal, queue, token };
+    const worker = harness.worker<{ value: number }>(queue.name, async () => undefined, {
+      autorun: false,
+      useLocks: true,
+      lockDuration: 30_000,
+    });
+    await worker.waitUntilReady();
+    const pulled = await worker.getNextJob();
+    ensure(pulled && String(pulled.id) === job.id, `${label} was not pulled manually`);
+    ensure(pulled.token, `${label} did not receive a lock token`);
+    return { id: job.id, queue, token: pulled.token };
   };
 
   try {
@@ -123,7 +124,7 @@ export async function runQueueFlowContract(mode: CoreE2eMode): Promise<CoverageT
 
     const finishedQueue = harness.queue<{ value: number }>('wait-finished');
     const finishedWorker = harness.worker<{ value: number }>(finishedQueue.name, async (job) => {
-      await Bun.sleep(50);
+      await sleep(50);
       return job.data.value * 2;
     });
     const finished = await finishedQueue.add('finish', { value: 21 }, { durable: true });
@@ -138,7 +139,7 @@ export async function runQueueFlowContract(mode: CoreE2eMode): Promise<CoverageT
     );
     ensure(result === 42, `waitJobUntilFinished returned ${String(result)}`);
 
-    const liveEvents = new QueueEvents(finishedQueue.name, harness.queueOptions());
+    const liveEvents = new harness.client.QueueEvents(finishedQueue.name, harness.queueOptions());
     harness.addCleanup(() => liveEvents.close());
     await liveEvents.waitUntilReady();
     const live = await finishedQueue.add('finish-live', { value: 22 }, { durable: true });

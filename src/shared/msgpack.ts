@@ -6,6 +6,7 @@
 import {
   decodeNativeMessagePack,
   decodeTcpCommand,
+  encodeFramedClientNativeMessagePack,
   encodeFramedNativeMessagePack,
   encodeNativeMessagePack,
   MAX_FAST_RAW_DATA_BYTES,
@@ -26,6 +27,15 @@ export function encodeMessagePack(value: unknown): Uint8Array {
 /** Encode directly into a 4-byte big-endian length-prefixed wire frame without an extra copy. */
 export function encodeFramedMessagePack(value: unknown): Uint8Array {
   return encodeFramedNativeMessagePack(value);
+}
+
+/** Single-pass client TCP frame encode enforcing BigInt/Symbol rejection and frame-size bounds. */
+export function encodeFramedClientMessagePack(
+  value: unknown,
+  maxPayloadBytes: number,
+  extraReqId?: string
+): Uint8Array {
+  return encodeFramedClientNativeMessagePack(value, maxPayloadBytes, extraReqId);
 }
 
 /** Decode a MessagePack buffer in one validated pass, preserving keys such as `__proto__`. */

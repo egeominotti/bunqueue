@@ -18,6 +18,7 @@ export {
   describeValue,
   type DurationOptions,
 } from '../../../src/shared/durations.js';
+export { CoalescedTimeoutPool } from '../../../src/shared/deadlineTimer.js';
 export {
   MAX_TIMER_DELAY_MS,
   safeInterval,

@@ -12,16 +12,11 @@ import {
   assertPromoted,
   delayUntil,
   lockExtensionResult,
+  moveToWaitResult,
+  moveToWaitingChildrenResult,
   requireDataUpdated,
   requireDelayChanged,
 } from '../../queue/commandArgs';
-
-function tokenError(response: Record<string, unknown>): Error | null {
-  if (response.ok === false && /token/i.test(String(response.error))) {
-    return new Error(typeof response.error === 'string' ? response.error : 'Invalid lock token');
-  }
-  return null;
-}
 
 /** `job.remove()` of a processor job: the Queue's rule (src/client/jobRemoval.ts). */
 export function createRemoveHandler(
@@ -197,9 +192,7 @@ export function createMoveToWaitHandler(
       id,
       ...(token === undefined ? {} : { token }),
     });
-    const error = tokenError(response);
-    if (error) throw error;
-    const moved = response.ok === true;
+    const moved = moveToWaitResult(response);
     if (moved) onTransitionApplied?.();
     return moved;
   };
@@ -256,15 +249,7 @@ export function createMoveToWaitingChildrenHandler(
       ...(token === undefined ? {} : { token }),
       ...(opts?.child ? { child: opts.child } : {}),
     });
-    const error = tokenError(response);
-    if (error) throw error;
-    if (response.ok !== true) {
-      if (typeof response.error === 'string' && response.error !== 'Job is not active') {
-        throw new Error(response.error);
-      }
-      return false;
-    }
-    const moved = (response.data as { moved?: boolean } | undefined)?.moved ?? true;
+    const moved = moveToWaitingChildrenResult(response);
     if (moved) onTransitionApplied?.();
     return moved;
   };

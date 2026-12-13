@@ -17,7 +17,7 @@ export interface OutcomeReader {
   read(): Promise<Outcome | null>;
 }
 
-/** When a wait gives up: never for an infinite deadline. */
+/** When a wait gives up (monotonic `performance.now()` ms): never for an infinite deadline. */
 export interface WaitLimit {
   deadline: number;
   message: string;

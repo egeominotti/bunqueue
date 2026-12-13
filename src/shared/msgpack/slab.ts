@@ -15,6 +15,8 @@ export interface EncoderState {
   buf: Uint8Array;
   pos: number;
   start: number;
+  limit: number;
+  strictClient: boolean;
 }
 
 /** Optional zero-alloc MessagePack direct-write hook for domain hot objects (e.g. CompactJob). */
@@ -28,6 +30,8 @@ export type MsgpackEncodeFn = (
 
 export function writeRaw(s: EncoderState, bytes: Uint8Array): void {
   const len = bytes.byteLength;
+  if (s.limit > 0 && s.pos - s.start + len > s.limit)
+    throw new RangeError(`Frame size exceeds maximum ${s.limit}`);
   if (s.pos + len > s.buf.byteLength) ensureRoom(s, len);
   s.buf.set(bytes, s.pos);
   s.pos += len;
@@ -38,17 +42,19 @@ export function allocSlab(size: number): Uint8Array {
 }
 
 export function makeEncoderState(size = INITIAL_SLAB_BYTES): EncoderState {
-  return { buf: allocSlab(size), pos: 0, start: 0 };
+  return { buf: allocSlab(size), pos: 0, start: 0, limit: 0, strictClient: false };
 }
 
 export function ensureRoom(s: EncoderState, extra: number): void {
   if (s.pos + extra <= s.buf.byteLength) return;
   const used = s.pos - s.start;
+  if (s.limit > 0 && used >= s.limit) throw new RangeError(`Frame size exceeds maximum ${s.limit}`);
   let nextSize = s.buf.byteLength;
   const targetMin = used + extra;
   while (nextSize < targetMin) {
     nextSize = nextSize < 1024 * 1024 ? nextSize * 2 : Math.ceil(nextSize * 1.5);
   }
+  if (s.limit > 0 && targetMin <= s.limit && nextSize > s.limit) nextSize = s.limit;
   const next = allocSlab(nextSize);
   if (used > 0) next.set(s.buf.subarray(s.start, s.pos), 0);
   s.buf = next;
@@ -155,6 +161,8 @@ export function writeString(s: EncoderState, str: string): void {
     return;
   }
   const headerSize = strLen < 0x100 ? 2 : strLen < 0x10000 ? 3 : 5;
+  if (s.limit > 0 && s.pos - s.start + headerSize + strLen > s.limit)
+    throw new RangeError(`String length ${strLen} exceeds maximum frame size`);
   const need = headerSize + strLen * 3 + 4;
   if (s.pos + need > s.buf.byteLength) ensureRoom(s, need);
   const startPos = s.pos;
@@ -165,36 +173,37 @@ export function writeString(s: EncoderState, str: string): void {
     b[startPos + 1] = byteLen;
     s.pos = startPos + 2 + byteLen;
   } else if (byteLen < 0x10000) {
-    if (headerSize < 3) {
+    if (headerSize < 3)
       b.copyWithin(startPos + 3, startPos + headerSize, startPos + headerSize + byteLen);
-    }
     b[startPos] = 0xda;
     b[startPos + 1] = byteLen >>> 8;
     b[startPos + 2] = byteLen & 0xff;
     s.pos = startPos + 3 + byteLen;
   } else {
-    if (headerSize < 5) {
+    if (headerSize < 5)
       b.copyWithin(startPos + 5, startPos + headerSize, startPos + headerSize + byteLen);
-    }
     b[startPos] = 0xdb;
     writeU32Be(b, startPos + 1, byteLen);
     s.pos = startPos + 5 + byteLen;
   }
+  if (s.limit > 0 && s.pos - s.start > s.limit)
+    throw new RangeError(`Frame size exceeds maximum ${s.limit}`);
 }
 
 export function writeBytes(s: EncoderState, bytes: Uint8Array): void {
   const len = bytes.byteLength;
-  if (len < 0x100) {
-    if (s.pos + 2 + len > s.buf.byteLength) ensureRoom(s, 2 + len);
+  const hdr = len < 0x100 ? 2 : len < 0x10000 ? 3 : 5;
+  if (s.limit > 0 && s.pos - s.start + hdr + len > s.limit)
+    throw new RangeError(`Binary payload ${len} bytes exceeds maximum frame size`);
+  if (s.pos + hdr + len > s.buf.byteLength) ensureRoom(s, hdr + len);
+  if (hdr === 2) {
     s.buf[s.pos++] = 0xc4;
     s.buf[s.pos++] = len;
-  } else if (len < 0x10000) {
-    if (s.pos + 3 + len > s.buf.byteLength) ensureRoom(s, 3 + len);
+  } else if (hdr === 3) {
     s.buf[s.pos++] = 0xc5;
     s.buf[s.pos++] = len >>> 8;
     s.buf[s.pos++] = len & 0xff;
   } else {
-    if (s.pos + 5 + len > s.buf.byteLength) ensureRoom(s, 5 + len);
     s.buf[s.pos++] = 0xc6;
     writeU32Be(s.buf, s.pos, len);
     s.pos += 4;
@@ -261,36 +270,26 @@ export function writeDate(s: EncoderState, date: Date): void {
   }
 }
 
-export function writeArrayHeader(s: EncoderState, len: number): void {
-  if (len < 0x10) {
-    if (s.pos + 1 > s.buf.byteLength) ensureRoom(s, 1);
-    s.buf[s.pos++] = 0x90 | len;
-  } else if (len < 0x10000) {
-    if (s.pos + 3 > s.buf.byteLength) ensureRoom(s, 3);
-    s.buf[s.pos++] = 0xdc;
+function writeContainerHeader(s: EncoderState, len: number, isMap: boolean): void {
+  const hdr = len < 0x10 ? 1 : len < 0x10000 ? 3 : 5;
+  const min = isMap ? len * 2 : len;
+  if (s.limit > 0 && s.pos - s.start + hdr + min > s.limit)
+    throw new RangeError(`Frame size exceeds maximum ${s.limit}`);
+  if (s.pos + hdr > s.buf.byteLength) ensureRoom(s, hdr);
+  if (hdr === 1) {
+    s.buf[s.pos++] = (isMap ? 0x80 : 0x90) | len;
+  } else if (hdr === 3) {
+    s.buf[s.pos++] = isMap ? 0xde : 0xdc;
     s.buf[s.pos++] = len >>> 8;
     s.buf[s.pos++] = len & 0xff;
   } else {
-    if (s.pos + 5 > s.buf.byteLength) ensureRoom(s, 5);
-    s.buf[s.pos++] = 0xdd;
+    s.buf[s.pos++] = isMap ? 0xdf : 0xdd;
     writeU32Be(s.buf, s.pos, len);
     s.pos += 4;
   }
 }
 
-export function writeMapHeader(s: EncoderState, len: number): void {
-  if (len < 0x10) {
-    if (s.pos + 1 > s.buf.byteLength) ensureRoom(s, 1);
-    s.buf[s.pos++] = 0x80 | len;
-  } else if (len < 0x10000) {
-    if (s.pos + 3 > s.buf.byteLength) ensureRoom(s, 3);
-    s.buf[s.pos++] = 0xde;
-    s.buf[s.pos++] = len >>> 8;
-    s.buf[s.pos++] = len & 0xff;
-  } else {
-    if (s.pos + 5 > s.buf.byteLength) ensureRoom(s, 5);
-    s.buf[s.pos++] = 0xdf;
-    writeU32Be(s.buf, s.pos, len);
-    s.pos += 4;
-  }
-}
+export const writeArrayHeader = (s: EncoderState, len: number): void =>
+  writeContainerHeader(s, len, false);
+export const writeMapHeader = (s: EncoderState, len: number): void =>
+  writeContainerHeader(s, len, true);

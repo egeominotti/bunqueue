@@ -4,6 +4,7 @@ import { hasActiveKeepJobs } from '../../../domain/types/jobs/retention';
 import { resolveJobWeight } from '../../../domain/types/jobWeight';
 import { safeInterval, safeTimeout, type SafeTimer } from '../../../shared/timers';
 import { isClientClosedError } from '../../tcp/errors';
+import { assertTcpOk } from '../../flowJobTypes';
 import { getSharedManager } from '../../manager';
 import { BatchExecution } from '../batchExecution';
 import type { AbortHandleLike } from '../lazyAbort';
@@ -62,7 +63,7 @@ export class WorkerExecution<
       requeueItem: (item) => this.requeueItem(item),
     });
 
-    const now = Date.now();
+    const now = performance.now();
     const ignoresMinimum = !options.groupAffinity && deliveries.some(({ job }) => job.groupId);
     if (deliveries.length < effectiveMinSize && !ignoresMinimum && !weightCapped) {
       if (options.timeout > 0) this.batchWaitDeadline ??= now + options.timeout;
@@ -204,11 +205,7 @@ export class WorkerExecution<
         startedAt: this.startedAt,
       })
       .then((response) => {
-        if (response.ok !== true) {
-          throw new Error(
-            typeof response.error === 'string' ? response.error : 'RegisterWorker failed'
-          );
-        }
+        assertTcpOk(response, 'RegisterWorker');
         if (!this.closed && !this._closing) this.registered = true;
       })
       .catch((errorValue: unknown) => {
@@ -243,6 +240,7 @@ export class WorkerExecution<
           processed: this.processedCount,
           failed: this.failedCount,
         })
+        .then((response) => assertTcpOk(response, 'Heartbeat'))
         .catch((errorValue: unknown) => {
           if (this.isOwnCloseRejection(errorValue)) return;
           const error = errorValue instanceof Error ? errorValue : new Error(String(errorValue));

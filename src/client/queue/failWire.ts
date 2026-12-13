@@ -9,7 +9,7 @@
  * Centralising the mapping here keeps every site consistent.
  */
 
-import { UnrecoverableError } from '../errors';
+import { isUnrecoverableError } from '../errors';
 import { computeStackLines } from '../worker/processorHandlers';
 
 /** Build the TCP `FAIL` command for an explicit job failure. */
@@ -25,7 +25,7 @@ export function buildFailCommand(
     error: error.message,
     ...(wireStack ? { stack: wireStack } : {}),
     ...(token ? { token } : {}),
-    ...(error instanceof UnrecoverableError ? { unrecoverable: true } : {}),
+    ...(isUnrecoverableError(error) ? { unrecoverable: true } : {}),
   };
 }
 
@@ -38,5 +38,5 @@ export function failEmbeddedArgs(
   token?: string
 ): [string, string | undefined, boolean, string[] | undefined] {
   const { wireStack } = computeStackLines(error);
-  return [error.message, token, error instanceof UnrecoverableError, wireStack];
+  return [error.message, token, isUnrecoverableError(error), wireStack];
 }

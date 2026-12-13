@@ -59,14 +59,16 @@ export function buildRepeatOpts(repeat: InternalJob['repeat']): RepeatOptions | 
   };
 }
 
+function isStringLike(v: unknown): v is string | number {
+  return typeof v === 'string' || typeof v === 'number';
+}
+
 /** Build parent reference from job data */
 export function buildParentOpts(job: InternalJob): { id: string; queue: string } | undefined {
   const data = job.data as Record<string, unknown> | null;
   const rawParentId = job.parentId ?? data?.__parentId;
   const rawParentQueue = data?.__parentQueue;
   // Only create parent if both values are string-coercible
-  const isStringLike = (v: unknown): v is string | number =>
-    typeof v === 'string' || typeof v === 'number';
   if (isStringLike(rawParentId) && isStringLike(rawParentQueue)) {
     return { id: String(rawParentId), queue: String(rawParentQueue) };
   }

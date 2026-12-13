@@ -9,6 +9,13 @@
 
 import { assertDuration } from '../../shared/durations';
 import { safeTimeout, type SafeTimer } from '../../shared/timers';
+import {
+  DelayedError,
+  isUnrecoverableError,
+  RateLimitError,
+  WaitingChildrenError,
+  WaitingError,
+} from '../errors';
 import { coerceNumericString } from '../tcp/numeric';
 import type { RetryConfig, RetryStrategy } from './types';
 
@@ -97,6 +104,21 @@ function cancellationError(): Error {
   return new Error('Job cancelled');
 }
 
+function isNonRetryableError(err: unknown, error: Error): boolean {
+  if (isUnrecoverableError(err)) return true;
+  if (isUnrecoverableError(error as unknown)) return true;
+  return (
+    error instanceof DelayedError ||
+    error.name === 'DelayedError' ||
+    error instanceof RateLimitError ||
+    error.name === 'RateLimitError' ||
+    error instanceof WaitingError ||
+    error.name === 'WaitingError' ||
+    error instanceof WaitingChildrenError ||
+    error.name === 'WaitingChildrenError'
+  );
+}
+
 function waitForRetry<R>(delay: number, next: () => Promise<R>, signal?: AbortSignal): Promise<R> {
   return new Promise<R>((resolve, reject) => {
     if (signal?.aborted) {
@@ -146,6 +168,7 @@ export function executeWithRetry<R>(
     return execution.catch((err: unknown) => {
       const error = err instanceof Error ? err : new Error(String(err));
       if (signal?.aborted) throw cancellationError();
+      if (isNonRetryableError(err, error)) throw err;
       if (n >= maxAttempts) throw error;
       if (config.retryIf && !config.retryIf(error, n)) throw error;
 

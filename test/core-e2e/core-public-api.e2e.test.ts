@@ -17,6 +17,7 @@ import { runWorkerContract } from './contracts/worker-contract';
 import { runWorkflowContract } from './contracts/workflow-contract';
 import { runWorkflowEmitterContract } from './contracts/workflow-emitter-contract';
 import type { CoreE2eMode } from './support/harness';
+import { registerInProcessCoreE2eDefaults } from './support/in-process-broker';
 import {
   buildCoverageMatrix,
   type CoverageMatrixRow,
@@ -24,6 +25,8 @@ import {
 } from './support/matrix-report';
 import { expectedCoverageKeys } from './support/public-surface';
 import { CoverageTracker } from './support/tracker';
+
+registerInProcessCoreE2eDefaults();
 
 const CONTRACTS = [
   runQueueQueryContract,

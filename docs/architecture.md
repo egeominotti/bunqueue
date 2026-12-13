@@ -389,6 +389,7 @@ Bounded in-memory collections (cleanup evicts ~10% when full):
 - [Documented Feature Verification](./features/documented-feature-verification.md) — Shared TCP/embedded contracts across Queue, Worker, Cron, DLQ, and Workflows.
 - [Documented Guide and Core Engine Audit](./features/documented-guide-audit.md) — Executable guide contracts against real embedded and TCP SQLite brokers.
 - [Core Public API End-to-End Matrix](./features/core-public-api-e2e.md) — Compiler-discovered fail-closed E2E coverage across all core client methods.
+- [TypeScript SDK Certification & Profiling](./features/sdk-client-certification.md): Compiler-discovered unpacked-tarball certification (406 entries across 7 runtime cells) and multi-runtime CPU/heap profiling with 5-cycle post-GC leak-proofs.
 - [Agent Harness](./agents/README.md) & [Agent Harness Reliability](./features/agent-harness.md) — Session contract, `./init.sh`, state files, and gate helpers.
 - [Documentation Tooling](./features/documentation-tooling.md) — Astro site, SEO/discovery validators, `bun check`/`bun fmt`, OG pipeline, and diagram primitives.
 - [Benchmarking and Performance Evidence](./features/benchmarks.md) — Native measurement contract and maintained runner catalogue.

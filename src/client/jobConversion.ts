@@ -80,15 +80,25 @@ class PublicJob<T, R = unknown, N extends string = string> extends Job<T, R, N> 
   constructor(ctx: JobContext) {
     super();
     const { job, name } = ctx;
-    const payload = resolvePublicJobPayload(job);
+    const rawName = job.name;
+    const rawData = job.data;
+    const userData =
+      typeof rawName === 'string' && rawName.length > 0 && rawName.length <= 256
+        ? rawData
+        : resolvePublicJobPayload(job).data;
+    const hasParentMeta =
+      job.parentId !== null ||
+      (typeof rawData === 'object' &&
+        rawData !== null &&
+        (rawData as Record<string, unknown>).__parentQueue !== undefined);
     this.id = String(job.id);
     this.name = name as N;
-    this.data = payload.data as T;
+    this.data = userData as T;
     this.queueName = job.queue;
     this.attemptsMade = job.attempts;
     this.timestamp = job.createdAt;
     this.progress = job.progress;
-    this.parent = extractParent(job.data);
+    this.parent = hasParentMeta ? extractParent(rawData) : undefined;
     this.delay = job.runAt > job.createdAt ? job.runAt - job.createdAt : 0;
     this.processedOn = job.startedAt ?? undefined;
     this.finishedOn = job.completedAt ?? undefined;
@@ -97,8 +107,8 @@ class PublicJob<T, R = unknown, N extends string = string> extends Job<T, R, N> 
     this.failedReason = ctx.failedReason;
     this.stalledCounter = job.stallCount;
     this.priority = job.priority;
-    this.parentKey = buildParentKey(job);
-    this.#parentOpts = buildParentOpts(job);
+    this.parentKey = hasParentMeta ? buildParentKey(job) : undefined;
+    this.#parentOpts = hasParentMeta ? buildParentOpts(job) : undefined;
     this.#repeatOpts = buildRepeatOpts(job.repeat);
     this.#backoffOpts = buildBackoffOpts(job);
     this.#lifo = job.lifo;

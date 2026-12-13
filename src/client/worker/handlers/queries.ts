@@ -5,6 +5,7 @@ import type { FlowJobData, Job, JobStateType } from '../../types';
 import type { TcpConnection } from '../types';
 import { assertFlowTcpOk } from '../../flowJobTypes';
 import { assertLogAdded, assertProgressUpdated, progressUpdate } from '../../queue/commandArgs';
+import { mapJobState } from '../../queue/operations/query';
 import { sendJobStreamChunk } from '../../queue/operations/jobStream';
 import type { StreamChunkOptions } from '../../../domain/types/jobStream';
 
@@ -53,10 +54,16 @@ export function createGetStateHandler(embedded: boolean, tcp: TcpConnection | nu
   return async (id: string): Promise<JobStateType> => {
     if (embedded) {
       const manager = getSharedManager();
-      return (await manager.getJobState(jobId(id))) as JobStateType;
+      return mapJobState(await manager.getJobState(jobId(id)));
     } else if (tcp) {
       const response = await tcp.send({ cmd: 'GetState', id });
-      return ((response as { state?: string }).state ?? 'unknown') as JobStateType;
+      if (response?.ok !== true) {
+        if (typeof response?.error === 'string' && /not found/i.test(response.error)) {
+          return 'unknown';
+        }
+        assertFlowTcpOk(response, 'GetState');
+      }
+      return mapJobState((response as { state?: string }).state);
     }
     return 'unknown';
   };

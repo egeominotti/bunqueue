@@ -87,8 +87,11 @@ export abstract class TcpClientHealth extends TcpClientConnectivity {
     if (reqId) {
       const pending = this.commands.removeByReqId(reqId);
       if (pending) {
-        pending.timeout.clear();
-        pending.resolve(response);
+        try {
+          pending.resolve(response);
+        } finally {
+          pending.timeout.clear();
+        }
         this.processQueue();
         return;
       }
@@ -96,8 +99,11 @@ export abstract class TcpClientHealth extends TcpClientConnectivity {
 
     const current = this.commands.getCurrentCommand();
     if (current) {
-      current.timeout.clear();
-      current.resolve(response);
+      try {
+        current.resolve(response);
+      } finally {
+        current.timeout.clear();
+      }
       this.commands.setCurrentCommand(null);
       this.processQueue();
       return;
@@ -117,6 +123,7 @@ export abstract class TcpClientHealth extends TcpClientConnectivity {
     this.socket = null;
     this.health.stopPing();
     this.commands.rejectAll(new Error('Connection lost'));
+    this.deadlineTimers.clearAll();
 
     if (wasConnected) {
       this.safeEmit('disconnected');
@@ -130,14 +137,14 @@ export abstract class TcpClientHealth extends TcpClientConnectivity {
     if (!this.connected) return false;
     const gen = this.generation;
     try {
-      const start = Date.now();
+      const start = performance.now();
       const response = await this.send({ cmd: 'Ping' }, { skipTimeoutThreshold: true });
       if (gen !== this.generation || this.reconnect.isClosed()) return false;
       const data = response.data as Record<string, unknown> | undefined;
       const success = data?.pong === true;
 
       if (success) {
-        const latency = Date.now() - start;
+        const latency = Math.max(0, performance.now() - start);
         this.health.recordPingSuccess(latency);
         this.safeEmit('health', { type: 'ping_success', latency });
       } else {
@@ -193,6 +200,7 @@ export abstract class TcpClientHealth extends TcpClientConnectivity {
     this.health.stopPing();
     const lostError = new Error('Connection lost');
     this.commands.rejectAll(lostError);
+    this.deadlineTimers.clearAll();
     for (const rejectWaiter of [...this.connectWaiters]) rejectWaiter(lostError);
     this.connectWaiters.clear();
     if (wasConnected) this.safeEmit('disconnected');

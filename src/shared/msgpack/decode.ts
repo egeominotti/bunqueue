@@ -89,8 +89,16 @@ function readMap(s: DecoderState, count: number, depth: number): Record<string, 
       key = decodeCachedFixstrKey(buf, s.pos, len, strict);
       s.pos += len;
     } else key = readMsgpackMapKey(s, nextDepth);
-    const val = readMsgpackValue(s, nextDepth);
-    if (key === '__proto__') {
+    if (s.pos >= end) throw new Error('Truncated MessagePack payload');
+    const vb = buf[s.pos];
+    let val: unknown;
+    if (vb <= 0x7f) ((val = vb), s.pos++);
+    else if (vb === 0xc0) ((val = null), s.pos++);
+    else if (vb === 0xc2) ((val = false), s.pos++);
+    else if (vb === 0xc3) ((val = true), s.pos++);
+    else if (vb >= 0xe0) ((val = vb - 0x100), s.pos++);
+    else val = readMsgpackValue(s, nextDepth);
+    if (key.length === 9 && key === '__proto__') {
       Object.defineProperty(obj, '__proto__', {
         value: val,
         enumerable: true,

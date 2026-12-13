@@ -20,6 +20,7 @@ interface BufferEntry<T, R> {
 export class BatchAccumulator<T = unknown, R = unknown> {
   private readonly buffer: BufferEntry<T, R>[] = [];
   private timer: SafeTimer | null = null;
+  private draining = false;
   private destroyed = false;
   private readonly config: BatchConfig<T, R>;
   /** Validated by the Bunqueue constructor; read once so the hot path does no lookups. */
@@ -45,7 +46,7 @@ export class BatchAccumulator<T = unknown, R = unknown> {
         }
         this.buffer.push({ job, resolve, reject });
 
-        if (this.buffer.length >= this.size) {
+        if (this.draining || this.buffer.length >= this.size) {
           this.flush();
         } else if (!this.timer) {
           this.timer = safeTimeout(this.flushOnTimeout, this.timeoutMs);
@@ -81,7 +82,7 @@ export class BatchAccumulator<T = unknown, R = unknown> {
         const list = Array.isArray(results) ? results : [];
         const values = new Array<R>(batch.length);
         for (let i = 0; i < batch.length; i++) {
-          values[i] = list[i] ?? (undefined as unknown as R);
+          values[i] = i < list.length ? list[i] : (undefined as unknown as R);
         }
         for (let i = 0; i < batch.length; i++) {
           batch[i].resolve(values[i]);
@@ -95,15 +96,24 @@ export class BatchAccumulator<T = unknown, R = unknown> {
       });
   }
 
-  destroy(): void {
+  /** Flush buffered items now and flush any subsequent in-flight arrivals immediately. */
+  drain(): void {
+    this.draining = true;
+    this.flush();
+  }
+
+  destroy(force = false): void {
     this.destroyed = true;
     if (this.timer) {
       this.timer.clear();
       this.timer = null;
     }
-    // Flush remaining
-    if (this.buffer.length > 0) {
-      this.flush();
+    if (this.buffer.length === 0) return;
+    if (force) {
+      const error = new Error('BatchAccumulator destroyed');
+      for (const entry of this.buffer.splice(0)) entry.reject(error);
+      return;
     }
+    this.flush();
   }
 }

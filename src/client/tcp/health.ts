@@ -65,7 +65,7 @@ export class HealthTracker {
 
   /** Record connection established */
   recordConnected(): void {
-    this.connectedAt = Date.now();
+    this.connectedAt = performance.now();
     this.consecutivePingFailures = 0;
     this.consecutiveCommandTimeouts = 0;
   }
@@ -114,7 +114,7 @@ export class HealthTracker {
       consecutiveCommandTimeouts: this.consecutiveCommandTimeouts,
       totalCommands: this.totalCommands,
       totalErrors: this.totalErrors,
-      uptimeMs: this.connectedAt ? Date.now() - this.connectedAt : 0,
+      uptimeMs: this.connectedAt !== null ? Math.max(0, performance.now() - this.connectedAt) : 0,
     };
   }
 

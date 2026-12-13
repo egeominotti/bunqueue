@@ -1,8 +1,14 @@
 import { EventEmitter } from 'node:events';
+import { CoalescedTimeoutPool } from '../../../shared/deadlineTimer';
 import { CommandQueue } from '../connection';
 import { HealthTracker } from '../health';
 import { resolveConnectionOptions } from '../options';
 import { ReconnectManager } from '../reconnect';
+import {
+  defineRedactedSummary,
+  protectConnectionOptions,
+  sanitizeConnectionOptions,
+} from '../secretOptions';
 import type { ConnectionOptions, SocketWrapper } from '../types';
 import type { JobEvent } from '../../../domain/types/queue';
 import type { JobStreamChunk, JobStreamEndEvent } from '../../../domain/types/jobStream';
@@ -67,13 +73,14 @@ export class TcpClientState extends EventEmitter {
   protected readonly health: HealthTracker;
   protected readonly reconnect: ReconnectManager;
   protected readonly commands: CommandQueue;
+  protected readonly deadlineTimers = new CoalescedTimeoutPool();
   protected reqIdCounter = 0;
 
   constructor(options: Partial<ConnectionOptions> = {}) {
     super();
     // Throws on an invalid duration or limit, before any timer can be armed with it;
     // `undefined` keeps the default (spreading it would have replaced the default).
-    this.options = resolveConnectionOptions('TcpClient', options);
+    this.options = protectConnectionOptions(resolveConnectionOptions('TcpClient', options));
     this.commands = new CommandQueue();
     this.health = new HealthTracker({
       pingInterval: this.options.pingInterval,
@@ -106,3 +113,18 @@ export class TcpClientState extends EventEmitter {
     }
   }
 }
+
+defineRedactedSummary(TcpClientState.prototype, (client) => {
+  const internal = client as unknown as {
+    connected: boolean;
+    connecting: boolean;
+    reconnect: ReconnectManager;
+    options: Record<string, unknown>;
+  };
+  return {
+    connected: internal.connected,
+    connecting: internal.connecting,
+    closed: internal.reconnect.isClosed(),
+    options: sanitizeConnectionOptions(internal.options),
+  };
+});

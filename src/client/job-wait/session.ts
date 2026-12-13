@@ -1,6 +1,6 @@
 /** The state of one job wait: settles once, owns its timers, coalesces state reads. */
 
-import { safeDeadline, safeTimeout, type SafeTimer } from '../../shared/timers';
+import { safeTimeout, type SafeTimer } from '../../shared/timers';
 import type { ReadSchedule, ReadScheduler, ScheduledReads } from './readScheduler';
 import { isTransientError, type Outcome, type OutcomeReader, type WaitLimit } from './types';
 
@@ -94,26 +94,26 @@ export class JobWaitSession {
   /**
    * Reject with the limit's message at its deadline, after one more read when the
    * budget allows (at most 1 s), so a job that finished unseen settles on its outcome.
-   * A deadline beyond the runtime's timer limit is armed in chunks (`safeDeadline` in
+   * A deadline beyond the runtime's timer limit is armed in chunks (`safeTimeout` in
    * `shared/timers.ts`); its timers keep the process alive, so a script awaiting the
    * wait does not exit.
    */
   armDeadline(limit: WaitLimit): void {
     if (this.done || !Number.isFinite(limit.deadline)) return;
     const timedOut = { error: new Error(limit.message) };
-    this.deadlineTimer = safeDeadline(() => {
+    this.deadlineTimer = safeTimeout(() => {
       if (!this.options.scheduler.tryTake()) {
         this.settle(timedOut);
         return;
       }
       // Kept alive like the TTL itself: a script waiting on this wait must not exit
       // while the last read is pending.
-      this.deadlineTimer = safeDeadline(() => this.settle(timedOut), Date.now() + FINAL_READ_MS);
+      this.deadlineTimer = safeTimeout(() => this.settle(timedOut), FINAL_READ_MS);
       void this.outcome().then(
         (outcome) => this.settle(outcome ?? timedOut),
         () => this.settle(timedOut)
       );
-    }, limit.deadline);
+    }, limit.deadline - performance.now());
   }
 
   /** Resolve after `ms`, or at once when the wait settles; never keeps the process alive. */

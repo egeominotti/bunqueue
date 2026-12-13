@@ -106,22 +106,23 @@ export async function retryJobs(
   }
 
   if (state === 'completed') {
-    await ctx.tcp!.send({
+    const res = await ctx.tcp!.send({
       cmd: 'RetryCompleted',
       queue: ctx.name,
       count: opts?.count,
       timestamp: opts?.timestamp,
     });
+    assertFlowTcpOk(res, 'RetryCompleted');
   } else {
-    await ctx.tcp!.send({
+    const filter =
+      opts?.timestamp === undefined ? undefined : { olderThan: opts.timestamp, limit: opts.count };
+    const res = await ctx.tcp!.send({
       cmd: 'RetryDlq',
       queue: ctx.name,
       count: opts?.count,
-      filter:
-        opts?.timestamp === undefined
-          ? undefined
-          : { olderThan: opts.timestamp, limit: opts.count },
+      filter,
     });
+    assertFlowTcpOk(res, 'RetryDlq');
   }
 }
 
@@ -156,9 +157,8 @@ export async function cleanAsync(
     state: type,
   });
 
-  if (!response.ok) return [];
-  const ids = (response.ids ?? []) as string[];
-  return ids;
+  assertFlowTcpOk(response, 'Clean');
+  return (response.ids ?? []) as string[];
 }
 
 // ============ Promote Operations ============
@@ -178,7 +178,7 @@ export async function promoteJobs(
     count: opts?.count,
   });
 
-  if (!response.ok) return 0;
+  assertFlowTcpOk(response, 'PromoteJobs');
   // Handler returns `count`; reading `promoted` always yielded 0.
   return (response.count ?? 0) as number;
 }

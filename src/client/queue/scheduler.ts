@@ -2,6 +2,7 @@
  * Job Scheduler Operations (BullMQ v5 repeatable jobs)
  */
 
+import { assertTcpOk } from '../flowJobTypes';
 import { getSharedManager } from '../manager';
 import type { TcpConnectionPool } from '../tcpPool';
 import type { JobOptions } from '../types';
@@ -165,7 +166,10 @@ export async function removeJobScheduler(
     return true;
   }
   const response = await ctx.tcp!.send({ cmd: 'CronDelete', name: cronName });
-  return response.ok === true;
+  if (response.ok === true) return true;
+  if (typeof response.error === 'string' && /not found/i.test(response.error)) return false;
+  assertTcpOk(response, 'CronDelete');
+  return false;
 }
 
 /** Get a job scheduler by ID */
@@ -189,7 +193,7 @@ export async function getJobScheduler(
   }
 
   const response = await ctx.tcp!.send({ cmd: 'CronList' });
-  if (!response.ok) return null;
+  assertTcpOk(response, 'CronList');
 
   type CronEntry = {
     name: string;
@@ -238,7 +242,7 @@ export async function getJobSchedulers(
   }
 
   const response = await ctx.tcp!.send({ cmd: 'CronList' });
-  if (!response.ok) return [];
+  assertTcpOk(response, 'CronList');
 
   type CronEntry = {
     name: string;

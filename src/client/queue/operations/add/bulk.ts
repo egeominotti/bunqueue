@@ -83,18 +83,28 @@ export async function addBulk<T>(
     });
 
     const ids = await manager.pushBatch(context.name, inputs);
-    return ids.map((id, index) =>
-      createSimpleJob(String(id), jobs[index].name, jobs[index].data, now, {
-        queueName: context.name,
-        embedded: context.embedded,
-        tcp: context.tcp,
-        getJobState: context.getJobState,
-        removeAsync: context.removeAsync,
-        retryJob: context.retryJob,
-        getChildrenValues: context.getChildrenValues,
-        meta: reflectionMeta(merged[index]),
-      })
-    );
+    const simpleCtx = {
+      queueName: context.name,
+      embedded: context.embedded,
+      tcp: context.tcp,
+      getJobState: context.getJobState,
+      removeAsync: context.removeAsync,
+      retryJob: context.retryJob,
+      getChildrenValues: context.getChildrenValues,
+    };
+    const result = new Array<Job<T>>(ids.length);
+    for (let i = 0; i < ids.length; i++) {
+      const opt = merged[i];
+      result[i] = createSimpleJob(
+        String(ids[i]),
+        jobs[i].name,
+        jobs[i].data,
+        now,
+        simpleCtx,
+        opt === EMPTY_JOB_OPTIONS ? undefined : reflectionMeta(opt)
+      );
+    }
+    return result;
   }
 
   const tcp = context.tcp as TcpConnectionPool;
@@ -104,11 +114,14 @@ export async function addBulk<T>(
   }
 
   const response = await tcp.send({ cmd: 'PUSHB', queue: context.name, jobs: batchJobs });
-  if (!response.ok) {
-    throw new Error((response.error as string | undefined) ?? 'Failed to add jobs');
+  if (response?.ok !== true) {
+    throw new Error(typeof response?.error === 'string' ? response.error : 'Failed to add jobs');
   }
-
-  const ids = (response.ids ?? []) as string[];
+  if (!Array.isArray(response.ids) || response.ids.length !== jobs.length) {
+    const actual = Array.isArray(response.ids) ? response.ids.length : typeof response.ids;
+    throw new Error(`Invalid PUSHB response: expected ${jobs.length} job IDs, got ${actual}`);
+  }
+  const ids = response.ids as string[];
   const proxyCtx = context.jobProxyCtx ?? {
     queueName: context.name,
     tcp,

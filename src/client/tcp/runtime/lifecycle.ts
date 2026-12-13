@@ -17,6 +17,7 @@ export class TcpClientLifecycle extends TcpClientCommands {
     installClientClosedFilter();
     this.connecting = false;
     this.commands.rejectAll(new ClientClosedError());
+    this.deadlineTimers.clearAll();
     for (const reject of [...this.connectWaiters]) reject(new ClientClosedError());
     this.connectWaiters.clear();
     if (this.socket) {

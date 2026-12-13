@@ -44,7 +44,7 @@ export class WorkerRateLimiter {
 
   /** Atomically reserve `weight` budget in the current window (O(1) space per job). */
   tryAcquire(count = 1): boolean {
-    const now = Date.now();
+    const now = performance.now();
     if (now < this.rateLimitExpiration) return false;
     if (!this.limiter) return true;
 
@@ -67,14 +67,14 @@ export class WorkerRateLimiter {
   recordJobForLimiter(weight = 1): void {
     if (!this.limiter) return;
     const cost = this.normalizeCost(weight);
-    this.timestamps.push(Date.now());
+    this.timestamps.push(performance.now());
     this.weights.push(cost);
     this.activeWeight += cost;
   }
 
   /** Number of budget units that can be admitted without waiting. */
   getAvailableSlots(): number {
-    const now = Date.now();
+    const now = performance.now();
     if (now < this.rateLimitExpiration) return 0;
     if (!this.limiter) return Number.POSITIVE_INFINITY;
 
@@ -92,7 +92,7 @@ export class WorkerRateLimiter {
    * Returns 0 if not rate limited.
    */
   getTimeUntilNextSlot(required = 1): number {
-    const now = Date.now();
+    const now = performance.now();
     const overrideWait = Math.max(0, this.rateLimitExpiration - now);
     if (!this.limiter) return overrideWait;
 
@@ -122,7 +122,7 @@ export class WorkerRateLimiter {
   getRateLimiterInfo(): { current: number; max: number; duration: number } | null {
     if (!this.limiter) return null;
 
-    const windowStart = Date.now() - this.limiter.duration;
+    const windowStart = performance.now() - this.limiter.duration;
     this.evictExpired(windowStart);
 
     return {
@@ -139,12 +139,12 @@ export class WorkerRateLimiter {
   rateLimit(expireTimeMs: number): void {
     if (!Number.isFinite(expireTimeMs) || expireTimeMs <= 0) return;
 
-    this.rateLimitExpiration = Math.max(this.rateLimitExpiration, Date.now() + expireTimeMs);
+    this.rateLimitExpiration = Math.max(this.rateLimitExpiration, performance.now() + expireTimeMs);
   }
 
   /** Check if worker is currently rate limited. */
   isRateLimited(): boolean {
-    return Date.now() < this.rateLimitExpiration;
+    return performance.now() < this.rateLimitExpiration;
   }
 
   /** Advance head pointer past expired entries. Compact when head > half the array. */

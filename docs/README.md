@@ -33,6 +33,7 @@ native MCP server.
 | [Documented Feature Verification](./features/documented-feature-verification.md) | Queue, Worker, Cron, DLQ, and Workflow contracts across real TCP and embedded runtimes. |
 | [Documented Guide and Core Engine Audit](./features/documented-guide-audit.md) | Executable contracts for public Queue, Worker, Cron, DLQ, and Flow guides against real SQLite runtimes. |
 | [Core Public API End-to-End Matrix](./features/core-public-api-e2e.md) | Compiler-discovered, fail-closed E2E coverage of core client facade methods in embedded and TCP modes. |
+| [TypeScript SDK Certification & Profiling](./features/sdk-client-certification.md) | Compiler-discovered unpacked-tarball certification (406 entries across 7 runtime cells) and multi-runtime profiling with 5-cycle post-GC leak-proofs. |
 | [Model-Based Queue Verification](./features/model-based-testing.md) | `fast-check` lifecycle/cross-queue state machines against a real TCP broker and SQLite, including `SIGKILL` recovery. |
 | [Production Readiness End-to-End Test](./features/production-readiness-testing.md) | Durable mixed workload over real TCP and SQLite with restarts, retries, DLQ, and metrics. |
 | [Benchmarking & Evidence](./features/benchmarks.md) | Evidence levels, native measurement contract, maintained runners, and dated reports under [`docs/benchmarks/`](./benchmarks/). |

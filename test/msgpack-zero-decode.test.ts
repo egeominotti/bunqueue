@@ -340,24 +340,69 @@ describe('Zero-decode CompactJob, SQLite & live TCP integration (Part B2)', () =
         Uint8Array
       );
 
-      // 2. Validation parity: BigInt rejected on PUSH and PUSHB with exact error messages
-      const bigPush = (await client.send({
-        cmd: 'PUSH',
-        queue: 'zd-q',
-        name: 'big',
-        data: { bad: 9007199254740993n },
-      })) as { ok: boolean; error?: string };
+      // 2. Validation parity: TcpClient rejects BigInt client-side, while raw wire BigInt frames
+      //    (e.g. polyglot int64/uint64) are rejected on PUSH and PUSHB by the server with exact errors.
+      await expect(
+        client.send({
+          cmd: 'PUSH',
+          queue: 'zd-q',
+          name: 'big',
+          data: { bad: 9007199254740993n },
+        })
+      ).rejects.toThrow(/BigInt/i);
+
+      const rawResponses: Array<Record<string, unknown>> = [];
+      let resolveRaw!: () => void;
+      const gotRaw = new Promise<void>((r) => {
+        resolveRaw = r;
+      });
+      const rawParser = new FrameParser();
+      const rawSock = await Bun.connect({
+        hostname: '127.0.0.1',
+        port: server.server.port,
+        socket: {
+          data(_s, chunk) {
+            rawParser.forEachFrame(chunk, (frame) => {
+              rawResponses.push(decodeMessagePack<Record<string, unknown>>(frame));
+              if (rawResponses.length === 2) resolveRaw();
+            });
+          },
+          open() {},
+          close() {},
+          error() {},
+        },
+      });
+      try {
+        rawSock.write(
+          concatBytes(
+            encodeFramedMessagePack({
+              cmd: 'PUSH',
+              queue: 'zd-q',
+              name: 'big',
+              data: { bad: 9007199254740993n },
+              reqId: 'raw-big-push',
+            }),
+            encodeFramedMessagePack({
+              cmd: 'PUSHB',
+              queue: 'zd-q',
+              jobs: [
+                { name: 'ok', data: { good: true } },
+                { name: 'bad', data: { bad: 9007199254740993n } },
+              ],
+              reqId: 'raw-big-pushb',
+            })
+          )
+        );
+        await gotRaw;
+      } finally {
+        rawSock.end();
+      }
+      const rawByReq = new Map(rawResponses.map((r) => [String(r.reqId), r]));
+      const bigPush = rawByReq.get('raw-big-push') as { ok: boolean; error?: string };
       expect(bigPush.ok).toBe(false);
       expect(bigPush.error).toBe('Job data must be JSON serializable');
 
-      const bigBatch = (await client.send({
-        cmd: 'PUSHB',
-        queue: 'zd-q',
-        jobs: [
-          { name: 'ok', data: { good: true } },
-          { name: 'bad', data: { bad: 9007199254740993n } },
-        ],
-      })) as { ok: boolean; error?: string };
+      const bigBatch = rawByReq.get('raw-big-pushb') as { ok: boolean; error?: string };
       expect(bigBatch.ok).toBe(false);
       expect(bigBatch.error).toBe('jobs[1]: Job data must be JSON serializable');
 

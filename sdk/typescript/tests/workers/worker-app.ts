@@ -12,13 +12,25 @@ import {
   pipeline,
   unicodePayload,
 } from './routes-basic.ts';
-import { simpleMode } from './routes-simple.ts';
 import {
   canonicalAdmin,
   canonicalAuth,
   canonicalFlow,
   canonicalQueue,
 } from './routes-canonical.ts';
+import { certAdmin } from './routes-cert-admin.ts';
+import { certBunqueue } from './routes-cert-bunqueue.ts';
+import { certConn } from './routes-cert-conn.ts';
+import { certExports } from './routes-cert-exports.ts';
+import { certFlow } from './routes-cert-flow.ts';
+import { certJob } from './routes-cert-job.ts';
+import { certJobDeps } from './routes-cert-job-deps.ts';
+import { certQueueControl } from './routes-cert-queue-control.ts';
+import { certQueueDlqCron } from './routes-cert-queue-dlq-cron.ts';
+import { certQueueGroupsLimits } from './routes-cert-queue-groups-limits.ts';
+import { certQueueMoves } from './routes-cert-queue-moves.ts';
+import { certQueueQuery } from './routes-cert-queue-query.ts';
+import { simpleMode } from './routes-simple.ts';
 
 type Route = (env: Env) => Promise<Record<string, unknown>>;
 
@@ -43,6 +55,18 @@ const ROUTES: Record<string, Route> = {
   '/api-children': apiChildren,
   '/api-admin-extras': apiAdminExtras,
   '/simple-mode': simpleMode,
+  '/cert-queue-query': certQueueQuery,
+  '/cert-queue-control': certQueueControl,
+  '/cert-queue-moves': certQueueMoves,
+  '/cert-queue-dlq-cron': certQueueDlqCron,
+  '/cert-queue-groups-limits': certQueueGroupsLimits,
+  '/cert-flow': certFlow,
+  '/cert-job': certJob,
+  '/cert-job-deps': certJobDeps,
+  '/cert-admin': certAdmin,
+  '/cert-conn': certConn,
+  '/cert-bunqueue': certBunqueue,
+  '/cert-exports': certExports,
 };
 
 export default {
@@ -54,7 +78,8 @@ export default {
       return Response.json({ ok: false, error: `unknown route ${path}` }, { status: 404 });
     try {
       const result = await route(env);
-      return Response.json({ ok: true, ...result });
+      const errors = Array.isArray(result.errors) ? result.errors : [];
+      return Response.json({ ok: errors.length === 0, ...result });
     } catch (err) {
       return Response.json(
         { ok: false, error: err instanceof Error ? `${err.name}: ${err.message}` : String(err) },

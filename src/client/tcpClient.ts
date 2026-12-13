@@ -4,4 +4,10 @@
  */
 
 export type { ConnectionOptions, ConnectionHealth } from './tcp';
-export { DEFAULT_CONNECTION, TcpClient, getSharedTcpClient, closeSharedTcpClient } from './tcp';
+export {
+  DEFAULT_CONNECTION,
+  TcpClient,
+  getSharedTcpClient,
+  releaseSharedTcpClient,
+  closeSharedTcpClient,
+} from './tcp';

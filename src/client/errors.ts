@@ -1,21 +1,71 @@
 /**
- * BullMQ-compatible error classes
+ * Error hierarchy for bunqueue clients (canonical & cross-runtime SDK).
  *
- * UnrecoverableError - Skip all retries, go directly to failed/DLQ
- * DelayedError - Move job back to delayed state instead of failing
+ * Explicit string literal `.name` assignments guarantee stable error names
+ * across Bun's splitting bundler and consumer re-bundlers.
  */
+
+/** Shared cross-entry / cross-realm brand for UnrecoverableError detection. */
+export const UNRECOVERABLE_ERROR_BRAND = Symbol.for('bunqueue.unrecoverable');
+const LEGACY_UNRECOVERABLE_ERROR_BRAND = Symbol.for('bunqueue.UnrecoverableError');
+
+/** Base error class for bunqueue client and transport errors. */
+export class BunqueueError extends Error {
+  constructor(message?: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = 'BunqueueError';
+  }
+}
+
+/** The TCP connection is closed or was lost mid-command. */
+export class ConnectionClosedError extends BunqueueError {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = 'ConnectionClosedError';
+  }
+}
+
+/** No response received for a command within the timeout. */
+export class CommandTimeoutError extends BunqueueError {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = 'CommandTimeoutError';
+  }
+}
+
+/** The server answered ok=false; message carries the server error. */
+export class CommandError extends BunqueueError {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = 'CommandError';
+  }
+}
+
+/** A command cannot be encoded within the protocol's wire constraints. */
+export class SerializationError extends BunqueueError {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = 'SerializationError';
+  }
+}
+
+/** Authentication with the server failed. */
+export class AuthError extends BunqueueError {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = 'AuthError';
+  }
+}
 
 /**
  * Throw this error in a processor to skip all retries.
  * The job will go directly to failed/DLQ regardless of the attempts setting.
  */
-const UNRECOVERABLE_BRAND = Symbol.for('bunqueue.unrecoverable');
+export class UnrecoverableError extends BunqueueError {
+  readonly [UNRECOVERABLE_ERROR_BRAND] = true;
 
-export class UnrecoverableError extends Error {
-  readonly [UNRECOVERABLE_BRAND] = true;
-
-  constructor(message?: string) {
-    super(message);
+  constructor(message?: string, options?: ErrorOptions) {
+    super(message, options);
     this.name = 'UnrecoverableError';
   }
 }
@@ -61,12 +111,20 @@ export class WaitingChildrenError extends Error {
   }
 }
 
-/** Check whether a thrown value (including cross-realm errors) is an UnrecoverableError. */
-export function isUnrecoverableError(error: unknown): boolean {
+/**
+ * Recognize an UnrecoverableError across both the default (`bunqueue-client`)
+ * and legacy (`bunqueue-client/legacy`) entries as well as cross-realm errors.
+ */
+export function isUnrecoverableError(error: unknown): error is Error {
   if (error instanceof UnrecoverableError) return true;
   if (typeof error !== 'object' || error === null) return false;
-  if ((error as Record<symbol, unknown>)[UNRECOVERABLE_BRAND] === true) return true;
-  return (error as { name?: unknown }).name === 'UnrecoverableError';
+  const branded = (error as Record<symbol, unknown>)[UNRECOVERABLE_ERROR_BRAND];
+  if (branded !== undefined) return branded === true;
+  const legacyBranded = (error as Record<symbol, unknown>)[LEGACY_UNRECOVERABLE_ERROR_BRAND];
+  if (legacyBranded !== undefined) return legacyBranded === true;
+  const isErrorLike =
+    error instanceof Error || Object.prototype.toString.call(error) === '[object Error]';
+  return isErrorLike && (error as { name?: unknown }).name === 'UnrecoverableError';
 }
 
 /** Normalize any thrown value into an Error while preserving cross-realm Error name/message/stack. */

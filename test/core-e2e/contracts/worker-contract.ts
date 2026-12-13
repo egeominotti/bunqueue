@@ -1,4 +1,4 @@
-import { Worker, type Job } from '../../../src/client';
+import type { Job, Worker } from '../../../src/client';
 import { CoreE2eHarness, type CoreE2eMode } from '../support/harness';
 import { CoverageTracker, ensure, eventually } from '../support/tracker';
 
@@ -171,7 +171,7 @@ export async function runWorkerContract(mode: CoreE2eMode): Promise<CoverageTrac
         await tracker.invoke('Worker', 'rateLimitGroup', () =>
           groupRateWorker.rateLimitGroup(job, 20)
         );
-        throw Worker.RateLimitError();
+        throw harness.client.Worker.RateLimitError();
       }
     });
     const groupRateJob = await groupRateQueue.add(

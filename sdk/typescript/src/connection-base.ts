@@ -17,6 +17,7 @@ import {
 import { FrameParser } from './frame.js';
 import { nowMs, Telemetry } from './observability.js';
 import { configureSocket, destroySocket, openSocket } from './socket-factory.js';
+import { CoalescedTimeoutPool } from './timing.js';
 import { type ResolvedConnectionOptions, resolveConnectionOptions } from './validation.js';
 
 export abstract class ConnectionBase extends EventEmitter {
@@ -42,6 +43,7 @@ export abstract class ConnectionBase extends EventEmitter {
   protected consecutiveTimeouts = 0;
   protected readonly telemetry: Telemetry;
   protected readonly backpressure: Backpressure;
+  protected readonly deadlineTimers = new CoalescedTimeoutPool();
 
   constructor(options: ConnectionOptions = {}) {
     super();
@@ -232,6 +234,7 @@ export abstract class ConnectionBase extends EventEmitter {
     const pending = this.pending;
     this.pending = new Map();
     rejectAllPending(pending.values(), 'connection lost');
+    this.deadlineTimers.clearAll();
     this.backpressure.clear();
     if (wasConnected) this.telemetry.disconnected(this.host, this.port, gen);
   }

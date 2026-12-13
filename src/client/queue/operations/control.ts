@@ -66,8 +66,8 @@ export async function drainAsync(ctx: ControlContext): Promise<number> {
 
 /** Obliterate the queue (remove all jobs and data) */
 export function obliterate(ctx: ControlContext): void {
-  clearCachedDlqConfig(ctx.name);
-  clearCachedStallConfig(ctx.name);
+  clearCachedDlqConfig(ctx.name, ctx.tcp);
+  clearCachedStallConfig(ctx.name, ctx.tcp);
   if (ctx.embedded) getSharedManager().obliterate(ctx.name);
   else sendInBackground(ctx, { cmd: 'Obliterate', queue: ctx.name });
 }
@@ -80,13 +80,13 @@ export function obliterate(ctx: ControlContext): void {
  */
 export async function obliterateAsync(ctx: ControlContext): Promise<void> {
   if (ctx.embedded) {
-    clearCachedDlqConfig(ctx.name);
-    clearCachedStallConfig(ctx.name);
+    clearCachedDlqConfig(ctx.name, ctx.tcp);
+    clearCachedStallConfig(ctx.name, ctx.tcp);
     getSharedManager().obliterate(ctx.name);
   } else if (ctx.tcp) {
     assertFlowTcpOk(await ctx.tcp.send({ cmd: 'Obliterate', queue: ctx.name }), 'Obliterate');
-    clearCachedDlqConfig(ctx.name);
-    clearCachedStallConfig(ctx.name);
+    clearCachedDlqConfig(ctx.name, ctx.tcp);
+    clearCachedStallConfig(ctx.name, ctx.tcp);
   }
 }
 

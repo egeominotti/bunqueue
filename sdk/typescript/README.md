@@ -454,6 +454,24 @@ process.once('SIGINT', () => void shutdown());
 | `WorkerOptions.name` / `BunqueueOptions.workerName` | `undefined` (falls back to queue key) | Optional custom worker display name (trimmed, `1..256` chars, no NUL) for `RegisterWorker` and `PULL`/`PULLB` (`workerName` -> `job.processedBy`); `SandboxedWorkerOptions.name` also stamps `job.processedBy` on pulls |
 | `JobOptions.weight` | `1` (omitted on wire) | Per-job rate-limit cost/weight (positive safe integer, e.g. LLM tokens per minute) |
 
+## Full-surface certification & profiling
+
+Every published `bunqueue-client` tarball is certified fail-closed from its unpacked `.tgz` artifact with zero mocks across **406** compiler-discovered public entries (methods, statics, functions, error classes, and constants) spanning all 7 runtime cells:
+
+- **Bun 1.4+:** `bun-embedded` (347/347), `bun-tcp` (383/383), and `postgres-tcp` against PostgreSQL 19.0 (383/383).
+- **Node.js 20 & 22:** `node-tcp` (383/383 each) plus CommonJS re-bundle verification (`cjsVerified=true`).
+- **Deno 2+:** `deno-tcp` (383/383) with zero native addon install scripts.
+- **Cloudflare Workers (`workerd`):** `workers-tcp` (315/315 across 32/32 routes).
+
+Contributors can run full-surface certification and multi-runtime CPU/heap profiling (including a 5-cycle `< 5%` post-GC heap leak-proof and `--baseline` diffing) from the repository root:
+
+```sh
+bun run sdk:certify:docker
+bun run sdk:profile:docker
+```
+
+See [TypeScript SDK Certification & Profiling](https://github.com/egeominotti/bunqueue/blob/main/docs/features/sdk-client-certification.md) for the applicability matrix, hardening invariants, and profiling details.
+
 ## Migrating from 0.1.x
 
 `0.2.x` replaced the original client with the canonical `bunqueue/client` API (`connection: { host, port, token, tls }`, `*Async` TCP methods, `Job` as a TypeScript interface).

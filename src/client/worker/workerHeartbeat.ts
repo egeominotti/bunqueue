@@ -223,9 +223,9 @@ async function probeStaleEntries(
       ? { cmd: 'JobHeartbeat', id: entry.id, token: entry.token || undefined }
       : { cmd: 'JobHeartbeat', id: entry.id };
     const res = await tcp.send(cmd);
-    if (res?.ok === false) {
-      if (isDefinitiveLeaseRejection(res.error)) staleIds.add(entry.id);
-      else throw new Error(typeof res.error === 'string' ? res.error : 'JobHeartbeat failed');
+    if (res?.ok !== true) {
+      if (isDefinitiveLeaseRejection(res?.error)) staleIds.add(entry.id);
+      else throw new Error(typeof res?.error === 'string' ? res.error : 'JobHeartbeat failed');
     }
   }
   return staleIds;
@@ -262,10 +262,10 @@ async function sendHeartbeatResult(
 
       let staleIds: Set<string>;
       if (chunk.length === 1) {
-        if (response?.ok === false) {
-          if (!isDefinitiveLeaseRejection(response.error)) {
+        if (response?.ok !== true) {
+          if (!isDefinitiveLeaseRejection(response?.error)) {
             throw new Error(
-              typeof response.error === 'string' ? response.error : 'JobHeartbeat failed'
+              typeof response?.error === 'string' ? response.error : 'JobHeartbeat failed'
             );
           }
           staleIds = new Set([ids[0]]);
@@ -274,9 +274,9 @@ async function sendHeartbeatResult(
           staleIds = new Set();
         }
       } else {
-        if (response?.ok === false) {
+        if (response?.ok !== true) {
           throw new Error(
-            typeof response.error === 'string' ? response.error : 'JobHeartbeatB failed'
+            typeof response?.error === 'string' ? response.error : 'JobHeartbeatB failed'
           );
         }
         const parsed = parseBatchStaleIds(response ?? {}, ids);

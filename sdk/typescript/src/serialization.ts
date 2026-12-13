@@ -1,9 +1,15 @@
-/** Safe command serialization for the bunqueue wire protocol. */
+/** Single-pass validated command serialization for the bunqueue wire protocol. */
 
 import type { Command } from './connection-types.js';
 import { SerializationError } from './errors.js';
 import { MAX_FRAME_SIZE, stampFrameHeader } from './frame.js';
-import { encodeWithReservedHeader, resetEncoderSlab } from './msgpack-encode.js';
+import {
+  patchMapHeader,
+  resetEncoderSlab,
+  runWithReservedSlab,
+  writeContainerHeader,
+} from './msgpack-encode.js';
+import { ensure, type Slab, writeBin, writeDate, writeNum, writeStr } from './msgpack-slab.js';
 
 const MAX_WIRE_NODES = 500_000;
 const MAX_WIRE_BYTES = MAX_FRAME_SIZE;
@@ -41,155 +47,147 @@ function pushAncestor(state: TraversalState, objectValue: object): void {
   stack.push(objectValue);
 }
 
-function normalizeWireValue(value: unknown, depth: number, state: TraversalState): unknown {
+function writeValidatedValue(s: Slab, value: unknown, depth: number, state: TraversalState): void {
   if (depth > MAX_WIRE_DEPTH) invalid('payload exceeds maximum nesting depth');
-  if (typeof value === 'string') {
-    chargeNode(state, value.length);
-    return value;
+  const t = typeof value;
+  if (t === 'string') {
+    chargeNode(state, (value as string).length);
+    writeStr(s, value as string);
+    return;
   }
-  if (typeof value === 'number') {
-    if (!Number.isFinite(value)) invalid('numbers must be finite');
+  if (t === 'number') {
+    if (!Number.isFinite(value as number)) invalid('numbers must be finite');
     chargeNode(state, 8);
-    return value;
+    writeNum(s, value as number);
+    return;
   }
-  if (value === null || typeof value === 'boolean') {
+  if (value === null) {
     chargeNode(state);
-    return value;
+    if (s.pos + 1 > s.buf.byteLength) ensure(s, 1);
+    s.buf[s.pos++] = 0xc0;
+    return;
   }
-  if (typeof value !== 'object') {
-    if (typeof value === 'bigint') invalid('BigInt is not JavaScript-safe on the broker');
-    if (typeof value === 'undefined') invalid('nested undefined values are not portable');
-    if (typeof value === 'symbol' || typeof value === 'function') {
-      invalid(`${typeof value} values are unsupported`);
-    }
+  if (t === 'boolean') {
+    chargeNode(state);
+    if (s.pos + 1 > s.buf.byteLength) ensure(s, 1);
+    s.buf[s.pos++] = value ? 0xc3 : 0xc2;
+    return;
+  }
+  if (t !== 'object') {
+    if (t === 'bigint') invalid('BigInt is not JavaScript-safe on the broker');
+    if (t === 'undefined') invalid('nested undefined values are not portable');
+    if (t === 'symbol' || t === 'function') invalid(`${t} values are unsupported`);
     invalid('unsupported value');
   }
-  const objectValue = value as object;
 
-  // Fast path 1: Array (skips Date/ArrayBuffer/View/Map and all tagOf calls)
+  const objectValue = value as object;
   if (Array.isArray(value)) {
     chargeNode(state);
     const length = value.length;
     if (length > MAX_WIRE_NODES - state.budgetNodes) invalid('payload exceeds maximum node budget');
     pushAncestor(state, objectValue);
-    let out: unknown[] | null = null;
+    writeContainerHeader(s, length, 0x90, 0xdc, 0xdd);
+    const nextDepth = depth + 1;
     for (let i = 0; i < length; i++) {
       const descriptor = Object.getOwnPropertyDescriptor(value, i);
       if (!descriptor) invalid('nested undefined values are not portable');
       if (!('value' in descriptor)) invalid('accessor properties are unsupported');
-      const raw = descriptor.value;
-      const next = normalizeWireValue(raw, depth + 1, state);
-      if (out !== null) {
-        out[i] = next;
-      } else if (next !== raw) {
-        out = new Array<unknown>(length);
-        for (let j = 0; j < i; j++) out[j] = value[j];
-        out[i] = next;
-      }
+      writeValidatedValue(s, descriptor.value, nextDepth, state);
     }
     state.ancestorStack.pop();
-    return out ?? value;
+    return;
   }
 
-  // Fast path 2: Same-realm plain object or null-prototype object
   const proto = Object.getPrototypeOf(objectValue);
-  if (proto === Object.prototype || proto === null) {
-    return normalizePlainObject(objectValue, false, depth, state);
-  }
+  if (proto === Object.prototype || proto === null)
+    return writeValidatedPlainObject(s, objectValue, depth, state);
 
-  // Built-ins & cross-realm objects (cold path: compute tagOf at most once)
   if (ArrayBuffer.isView(value)) {
     chargeNode(state, value.byteLength);
-    if (value instanceof Uint8Array && proto === Uint8Array.prototype) return value;
-    return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+    return writeBin(
+      s,
+      value instanceof Uint8Array && proto === Uint8Array.prototype
+        ? value
+        : new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
+    );
   }
-  if (value instanceof Date) {
-    const time = Date.prototype.getTime.call(value);
-    if (!Number.isFinite(time)) invalid('invalid Date');
-    chargeNode(state, 8);
-    return value;
-  }
+  if (value instanceof Date) return writeCheckedDate(s, value, false, state);
   if (value instanceof ArrayBuffer) {
     chargeNode(state, value.byteLength);
-    return value;
+    return writeBin(s, new Uint8Array(value));
   }
-  if (value instanceof Map) {
-    return normalizeMap(value, depth, state);
-  }
+  if (value instanceof Map) return writeValidatedMap(s, value, depth, state);
 
   const tag = tagOf(value);
-  if (tag === '[object Date]') {
-    const time = Date.prototype.getTime.call(value);
-    if (!Number.isFinite(time)) invalid('invalid Date');
-    chargeNode(state, 8);
-    return new Date(time);
-  }
+  if (tag === '[object Date]') return writeCheckedDate(s, value as Date, true, state);
   if (tag === '[object ArrayBuffer]') {
-    const byteLength = (value as ArrayBuffer).byteLength;
-    chargeNode(state, byteLength);
-    return new Uint8Array(value as ArrayBuffer);
+    chargeNode(state, (value as ArrayBuffer).byteLength);
+    return writeBin(s, new Uint8Array(value as ArrayBuffer));
   }
-  if (tag === '[object Map]') {
-    return normalizeMap(value as Map<unknown, unknown>, depth, state);
-  }
-  if (Object.getPrototypeOf(proto) === null && tag === '[object Object]') {
-    return normalizePlainObject(objectValue, true, depth, state);
-  }
+  if (tag === '[object Map]')
+    return writeValidatedMap(s, value as Map<unknown, unknown>, depth, state);
+  if (Object.getPrototypeOf(proto) === null && tag === '[object Object]')
+    return writeValidatedPlainObject(s, objectValue, depth, state);
   invalid('only plain objects, arrays, maps, dates, and binary values are supported');
 }
 
-function normalizeMap(
+function writeCheckedDate(s: Slab, value: Date, clone: boolean, state: TraversalState): void {
+  const time = Date.prototype.getTime.call(value);
+  if (!Number.isFinite(time)) invalid('invalid Date');
+  chargeNode(state, 8);
+  writeDate(s, clone ? new Date(time) : value);
+}
+
+function writeValidatedMap(
+  s: Slab,
   value: Map<unknown, unknown>,
   depth: number,
   state: TraversalState
-): Map<string, unknown> {
+): void {
   chargeNode(state);
   pushAncestor(state, value);
-  const normalized = new Map<string, unknown>();
+  if (s.pos + 1 > s.buf.byteLength) ensure(s, 1);
+  const relHdr = s.pos - s.start;
+  s.pos += 1;
+  let count = 0;
+  const nextDepth = depth + 1;
   for (const [key, entry] of Map.prototype.entries.call(value)) {
     if (typeof key !== 'string') invalid('map keys must be strings');
     chargeNode(state, key.length);
-    normalized.set(key, normalizeWireValue(entry, depth + 1, state));
+    writeStr(s, key);
+    writeValidatedValue(s, entry, nextDepth, state);
+    count++;
   }
+  patchMapHeader(s, relHdr, count);
   state.ancestorStack.pop();
-  return normalized;
 }
 
-function normalizePlainObject(
+function writeValidatedPlainObject(
+  s: Slab,
   objectValue: object,
-  forceClone: boolean,
   depth: number,
   state: TraversalState
-): object {
+): void {
   chargeNode(state);
   pushAncestor(state, objectValue);
   if (Object.getOwnPropertySymbols(objectValue).length > 0) {
     invalid('symbol object keys are unsupported');
   }
   const keys = Object.keys(objectValue);
-  let out: Record<string, unknown> | null = forceClone
-    ? (Object.create(null) as Record<string, unknown>)
-    : null;
+  writeContainerHeader(s, keys.length, 0x80, 0xde, 0xdf);
+  const nextDepth = depth + 1;
   for (let i = 0; i < keys.length; i++) {
     const key = keys[i];
     const descriptor = Object.getOwnPropertyDescriptor(objectValue, key);
     if (!descriptor || !('value' in descriptor)) invalid('accessor properties are unsupported');
     chargeNode(state, key.length);
-    const raw = descriptor.value;
-    const next = normalizeWireValue(raw, depth + 1, state);
-    if (out !== null) {
-      out[key] = next;
-    } else if (key === '__proto__' || next !== raw) {
-      out = Object.create(null) as Record<string, unknown>;
-      for (let j = 0; j < i; j++) out[keys[j]] = (objectValue as Record<string, unknown>)[keys[j]];
-      out[key] = next;
-    }
+    writeStr(s, key);
+    writeValidatedValue(s, descriptor.value, nextDepth, state);
   }
   state.ancestorStack.pop();
-  return out ?? objectValue;
 }
 
-function prepareCommand(command: Command, reqId: string): Record<string, unknown> {
+function writeValidatedCommand(s: Slab, command: Command, reqId: string): void {
   const useShared = !sharedActive;
   const state: TraversalState = useShared
     ? sharedState
@@ -205,35 +203,47 @@ function prepareCommand(command: Command, reqId: string): Record<string, unknown
     if (Object.getOwnPropertySymbols(command).length > 0) {
       invalid('symbol command keys are unsupported');
     }
-    const envelope = Object.create(null) as Record<string, unknown>;
+    if (s.pos + 1 > s.buf.byteLength) ensure(s, 1);
+    const relHdr = s.pos - s.start;
+    s.pos += 1;
+    let count = 0;
     const keys = Object.keys(command);
     for (let i = 0; i < keys.length; i++) {
       const key = keys[i];
       const descriptor = Object.getOwnPropertyDescriptor(command, key);
-      if (!descriptor || !('value' in descriptor))
+      if (!descriptor || !('value' in descriptor)) {
         invalid('accessor command properties are unsupported');
+      }
       if (descriptor.value === undefined) continue;
       chargeNode(state, key.length);
-      envelope[key] = normalizeWireValue(descriptor.value, 1, state);
+      if (key === 'reqId') {
+        const relMark = s.pos - s.start;
+        writeValidatedValue(s, descriptor.value, 1, state);
+        s.pos = s.start + relMark;
+        continue;
+      }
+      writeStr(s, key);
+      writeValidatedValue(s, descriptor.value, 1, state);
+      count++;
     }
     chargeNode(state, 5 + reqId.length);
-    envelope.reqId = reqId;
-    return envelope;
+    writeStr(s, 'reqId');
+    writeStr(s, reqId);
+    patchMapHeader(s, relHdr, count + 1);
   } finally {
     state.ancestorStack.length = 0;
     if (useShared) sharedActive = false;
   }
 }
 
-/** Encode and frame a command before it occupies an in-flight request slot. */
+/** Validate, encode, and frame a command in a single pass before occupying an in-flight slot. */
 export function serializeCommand(command: Command, reqId: string): Buffer {
-  let packing = false;
   try {
-    const prepared = prepareCommand(command, reqId);
-    packing = true;
-    return stampFrameHeader(encodeWithReservedHeader(prepared));
+    return stampFrameHeader(
+      runWithReservedSlab((s) => writeValidatedCommand(s, command, reqId), true)
+    );
   } catch (error) {
-    if (packing) resetEncoderSlab();
+    resetEncoderSlab();
     if (error instanceof SerializationError) throw error;
     throw new SerializationError('cannot serialize command as MessagePack', { cause: error });
   }

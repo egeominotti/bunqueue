@@ -26,7 +26,13 @@ export function resetEncoderSlab(): void {
   shared = null;
 }
 
-function writeContainerHeader(s: Slab, len: number, fix: number, c16: number, c32: number): void {
+export function writeContainerHeader(
+  s: Slab,
+  len: number,
+  fix: number,
+  c16: number,
+  c32: number
+): void {
   if (len < 0x10) {
     if (s.pos + 1 > s.buf.byteLength) ensure(s, 1);
     s.buf[s.pos++] = fix | len;
@@ -40,6 +46,30 @@ function writeContainerHeader(s: Slab, len: number, fix: number, c16: number, c3
     s.buf[s.pos++] = c32;
     writeU32Be(s.buf, s.pos, len);
     s.pos += 4;
+  }
+}
+
+/** Backpatch a 1-byte reserved map header at `s.start + relHdr` once entry count is known. */
+export function patchMapHeader(s: Slab, relHdr: number, count: number): void {
+  if (count < 0x10) {
+    s.buf[s.start + relHdr] = 0x80 | count;
+  } else if (count <= 0xffff) {
+    if (s.pos + 2 > s.buf.byteLength) ensure(s, 2);
+    const body = s.start + relHdr + 1;
+    s.buf.copyWithin(body + 2, body, s.pos);
+    s.pos += 2;
+    const h = s.start + relHdr;
+    s.buf[h] = 0xde;
+    s.buf[h + 1] = count >>> 8;
+    s.buf[h + 2] = count & 0xff;
+  } else {
+    if (s.pos + 4 > s.buf.byteLength) ensure(s, 4);
+    const body = s.start + relHdr + 1;
+    s.buf.copyWithin(body + 4, body, s.pos);
+    s.pos += 4;
+    const h2 = s.start + relHdr;
+    s.buf[h2] = 0xdf;
+    writeU32Be(s.buf, h2 + 1, count);
   }
 }
 
@@ -100,29 +130,11 @@ function writeVal(s: Slab, value: unknown, depth: number): void {
     writeVal(s, obj[key], depth + 1);
     count++;
   }
-  if (count < 0x10) {
-    s.buf[s.start + relHdr] = 0x80 | count;
-  } else if (count <= 0xffff) {
-    if (s.pos + 2 > s.buf.byteLength) ensure(s, 2);
-    const body = s.start + relHdr + 1;
-    s.buf.copyWithin(body + 2, body, s.pos);
-    s.pos += 2;
-    const h = s.start + relHdr;
-    s.buf[h] = 0xde;
-    s.buf[h + 1] = count >>> 8;
-    s.buf[h + 2] = count & 0xff;
-  } else {
-    if (s.pos + 4 > s.buf.byteLength) ensure(s, 4);
-    const body = s.start + relHdr + 1;
-    s.buf.copyWithin(body + 4, body, s.pos);
-    s.pos += 4;
-    const h2 = s.start + relHdr;
-    s.buf[h2] = 0xdf;
-    writeU32Be(s.buf, h2 + 1, count);
-  }
+  patchMapHeader(s, relHdr, count);
 }
 
-function runEncode(value: unknown, reserveHeader: boolean): Buffer {
+/** Run a direct slab writer with re-entrancy isolation and bounded slab retention. */
+export function runWithReservedSlab(writeFn: (s: Slab) => void, reserveHeader: boolean): Buffer {
   const useShared = !sharedActive;
   let s: Slab;
   if (useShared) {
@@ -139,7 +151,7 @@ function runEncode(value: unknown, reserveHeader: boolean): Buffer {
     s.pos += 4;
   }
   try {
-    writeVal(s, value, 0);
+    writeFn(s);
     const out = s.buf.subarray(s.start, s.pos);
     if (useShared && s.buf.byteLength > MAX_RETAINED_SLAB) {
       shared = null;
@@ -156,10 +168,10 @@ function runEncode(value: unknown, reserveHeader: boolean): Buffer {
 
 /** Encode a value into an unframed MessagePack Buffer. */
 export function encodeMessagePack(value: unknown): Buffer {
-  return runEncode(value, false);
+  return runWithReservedSlab((s) => writeVal(s, value, 0), false);
 }
 
 /** Encode a value with 4 reserved leading bytes for `stampFrameHeader`. */
 export function encodeWithReservedHeader(value: unknown): Buffer {
-  return runEncode(value, true);
+  return runWithReservedSlab((s) => writeVal(s, value, 0), true);
 }

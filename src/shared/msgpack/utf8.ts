@@ -96,7 +96,7 @@ export function validateUtf8Span(
 
 function decodeShortAscii(buf: Uint8Array, pos: number, len: number): string | null {
   if (len === 0) return '';
-  if (len <= 4) {
+  if (len <= 8) {
     const a = buf[pos];
     if (len === 1) return a < 0x80 ? fromCharCode(a) : null;
     const b = buf[pos + 1];
@@ -104,7 +104,19 @@ function decodeShortAscii(buf: Uint8Array, pos: number, len: number): string | n
     const c = buf[pos + 2];
     if (len === 3) return ((a | b | c) & 0x80) === 0 ? fromCharCode(a, b, c) : null;
     const d = buf[pos + 3];
-    return ((a | b | c | d) & 0x80) === 0 ? fromCharCode(a, b, c, d) : null;
+    if (len === 4) return ((a | b | c | d) & 0x80) === 0 ? fromCharCode(a, b, c, d) : null;
+    const e = buf[pos + 4];
+    if (len === 5) return ((a | b | c | d | e) & 0x80) === 0 ? fromCharCode(a, b, c, d, e) : null;
+    const f = buf[pos + 5];
+    if (len === 6)
+      return ((a | b | c | d | e | f) & 0x80) === 0 ? fromCharCode(a, b, c, d, e, f) : null;
+    const g = buf[pos + 6];
+    if (len === 7)
+      return ((a | b | c | d | e | f | g) & 0x80) === 0 ? fromCharCode(a, b, c, d, e, f, g) : null;
+    const h = buf[pos + 7];
+    return ((a | b | c | d | e | f | g | h) & 0x80) === 0
+      ? fromCharCode(a, b, c, d, e, f, g, h)
+      : null;
   }
   let acc = 0;
   let i = pos;
@@ -236,57 +248,43 @@ export function decodeCachedFixstrKey(
 /** Write UTF-8 (or WTF-8 for short strings `< 64` units) into `target` at `offset`; return byte count. */
 export function writeUtf8Bytes(target: Uint8Array, offset: number, str: string): number {
   const strLen = str.length;
-  if (strLen < 64) {
-    let i = 0;
-    let p = offset;
-    for (; i < strLen; i++) {
-      const c = str.charCodeAt(i);
-      if (c >= 0x80) break;
-      target[p++] = c;
+  if (strLen >= 64) {
+    if (HAS_BUFFER && Buffer.isBuffer(target)) {
+      return BUFFER_UTF8_WRITE !== undefined
+        ? BUFFER_UTF8_WRITE.call(target, str, offset, target.byteLength - offset)
+        : target.write(str, offset, 'utf8');
     }
-    if (i === strLen) return strLen;
-    for (; i < strLen; i++) {
-      const c1 = str.charCodeAt(i);
-      if (c1 < 0x80) {
-        target[p++] = c1;
-      } else if (c1 < 0x800) {
-        target[p++] = (c1 >> 6) | 0xc0;
-        target[p++] = (c1 & 0x3f) | 0x80;
-      } else if ((c1 & 0xfc00) === 0xd800 && i + 1 < strLen) {
-        const c2 = str.charCodeAt(i + 1);
-        if ((c2 & 0xfc00) === 0xdc00) {
-          const cp = 0x10000 + ((c1 & 0x3ff) << 10) + (c2 & 0x3ff);
-          i++;
-          target[p++] = (cp >> 18) | 0xf0;
-          target[p++] = ((cp >> 12) & 0x3f) | 0x80;
-          target[p++] = ((cp >> 6) & 0x3f) | 0x80;
-          target[p++] = (cp & 0x3f) | 0x80;
-        } else {
-          target[p++] = (c1 >> 12) | 0xe0;
-          target[p++] = ((c1 >> 6) & 0x3f) | 0x80;
-          target[p++] = (c1 & 0x3f) | 0x80;
-        }
+    if (textEncoder) return textEncoder.encodeInto(str, target.subarray(offset)).written;
+  }
+  let i = 0;
+  let p = offset;
+  for (; i < strLen; i++) {
+    const c = str.charCodeAt(i);
+    if (c >= 0x80) break;
+    target[p++] = c;
+  }
+  if (i === strLen) return strLen;
+  for (; i < strLen; i++) {
+    const c1 = str.charCodeAt(i);
+    if (c1 < 0x80) {
+      target[p++] = c1;
+    } else if (c1 < 0x800) {
+      target[p++] = (c1 >> 6) | 0xc0;
+      target[p++] = (c1 & 0x3f) | 0x80;
+    } else if ((c1 & 0xfc00) === 0xd800 && i + 1 < strLen) {
+      const c2 = str.charCodeAt(i + 1);
+      if ((c2 & 0xfc00) === 0xdc00) {
+        const cp = 0x10000 + ((c1 & 0x3ff) << 10) + (c2 & 0x3ff);
+        i++;
+        target[p++] = (cp >> 18) | 0xf0;
+        target[p++] = ((cp >> 12) & 0x3f) | 0x80;
+        target[p++] = ((cp >> 6) & 0x3f) | 0x80;
+        target[p++] = (cp & 0x3f) | 0x80;
       } else {
         target[p++] = (c1 >> 12) | 0xe0;
         target[p++] = ((c1 >> 6) & 0x3f) | 0x80;
         target[p++] = (c1 & 0x3f) | 0x80;
       }
-    }
-    return p - offset;
-  }
-  if (HAS_BUFFER && Buffer.isBuffer(target)) {
-    return BUFFER_UTF8_WRITE !== undefined
-      ? BUFFER_UTF8_WRITE.call(target, str, offset, target.byteLength - offset)
-      : target.write(str, offset, 'utf8');
-  }
-  if (textEncoder) return textEncoder.encodeInto(str, target.subarray(offset)).written;
-  let p = offset;
-  for (let i = 0; i < strLen; i++) {
-    const c1 = str.charCodeAt(i);
-    if (c1 < 0x80) target[p++] = c1;
-    else if (c1 < 0x800) {
-      target[p++] = (c1 >> 6) | 0xc0;
-      target[p++] = (c1 & 0x3f) | 0x80;
     } else {
       target[p++] = (c1 >> 12) | 0xe0;
       target[p++] = ((c1 >> 6) & 0x3f) | 0x80;

@@ -233,7 +233,9 @@ BUNQUEUE_EMBEDDED=1 bun test \
    container over a private Docker-internal network (`scripts/sdk-sandbox-suites.ts`):
    - **TypeScript:** `build`, `test:parity`, `test:shared-contract`, `test:canonical`
      (Bun, Node 22, Node 20, Deno), `check`, `test:property`, `bun pm pack`,
-     `integration.ts`, `e2e.ts`, `test:workers`.
+     `integration.ts`, `e2e.ts`, and unpacked-tarball full-surface certification
+     (`certify-sdk-client.ts` across `bun-embedded`, `bun-tcp`, `node-tcp` Node 22/20,
+     `deno-tcp`, `postgres-tcp`, and `workers-tcp` `workerd`).
    - **Python:** `compileall`, `pytest tests/test_flow_plan_property.py`, `python -m build`,
      `test_integration.py`, `run_e2e.py`.
    - **Go:** `gofmt`, `go vet`, `go test -v ./...`, `go test -race -run 'Hardening|Regression|Worker' ./...`
@@ -327,6 +329,37 @@ bun run test:omega:proxmox HEAD
   collections across all 15 memory counters after `3x1,000` drains and `ORPHAN_PROCS=0`
   kernel check. Reports are written under `artifacts/omega-certification/` (timestamped
   per Proxmox run) and the VM is always destroyed+purged on exit.
+
+### TypeScript SDK certification and profiling (`sdk:certify` / `sdk:profile`)
+
+Compiler-discovered, zero-mock certification and multi-runtime profiling of the packed
+`bunqueue-client-*.tgz` npm artifact ([TypeScript SDK Certification & Profiling](./features/sdk-client-certification.md)):
+
+```bash
+# Local diagnostic certification and profiling
+bun run sdk:certify
+bun run sdk:profile
+
+# Full Linux Docker certification (all 7 cells: Bun embedded/TCP, Node 22/20, Deno, PG 19, workerd)
+bun run sdk:certify:docker
+
+# Linux Docker profiling (CPU/heap profiles, 5-cycle post-GC leak-proof, baseline diffs)
+bun run sdk:profile:docker
+bun run sdk:profile:docker --baseline artifacts/sdk-profile/<baseline>/summary.json
+```
+
+- **Certification (`scripts/certify-sdk-client.ts`, `scripts/certify-sdk-docker.ts`):**
+  packs and unpacks `bunqueue-client-*.tgz` into an isolated consumer directory (with CJS
+  re-bundle verification), discovers all `406` public entries from `dist/index.d.ts`, and
+  fails closed on any missing or unexpected entry across `bun-embedded` (`347`), `bun-tcp`
+  (`383`), `node-tcp` Node 22/20 (`383`), `deno-tcp` (`383`), `postgres-tcp` (`383`), and
+  `workers-tcp` (`315`, 32/32 `workerd` routes). Writes matrices under
+  `artifacts/sdk-certify/<timestamp>/`.
+- **Profiling (`scripts/profile-sdk-client.ts`, `scripts/profile-sdk-docker.ts`):**
+  runs TCP, advanced, and micro workloads across the packed tarball, captures `.cpuprofile`
+  and `.heapprofile` snapshots, diffs against `--baseline <summary.json>`, and runs a
+  5-cycle post-GC leak-proof failing closed at `>= 5%` heap drift (Cycle 2 -> Cycle 5) or
+  missing forced GC. Writes summaries under `artifacts/sdk-profile/<timestamp>/`.
 
 ## Model-based broker verification
 
@@ -453,14 +486,17 @@ GitHub Actions uses fresh VMs with pinned Bun (`1.4.5`) and frozen lockfiles:
   methods across embedded and real TCP SQLite runtimes with zero test doubles
   ([Core Public API E2E](./features/core-public-api-e2e.md)).
 - **`.github/workflows/sdk.yml`:** reusable 4-language gate (`python`, `typescript` Bun
-  parity + conformance with PostgreSQL 19.0, `go`, `rust`, `typescript-node20`, and
-  Wave-2 `typescript-runtimes` `bun-e2e`/`node`/`deno` without unused Postgres containers)
-  running native test suites and SQLite + PostgreSQL conformance in parallel with buffered
-  per-suite logs, pre-built Rust conformance driver binary (no Cargo lock contention),
-  SHA-pinned `actions/cache`, and batched `declarationProgramBatch()` parity checks.
-  Together with `ci.yml`'s Wave-2 staging (`typecheck`, `test-tcp`, `test-core-e2e`, and
-  `docs` after `lint`, plus `test-embedded`/`test-websocket` after `test-core-e2e`),
-  Wave 1 stays at exactly 20 jobs so heavy suites never queue behind GitHub's 20-runner cap.
+  parity + conformance + `bun-embedded`/`bun-tcp`/`postgres-tcp` certification with
+  PostgreSQL 19.0, `go`, `rust`, `typescript-node20` with Node 20 certification, and
+  Wave-2 `typescript-runtimes` `bun-e2e`/`node`/`deno` with `workers-tcp`/Node 22/Deno
+  certification and without unused Postgres containers) running native test suites,
+  unpacked-tarball certification, and SQLite + PostgreSQL conformance in parallel with
+  buffered per-suite logs, pre-built Rust conformance driver binary (no Cargo lock
+  contention), SHA-pinned `actions/cache`, and batched `declarationProgramBatch()` parity
+  checks. Together with `ci.yml`'s Wave-2 staging (`typecheck`, `test-tcp`,
+  `test-core-e2e`, and `docs` after `lint`, plus `test-embedded`/`test-websocket` after
+  `test-core-e2e`), Wave 1 stays at exactly 20 jobs so heavy suites never queue behind
+  GitHub's 20-runner cap.
 - **Release, Docker, binary, and npm publication:** all published artifacts of a run build
   from one verified `source_sha`, binary builds (`build`, 8 targets) and native Docker
   smoke tests (`docker-test`, 4 variants x amd64/arm64) run in parallel after

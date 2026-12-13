@@ -67,3 +67,18 @@ function tlsIdentity(tls: boolean | ClientTlsOptions): string {
     tls.rejectUnauthorized ?? null,
   ]);
 }
+
+const poolEndpoints = new WeakMap<object, string>();
+
+/** Record a non-secret broker endpoint identity for client-side caches. */
+export function registerPoolEndpoint(pool: object, connection: Required<ConnectionOptions>): void {
+  const key = connection.socketPath
+    ? `unix:${connection.socketPath}`
+    : `${connection.tls ? 'tls' : 'tcp'}://${connection.host}:${connection.port}`;
+  poolEndpoints.set(pool, key);
+}
+
+/** Return the non-secret broker endpoint identity registered for a pool, or null. */
+export function getPoolEndpointKey(pool: object | null): string | null {
+  return pool ? (poolEndpoints.get(pool) ?? null) : null;
+}

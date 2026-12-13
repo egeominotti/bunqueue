@@ -68,13 +68,13 @@ async function holdUntilSettled(
         return;
       }
       slot = granted;
-      heldSince = Date.now();
+      heldSince = performance.now();
     }
-    const remaining = limit.deadline - Date.now();
+    const remaining = limit.deadline - performance.now();
     // The deadline timer settles the wait, and the settle releases the slot.
     if (remaining <= 0) return;
     const timeout = Math.ceil(Math.min(hold, remaining));
-    const sentAt = Date.now();
+    const sentAt = performance.now();
     let response: Reply | null = null;
     try {
       response = await slot.send(
@@ -94,10 +94,10 @@ async function holdUntilSettled(
       if (session.settled) return;
     }
     // A reply before the hold ended (or a failed one) must not turn this into a busy loop.
-    await session.sleep(sentAt + timeout - Date.now());
+    await session.sleep(sentAt + timeout - performance.now());
     hold = Math.min(hold * 2, BROKER_HOLD_MAX_MS);
     // After a full turn, a wait whose job is still running yields to a queued one.
-    if (Date.now() - heldSince >= HOLD_TURN_MS && limiter.contended) {
+    if (performance.now() - heldSince >= HOLD_TURN_MS && limiter.contended) {
       slot.release();
       slot = null;
     }

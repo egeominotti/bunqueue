@@ -11,6 +11,9 @@ import type { DlqFilter, DlqConfig as DomainDlqConfig } from '../../domain/types
 import type { SqliteStorage } from '../../infrastructure/persistence';
 import type { DlqFilter as ClientDlqFilter } from '../types';
 import type * as dlqOps from '../../application/dlqManager';
+import type { LRUMap } from '../../shared/lru';
+import { getPoolEndpointKey } from '../tcp/poolKey';
+import type { TcpConnectionPool } from '../tcpPool';
 
 /** Check if embedded mode should be forced (for tests) */
 export const FORCE_EMBEDDED = Bun.env.BUNQUEUE_EMBEDDED === '1';
@@ -69,4 +72,36 @@ export function toDomainFilter(filter: ClientDlqFilter | undefined): DlqFilter |
 /** Convert client DLQ config to domain config */
 export function toDomainDlqConfig(config: Record<string, unknown>): Partial<DomainDlqConfig> {
   return config;
+}
+
+const mockTcpScopeIds = new WeakMap<object, number>();
+let nextMockTcpScopeId = 1;
+
+/** Scope a client-side TCP queue cache key by broker endpoint (or mock instance). */
+export function tcpQueueCacheKey(tcp: TcpConnectionPool | null, queue: string): string {
+  if (!tcp) return `none\0${queue}`;
+  const endpoint = getPoolEndpointKey(tcp);
+  if (endpoint !== null) return `${endpoint}\0${queue}`;
+  let id = mockTcpScopeIds.get(tcp);
+  if (id === undefined) {
+    id = nextMockTcpScopeId++;
+    mockTcpScopeIds.set(tcp, id);
+  }
+  return `mock:${id}\0${queue}`;
+}
+
+/** Delete cached entries for a queue on one broker (or across all scopes when `tcp` is omitted). */
+export function clearTcpQueueCache(
+  cache: LRUMap<string, unknown>,
+  queue: string,
+  tcp?: TcpConnectionPool | null
+): void {
+  if (tcp !== undefined) {
+    cache.delete(tcpQueueCacheKey(tcp, queue));
+    return;
+  }
+  const suffix = `\0${queue}`;
+  for (const key of [...cache.keys()]) {
+    if (key === queue || key.endsWith(suffix)) cache.delete(key);
+  }
 }

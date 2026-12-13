@@ -2,6 +2,7 @@
  * Rate Limit and Concurrency Operations
  */
 
+import { assertTcpOk } from '../flowJobTypes';
 import { getSharedManager } from '../manager';
 import type { TcpConnectionPool } from '../tcpPool';
 import { sendInBackground, type BackgroundReporting } from './backgroundCommand';
@@ -26,7 +27,10 @@ async function getQueueLimits(ctx: RateLimitContext, maxJobs?: number): Promise<
     return { rateLimit: null, rateLimitTtl: -2, concurrencyLimit: null, maxed: false };
   }
   const response = await ctx.tcp.send({ cmd: 'GetQueueLimits', queue: ctx.name, maxJobs });
-  return (response.data as { limits: QueueLimits }).limits;
+  assertTcpOk(response, 'GetQueueLimits');
+  const limits = (response.data as { limits?: QueueLimits } | undefined)?.limits;
+  if (!limits) throw new Error('Invalid GetQueueLimits response: missing limits');
+  return limits;
 }
 
 /** Set global concurrency limit */
@@ -44,8 +48,12 @@ export async function setGlobalConcurrencyAsync(
   concurrency: number
 ): Promise<void> {
   if (ctx.embedded) getSharedManager().setConcurrency(ctx.name, concurrency);
-  else if (ctx.tcp)
-    await ctx.tcp.send({ cmd: 'SetConcurrency', queue: ctx.name, limit: concurrency });
+  else if (ctx.tcp) {
+    assertTcpOk(
+      await ctx.tcp.send({ cmd: 'SetConcurrency', queue: ctx.name, limit: concurrency }),
+      'SetConcurrency'
+    );
+  }
 }
 
 /** Remove global concurrency limit */
@@ -60,7 +68,12 @@ export function removeGlobalConcurrency(ctx: RateLimitContext): void {
 /** Remove global concurrency limit and resolve once the server has applied it. */
 export async function removeGlobalConcurrencyAsync(ctx: RateLimitContext): Promise<void> {
   if (ctx.embedded) getSharedManager().clearConcurrency(ctx.name);
-  else if (ctx.tcp) await ctx.tcp.send({ cmd: 'ClearConcurrency', queue: ctx.name });
+  else if (ctx.tcp) {
+    assertTcpOk(
+      await ctx.tcp.send({ cmd: 'ClearConcurrency', queue: ctx.name }),
+      'ClearConcurrency'
+    );
+  }
 }
 
 /** Get global concurrency limit */
@@ -87,7 +100,12 @@ export async function setGlobalRateLimitAsync(
   duration?: number
 ): Promise<void> {
   if (ctx.embedded) getSharedManager().setRateLimit(ctx.name, max, duration);
-  else if (ctx.tcp) await ctx.tcp.send({ cmd: 'RateLimit', queue: ctx.name, limit: max, duration });
+  else if (ctx.tcp) {
+    assertTcpOk(
+      await ctx.tcp.send({ cmd: 'RateLimit', queue: ctx.name, limit: max, duration }),
+      'RateLimit'
+    );
+  }
 }
 
 /** Remove global rate limit */
@@ -102,7 +120,9 @@ export function removeGlobalRateLimit(ctx: RateLimitContext): void {
 /** Remove global rate limit and resolve once the server has applied it. */
 export async function removeGlobalRateLimitAsync(ctx: RateLimitContext): Promise<void> {
   if (ctx.embedded) getSharedManager().clearRateLimit(ctx.name);
-  else if (ctx.tcp) await ctx.tcp.send({ cmd: 'RateLimitClear', queue: ctx.name });
+  else if (ctx.tcp) {
+    assertTcpOk(await ctx.tcp.send({ cmd: 'RateLimitClear', queue: ctx.name }), 'RateLimitClear');
+  }
 }
 
 /** Get global rate limit */
@@ -126,7 +146,10 @@ export async function rateLimit(ctx: RateLimitContext, expireTimeMs: number): Pr
   if (ctx.embedded) {
     getSharedManager().setRateLimit(ctx.name, 1, undefined, expireTimeMs);
   } else if (ctx.tcp) {
-    await ctx.tcp.send({ cmd: 'RateLimit', queue: ctx.name, limit: 1, ttl: expireTimeMs });
+    assertTcpOk(
+      await ctx.tcp.send({ cmd: 'RateLimit', queue: ctx.name, limit: 1, ttl: expireTimeMs }),
+      'RateLimit'
+    );
   }
 }
 

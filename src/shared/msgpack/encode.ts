@@ -38,7 +38,12 @@ function writeArray(s: EncoderState, arr: readonly unknown[], depth: number): vo
   }
 }
 
-function writePlainObject(s: EncoderState, obj: Record<string, unknown>, depth: number): void {
+function writePlainObject(
+  s: EncoderState,
+  obj: Record<string, unknown>,
+  depth: number,
+  extraReqId?: string
+): void {
   if (s.pos + 1 > s.buf.byteLength) ensureRoom(s, 1);
   const relHeader = s.pos - s.start;
   s.pos += 1;
@@ -46,8 +51,14 @@ function writePlainObject(s: EncoderState, obj: Record<string, unknown>, depth: 
   const nextDepth = depth + 1;
   for (const key in obj) {
     if (!Object.hasOwn(obj, key)) continue;
+    if (extraReqId !== undefined && key === 'reqId') continue;
     writeString(s, key);
     writeValue(s, obj[key], nextDepth);
+    count++;
+  }
+  if (extraReqId !== undefined) {
+    writeString(s, 'reqId');
+    writeString(s, extraReqId);
     count++;
   }
   if (count < 0x10) {
@@ -106,15 +117,25 @@ function writeObject(s: EncoderState, obj: Record<string, unknown>, depth: numbe
     return;
   }
   if (obj instanceof Set) {
-    writeArray(s, Array.from(obj), depth);
+    writeArrayHeader(s, obj.size);
+    const nextDepth = depth + 1;
+    for (const item of obj) writeValue(s, item, nextDepth);
     return;
   }
   if (obj instanceof Error) {
-    writeArray(s, [obj.name, obj.message, obj.cause], depth);
+    if (s.pos + 1 > s.buf.byteLength) ensureRoom(s, 1);
+    s.buf[s.pos++] = 0x93;
+    const nextDepth = depth + 1;
+    writeValue(s, obj.name, nextDepth);
+    writeValue(s, obj.message, nextDepth);
+    writeValue(s, obj.cause, nextDepth);
     return;
   }
   if (obj instanceof RegExp) {
-    writeArray(s, [obj.source, obj.flags], depth);
+    if (s.pos + 1 > s.buf.byteLength) ensureRoom(s, 1);
+    s.buf[s.pos++] = 0x92;
+    writeString(s, obj.source);
+    writeString(s, obj.flags);
     return;
   }
   const directEncode = (obj as { [MSGPACK_ENCODE]?: MsgpackEncodeFn })[MSGPACK_ENCODE];
@@ -164,6 +185,9 @@ function writeValue(s: EncoderState, value: unknown, depth: number): void {
     return;
   }
   if (t === 'bigint') {
+    if (s.strictClient) {
+      throw new TypeError('Cannot serialize BigInt values in TCP protocol commands');
+    }
     const bi = value as bigint;
     if (bi >= -0x8000000000000000n && bi <= 0x7fffffffffffffffn) {
       if (s.pos + 9 > s.buf.byteLength) ensureRoom(s, 9);
@@ -184,10 +208,19 @@ function writeValue(s: EncoderState, value: unknown, depth: number): void {
     writeObject(s, value as Record<string, unknown>, depth);
     return;
   }
+  if (s.strictClient && t === 'symbol') {
+    throw new TypeError('Cannot serialize Symbol values in TCP protocol commands');
+  }
   throw new TypeError(`Unsupported MessagePack value type: ${t}`);
 }
 
-function runEncode(value: unknown, frameHeader: boolean): Uint8Array {
+function runEncode(
+  value: unknown,
+  frameHeader: boolean,
+  strictClient = false,
+  maxPayloadBytes = 0,
+  extraReqId?: string
+): Uint8Array {
   const useShared = !sharedActive;
   let state: EncoderState;
   if (useShared) {
@@ -203,16 +236,25 @@ function runEncode(value: unknown, frameHeader: boolean): Uint8Array {
   }
 
   state.start = state.pos;
+  state.strictClient = strictClient;
+  state.limit = maxPayloadBytes > 0 ? (frameHeader ? maxPayloadBytes + 4 : maxPayloadBytes) : 0;
   if (frameHeader) {
     ensureRoom(state, 4);
     state.pos += 4;
   }
 
   try {
-    writeValue(state, value, 0);
+    if (extraReqId !== undefined && value !== null && typeof value === 'object') {
+      writePlainObject(state, value as Record<string, unknown>, 0, extraReqId);
+    } else {
+      writeValue(state, value, 0);
+    }
     const out = state.buf.subarray(state.start, state.pos);
     if (frameHeader) {
       const payloadLen = out.byteLength - 4;
+      if (maxPayloadBytes > 0 && payloadLen > maxPayloadBytes) {
+        throw new RangeError(`Frame size ${payloadLen} bytes exceeds maximum ${maxPayloadBytes}`);
+      }
       out[0] = (payloadLen >>> 24) & 0xff;
       out[1] = (payloadLen >>> 16) & 0xff;
       out[2] = (payloadLen >>> 8) & 0xff;
@@ -229,6 +271,8 @@ function runEncode(value: unknown, frameHeader: boolean): Uint8Array {
     if (useShared) shared = null;
     throw error;
   } finally {
+    state.strictClient = false;
+    state.limit = 0;
     if (useShared) sharedActive = false;
   }
 }
@@ -241,4 +285,13 @@ export function encodeNativeMessagePack(value: unknown): Uint8Array {
 /** Encode directly into a 4-byte big-endian length-prefixed wire frame with zero extra copy. */
 export function encodeFramedNativeMessagePack(value: unknown): Uint8Array {
   return runEncode(value, true);
+}
+
+/** Single-pass client TCP frame encode enforcing BigInt/Symbol rejection and `maxPayloadBytes`. */
+export function encodeFramedClientNativeMessagePack(
+  value: unknown,
+  maxPayloadBytes: number,
+  extraReqId?: string
+): Uint8Array {
+  return runEncode(value, true, true, maxPayloadBytes, extraReqId);
 }

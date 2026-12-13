@@ -3,6 +3,7 @@
  * getJobCounts, getWaitingCount, getDelayedCount, etc.
  */
 
+import { assertTcpOk } from '../../flowJobTypes';
 import { getSharedManager } from '../../manager';
 import type { TcpConnectionPool } from '../../tcpPool';
 import { pausedView } from '../../../shared/pausedView';
@@ -118,19 +119,7 @@ export async function getJobCountsAsync(
 
   // Use GetJobCounts for queue-specific counts
   const response = await ctx.tcp!.send({ cmd: 'GetJobCounts', queue: ctx.name });
-  if (!response.ok) {
-    const empty: JobCounts = {
-      waiting: 0,
-      prioritized: 0,
-      active: 0,
-      completed: 0,
-      failed: 0,
-      delayed: 0,
-      paused: 0,
-      'waiting-children': 0,
-    };
-    return types.length > 0 ? pickJobCounts(empty, types) : empty;
-  }
+  assertTcpOk(response, 'GetJobCounts');
 
   const counts = response.counts as
     | {
@@ -213,7 +202,7 @@ export async function countAsync(ctx: CountsContext): Promise<number> {
   if (ctx.embedded) return count(ctx);
 
   const response = await ctx.tcp!.send({ cmd: 'Count', queue: ctx.name });
-  if (!response.ok) return 0;
+  assertTcpOk(response, 'Count');
   return (response.count ?? 0) as number;
 }
 
@@ -230,6 +219,6 @@ export async function getCountsPerPriorityAsync(
   if (ctx.embedded) return getCountsPerPriority(ctx);
 
   const response = await ctx.tcp!.send({ cmd: 'GetCountsPerPriority', queue: ctx.name });
-  if (!response.ok) return {};
+  assertTcpOk(response, 'GetCountsPerPriority');
   return (response.counts ?? {}) as Record<number, number>;
 }

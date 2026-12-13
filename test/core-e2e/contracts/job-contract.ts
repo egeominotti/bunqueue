@@ -75,7 +75,7 @@ export async function runJobContract(mode: CoreE2eMode): Promise<CoverageTracker
 
     const completedQueue = harness.queue<{ value: number }>('move-completed');
     const completed = await createFailedJob(harness, completedQueue, { value: 6 });
-    const completedToken = await activateFailedJob(harness, completedQueue.name, completed.id);
+    const completedToken = await activateFailedJob(harness, completedQueue, completed.id);
     ensure(
       await tracker.invoke('Job', 'isActive', () => completed.isActive()),
       'job was not active'
@@ -102,7 +102,7 @@ export async function runJobContract(mode: CoreE2eMode): Promise<CoverageTracker
 
     const movedFailedQueue = harness.queue<{ value: number }>('move-failed');
     const movedFailed = await createFailedJob(harness, movedFailedQueue, { value: 7 });
-    const failedToken = await activateFailedJob(harness, movedFailedQueue.name, movedFailed.id);
+    const failedToken = await activateFailedJob(harness, movedFailedQueue, movedFailed.id);
     await tracker.invoke('Job', 'moveToFailed', () =>
       movedFailed.moveToFailed(new Error('explicit transition'), failedToken)
     );
@@ -118,7 +118,7 @@ export async function runJobContract(mode: CoreE2eMode): Promise<CoverageTracker
 
     const movedDelayedQueue = harness.queue<{ value: number }>('move-delayed');
     const movedDelayed = await createFailedJob(harness, movedDelayedQueue, { value: 9 });
-    const delayedToken = await activateFailedJob(harness, movedDelayedQueue.name, movedDelayed.id);
+    const delayedToken = await activateFailedJob(harness, movedDelayedQueue, movedDelayed.id);
     await tracker.invoke('Job', 'moveToDelayed', () =>
       movedDelayed.moveToDelayed(Date.now() + 60_000, delayedToken)
     );
@@ -126,11 +126,7 @@ export async function runJobContract(mode: CoreE2eMode): Promise<CoverageTracker
 
     const waitingChildrenQueue = harness.queue<{ value: number }>('move-waiting-children');
     const waitingChildren = await createFailedJob(harness, waitingChildrenQueue, { value: 10 });
-    const waitingToken = await activateFailedJob(
-      harness,
-      waitingChildrenQueue.name,
-      waitingChildren.id
-    );
+    const waitingToken = await activateFailedJob(harness, waitingChildrenQueue, waitingChildren.id);
     ensure(
       await tracker.invoke('Job', 'moveToWaitingChildren', () =>
         waitingChildren.moveToWaitingChildren(waitingToken)
@@ -143,24 +139,53 @@ export async function runJobContract(mode: CoreE2eMode): Promise<CoverageTracker
     );
 
     const dependencyQueue = harness.queue<{ value: number }>('dependencies');
-    const manager = harness.brokerManager();
-    const doneChild = await manager.push(dependencyQueue.name, { data: { value: 11 } });
-    const pulledChild = await manager.pull(dependencyQueue.name);
-    ensure(pulledChild?.id === doneChild.id, 'completed child was not pulled');
-    await manager.ack(doneChild.id, { child: 'done' });
-    const waitingChild = await manager.push(dependencyQueue.name, { data: { value: 12 } });
-    const parent = await manager.push(dependencyQueue.name, {
+    const producer = harness.flow();
+    const depFlow = await producer.add({
+      name: 'parent',
+      queueName: dependencyQueue.name,
       data: { value: 13 },
-      childrenIds: [doneChild.id, waitingChild.id],
-      priority: 20,
+      opts: { priority: 20, durable: true },
+      children: [
+        {
+          name: 'child-done',
+          queueName: dependencyQueue.name,
+          data: { value: 11 },
+          opts: { durable: true },
+        },
+        {
+          name: 'child-waiting',
+          queueName: dependencyQueue.name,
+          data: { value: 12 },
+          opts: { durable: true },
+        },
+      ],
     });
-    const parentJob = await dependencyQueue.getJob(String(parent.id));
+    const childIds = (depFlow.children ?? []).map((child) => child.job.id);
+    ensure(childIds.length === 2, 'dependency flow did not create two children');
+    const childWorker = harness.worker<{ value: number }>(
+      dependencyQueue.name,
+      async () => undefined,
+      { autorun: false, useLocks: true, lockDuration: 30_000 }
+    );
+    await childWorker.waitUntilReady();
+    const pulledChild = await childWorker.getNextJob();
+    ensure(
+      pulledChild && childIds.includes(String(pulledChild.id)),
+      'completed child was not pulled'
+    );
+    const doneChildId = String(pulledChild.id);
+    const waitingChildId = childIds.find((id) => id !== doneChildId);
+    ensure(waitingChildId, 'waiting child id missing');
+    await dependencyQueue.moveJobToCompleted(doneChildId, { child: 'done' }, pulledChild.token);
+    await childWorker.close();
+
+    const parentJob = await dependencyQueue.getJob(depFlow.job.id);
     ensure(parentJob, 'dependency parent was not readable');
     const children = await tracker.invoke('Job', 'getChildrenValues', () =>
       parentJob.getChildrenValues<{ child: string }>()
     );
     ensure(
-      children[`${dependencyQueue.name}:${doneChild.id}`]?.child === 'done',
+      children[`${dependencyQueue.name}:${doneChildId}`]?.child === 'done',
       'child result absent'
     );
     const dependencies = await tracker.invoke('Job', 'getDependencies', () =>
@@ -175,15 +200,26 @@ export async function runJobContract(mode: CoreE2eMode): Promise<CoverageTracker
     await tracker.invoke('Job', 'removeUnprocessedChildren', () =>
       parentJob.removeUnprocessedChildren()
     );
-    ensure(
-      (await dependencyQueue.getJobState(String(waitingChild.id))) === 'unknown',
-      'child remained'
-    );
+    ensure((await dependencyQueue.getJobState(waitingChildId)) === 'unknown', 'child remained');
 
-    const parentOnly = await manager.push(dependencyQueue.name, { data: { value: 14 } });
-    const childOnly = await manager.push(dependencyQueue.name, { data: { value: 15 } });
-    await manager.updateJobParent(childOnly.id, parentOnly.id);
-    const childJob = await dependencyQueue.getJob(String(childOnly.id));
+    const detachQueue = harness.queue<{ value: number }>('detach-dependency');
+    const detachFlow = await producer.add({
+      name: 'parent-only',
+      queueName: detachQueue.name,
+      data: { value: 14 },
+      opts: { durable: true },
+      children: [
+        {
+          name: 'child-only',
+          queueName: detachQueue.name,
+          data: { value: 15 },
+          opts: { durable: true },
+        },
+      ],
+    });
+    const detachChildId = detachFlow.children?.[0]?.job.id;
+    ensure(detachChildId, 'detach child was not created');
+    const childJob = await detachQueue.getJob(detachChildId);
     ensure(childJob, 'child dependency was not readable');
     ensure(
       await tracker.invoke('Job', 'removeChildDependency', () => childJob.removeChildDependency()),

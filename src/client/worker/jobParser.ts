@@ -38,12 +38,22 @@ export function parseJobFromResponse(
   queueName: string,
   now: number = Date.now()
 ): InternalJob {
-  const payload = normalizeLegacyJobPayload({ name: jobData.name, data: jobData.data });
-  return {
+  const rawName = jobData.name;
+  let name: string;
+  let data: unknown;
+  if (typeof rawName === 'string' && rawName.length > 0 && rawName.length <= 256) {
+    name = rawName;
+    data = jobData.data;
+  } else {
+    const payload = normalizeLegacyJobPayload({ name: rawName, data: jobData.data });
+    name = payload.name;
+    data = payload.data;
+  }
+  const parsed = {
     id: jobId(jobData.id as string),
     queue: queueName,
-    name: payload.name,
-    data: payload.data,
+    name,
+    data,
     priority: (jobData.priority as number | undefined) ?? 0,
     createdAt: (jobData.createdAt as number | undefined) ?? now,
     runAt: (jobData.runAt as number | undefined) ?? now,
@@ -72,10 +82,16 @@ export function parseJobFromResponse(
     stallTimeout: null,
     lastHeartbeat: now,
     repeat: null,
-    ...(typeof jobData.weight === 'number' &&
-      Number.isSafeInteger(jobData.weight) &&
-      jobData.weight > 1 && { weight: jobData.weight }),
-    ...(typeof jobData.processedBy === 'string' &&
-      jobData.processedBy.length > 0 && { processedBy: jobData.processedBy }),
   } as InternalJob;
+  if (
+    typeof jobData.weight === 'number' &&
+    Number.isSafeInteger(jobData.weight) &&
+    jobData.weight > 1
+  ) {
+    (parsed as { weight?: number }).weight = jobData.weight;
+  }
+  if (typeof jobData.processedBy === 'string' && jobData.processedBy.length > 0) {
+    (parsed as { processedBy?: string }).processedBy = jobData.processedBy;
+  }
+  return parsed;
 }

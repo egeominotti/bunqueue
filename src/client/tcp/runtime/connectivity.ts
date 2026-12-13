@@ -1,4 +1,10 @@
-import { createConnection } from '../connection';
+import { AuthError } from '../../errors';
+import {
+  createConnection,
+  type ConnectionEvents,
+  type ConnectionResult,
+  type ConnectionTarget,
+} from '../connection';
 import { ClientClosedError } from '../errors';
 import type { SocketWrapper } from '../types';
 import { TcpClientState } from './state';
@@ -34,12 +40,14 @@ export abstract class TcpClientConnectivity extends TcpClientState {
       if (generation === this.generation) {
         this.connecting = false;
         const failure = error instanceof Error ? error : new Error(String(error));
-        if (failure.message === 'Authentication failed' || !this.reconnect.canReconnect()) {
+        const isAuthFailure =
+          failure instanceof AuthError || failure.message === 'Authentication failed';
+        if (isAuthFailure || !this.reconnect.canReconnect()) {
           this.commands.rejectAll(failure);
         }
         for (const rejectWaiter of [...this.connectWaiters]) rejectWaiter(failure);
         this.connectWaiters.clear();
-        if (this.reconnect.canReconnect()) {
+        if (!isAuthFailure && this.reconnect.canReconnect()) {
           this.reconnect.scheduleReconnect(() => this.connect());
         }
       }
@@ -70,33 +78,59 @@ export abstract class TcpClientConnectivity extends TcpClientState {
     });
   }
 
+  protected openConnection(
+    target: ConnectionTarget,
+    connectTimeout: number,
+    events: ConnectionEvents
+  ): Promise<ConnectionResult> {
+    return createConnection(target, connectTimeout, events);
+  }
+
   private async doConnect(generation: number): Promise<void> {
     // Events of a socket whose generation was retired never reach the client: a late
     // close cannot tear down a newer connection, nor late data answer its commands.
     let released = false;
+    let established = false;
+    let closedBeforeEstablished = false;
     const current = () => generation === this.generation && !released;
-    const { socket } = await createConnection(
-      {
-        host: this.options.host,
-        port: this.options.port,
-        socketPath: this.options.socketPath || undefined,
-        tls: this.options.tls,
-      },
-      this.options.connectTimeout,
-      {
-        onData: (frame) => {
-          if (current()) this.handleData(frame);
+    let socket: SocketWrapper;
+    try {
+      ({ socket } = await this.openConnection(
+        {
+          host: this.options.host,
+          port: this.options.port,
+          socketPath: this.options.socketPath || undefined,
+          tls: this.options.tls,
         },
-        onClose: () => {
-          if (current()) this.handleClose();
-        },
-        onError: (error) => {
-          if (current()) this.emit('error', error);
-        },
-      }
-    );
+        this.options.connectTimeout,
+        {
+          onData: (frame) => {
+            if (current()) this.handleData(frame);
+          },
+          onClose: () => {
+            if (!established) {
+              closedBeforeEstablished = true;
+              return;
+            }
+            if (current()) this.handleClose();
+          },
+          onError: (error) => {
+            if (current()) this.emit('error', error);
+          },
+        }
+      ));
+    } catch (error) {
+      released = true;
+      throw error;
+    }
 
     if (!current()) this.abandon(socket);
+    if (closedBeforeEstablished) {
+      released = true;
+      this.release(socket);
+      throw new Error('Connection lost');
+    }
+    established = true;
     this.socket = socket;
 
     if (this.options.token) {
@@ -138,6 +172,6 @@ export abstract class TcpClientConnectivity extends TcpClientState {
 
   private async authenticate(): Promise<void> {
     const response = await this.sendDirect({ cmd: 'Auth', token: this.options.token });
-    if (!response.ok) throw new Error('Authentication failed');
+    if (!response.ok) throw new AuthError('Authentication failed');
   }
 }

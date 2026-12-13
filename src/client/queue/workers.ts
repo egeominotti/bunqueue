@@ -2,6 +2,7 @@
  * Worker Query Operations
  */
 
+import { assertTcpOk } from '../flowJobTypes';
 import { getSharedManager } from '../manager';
 import type { TcpConnectionPool } from '../tcpPool';
 import type { QueueMetrics, QueueMetricType } from '../../domain/types/metrics';
@@ -55,7 +56,7 @@ export async function getWorkers(ctx: WorkersContext): Promise<WorkerInfo[]> {
 
   if (!ctx.tcp) return [];
   const response = await ctx.tcp.send({ cmd: 'ListWorkers' });
-  if (!response.ok) return [];
+  assertTcpOk(response, 'ListWorkers');
   const workers = (response.data as { workers?: WorkerInfo[] } | undefined)?.workers ?? [];
   return workers.filter((worker) => worker.queues?.includes(ctx.name));
 }
@@ -79,7 +80,7 @@ export async function getMetrics(
 
   if (!ctx.tcp) throw new Error('TCP connection is not available');
   const response = await ctx.tcp.send({ cmd: 'Metrics', queue: ctx.name, type, start, end });
-  if (!response.ok) throw new Error(String(response.error));
+  assertTcpOk(response, 'Metrics');
   const metrics = (response as { data?: QueueMetrics }).data;
   if (!metrics) throw new Error('Broker returned no queue metrics payload');
   return metrics;
@@ -90,6 +91,6 @@ export async function trimEvents(ctx: WorkersContext, maxLength: number): Promis
   if (ctx.embedded) return getSharedManager().trimQueueEvents(ctx.name, maxLength);
   if (!ctx.tcp) throw new Error('TCP connection is not available');
   const response = await ctx.tcp.send({ cmd: 'TrimEvents', queue: ctx.name, maxLength });
-  if (!response.ok) throw new Error(String(response.error));
+  assertTcpOk(response, 'TrimEvents');
   return (response as { data?: { removed?: number } }).data?.removed ?? 0;
 }
