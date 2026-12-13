@@ -90,8 +90,7 @@ jobs:
         run: |
           set -euo pipefail
           logs=$(mktemp -d)
-          cleanup() { rm -rf "$logs"; }
-          trap cleanup EXIT
+          trap 'rm -rf "$logs"' EXIT
           (cd sdk/python && .venv/bin/python tests/run_e2e.py) >"$logs/e2e.log" 2>&1 &
           pid_e2e=$!
           (
@@ -152,8 +151,7 @@ jobs:
         run: |
           set -euo pipefail
           logs=$(mktemp -d)
-          cleanup() { rm -rf "$logs"; }
-          trap cleanup EXIT
+          trap 'rm -rf "$logs"' EXIT
           (cd sdk/typescript && BUNQUEUE_REQUIRE_SDK_TYPES=1 bun run test:parity) >"$logs/parity.log" 2>&1 &
           pid_parity=$!
           (
@@ -205,8 +203,7 @@ jobs:
         run: |
           set -euo pipefail
           logs=$(mktemp -d)
-          cleanup() { rm -rf "$logs"; }
-          trap cleanup EXIT
+          trap 'rm -rf "$logs"' EXIT
           (cd sdk/typescript && bun run test:shared-contract) >"$logs/shared.log" 2>&1 &
           pid_shared=$!
           (cd sdk/conformance && env -u BUNQUEUE_CONFORMANCE_POSTGRES_URL bun runner.ts --driver "bun drivers/typescript.ts") >"$logs/sqlite.log" 2>&1 &
@@ -260,8 +257,7 @@ jobs:
         run: |
           set -euo pipefail
           logs=$(mktemp -d)
-          cleanup() { rm -rf "$logs"; }
-          trap cleanup EXIT
+          trap 'rm -rf "$logs"' EXIT
           (cd sdk/go && go test -v ./...) >"$logs/unit.log" 2>&1 &
           pid_unit=$!
           (cd sdk/go && go test -race -run 'Hardening|Regression|Worker' ./...) >"$logs/race.log" 2>&1 &
@@ -348,8 +344,7 @@ jobs:
         run: |
           set -euo pipefail
           logs=$(mktemp -d)
-          cleanup() { rm -rf "$logs"; }
-          trap cleanup EXIT
+          trap 'rm -rf "$logs"' EXIT
           # Execute the pre-built binary directly to avoid Cargo target/.cargo-lock contention.
           env -u BUNQUEUE_CONFORMANCE_POSTGRES_URL bun runner.ts --driver "../rust/target/debug/examples/conformance-driver" >"$logs/sqlite.log" 2>&1 &
           pid_sqlite=$!
@@ -423,8 +418,7 @@ jobs:
         run: |
           set -euo pipefail
           logs=$(mktemp -d)
-          cleanup() { rm -rf "$logs"; }
-          trap cleanup EXIT
+          trap 'rm -rf "$logs"' EXIT
           node tests/canonical-queue.mjs >"$logs/queue.log" 2>&1 &
           pid_q=$!
           node tests/canonical-worker.mjs >"$logs/worker.log" 2>&1 &
@@ -443,8 +437,7 @@ jobs:
         run: |
           set -euo pipefail
           logs=$(mktemp -d)
-          cleanup() { rm -rf "$logs"; }
-          trap cleanup EXIT
+          trap 'rm -rf "$logs"' EXIT
           (node tests/canonical-queue.mjs && node tests/canonical-worker.mjs && node tests/canonical-e2e.mjs) >"$logs/canonical.log" 2>&1 &
           pid_c=$!
           node --experimental-strip-types tests/integration.ts >"$logs/integration.log" 2>&1 &
@@ -468,8 +461,7 @@ jobs:
         run: |
           set -euo pipefail
           logs=$(mktemp -d)
-          cleanup() { rm -rf "$logs"; }
-          trap cleanup EXIT
+          trap 'rm -rf "$logs"' EXIT
           (deno run -A tests/canonical-queue.mjs && deno run -A tests/canonical-worker.mjs && deno run -A tests/canonical-e2e.mjs) >"$logs/canonical.log" 2>&1 &
           pid_c=$!
           deno run -A tests/integration.ts >"$logs/integration.log" 2>&1 &
@@ -496,8 +488,7 @@ jobs:
         run: |
           set -euo pipefail
           logs=$(mktemp -d)
-          cleanup() { rm -rf "$logs"; }
-          trap cleanup EXIT
+          trap 'rm -rf "$logs"' EXIT
           bun tests/integration.ts >"$logs/integration.log" 2>&1 &
           pid_i=$!
           bun tests/e2e.ts >"$logs/e2e.log" 2>&1 &
