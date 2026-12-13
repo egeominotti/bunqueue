@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   createSignalShutdown,
+  orderFilesByPriority,
   parseConcurrency,
   parsePositiveInt,
   runTimedProcess,
@@ -20,6 +21,14 @@ const SCRIPTS_DIR = import.meta.dir;
 const PROJECT_ROOT = `${SCRIPTS_DIR}/../..`;
 const FILE_TIMEOUT_MS = parsePositiveInt(Bun.env.BUNQUEUE_TEST_FILE_TIMEOUT_MS, 180_000);
 const SERVER_START_ATTEMPTS = 3;
+const SLOW_TCP_FILES = [
+  'test-flow-advanced.ts',
+  'test-queue-group-advanced.ts',
+  'test-cron-advanced.ts',
+  'test-sandboxed-worker-advanced.ts',
+  'test-worker-scaling.ts',
+  'test-websocket.ts',
+];
 
 interface ServerHandle {
   process: Subprocess;
@@ -54,15 +63,7 @@ export { parseConcurrency };
 
 function reserveFreePort(): number {
   for (let attempt = 0; attempt < 32; attempt++) {
-    const listener = Bun.listen({
-      hostname: '127.0.0.1',
-      port: 0,
-      socket: {
-        data() {
-          // Port reservation only; no payload is expected.
-        },
-      },
-    });
+    const listener = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {} } });
     const port = listener.port;
     listener.stop(true);
     if (!reservedPorts.has(port)) {
@@ -84,11 +85,10 @@ async function waitForServer(
   });
   const startedAt = Date.now();
   while (Date.now() - startedAt < maxWaitMs) {
-    if (exitedCode !== null) {
+    if (exitedCode !== null)
       throw new Error(
         `server exited early with code ${exitedCode} before listening on ${httpPort}`
       );
-    }
     try {
       const response = await fetch(`http://127.0.0.1:${httpPort}/health`);
       if (response.ok) return;
@@ -260,9 +260,10 @@ async function main(): Promise<void> {
   console.log(
     `bunqueue TCP functional tests (fresh server + SQLite per file, concurrency=${concurrency})\n`
   );
-  const testFiles = (await readdir(SCRIPTS_DIR))
-    .filter((file) => file.startsWith('test-') && file.endsWith('.ts'))
-    .sort();
+  const testFiles = orderFilesByPriority(
+    (await readdir(SCRIPTS_DIR)).filter((file) => file.startsWith('test-') && file.endsWith('.ts')),
+    SLOW_TCP_FILES
+  );
   console.log(`Found ${testFiles.length} test files.\n`);
 
   const completed = await runWorkerPool(

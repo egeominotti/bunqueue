@@ -93,13 +93,15 @@ test('every SDK job bounds its own runtime instead of inheriting 360 minutes', (
   }
 });
 
-test('every official SDK runs conformance against SQLite and PostgreSQL 19.0', () => {
+test('every official SDK runs conformance against SQLite and PostgreSQL 19.0 in parallel', () => {
   for (const name of ['typescript', 'python', 'go', 'rust']) {
     const job = parsedWorkflow.jobs[name];
     expect(job?.services?.postgres?.image, name).toBe('postgres:19.0-alpine');
     const step = job?.steps.find(({ name: stepName }) => stepName === 'Protocol conformance');
     expect(step?.run, name).toContain('env -u BUNQUEUE_CONFORMANCE_POSTGRES_URL');
     expect(step?.run?.match(/bun runner\.ts --driver/g)?.length, name).toBe(2);
+    expect(step?.run, name).toContain('wait "$pid_sqlite" || rc=1');
+    expect(step?.run, name).toContain('wait "$pid_pg" || rc=1');
   }
 });
 
@@ -108,15 +110,24 @@ test('weekly dependency advisories remain scheduled after the workflow split', (
   expect(securityWorkflow).toContain('name: Weekly SDK dependency advisories');
 });
 
-test('TypeScript SDK splits Bun parity/conformance and e2e/workers across matrix legs', () => {
+test('TypeScript SDK isolates Bun parity/conformance (with PG) from runtime legs (without PG)', () => {
   const tsJob = parsedWorkflow.jobs.typescript;
-  expect(tsJob?.strategy?.['fail-fast']).toBe(false);
-  expect(tsJob?.strategy?.matrix?.runtime).toEqual(['bun', 'bun-e2e', 'node', 'node20', 'deno']);
-  const stepIf = (name: string) => tsJob?.steps.find((step) => step.name === name)?.if;
-  expect(stepIf('Canonical API and shared behavior parity')).toBe("matrix.runtime == 'bun'");
-  expect(stepIf('Protocol conformance')).toBe("matrix.runtime == 'bun'");
-  expect(stepIf('Integration + e2e (bun)')).toBe("matrix.runtime == 'bun-e2e'");
-  expect(stepIf('Cloudflare Workers package e2e')).toBe("matrix.runtime == 'bun-e2e'");
+  const runtimesJob = parsedWorkflow.jobs['typescript-runtimes'];
+  expect(tsJob?.services?.postgres?.image).toBe('postgres:19.0-alpine');
+  expect(runtimesJob?.services).toBeUndefined();
+  expect(runtimesJob?.strategy?.['fail-fast']).toBe(false);
+  expect(runtimesJob?.strategy?.matrix?.runtime).toEqual(['bun-e2e', 'node', 'node20', 'deno']);
+  expect(
+    tsJob?.steps.some((step) => step.name === 'Canonical API and shared behavior parity')
+  ).toBe(true);
+  expect(tsJob?.steps.some((step) => step.name === 'Protocol conformance')).toBe(true);
+  const runtimeIf = (name: string) => runtimesJob?.steps.find((step) => step.name === name)?.if;
+  expect(runtimeIf('Canonical package in Node 20')).toBe("matrix.runtime == 'node20'");
+  expect(runtimeIf('Canonical, integration, and e2e (node)')).toBe("matrix.runtime == 'node'");
+  expect(runtimeIf('Canonical, integration, and e2e (deno)')).toBe("matrix.runtime == 'deno'");
+  expect(runtimeIf('Integration, e2e, and Cloudflare Workers (bun)')).toBe(
+    "matrix.runtime == 'bun-e2e'"
+  );
 });
 
 test('TypeScript SDK harnesses let the OS allocate independent HTTP ports', () => {

@@ -76,6 +76,7 @@ export const POSTGRES_CLUSTER_FILES = [
   'test/postgres-public-api-flow.test.ts',
   'test/postgres-public-api-queue-worker.test.ts',
   'test/postgres-workflow-engine.test.ts',
+  'test/repro-postgres-parity-block5.test.ts',
   'test/repro-postgres-public-progress-retry.test.ts',
 ] as const;
 
@@ -86,6 +87,20 @@ export interface PostgresTestBatch {
   label: 'parallel' | 'cluster' | 'serial';
   parallel: number;
   files: string[];
+}
+
+export type PostgresBatchSelector = 'all' | 'parallel' | 'cluster' | 'serial' | 'cluster-serial';
+
+export function selectPostgresTestBatches(
+  batches: readonly PostgresTestBatch[],
+  selector: string | undefined
+): PostgresTestBatch[] {
+  if (selector === undefined || selector === 'all') return [...batches];
+  if (selector === 'parallel' || selector === 'cluster' || selector === 'serial')
+    return batches.filter((batch) => batch.label === selector);
+  if (selector === 'cluster-serial')
+    return batches.filter((batch) => batch.label === 'cluster' || batch.label === 'serial');
+  throw new Error(`Unknown PostgreSQL test batch: ${selector}`);
 }
 
 export const postgresTestProfiles = {
@@ -138,8 +153,7 @@ export function parsePostgresParallel(
 ): number {
   if (!raw?.trim()) return fallback;
   const parsed = Number.parseInt(raw, 10);
-  if (!Number.isFinite(parsed) || parsed < 1) return fallback;
-  return Math.min(parsed, MAX_PARALLEL);
+  return Number.isFinite(parsed) && parsed >= 1 ? Math.min(parsed, MAX_PARALLEL) : fallback;
 }
 
 function profileFiles(files: readonly string[]): readonly string[] {
@@ -200,23 +214,19 @@ export function planPostgresTestBatches(
     else parallelFiles.push(file);
   }
   const batches: PostgresTestBatch[] = [];
-  if (parallelFiles.length > 0) {
+  if (parallelFiles.length > 0)
     batches.push({
       label: 'parallel',
       parallel: Math.min(parallel, parallelFiles.length),
       files: parallelFiles,
     });
-  }
-  if (clusterFiles.length > 0) {
+  if (clusterFiles.length > 0)
     batches.push({
       label: 'cluster',
       parallel: Math.min(parallel, MAX_CLUSTER_PARALLEL, clusterFiles.length),
       files: interleaveClusterFiles(clusterFiles),
     });
-  }
-  if (serialFiles.length > 0) {
-    batches.push({ label: 'serial', parallel: 1, files: serialFiles });
-  }
+  if (serialFiles.length > 0) batches.push({ label: 'serial', parallel: 1, files: serialFiles });
   return batches;
 }
 
@@ -238,14 +248,25 @@ if (import.meta.main) {
 
   try {
     const rawArgs = Bun.argv.slice(2);
+    const batchArgs = rawArgs.filter((arg) => arg.startsWith('--batch='));
+    if (batchArgs.length > 1) throw new Error('Specify at most one --batch=<selector> flag');
+    const batchSelector = batchArgs[0]?.slice('--batch='.length);
     const extraFlags = rawArgs.filter(
-      (arg) => arg.startsWith('-') && !arg.startsWith('--profile=')
+      (arg) => arg.startsWith('-') && !arg.startsWith('--profile=') && !arg.startsWith('--batch=')
     );
-    const fileArgs = rawArgs.filter((arg) => !arg.startsWith('-') || arg.startsWith('--profile='));
+    const fileArgs = rawArgs.filter(
+      (arg) => (!arg.startsWith('-') || arg.startsWith('--profile=')) && !arg.startsWith('--batch=')
+    );
     const command = postgresTestCommand(Bun.env.BUNQUEUE_TEST_POSTGRES_URL, fileArgs);
     const files = command.slice(2);
     const parallel = parsePostgresParallel(Bun.env.BUNQUEUE_POSTGRES_PARALLEL);
-    const batches = planPostgresTestBatches(files, parallel);
+    const batches = selectPostgresTestBatches(
+      planPostgresTestBatches(files, parallel),
+      batchSelector
+    );
+    if (batches.length === 0) {
+      throw new Error(`PostgreSQL batch "${batchSelector ?? 'all'}" matched no test files`);
+    }
     let exitCode = 0;
     for (const batch of batches) {
       if (shutdown.isStopping()) break;

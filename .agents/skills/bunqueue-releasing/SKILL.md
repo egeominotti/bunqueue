@@ -105,8 +105,9 @@ local cache and show the previous version for minutes after a publication.
 - The npm dispatch only works while `main` still points at the release commit: the
   `Pack bunqueue for npm` job refuses a tagged version whose commit is no longer the
   head of `main`, because the provenance would name another commit. Publish npm before
-  the next push, or the fix is a new version. The same dispatch also rebuilds and
-  republishes that version's Docker variants.
+  the next push, or the fix is a new version. Unless `rebuild_docker=true` is also set,
+  an `npm_version` dispatch on an already-tagged release reuses the verified GHCR
+  manifests for `source_sha` without rebuilding binaries or Docker variants.
 - Do not rerun a failed release run to "get it green": a rerun runs release jobs
   again (the Docker push, the tag, the GitHub release). Read the failed job
   (`gh run view <id> --log-failed`), report it, and let the user decide.

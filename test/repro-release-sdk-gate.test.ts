@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 
 const root = `${import.meta.dir}/..`;
-const sdkNames = ['typescript', 'python', 'go', 'rust'] as const;
+const sdkNames = ['typescript', 'typescript-runtimes', 'python', 'go', 'rust'] as const;
 const qualityJobs = [
   'lint',
   'typecheck',
@@ -90,7 +90,7 @@ function releaseGraphViolations(ci: Workflow, sdk: Workflow): string[] {
   for (const [job, required] of [
     ['version-gate', ['quality-gate']],
     ['build', ['version-gate']],
-    ['docker-test', ['version-gate', 'build']],
+    ['docker-test', ['version-gate']],
     ['docker', ['version-gate', 'build', 'docker-test']],
     ['release', ['version-gate', 'build', 'docker']],
   ] as const) {
@@ -151,9 +151,9 @@ describe('release graph SDK gate', () => {
     expect(packageManifest.scripts.test).toBe('BUNQUEUE_EMBEDDED=1 bun test --parallel=4');
     expect(sandboxText).toContain("{ name: 'unit', command: ['bun', 'test', '--parallel=4'] }");
     expect(ci.jobs.test?.strategy?.['fail-fast']).toBe(false);
-    expect(ci.jobs.test?.strategy?.matrix?.shard).toEqual([1, 2, 3]);
+    expect(ci.jobs.test?.strategy?.matrix?.shard).toEqual([1, 2, 3, 4]);
     expect(ci.jobs.test?.steps?.find((step) => step.name === 'Run unit tests')?.run).toBe(
-      'bun test --parallel=4 --shard=${{ matrix.shard }}/3'
+      'bun test --parallel=4 --shard=${{ matrix.shard }}/4'
     );
   });
 

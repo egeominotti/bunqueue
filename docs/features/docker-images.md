@@ -20,7 +20,7 @@
 
 ## CI Validation & Publication
 
-- **Native build & smoke matrix:** builds all 4 variants on native `ubuntu-latest` (amd64) and `ubuntu-24.04-arm` (arm64) runners after quality/binary gates, intentionally without GHA `mode=max` cache export. `scripts/test-docker-image.ts` tests each loaded archive offline: non-root user, custom HTTP port, TCP auth & rejection, `PUSH`/`PULL`/`ACK`, volume persistence across two container replacements, failing health probe, and absence of build artifacts (logs under `artifacts/docker-images/`).
+- **Native build & smoke matrix:** builds all 4 variants on native `ubuntu-latest` (amd64) and `ubuntu-24.04-arm` (arm64) runners in parallel with binary builds immediately after `version-gate`, intentionally without GHA `mode=max` cache export. `scripts/test-docker-image.ts` tests each loaded archive offline: non-root user, custom HTTP port, TCP auth & rejection, `PUSH`/`PULL`/`ACK`, volume persistence across two container replacements, failing health probe, and absence of build artifacts (logs under `artifacts/docker-images/`).
 - **Exact-archive publication:** only after all 8 checks pass are the exported archives published without rebuild to GHCR (`<source_sha>-<variant>-<arch>` staging -> two-platform `<source_sha>-<variant>` index) and copied to Docker Hub. Both registries publish version/variant and moving variant tags (`latest` and unsuffixed version alias `alpine` only); Docker Hub receives no commit, arch-only, or timestamp tags.
 - **Release binaries:** the `release` job compresses all 8 standalone archives in parallel before computing `SHA256SUMS`, attesting, and creating the GitHub release.
 
@@ -31,7 +31,7 @@
   ```bash
   gh attestation verify oci://ghcr.io/egeominotti/bunqueue:<version> --repo egeominotti/bunqueue
   ```
-- **Manual dispatches:** `rebuild_docker=true` re-runs all gates and republishes images from the existing tag without altering GitHub releases or npm. `npm_version` sets `REBUILD_DOCKER=true`, requires `source_sha == github.sha`, matches `package.json`, and fails if already published on npm. Preflight asserts `ARG VARIANT=`, `FROM ${VARIANT}-base`, and `scripts/test-docker-image.ts` exist on the checked-out tag.
+- **Manual dispatches:** `rebuild_docker=true` re-runs all gates and republishes images from the existing tag without altering GitHub releases or npm. `npm_version` requires `source_sha == github.sha`, matches `package.json`, and fails if already published on npm; when `rebuild_docker=false` and the tag already exists, it skips redundant binary and Docker rebuilds after fail-closed verification that all 4 multi-arch GHCR manifests exist for `source_sha`. Preflight asserts `ARG VARIANT=`, `FROM ${VARIANT}-base`, and `scripts/test-docker-image.ts` exist on the checked-out tag.
 - All third-party GitHub Actions are pinned to full commit SHAs; see [Testing](../testing.md#ci).
 
 ## Related Docs

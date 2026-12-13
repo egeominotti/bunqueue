@@ -8,6 +8,7 @@ interface QualityGateJob {
   strategy?: {
     matrix?: {
       postgres?: Array<{ label: string; image: string; expected: string }>;
+      batch?: string[];
     };
   };
 }
@@ -27,6 +28,11 @@ test('the CI quality gate requires every PostgreSQL compatibility job', async ()
     { label: '19.0', image: 'postgres:19.0-alpine', expected: '19.0' },
     { label: '18.6', image: 'postgres:18.6-alpine', expected: '18.6' },
     { label: '17.x', image: 'postgres:17-alpine', expected: '17' },
+  ]);
+  expect(workflow.jobs?.['test-postgres']?.strategy?.matrix?.batch).toEqual([
+    'cluster',
+    'parallel',
+    'serial',
   ]);
   expect(DEFAULT_POSTGRES_BENCH_VERSIONS).toEqual([17, 18, 19]);
 });

@@ -9,6 +9,12 @@ head:
       content: https://bunqueue.dev/og/changelog.png
 ---
 
+## [Unreleased]
+
+### CI & developer experience
+
+- **Full-pipeline CI/CD parallelization, sharding, and zero-rebuild `npm_version` dispatch (`.github/workflows/ci.yml`, `.github/workflows/sdk.yml`, `scripts/test-postgres.ts`, `scripts/tcp/run-all-tests.ts`, `scripts/websocket/run-all-tests.ts`):** Added fail-closed `--batch=parallel|cluster|serial|cluster-serial` to `scripts/test-postgres.ts`, moved multi-broker `test/repro-postgres-parity-block5.test.ts` into the bounded `cluster` batch (`parallel=2`), sharded CI's `test-postgres` matrix across `cluster`, `parallel` (`parallel=4`), and `serial` on PostgreSQL 17, 18.6, and 19.0, expanded unit tests from 3 to 4 shards, prioritized slowest TCP suites first with `BUNQUEUE_TCP_CONCURRENCY=6`, and parallelized `scripts/websocket/run-all-tests.ts` with isolated per-file brokers. In `.github/workflows/sdk.yml`, isolated `typescript-runtimes` (`bun-e2e`, `node`, `node20`, `deno`) without 4 unused PostgreSQL containers, skipped Node setup on Deno, pre-built the Rust conformance driver binary to eliminate Cargo lock contention, and parallelized native test suites alongside SQLite and PostgreSQL conformance with buffered per-suite logs across all 4 SDKs. In release pipelines, `docker-test` runs in parallel with `build`, `docker` loads and pushes `amd64` and `arm64` in parallel without redundant Buildx setup, and `npm_version` dispatches skip redundant binary and Docker rebuilds when `rebuild_docker=false` (while halting on `!cancelled()`) after fail-closed verification that all 4 multi-arch (`linux/amd64` + `linux/arm64`) GHCR indexes exist for `source_sha`.
+
 ## [2.9.31] - 2026-12-13
 
 ### Upgrade notes

@@ -32,12 +32,10 @@ env:
   SDK_POSTGRES_URL: postgres://bunqueue_sdk:bunqueue_sdk@127.0.0.1:5432/bunqueue_sdk
 
 jobs:
-  typescript:
-    name: TypeScript (${{ matrix.runtime }})
-    runs-on: ubuntu-latest
-    # Bounds a wedge OUTSIDE any test framework — dependency resolution, a
-    # broker that never binds, a hung conformance driver — which would
-    # otherwise burn the 360-minute runner default. Fits the 15m soak.
+  # Longest SDK jobs are declared first so GitHub's 20-runner cap schedules them at T=0.
+  python:
+    name: Python ${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     services: &postgres-service
       postgres:
@@ -53,150 +51,6 @@ jobs:
           --health-interval 2s
           --health-timeout 5s
           --health-retries 15
-    strategy:
-      fail-fast: false
-      matrix:
-        runtime: [bun, bun-e2e, node, node20, deno]
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: 1.4.5
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: ${{ matrix.runtime == 'node20' && '20' || '22' }}
-      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
-        if: matrix.runtime == 'deno'
-        with:
-          deno-version: v2.9.6
-      - name: Cache Bun packages
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: ~/.bun/install/cache
-          key: bun-sdk-ts-${{ matrix.runtime == 'bun-e2e' && 'workers' || 'core' }}-${{ runner.os }}-1.4.5-${{ matrix.runtime == 'bun-e2e' && hashFiles('bun.lock', 'sdk/typescript/bun.lock', 'sdk/typescript/tests/workers/bun.lock') || hashFiles('bun.lock', 'sdk/typescript/bun.lock') }}
-          restore-keys: |
-            bun-sdk-ts-${{ matrix.runtime == 'bun-e2e' && 'workers' || 'core' }}-${{ runner.os }}-1.4.5-
-            bun-sdk-ts-core-${{ runner.os }}-1.4.5-
-      - name: Install server deps (for bun src/main.ts)
-        run: bun install --frozen-lockfile --ignore-scripts
-      - name: Install + build SDK
-        working-directory: sdk/typescript
-        env:
-          RUNTIME: ${{ matrix.runtime }}
-        run: |
-          set -euo pipefail
-          bun install --frozen-lockfile --ignore-scripts
-          if [ "$RUNTIME" = "bun" ]; then
-            bun run build
-          else
-            # Full API declaration parity and lint/typecheck are enforced on the `bun` leg
-            # and required by sdk-gate; other runtime legs only need the portable build.
-            bun ../../scripts/build-portable-client.ts
-          fi
-      - name: Format and type check (bun fmt, bun check)
-        if: matrix.runtime == 'bun'
-        working-directory: sdk/typescript
-        run: bun run check
-      - name: Canonical API and shared behavior parity
-        if: matrix.runtime == 'bun'
-        working-directory: sdk/typescript
-        run: |
-          BUNQUEUE_REQUIRE_SDK_TYPES=1 bun run test:parity
-          bun run test:shared-contract
-          bun run test:canonical
-      - name: Canonical package in Node
-        if: matrix.runtime == 'node' || matrix.runtime == 'node20'
-        working-directory: sdk/typescript
-        run: |
-          node tests/canonical-queue.mjs
-          node tests/canonical-worker.mjs
-          node tests/canonical-e2e.mjs
-      - name: Canonical package in Deno
-        if: matrix.runtime == 'deno'
-        working-directory: sdk/typescript
-        run: |
-          deno run -A tests/canonical-queue.mjs
-          deno run -A tests/canonical-worker.mjs
-          deno run -A tests/canonical-e2e.mjs
-      - name: Flow planner properties (fast-check)
-        if: matrix.runtime == 'bun'
-        working-directory: sdk/typescript
-        run: bun run test:property
-      - name: Validate package contents
-        if: matrix.runtime == 'bun'
-        working-directory: sdk/typescript
-        run: |
-          set -euo pipefail
-          mkdir -p /tmp/typescript-package
-          bun pm pack --destination /tmp/typescript-package
-          VERSION=$(bun -p "require('./package.json').version")
-          tarball="/tmp/typescript-package/bunqueue-client-$VERSION.tgz"
-          test -f "$tarball"
-          entries=$(tar -tzf "$tarball")
-          for required in \
-            package/dist/index.js \
-            package/dist/index.d.ts \
-            package/dist/legacy.js \
-            package/dist/legacy.d.ts \
-            package/dist/embedded.js \
-            package/LICENSE; do
-            grep -Fxq "$required" <<< "$entries" || { echo "::error::Missing $required in $tarball"; exit 1; }
-          done
-          if grep -Fxq 'package/src/index.ts' <<< "$entries"; then
-            echo "::error::Unexpected package/src/index.ts in $tarball"
-            exit 1
-          fi
-      - name: Integration + e2e (bun)
-        if: matrix.runtime == 'bun-e2e'
-        working-directory: sdk/typescript
-        run: |
-          bun tests/integration.ts
-          bun tests/e2e.ts
-      - name: Integration + e2e (node)
-        if: matrix.runtime == 'node'
-        working-directory: sdk/typescript
-        run: |
-          node --experimental-strip-types tests/integration.ts
-          node --experimental-strip-types tests/e2e.ts
-      - name: Integration + e2e (deno)
-        if: matrix.runtime == 'deno'
-        working-directory: sdk/typescript
-        run: |
-          deno run -A tests/integration.ts
-          deno run -A tests/e2e.ts
-      - name: Conformance type check
-        if: matrix.runtime == 'bun'
-        # The TypeScript driver imports the SDK build (sdk/typescript/dist), so it
-        # is type-checked here, after the SDK is built, not in the root typecheck.
-        run: bun check --no-script sdk/conformance
-      - name: Protocol conformance
-        if: matrix.runtime == 'bun'
-        working-directory: sdk/conformance
-        env:
-          BUNQUEUE_CONFORMANCE_POSTGRES_URL: ${{ env.SDK_POSTGRES_URL }}
-        run: |
-          env -u BUNQUEUE_CONFORMANCE_POSTGRES_URL bun runner.ts --driver "bun drivers/typescript.ts"
-          bun runner.ts --driver "bun drivers/typescript.ts"
-      - name: Cloudflare Workers package e2e
-        if: matrix.runtime == 'bun-e2e'
-        working-directory: sdk/typescript
-        env:
-          CLOUDFLARE_CF_FETCH_ENABLED: 'false'
-          WRANGLER_SEND_METRICS: 'false'
-        run: bun run test:workers
-      - name: Weekly sustained SDK soak
-        if: env.RUN_SOAK == 'true' && matrix.runtime == 'bun'
-        working-directory: sdk/typescript
-        env:
-          BUNQUEUE_SDK_SOAK_SECONDS: '900'
-          BUNQUEUE_SDK_SOAK_BATCH: '100'
-        run: bun tests/soak.ts
-
-  python:
-    name: Python ${{ matrix.python }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    services: *postgres-service
     strategy:
       fail-fast: false
       # The oldest supported runtime (requires-python in sdk/python/pyproject.toml)
@@ -228,23 +82,40 @@ jobs:
           python -m venv .venv
           .venv/bin/pip install --quiet build hatchling
           .venv/bin/pip install --quiet -e '.[test]'
-      - name: Flow planner properties (Hypothesis)
-        working-directory: sdk/python
-        run: .venv/bin/python -m pytest tests/test_flow_plan_property.py -q
-      - name: Integration + e2e
-        working-directory: sdk/python
-        run: |
           .venv/bin/python -m compileall -q bunqueue tests
           .venv/bin/python -m build --no-isolation --outdir /tmp/python-package
-          .venv/bin/python tests/test_integration.py
-          .venv/bin/python tests/run_e2e.py
       - name: Protocol conformance
-        working-directory: sdk/conformance
         env:
           BUNQUEUE_CONFORMANCE_POSTGRES_URL: ${{ env.SDK_POSTGRES_URL }}
         run: |
-          env -u BUNQUEUE_CONFORMANCE_POSTGRES_URL bun runner.ts --driver "../python/.venv/bin/python drivers/python.py"
-          bun runner.ts --driver "../python/.venv/bin/python drivers/python.py"
+          set -euo pipefail
+          logs=$(mktemp -d)
+          cleanup() { rm -rf "$logs"; }
+          trap cleanup EXIT
+          (cd sdk/python && .venv/bin/python tests/run_e2e.py) >"$logs/e2e.log" 2>&1 &
+          pid_e2e=$!
+          (
+            cd sdk/python
+            .venv/bin/python -m pytest tests/test_flow_plan_property.py -q
+            .venv/bin/python tests/test_integration.py
+          ) >"$logs/prop_int.log" 2>&1 &
+          pid_prop_int=$!
+          (cd sdk/conformance && env -u BUNQUEUE_CONFORMANCE_POSTGRES_URL bun runner.ts --driver "../python/.venv/bin/python drivers/python.py") >"$logs/sqlite.log" 2>&1 &
+          pid_sqlite=$!
+          (cd sdk/conformance && bun runner.ts --driver "../python/.venv/bin/python drivers/python.py") >"$logs/pg.log" 2>&1 &
+          pid_pg=$!
+          rc=0
+          wait "$pid_e2e" || rc=1
+          wait "$pid_prop_int" || rc=1
+          wait "$pid_sqlite" || rc=1
+          wait "$pid_pg" || rc=1
+          for pair in "e2e:Python E2E" "prop_int:Hypothesis + Integration" "sqlite:SQLite conformance" "pg:PostgreSQL conformance"; do
+            key=${pair%%:*}
+            title=${pair#*:}
+            echo "=== $title ==="
+            cat "$logs/$key.log"
+          done
+          exit "$rc"
       - name: Weekly sustained SDK soak
         if: env.RUN_SOAK == 'true' && matrix.python == '3.13'
         working-directory: sdk/python
@@ -252,6 +123,114 @@ jobs:
           BUNQUEUE_SDK_SOAK_SECONDS: '900'
           BUNQUEUE_SDK_SOAK_BATCH: '100'
         run: .venv/bin/python tests/soak.py
+
+  typescript:
+    name: TypeScript (bun)
+    runs-on: ubuntu-latest
+    # Bounds a wedge OUTSIDE any test framework — dependency resolution, a
+    # broker that never binds, a hung conformance driver — which would
+    # otherwise burn the 360-minute runner default. Fits the 15m soak.
+    timeout-minutes: 45
+    services: *postgres-service
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - name: Install server deps (for bun src/main.ts)
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Install + build SDK
+        working-directory: sdk/typescript
+        run: |
+          set -euo pipefail
+          bun install --frozen-lockfile --ignore-scripts
+          bun run build
+      - name: Canonical API and shared behavior parity
+        run: |
+          set -euo pipefail
+          logs=$(mktemp -d)
+          cleanup() { rm -rf "$logs"; }
+          trap cleanup EXIT
+          (cd sdk/typescript && BUNQUEUE_REQUIRE_SDK_TYPES=1 bun run test:parity) >"$logs/parity.log" 2>&1 &
+          pid_parity=$!
+          (
+            cd sdk/typescript
+            bun run check
+            bun run test:property
+          ) >"$logs/check_prop.log" 2>&1 &
+          pid_check_prop=$!
+          (
+            # Conformance type check runs after SDK build (imports sdk/typescript/dist).
+            bun check --no-script sdk/conformance
+            cd sdk/typescript
+            bun run test:canonical
+            mkdir -p /tmp/typescript-package
+            bun pm pack --destination /tmp/typescript-package
+            VERSION=$(bun -p "require('./package.json').version")
+            tarball="/tmp/typescript-package/bunqueue-client-$VERSION.tgz"
+            test -f "$tarball"
+            entries=$(tar -tzf "$tarball")
+            for required in \
+              package/dist/index.js \
+              package/dist/index.d.ts \
+              package/dist/legacy.js \
+              package/dist/legacy.d.ts \
+              package/dist/embedded.js \
+              package/LICENSE; do
+              grep -Fxq "$required" <<< "$entries" || { echo "::error::Missing $required in $tarball"; exit 1; }
+            done
+            if grep -Fxq 'package/src/index.ts' <<< "$entries"; then
+              echo "::error::Unexpected package/src/index.ts in $tarball"
+              exit 1
+            fi
+          ) >"$logs/canon_pack.log" 2>&1 &
+          pid_canon_pack=$!
+          rc=0
+          wait "$pid_parity" || rc=1
+          wait "$pid_check_prop" || rc=1
+          wait "$pid_canon_pack" || rc=1
+          for pair in "parity:Parity tests" "check_prop:Check + Property tests" "canon_pack:Conformance typecheck + Canonical + Pack"; do
+            key=${pair%%:*}
+            title=${pair#*:}
+            echo "=== $title ==="
+            cat "$logs/$key.log"
+          done
+          exit "$rc"
+      - name: Protocol conformance
+        env:
+          BUNQUEUE_CONFORMANCE_POSTGRES_URL: ${{ env.SDK_POSTGRES_URL }}
+        run: |
+          set -euo pipefail
+          logs=$(mktemp -d)
+          cleanup() { rm -rf "$logs"; }
+          trap cleanup EXIT
+          (cd sdk/typescript && bun run test:shared-contract) >"$logs/shared.log" 2>&1 &
+          pid_shared=$!
+          (cd sdk/conformance && env -u BUNQUEUE_CONFORMANCE_POSTGRES_URL bun runner.ts --driver "bun drivers/typescript.ts") >"$logs/sqlite.log" 2>&1 &
+          pid_sqlite=$!
+          (cd sdk/conformance && bun runner.ts --driver "bun drivers/typescript.ts") >"$logs/pg.log" 2>&1 &
+          pid_pg=$!
+          rc=0
+          wait "$pid_shared" || rc=1
+          wait "$pid_sqlite" || rc=1
+          wait "$pid_pg" || rc=1
+          for pair in "shared:Shared behavior contract" "sqlite:SQLite conformance" "pg:PostgreSQL conformance"; do
+            key=${pair%%:*}
+            title=${pair#*:}
+            echo "=== $title ==="
+            cat "$logs/$key.log"
+          done
+          exit "$rc"
+      - name: Weekly sustained SDK soak
+        if: env.RUN_SOAK == 'true'
+        working-directory: sdk/typescript
+        env:
+          BUNQUEUE_SDK_SOAK_SECONDS: '900'
+          BUNQUEUE_SDK_SOAK_BATCH: '100'
+        run: bun tests/soak.ts
 
   go:
     name: Go 1.26.10
@@ -270,21 +249,39 @@ jobs:
           cache-dependency-path: sdk/go/go.sum
       - name: Install server dependencies
         run: bun install --frozen-lockfile --ignore-scripts
-      - name: Format, vet, and test
-        working-directory: sdk/go
+      - name: Format, vet, and pre-build conformance driver
         run: |
-          test -z "$(gofmt -l .)"
-          go vet ./...
-          go list ./...
-          go test -v ./...
-          go test -race -run 'Hardening|Regression|Worker' ./...
+          set -euo pipefail
+          (cd sdk/go && test -z "$(gofmt -l .)" && go vet ./... && go list ./...)
+          go -C sdk/conformance/drivers/go build -o /dev/null .
       - name: Protocol conformance
-        working-directory: sdk/conformance
         env:
           BUNQUEUE_CONFORMANCE_POSTGRES_URL: ${{ env.SDK_POSTGRES_URL }}
         run: |
-          env -u BUNQUEUE_CONFORMANCE_POSTGRES_URL bun runner.ts --driver "go -C drivers/go run ."
-          bun runner.ts --driver "go -C drivers/go run ."
+          set -euo pipefail
+          logs=$(mktemp -d)
+          cleanup() { rm -rf "$logs"; }
+          trap cleanup EXIT
+          (cd sdk/go && go test -v ./...) >"$logs/unit.log" 2>&1 &
+          pid_unit=$!
+          (cd sdk/go && go test -race -run 'Hardening|Regression|Worker' ./...) >"$logs/race.log" 2>&1 &
+          pid_race=$!
+          (cd sdk/conformance && env -u BUNQUEUE_CONFORMANCE_POSTGRES_URL bun runner.ts --driver "go -C drivers/go run .") >"$logs/sqlite.log" 2>&1 &
+          pid_sqlite=$!
+          (cd sdk/conformance && bun runner.ts --driver "go -C drivers/go run .") >"$logs/pg.log" 2>&1 &
+          pid_pg=$!
+          rc=0
+          wait "$pid_unit" || rc=1
+          wait "$pid_race" || rc=1
+          wait "$pid_sqlite" || rc=1
+          wait "$pid_pg" || rc=1
+          for pair in "unit:Go test" "race:Go race test" "sqlite:SQLite conformance" "pg:PostgreSQL conformance"; do
+            key=${pair%%:*}
+            title=${pair#*:}
+            echo "=== $title ==="
+            cat "$logs/$key.log"
+          done
+          exit "$rc"
       - name: Weekly sustained SDK soak
         if: env.RUN_SOAK == 'true'
         working-directory: sdk/go
@@ -343,13 +340,31 @@ jobs:
           cargo clippy --locked --all-targets -- -D warnings
           cargo test --locked
           cargo package --locked --allow-dirty --no-verify
+          cargo build --locked --example conformance-driver
       - name: Protocol conformance
         working-directory: sdk/conformance
         env:
           BUNQUEUE_CONFORMANCE_POSTGRES_URL: ${{ env.SDK_POSTGRES_URL }}
         run: |
-          env -u BUNQUEUE_CONFORMANCE_POSTGRES_URL bun runner.ts --driver "cargo run --locked --quiet --manifest-path ../rust/Cargo.toml --example conformance-driver"
-          bun runner.ts --driver "cargo run --locked --quiet --manifest-path ../rust/Cargo.toml --example conformance-driver"
+          set -euo pipefail
+          logs=$(mktemp -d)
+          cleanup() { rm -rf "$logs"; }
+          trap cleanup EXIT
+          # Execute the pre-built binary directly to avoid Cargo target/.cargo-lock contention.
+          env -u BUNQUEUE_CONFORMANCE_POSTGRES_URL bun runner.ts --driver "../rust/target/debug/examples/conformance-driver" >"$logs/sqlite.log" 2>&1 &
+          pid_sqlite=$!
+          bun runner.ts --driver "../rust/target/debug/examples/conformance-driver" >"$logs/pg.log" 2>&1 &
+          pid_pg=$!
+          rc=0
+          wait "$pid_sqlite" || rc=1
+          wait "$pid_pg" || rc=1
+          for pair in "sqlite:SQLite conformance" "pg:PostgreSQL conformance"; do
+            key=${pair%%:*}
+            title=${pair#*:}
+            echo "=== $title ==="
+            cat "$logs/$key.log"
+          done
+          exit "$rc"
       - name: Weekly sustained SDK soak
         if: env.RUN_SOAK == 'true'
         working-directory: sdk/rust
@@ -361,23 +376,164 @@ jobs:
         if: always()
         run: rm -rf sdk/rust/target/debug/incremental sdk/rust/target/package
 
+  # Non-Bun runtime legs and Bun e2e/workers never connect to PostgreSQL, so running
+  # them in a separate job avoids starting 4 unused postgres:19.0-alpine containers.
+  typescript-runtimes:
+    name: TypeScript (${{ matrix.runtime }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        runtime: [bun-e2e, node, node20, deno]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        if: matrix.runtime != 'deno'
+        with:
+          node-version: ${{ matrix.runtime == 'node20' && '20' || '22' }}
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+        if: matrix.runtime == 'deno'
+        with:
+          deno-version: v2.9.6
+      - name: Cache Bun packages (Cloudflare Workers)
+        if: matrix.runtime == 'bun-e2e'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-sdk-ts-workers-${{ runner.os }}-1.4.5-${{ hashFiles('bun.lock', 'sdk/typescript/bun.lock', 'sdk/typescript/tests/workers/bun.lock') }}
+          restore-keys: |
+            bun-sdk-ts-workers-${{ runner.os }}-1.4.5-
+      - name: Install server deps (for bun src/main.ts)
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Install + build SDK
+        working-directory: sdk/typescript
+        run: |
+          set -euo pipefail
+          bun install --frozen-lockfile --ignore-scripts
+          # Full API declaration parity and lint/typecheck are enforced on the `bun` leg
+          # and required by sdk-gate; other runtime legs only need the portable build.
+          bun ../../scripts/build-portable-client.ts
+      - name: Canonical package in Node 20
+        if: matrix.runtime == 'node20'
+        working-directory: sdk/typescript
+        run: |
+          set -euo pipefail
+          logs=$(mktemp -d)
+          cleanup() { rm -rf "$logs"; }
+          trap cleanup EXIT
+          node tests/canonical-queue.mjs >"$logs/queue.log" 2>&1 &
+          pid_q=$!
+          node tests/canonical-worker.mjs >"$logs/worker.log" 2>&1 &
+          pid_w=$!
+          node tests/canonical-e2e.mjs >"$logs/e2e.log" 2>&1 &
+          pid_e=$!
+          rc=0
+          wait "$pid_q" || rc=1
+          wait "$pid_w" || rc=1
+          wait "$pid_e" || rc=1
+          cat "$logs/queue.log" "$logs/worker.log" "$logs/e2e.log"
+          exit "$rc"
+      - name: Canonical, integration, and e2e (node)
+        if: matrix.runtime == 'node'
+        working-directory: sdk/typescript
+        run: |
+          set -euo pipefail
+          logs=$(mktemp -d)
+          cleanup() { rm -rf "$logs"; }
+          trap cleanup EXIT
+          (node tests/canonical-queue.mjs && node tests/canonical-worker.mjs && node tests/canonical-e2e.mjs) >"$logs/canonical.log" 2>&1 &
+          pid_c=$!
+          node --experimental-strip-types tests/integration.ts >"$logs/integration.log" 2>&1 &
+          pid_i=$!
+          node --experimental-strip-types tests/e2e.ts >"$logs/e2e.log" 2>&1 &
+          pid_e=$!
+          rc=0
+          wait "$pid_c" || rc=1
+          wait "$pid_i" || rc=1
+          wait "$pid_e" || rc=1
+          for pair in "canonical:Canonical Node" "integration:Integration Node" "e2e:E2E Node"; do
+            key=${pair%%:*}
+            title=${pair#*:}
+            echo "=== $title ==="
+            cat "$logs/$key.log"
+          done
+          exit "$rc"
+      - name: Canonical, integration, and e2e (deno)
+        if: matrix.runtime == 'deno'
+        working-directory: sdk/typescript
+        run: |
+          set -euo pipefail
+          logs=$(mktemp -d)
+          cleanup() { rm -rf "$logs"; }
+          trap cleanup EXIT
+          (deno run -A tests/canonical-queue.mjs && deno run -A tests/canonical-worker.mjs && deno run -A tests/canonical-e2e.mjs) >"$logs/canonical.log" 2>&1 &
+          pid_c=$!
+          deno run -A tests/integration.ts >"$logs/integration.log" 2>&1 &
+          pid_i=$!
+          deno run -A tests/e2e.ts >"$logs/e2e.log" 2>&1 &
+          pid_e=$!
+          rc=0
+          wait "$pid_c" || rc=1
+          wait "$pid_i" || rc=1
+          wait "$pid_e" || rc=1
+          for pair in "canonical:Canonical Deno" "integration:Integration Deno" "e2e:E2E Deno"; do
+            key=${pair%%:*}
+            title=${pair#*:}
+            echo "=== $title ==="
+            cat "$logs/$key.log"
+          done
+          exit "$rc"
+      - name: Integration, e2e, and Cloudflare Workers (bun)
+        if: matrix.runtime == 'bun-e2e'
+        working-directory: sdk/typescript
+        env:
+          CLOUDFLARE_CF_FETCH_ENABLED: 'false'
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          set -euo pipefail
+          logs=$(mktemp -d)
+          cleanup() { rm -rf "$logs"; }
+          trap cleanup EXIT
+          bun tests/integration.ts >"$logs/integration.log" 2>&1 &
+          pid_i=$!
+          bun tests/e2e.ts >"$logs/e2e.log" 2>&1 &
+          pid_e=$!
+          bun run test:workers >"$logs/workers.log" 2>&1 &
+          pid_w=$!
+          rc=0
+          wait "$pid_i" || rc=1
+          wait "$pid_e" || rc=1
+          wait "$pid_w" || rc=1
+          for pair in "integration:Integration Bun" "e2e:E2E Bun" "workers:Cloudflare Workers E2E"; do
+            key=${pair%%:*}
+            title=${pair#*:}
+            echo "=== $title ==="
+            cat "$logs/$key.log"
+          done
+          exit "$rc"
+
   sdk-gate:
     name: SDK gate
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    needs: [typescript, python, go, rust]
+    needs: [typescript, typescript-runtimes, python, go, rust]
     if: ${{ always() }}
     steps:
       - name: Require every official SDK
         env:
           TYPESCRIPT_RESULT: ${{ needs.typescript.result }}
+          TYPESCRIPT_RUNTIMES_RESULT: ${{ needs.typescript-runtimes.result }}
           PYTHON_RESULT: ${{ needs.python.result }}
           GO_RESULT: ${{ needs.go.result }}
           RUST_RESULT: ${{ needs.rust.result }}
         run: |
           set -euo pipefail
           for result in \
-            "$TYPESCRIPT_RESULT" "$PYTHON_RESULT" \
+            "$TYPESCRIPT_RESULT" "$TYPESCRIPT_RUNTIMES_RESULT" "$PYTHON_RESULT" \
             "$GO_RESULT" "$RUST_RESULT"; do
             test "$result" = success
           done

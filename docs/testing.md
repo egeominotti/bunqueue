@@ -432,9 +432,11 @@ flush window).
   `test/postgres-*.test.ts` and `test/repro-postgres-*.test.ts` files (enforced by
   `test/postgres-runner-coverage.test.ts` against `BUNQUEUE_TEST_POSTGRES_URL` readers).
   `planPostgresTestBatches` (`BUNQUEUE_POSTGRES_PARALLEL`, default `3`, max `4`) runs 3
-  phases: (1) light namespace-isolated suites (`--parallel=3`), (2) bounded multi-broker
-  clusters & fast-check (`--parallel=2`, staying under `max_connections = 100`), and
-  (3) sequential DDL/lock/planner/50+-conn suites (`POSTGRES_SERIAL_FILES`).
+  phases: (1) light namespace-isolated suites (`--parallel=3`, or `4` in sharded CI),
+  (2) bounded multi-broker clusters & fast-check (`--parallel=2`, staying under
+  `max_connections = 100`), and (3) sequential DDL/lock/planner/50+-conn suites
+  (`POSTGRES_SERIAL_FILES`). `--batch=parallel|cluster|serial|cluster-serial` selects a
+  subset for sharded CI runners without changing full local runs.
 
 ## CI
 
@@ -442,21 +444,29 @@ GitHub Actions uses fresh VMs with pinned Bun (`1.4.5`) and frozen lockfiles:
 
 - **Change detection (`changes` job, `test/ci-change-detection.test.ts`):** routes into
   (1) docs/harness-only (`docs` + docs/harness/skill tests), (2) docs TS/JS/config (adds
-  `lint` + `typecheck`), or (3) full matrix (`quality-gate` checking unit 3-shard matrix
-  `--parallel=4 --shard=i/3`, TCP, embedded, `test-core-e2e`, `sdk-gate`, `test-postgres`
-  on PostgreSQL 19.0/18.6/17, `typecheck`, `lint`, and `docs` fail-closed).
+  `lint` + `typecheck`), or (3) full matrix (`quality-gate` checking unit 4-shard matrix
+  `--parallel=4 --shard=i/4`, TCP with `BUNQUEUE_TCP_CONCURRENCY=6` and LPT ordering,
+  embedded, parallel per-file WebSocket/SSE, `test-core-e2e`, `sdk-gate`, `test-postgres`
+  sharded across `cluster`, `parallel`, and `serial` on PostgreSQL 19.0/18.6/17,
+  `typecheck`, `lint`, and `docs` fail-closed).
 - **`test-core-e2e`:** compiler-discovered E2E matrix covering all callable core client
   methods across embedded and real TCP SQLite runtimes with zero test doubles
   ([Core Public API E2E](./features/core-public-api-e2e.md)).
-- **`.github/workflows/sdk.yml`:** reusable 4-language gate (`bun`, `bun-e2e`, `node`,
-  `node20`, `deno`, Python, Go, Rust) with SHA-pinned `actions/cache` and batched
-  `declarationProgramBatch()` parity checks.
+- **`.github/workflows/sdk.yml`:** reusable 4-language gate (`python`, `typescript` Bun
+  parity + conformance with PostgreSQL 19.0, `go`, `rust`, and `typescript-runtimes`
+  `bun-e2e`/`node`/`node20`/`deno` without unused Postgres containers) running native
+  test suites and SQLite + PostgreSQL conformance in parallel with buffered per-suite
+  logs, pre-built Rust conformance driver binary (no Cargo lock contention), SHA-pinned
+  `actions/cache`, and batched `declarationProgramBatch()` parity checks.
 - **Release, Docker, binary, and npm publication:** all published artifacts of a run build
-  from one verified `source_sha`, binaries (8 targets) get Sigstore SLSA attestations,
-  Docker images pass native amd64/arm64 smoke tests before publishing to GHCR and Docker
-  Hub, and npm packages (`ci.yml` + `sdk-release.yml`) publish exclusively via split
-  `pack` -> OIDC trusted publishing (`npm` environment, npm CLI `>= 11.5.1`, no stored
-  npm token). See [Release Process](./agents/release.md) and
+  from one verified `source_sha`, binary builds (`build`, 8 targets) and native Docker
+  smoke tests (`docker-test`, 4 variants x amd64/arm64) run in parallel after
+  `version-gate` before `docker` loads and pushes both architectures in parallel to GHCR
+  and Docker Hub, binaries get Sigstore SLSA attestations, and npm packages (`ci.yml` +
+  `sdk-release.yml`) publish exclusively via split `pack` -> OIDC trusted publishing
+  (`npm` environment, npm CLI `>= 11.5.1`, no stored npm token; reusing verified multi-arch
+  `linux/amd64` + `linux/arm64` GHCR manifests for `source_sha` when
+  `rebuild_docker=false`). See [Release Process](./agents/release.md) and
   [Docker Images](./features/docker-images.md).
 - **Workflow hygiene:** every third-party `uses:` in `.github/workflows/` is pinned to a
   40-hex commit SHA with release comment (`test/repro-workflow-action-pinning.test.ts`),

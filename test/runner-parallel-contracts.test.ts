@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import {
+  orderFilesByPriority,
   parseConcurrency,
   parsePositiveInt,
   runWorkerPool,
@@ -13,6 +14,7 @@ import {
   parsePostgresParallel,
   planPostgresTestBatches,
   postgresTestCommand,
+  selectPostgresTestBatches,
 } from '../scripts/test-postgres';
 
 const ROOT = join(import.meta.dir, '..');
@@ -70,6 +72,7 @@ describe('parallel test runner contracts', () => {
       const beforeTerm = process.listenerCount('SIGTERM');
       await import('./scripts/embedded/run-all-tests.ts');
       await import('./scripts/tcp/run-all-tests.ts');
+      await import('./scripts/websocket/run-all-tests.ts');
       await import('./scripts/test-postgres.ts');
       console.log(JSON.stringify({
         beforeEnv: beforeEnv ?? null,
@@ -190,5 +193,35 @@ describe('parallel test runner contracts', () => {
     expect(parsePostgresParallel(undefined)).toBe(3);
     expect(parsePostgresParallel('1')).toBe(1);
     expect(parsePostgresParallel('99')).toBe(4);
+
+    // Sharded CI selectors partition every discovered file exactly once with zero overlap.
+    const parallelOnly = selectPostgresTestBatches(batches, 'parallel');
+    const clusterOnly = selectPostgresTestBatches(batches, 'cluster');
+    const serialOnly = selectPostgresTestBatches(batches, 'serial');
+    const clusterSerial = selectPostgresTestBatches(batches, 'cluster-serial');
+    expect(parallelOnly.map((b) => b.label)).toEqual(['parallel']);
+    expect(clusterOnly.map((b) => b.label)).toEqual(['cluster']);
+    expect(serialOnly.map((b) => b.label)).toEqual(['serial']);
+    expect(clusterSerial.map((b) => b.label)).toEqual(['cluster', 'serial']);
+    expect(
+      [...parallelOnly, ...clusterOnly, ...serialOnly]
+        .flatMap((b) => b.files)
+        .sort((a, b) => a.localeCompare(b))
+    ).toEqual(allFiles);
+    expect(
+      [...parallelOnly, ...clusterSerial].flatMap((b) => b.files).sort((a, b) => a.localeCompare(b))
+    ).toEqual(allFiles);
+    expect(selectPostgresTestBatches(batches, undefined)).toEqual(batches);
+    expect(selectPostgresTestBatches(batches, 'all')).toEqual(batches);
+    expect(() => selectPostgresTestBatches(batches, '')).toThrow('Unknown PostgreSQL test batch');
+    expect(() => selectPostgresTestBatches(batches, 'unknown')).toThrow(
+      'Unknown PostgreSQL test batch'
+    );
+    expect(orderFilesByPriority(['c.ts', 'a.ts', 'b.ts', 'd.ts'], ['d.ts', 'b.ts'])).toEqual([
+      'd.ts',
+      'b.ts',
+      'a.ts',
+      'c.ts',
+    ]);
   });
 });

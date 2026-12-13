@@ -149,6 +149,18 @@ export async function runWorkerPool<T, R>(
   return results.filter((entry): entry is R => entry !== undefined);
 }
 
+export function orderFilesByPriority(
+  files: readonly string[],
+  priorityFirst: readonly string[]
+): string[] {
+  const rank = new Map(priorityFirst.map((file, index) => [file, index]));
+  return [...files].sort((left, right) => {
+    const l = rank.get(left) ?? Number.MAX_SAFE_INTEGER;
+    const r = rank.get(right) ?? Number.MAX_SAFE_INTEGER;
+    return l !== r ? l - r : left.localeCompare(right);
+  });
+}
+
 export interface TimedProcessResult {
   readonly stdout: string;
   readonly stderr: string;

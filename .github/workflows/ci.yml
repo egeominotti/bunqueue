@@ -140,10 +140,11 @@ jobs:
         run: bun run typecheck
 
   # ============================================
-  # Tests
+  # Tests (heavy/sharded jobs declared first so GitHub's 20-runner cap starts
+  # every critical-path job at T=0 while fast jobs fill released slots)
   # ============================================
   test:
-    name: Unit Tests (${{ matrix.shard }}/3)
+    name: Unit Tests (${{ matrix.shard }}/4)
     needs: [changes]
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
@@ -151,7 +152,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -166,10 +167,10 @@ jobs:
         run: bun run build:client
 
       - name: Run unit tests
-        run: bun test --parallel=4 --shard=${{ matrix.shard }}/3
+        run: bun test --parallel=4 --shard=${{ matrix.shard }}/4
 
   test-postgres:
-    name: PostgreSQL ${{ matrix.postgres.label }} Integration Tests
+    name: PostgreSQL ${{ matrix.postgres.label }} (${{ matrix.batch }})
     needs: [changes]
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
@@ -187,6 +188,7 @@ jobs:
           - label: '17.x'
             image: 'postgres:17-alpine'
             expected: '17'
+        batch: [cluster, parallel, serial]
     services:
       postgres:
         image: ${{ matrix.postgres.image }}
@@ -204,6 +206,7 @@ jobs:
     env:
       BUNQUEUE_TEST_POSTGRES_URL: postgresql://bunqueue:bunqueue@127.0.0.1:5432/bunqueue
       BUNQUEUE_TEST_POSTGRES_VERSION_PREFIX: ${{ matrix.postgres.expected }}
+      BUNQUEUE_POSTGRES_PARALLEL: ${{ matrix.batch == 'parallel' && '4' || '3' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -215,7 +218,18 @@ jobs:
         run: bun install --frozen-lockfile --ignore-scripts
 
       - name: Run PostgreSQL integration and four-process topology tests
-        run: bun run test:postgres
+        run: bun run test:postgres -- --batch=${{ matrix.batch }}
+
+  # Every release-capable CI run executes the same four-language SDK workflow.
+  # Keeping this in the release graph avoids the race where the independent SDK
+  # workflow reports a failure only after artifacts have already been published.
+  sdk:
+    name: Official SDKs
+    needs: [changes]
+    if: needs.changes.outputs.code == 'true'
+    uses: ./.github/workflows/sdk.yml
+    with:
+      run_soak: false
 
   test-tcp:
     name: TCP Integration Tests
@@ -223,6 +237,8 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      BUNQUEUE_TCP_CONCURRENCY: '6'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -371,17 +387,6 @@ jobs:
       - name: Run WebSocket/SSE integration tests
         run: bun scripts/websocket/run-all-tests.ts
 
-  # Every release-capable CI run executes the same four-language SDK workflow.
-  # Keeping this in the release graph avoids the race where the independent SDK
-  # workflow reports a failure only after artifacts have already been published.
-  sdk:
-    name: Official SDKs
-    needs: [changes]
-    if: needs.changes.outputs.code == 'true'
-    uses: ./.github/workflows/sdk.yml
-    with:
-      run_soak: false
-
   quality-gate:
     name: Quality gate
     runs-on: ubuntu-latest
@@ -480,7 +485,7 @@ jobs:
       - name: Decide whether this version is already released
         id: gate
         env:
-          REBUILD_DOCKER: ${{ inputs.rebuild_docker == true || inputs.npm_version != '' }}
+          REBUILD_DOCKER: ${{ inputs.rebuild_docker == true }}
           REQUESTED_NPM_VERSION: ${{ inputs.npm_version }}
         run: |
           set -euo pipefail
@@ -604,8 +609,8 @@ jobs:
   docker-test:
     name: Docker test (${{ matrix.variant }}, ${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
-    needs: [version-gate, build]
-    if: needs.version-gate.outputs.should_build == 'true' && needs.build.result == 'success'
+    needs: [version-gate]
+    if: needs.version-gate.outputs.should_build == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -698,9 +703,6 @@ jobs:
         with:
           ref: ${{ needs.version-gate.outputs.source_sha }}
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
-
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: docker-${{ matrix.variant }}-*
@@ -743,9 +745,6 @@ jobs:
           SOURCE_SHA: ${{ needs.version-gate.outputs.source_sha }}
         run: |
           set -euo pipefail
-          for arch in amd64 arm64; do
-            docker load -i "/tmp/docker-images/image-$arch.tar"
-          done
           registry="$REGISTRY/$IMAGE_NAME"
           image_index="$registry:$SOURCE_SHA-$VARIANT"
           ghcr_tags=(--tag "$image_index")
@@ -760,12 +759,26 @@ jobs:
           test "${#ghcr_tags[@]}" -gt 2
           test "${#hub_tags[@]}" -gt 0
           refs=()
+          pids=()
           for arch in amd64 arm64; do
             ref="$registry:$SOURCE_SHA-$VARIANT-$arch"
-            docker tag "bunqueue-candidate:$VARIANT-$arch" "$ref"
-            docker push "$ref"
             refs+=("$ref")
+            (
+              docker load -i "/tmp/docker-images/image-$arch.tar"
+              docker tag "bunqueue-candidate:$VARIANT-$arch" "$ref"
+              docker push "$ref"
+            ) &
+            pids+=("$!")
           done
+          push_rc=0
+          for pid in "${pids[@]}"; do
+            rc=0
+            wait "$pid" || rc=$?
+            if [ "$rc" -ne 0 ] && [ "$push_rc" -eq 0 ]; then push_rc=$rc; fi
+          done
+          if [ "$push_rc" -ne 0 ]; then
+            exit "$push_rc"
+          fi
           docker buildx imagetools create "${ghcr_tags[@]}" "${refs[@]}"
           docker buildx imagetools create "${hub_tags[@]}" "$image_index"
 
@@ -911,14 +924,18 @@ jobs:
     runs-on: ubuntu-latest
     needs: [version-gate, build, docker]
     if: >-
+      !cancelled() &&
       github.event_name == 'workflow_dispatch' && inputs.npm_version != '' &&
-      github.ref == 'refs/heads/main' && needs.build.result == 'success' &&
-      needs.docker.result == 'success'
+      github.ref == 'refs/heads/main' && needs.version-gate.result == 'success' &&
+      ((needs.build.result == 'success' && needs.docker.result == 'success') ||
+        (needs.version-gate.outputs.should_build == 'false' &&
+          needs.build.result == 'skipped' && needs.docker.result == 'skipped'))
     permissions:
       contents: read
     env:
       REQUESTED_VERSION: ${{ inputs.npm_version }}
       SOURCE_SHA: ${{ needs.version-gate.outputs.source_sha }}
+      SHOULD_BUILD: ${{ needs.version-gate.outputs.should_build }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -937,6 +954,19 @@ jobs:
           if [ "$SOURCE_SHA" != "$GITHUB_SHA" ]; then
             echo "::error::Version $REQUESTED_VERSION is tagged at $SOURCE_SHA, but main is now at $GITHUB_SHA. npm provenance would name the wrong commit: bump the version and publish the new release instead."
             exit 1
+          fi
+          if [ "$SHOULD_BUILD" = "false" ]; then
+            # When reusing the already-published release for SOURCE_SHA without rebuilding
+            # Docker, verify all four multi-arch (linux/amd64 + linux/arm64) indexes exist on GHCR.
+            for variant in alpine debian slim distroless; do
+              manifest=$(docker buildx imagetools inspect "$REGISTRY/$IMAGE_NAME:$SOURCE_SHA-$variant" --format '{{json .Manifest}}')
+              digest=$(jq -r '.digest // empty' <<< "$manifest")
+              arches=$(jq -r '[.manifests[]?.platform | select(.os == "linux") | .architecture] | unique | sort | join(",")' <<< "$manifest")
+              if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ || "$arches" != "amd64,arm64" ]]; then
+                echo "::error::Missing or incomplete multi-arch GHCR manifest for $SOURCE_SHA-$variant (digest=${digest:-none}, arches=${arches:-none})"
+                exit 1
+              fi
+            done
           fi
           bun -e '
             const response = await fetch("https://registry.npmjs.org/bunqueue/" + encodeURIComponent(process.env.REQUESTED_VERSION));
