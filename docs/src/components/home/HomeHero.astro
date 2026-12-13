@@ -15,8 +15,10 @@ const latestRelease = releases.sort((a, b) => {
 })[0];
 
 const releaseLabel = latestRelease
-  ? latestRelease.id === 'blog/bunqueue-v2-9-30'
-    ? 'v2.9.30 · Self-Update CLI & Upgraded Installers'
+  ? latestRelease.id === 'blog/bunqueue-v2-9-31'
+    ? 'v2.9.31 · KeepJobs Speedups, SQLite v39 & PG Backpressure Fix'
+    : latestRelease.id === 'blog/bunqueue-v2-9-30'
+      ? 'v2.9.30 · Self-Update CLI & Upgraded Installers'
     : latestRelease.id === 'blog/bunqueue-v2-9-29'
       ? 'v2.9.29 · Process Sandbox GA, BullMQ Parity & +44.5% WAL'
       : latestRelease.id === 'blog/bunqueue-v2-9-28'

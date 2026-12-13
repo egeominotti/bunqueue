@@ -1,6 +1,6 @@
 ---
 title: 'bunqueue Changelog: Release History, Upgrade Notes & Fixes'
-description: 'Complete bunqueue release history and upgrade notes: v2.9.30 bunqueue update self-updater, upgraded installers, SandboxedWorker GA, and BullMQ v5 parity.'
+description: 'Complete bunqueue release history and upgrade notes: v2.9.31 PostgreSQL backpressure fix, SQLite v39 KeepJobs speedups, bunqueue update, and BullMQ parity.'
 tableOfContents: false
 head:
   - tag: meta
@@ -9,16 +9,29 @@ head:
       content: https://bunqueue.dev/og/changelog.png
 ---
 
-## [Unreleased]
+## [2.9.31] - 2026-12-13
 
-### Bug fixes
+### Upgrade notes
 
-- **Preserve PostgreSQL operation-gate backpressure and shutdown errors on the wire (`src/infrastructure/server/errors.ts`):** `sanitizeServerError()` previously matched `/Postgres(?:SQL)?/i` and redacted the intentional `'PostgreSQL operation queue is saturated'` and `'PostgreSQL queue manager is shutting down'` errors thrown by `PostgresOperationGate` into opaque `'Internal server error'` responses, hiding backpressure/shutdown status from callers and breaking the exact wire strings expected by all 5 clients/SDKs. Both exact messages now pass through when not carrying SQLSTATE/driver error metadata, while raw PostgreSQL/driver/SQL/host diagnostics remain redacted.
+- **Automatic SQLite schema migration `v38 -> v39` (additive index only; zero PostgreSQL DDL changes):** Core SQLite advances `SCHEMA_VERSION` from `38` to `39` on startup inside a transaction, adding `CREATE INDEX IF NOT EXISTS idx_flow_failures_child ON flow_failures(child_id)`. Existing SQLite databases upgrade in place automatically; do not downgrade a migrated `v39` SQLite database back to `v2.9.30` (which enforces `<= 38`). PostgreSQL stays on `POSTGRES_SCHEMA_VERSION = 28` (`POSTGRES_MIN_COMPATIBLE_SCHEMA_VERSION = 28`), Workflow SQLite stays on `v3`, and Workflow PostgreSQL stays on `v2`.
+- **PostgreSQL operation-gate saturation and shutdown errors now reach callers verbatim:** `sanitizeServerError()` previously redacted `'PostgreSQL operation queue is saturated'` and `'PostgreSQL queue manager is shutting down'` into `'Internal server error'`. Both exact messages now pass through on TCP and HTTP responses when no SQLSTATE (`code`/`errno`), `routine`, `where`, or driver error `name` is present, restoring automatic retry classification across all 5 clients and SDKs while keeping raw PostgreSQL, SQLite, SQLSTATE, and host diagnostics redacted.
+- **Zero breaking API, CLI, environment variable, or protocol changes:** `BatchInsertManager` raises its internal SQLite multi-row upsert chunk size from `26` to `128` rows (`4,864` bind parameters, well below SQLite's `32,766` variable limit) while preserving per-row conflict and transient failure isolation.
 
-### Performance
+### Performance & SQLite schema v39
 
-- **Eliminate `KeepJobs` (`removeOnComplete: { count }`) quadratic scan and SQLite statement recompilation (`src/application/completedCleanup.ts`, `src/infrastructure/persistence/sqlite/completed.ts`, SQLite schema `v39`):** In-memory `KeepJobs` cleanup now iterates `completedJobs` instead of cloning and sorting the entire `jobIndex` and skips sorting when completions are already ordered by `(completedAt, jobId)`. SQLite `SqliteCompleted` now lazily caches its cleanup statements, single-queue count statement, candidate page queries, and transaction wrapper, and SQLite migration `39` (`SCHEMA_VERSION = 39`, additive index only) adds `idx_flow_failures_child` on `flow_failures(child_id)` so `DELETE FROM flow_failures WHERE parent_id = ? OR child_id = ?` uses index seeks instead of a full table scan.
-- **Inline `CompactJob.completedAt` and larger `BatchInsertManager` SQLite chunks (`src/domain/job/compactJob.ts`, `src/infrastructure/persistence/batchInsert.ts`):** `CompactJob` now initializes `completedAt: number | null = null` in an existing free inline slot (zero extra bytes, eliminating the JSC `StructureID` transition on ACK), and `BatchInsertManager` raises its multi-row upsert chunk size from the legacy `26`-row limit to `128` rows with a cached transaction wrapper and bounded remainder statement cache.
+- **In-memory `KeepJobs` cleanup (`src/application/completedCleanup.ts`):** `removeOnComplete: { count }` and age cleanup now iterate `completedJobs` instead of cloning and sorting the entire `jobIndex`, and skip `.sort()` when completions are already monotonic by `(completedAt, jobId)`.
+- **SQLite `KeepJobs` statement caching and `idx_flow_failures_child` (`src/infrastructure/persistence/sqlite/completed.ts`, `schema.ts`, `migrations.ts`):** `SqliteCompleted` lazily caches its cleanup prepared statements, single-queue count statement, global and per-queue candidate page queries, and transaction wrapper per storage instance. SQLite migration `39` adds `idx_flow_failures_child` on `flow_failures(child_id)` so `DELETE FROM flow_failures WHERE parent_id = ? OR child_id = ?` uses index seeks instead of a full `SCAN flow_failures`.
+- **Inline `CompactJob.completedAt` and 128-row `BatchInsertManager` chunks (`src/domain/job/compactJob.ts`, `src/infrastructure/persistence/batchInsert.ts`):** `CompactJob` initializes `completedAt: number | null = null` in an existing free inline slot (`15/18`, zero extra bytes, keeping JSC `StructureID` constant across ACK). `BatchInsertManager` raises its chunk cap from `26` to `128` rows, pre-compiles its transaction wrapper without `jobs.slice()`, and bounds its remainder statement cache to `16` entries with immediate `.finalize()` on eviction.
+
+### Other improvements
+
+- **Post-release `v2.9.30` metadata refresh and verified-findings discipline:** Refreshed `docs/src/data/releaseMeta.json` (`268` versions, `198` tagged) after live `v2.9.30` publication across GitHub Release (`11` assets), Docker (`linux/amd64` + `linux/arm64`), Homebrew Tap, and npm (`371` files, SLSA OIDC Sigstore `#4374400315`), and codified the verify-findings-before-reporting rule across `CLAUDE.md`, `AGENTS.md`, `.agents/skills/bunqueue-profiling/SKILL.md`, and `docs/agents/debugging.md`.
+
+### Bugfixes
+
+#### PostgreSQL & server errors
+
+- Fixed: `sanitizeServerError()` previously matched `/Postgres(?:SQL)?/i` and redacted intentional `PostgresOperationGate` backpressure (`'PostgreSQL operation queue is saturated'`) and shutdown (`'PostgreSQL queue manager is shutting down'`) errors into opaque `'Internal server error'` responses, hiding saturation status and preventing retry matching across clients and SDKs. Exact allowlisted messages now pass through when free of driver or SQLSTATE metadata while raw infrastructure diagnostics stay redacted.
 
 ## [2.9.30] - 2026-12-12
 

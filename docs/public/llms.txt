@@ -1,6 +1,6 @@
 # bunqueue
 
-> bunqueue (v2.9.30) is a free, MIT-licensed job queue and durable workflow engine for everyday background jobs, AI apps, LLM APIs, and GPU workers. Written in TypeScript for Bun, it runs in memory or on one-file SQLite WAL by default, scales to active-active multi-broker clusters on PostgreSQL 17-19, offers 4 official SDKs (TypeScript, Python, Go, Rust; C01-C26 conformant), and ships a native 79-tool MCP server with zero runtime dependencies.
+> bunqueue (v2.9.31) is a free, MIT-licensed job queue and durable workflow engine for everyday background jobs, AI apps, LLM APIs, and GPU workers. Written in TypeScript for Bun, it runs in memory or on one-file SQLite WAL by default, scales to active-active multi-broker clusters on PostgreSQL 17-19, offers 4 official SDKs (TypeScript, Python, Go, Rust; C01-C26 conformant), and ships a native 79-tool MCP server with zero runtime dependencies.
 
 Key facts:
 - AI & GPU primitives: 64-bit weighted TPM rate limiting (`weight`), stateless capability/GPU tag routing (`tags` with `@>` ALL containment and strict group FIFO), multi-tier overflow pull predicates (`minWaitMs`, `minWaiting`), and bounded worker-to-client incremental streaming (`job.stream()`, TCP `SubscribeJobStream`, HTTP SSE `GET /jobs/:id/stream` with `Last-Event-ID` replay and PostgreSQL v27 cross-broker fan-out).
@@ -114,7 +114,7 @@ Key facts:
 - [Benchmark vs BullMQ](https://bunqueue.dev/guide/bullmq-benchmark/): bunqueue vs BullMQ on Redis, in memory and on disk, with visual charts and raw runs
 - [Architecture Overview](https://bunqueue.dev/architecture/): Dual SQLite/PostgreSQL engines, system layers, auto-scaling shards, and strict lock order
 - [TCP Protocol Internals](https://bunqueue.dev/architecture/tcp-protocol/): Wire format, sequential vs pipelined RTT, connection lifecycle
-- [Persistence](https://bunqueue.dev/architecture/persistence/): SQLite WAL mode, write buffering, schema v38, indexes, and 5-step crash recovery
+- [Persistence](https://bunqueue.dev/architecture/persistence/): SQLite WAL mode, write buffering, schema v39, indexes, and 5-step crash recovery
 - [Data Structures](https://bunqueue.dev/architecture/data-structures/): 4-ary MinHeap, chunked Float64Array temporal index, bounded caches, FNV-1a hashing
 - [Cron Scheduler Internals](https://bunqueue.dev/architecture/cron-scheduler/): MinHeap execution, lazy deletion, timezone handling
 - [Contributing](https://bunqueue.dev/contributing/): 5-minute first PR setup, coding standards, and validation gates
@@ -123,6 +123,7 @@ Key facts:
 
 - [Changelog](https://bunqueue.dev/changelog/): Full release history (Markdown: https://bunqueue.dev/changelog.md)
 - [Blog Index](https://bunqueue.dev/blog/): Engineering articles and milestone release notes
+- [Blog: bunqueue v2.9.31](https://bunqueue.dev/blog/bunqueue-v2-9-31/): PostgreSQL operation-gate backpressure and shutdown wire error fix, memory and SQLite `KeepJobs` cleanup optimizations, SQLite schema `v39` `idx_flow_failures_child` index, inline `CompactJob.completedAt`, and 128-row `BatchInsertManager` chunks
 - [Blog: bunqueue v2.9.30](https://bunqueue.dev/blog/bunqueue-v2-9-30/): One-command `bunqueue update` self-updater with install-method auto-detection, HTTPS redirect guards, SHA-256 verification, and atomic rollback, upgraded `install.sh` / `install.ps1` terminal UX, and `bunqueue-client@0.2.7`
 - [Blog: bunqueue v2.9.29](https://bunqueue.dev/blog/bunqueue-v2-9-29/): Production-grade `SandboxedWorker` GA with OS child-process isolation (`isolation: 'process'`) and hard RSS watchdog, 100% BullMQ v5 parity (`lockRenewalFailed`, `KeepJobs`, custom `backoffStrategy`/`jitter`, runtime `class Job`, `keepLastIfActive`, dynamic active-parent children), zero-decode TCP `job.data` pass-through (`+68.8%` to `+83.3%` 2KB bulk ingest, `-48.6%` broker RSS), `+44.5%` SQLite WAL drain, `+25.4%` to `+36.0%` drain across all 4 SDKs, and the 8-Act Omega Certification Suite
 - [Blog: bunqueue v2.9.28](https://bunqueue.dev/blog/bunqueue-v2-9-28/): Zero runtime dependencies with a native pure-TypeScript MessagePack codec, direct `CompactJob[MSGPACK_ENCODE]`, -40.7% SQLite WAL write amplification (schema v38), PostgreSQL v28 index cleanup, Elysia-style editorial docs, `/table-of-content/` hub, and 16-lesson Interactive Tutorial
