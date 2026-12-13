@@ -152,4 +152,6 @@ DROP INDEX IF EXISTS idx_jobs_completed_order;
 DROP INDEX IF EXISTS idx_flow_failures_parent;
 DROP INDEX IF EXISTS idx_queue_metric_buckets_window;
 `,
+  // Index flow_failures(child_id) so OR parent_id/child_id deletes avoid full table scans.
+  39: 'CREATE INDEX IF NOT EXISTS idx_flow_failures_child ON flow_failures(child_id);',
 };

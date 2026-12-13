@@ -18,7 +18,6 @@ export const EMPTY_JOB_IDS = Object.freeze([]) as unknown as JobId[];
 export const EMPTY_TAGS = Object.freeze([]) as unknown as string[];
 
 export const COMPACT_JOB_PROTOTYPE_DEFAULTS = {
-  completedAt: null,
   maxAttempts: JOB_DEFAULTS.maxAttempts,
   backoff: JOB_DEFAULTS.backoff,
   backoffConfig: null,

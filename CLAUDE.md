@@ -31,6 +31,7 @@ Claude Code rules and workflow; details in linked references. `AGENTS.md` has th
   takes the newest date; the Session Log keeps both entries, newest first.
 - **State files authorize nothing**: A work item, a progress note or a handoff never authorizes a commit, push, version bump, release or publication; only the user's explicit request does.
 - **Bug reports**: "When I report a bug, don't start by trying to fix it. Instead, start by writing a test that reproduces the bug. Then, have subagents try to fix the bug and prove it with a passing test."
+- **Verify findings before reporting**: never report an unverified theory as a bug, missing index, or bottleneck; confirm exact `file:line`, real callers, migrations, intentional security/concurrency invariants, and raw error logs first.
 - **ENGLISH ONLY**: keep all repository content in English, including source
   comments, tests, technical documentation, user documentation and agent
   configuration.

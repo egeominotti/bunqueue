@@ -300,7 +300,7 @@ never `await` inside a synchronous critical section):
   `mmap_size=256 MB`), double-buffered `WriteBuffer` (10 ms / 100 jobs, `PendingSegment`
   ID index), exponential retry (`100 ms -> 30 s`, 10 attempts), per-row conflict isolation,
   trigger-maintained `completed_job_counts`, `queue_event_counts`, resumable migrations
-  (`SCHEMA_VERSION = 38`), and startup recovery before listeners bind. See
+  (`SCHEMA_VERSION = 39`), and startup recovery before listeners bind. See
   [Persistence](./features/persistence.md) and [Data Model](./data-model.md#sqlite-schema).
 - **PostgreSQL 17-19 multi-broker:** selected by `ServerStorageManager` via
   `StorageAdapterRegistry`. PostgreSQL transactions own admission, `FOR UPDATE SKIP LOCKED`

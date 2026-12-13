@@ -17,8 +17,76 @@ export interface CompletedJobRemoval {
 const SCAN_BATCH_SIZE = 500;
 const FIRST_TIMESTAMP = Number.MIN_SAFE_INTEGER;
 
+type PreparedStmt = ReturnType<SqliteRecords['db']['prepare']>;
+
 /** SQLite-authoritative cleanup and exact retained-completion counts. */
 export abstract class SqliteCompleted extends SqliteRecords {
+  private deleteCompletedJobStmt: PreparedStmt | null = null;
+  private hasDlqGenerationStmt: PreparedStmt | null = null;
+  private countCompletedForQueueStmt: PreparedStmt | null = null;
+  private completedPageQueueStmt: PreparedStmt | null = null;
+  private completedPageGlobalStmt: PreparedStmt | null = null;
+  private cleanCompletedTx:
+    | ((
+        queue: string | null,
+        completedBefore: number,
+        limit: number,
+        isProtected: (jobId: JobId) => boolean
+      ) => CompletedJobRemoval[])
+    | null = null;
+
+  private getCleanCompletedTx(): NonNullable<SqliteCompleted['cleanCompletedTx']> {
+    if (this.cleanCompletedTx) return this.cleanCompletedTx;
+    this.deleteCompletedJobStmt ??= this.db.prepare(
+      `DELETE FROM jobs
+       WHERE id = ? AND state = 'completed'
+         AND COALESCE(completed_at, created_at) <= ?`
+    );
+    this.hasDlqGenerationStmt ??= this.db.prepare(
+      'SELECT 1 AS present FROM dlq WHERE job_id = ? LIMIT 1'
+    );
+    const deleteJob = this.deleteCompletedJobStmt;
+    const deleteResult = this.statements.get('deleteJobResult')!;
+    const deleteFlowFailures = this.statements.get('deleteFlowFailuresForAdmission')!;
+    const hasDlqGeneration = this.hasDlqGenerationStmt;
+    this.cleanCompletedTx = this.db.transaction(
+      (
+        queue: string | null,
+        completedBefore: number,
+        limit: number,
+        isProtected: (jobId: JobId) => boolean
+      ): CompletedJobRemoval[] => {
+        const candidates = this.selectCompletedCandidates(
+          queue,
+          completedBefore,
+          limit,
+          isProtected
+        );
+        const deleted: CompletedJobRemoval[] = [];
+        for (const candidate of candidates) {
+          const jobId = candidate.id as JobId;
+          const result = deleteJob.run(jobId, completedBefore) as { changes: number };
+          if (result.changes === 0) continue;
+          if (!hasDlqGeneration.get(jobId)) {
+            deleteResult.run(jobId);
+            deleteFlowFailures.run(jobId, jobId);
+          }
+          deleted.push({ jobId, queue: candidate.queue });
+        }
+        return deleted;
+      }
+    );
+    return this.cleanCompletedTx;
+  }
+
+  private countCompletedForOneQueue(queue: string): number {
+    this.countCompletedForQueueStmt ??= this.db.prepare(
+      'SELECT count FROM completed_job_counts WHERE queue = ?'
+    );
+    const row = this.countCompletedForQueueStmt.get(queue) as { count: number } | null;
+    return row?.count ?? 0;
+  }
+
   getCompletedJob(jobId: JobId): Job | null {
     const row = this.db
       .query<DbJob, [string]>("SELECT * FROM jobs WHERE id = ? AND state = 'completed'")
@@ -37,38 +105,7 @@ export abstract class SqliteCompleted extends SqliteRecords {
 
     let removed: CompletedJobRemoval[] = [];
     this.safeWrite(() => {
-      removed = this.db.transaction(() => {
-        const candidates = this.selectCompletedCandidates(
-          queue,
-          completedBefore,
-          normalizedLimit,
-          isProtected
-        );
-        const deleteJob = this.db.prepare(
-          `DELETE FROM jobs
-           WHERE id = ? AND state = 'completed'
-             AND COALESCE(completed_at, created_at) <= ?`
-        );
-        const deleteResult = this.statements.get('deleteJobResult')!;
-        const deleteFlowFailures = this.db.prepare(
-          'DELETE FROM flow_failures WHERE parent_id = ? OR child_id = ?'
-        );
-        const hasDlqGeneration = this.db.prepare(
-          'SELECT 1 AS present FROM dlq WHERE job_id = ? LIMIT 1'
-        );
-        const deleted: CompletedJobRemoval[] = [];
-        for (const candidate of candidates) {
-          const jobId = candidate.id as JobId;
-          const result = deleteJob.run(jobId, completedBefore) as { changes: number };
-          if (result.changes === 0) continue;
-          if (!hasDlqGeneration.get(jobId)) {
-            deleteResult.run(jobId);
-            deleteFlowFailures.run(jobId, jobId);
-          }
-          deleted.push({ jobId, queue: candidate.queue });
-        }
-        return deleted;
-      })();
+      removed = this.getCleanCompletedTx()(queue, completedBefore, normalizedLimit, isProtected);
     });
     return removed;
   }
@@ -80,7 +117,7 @@ export abstract class SqliteCompleted extends SqliteRecords {
     isProtected: (jobId: JobId) => boolean = () => false
   ): CompletedJobRemoval[] {
     const keep = Number.isSafeInteger(maxCount) ? Math.max(0, maxCount) : 0;
-    const current = this.countCompletedJobsByQueue([queue]).get(queue) ?? 0;
+    const current = this.countCompletedForOneQueue(queue);
     const excess = current - keep;
     if (excess <= 0) return [];
     return this.cleanCompletedJobs(queue, Number.MAX_SAFE_INTEGER, excess, isProtected);
@@ -173,24 +210,39 @@ export abstract class SqliteCompleted extends SqliteRecords {
     cursorTimestamp: number,
     cursorId: string
   ): CompletedCandidate[] {
-    const queuePredicate = queue === null ? '' : 'AND queue = ?';
-    const indexName =
-      queue === null ? 'idx_jobs_completed_retention_global' : 'idx_jobs_completed_retention';
-    const parameters =
-      queue === null
-        ? [completedBefore, cursorTimestamp, cursorId, SCAN_BATCH_SIZE]
-        : [completedBefore, queue, cursorTimestamp, cursorId, SCAN_BATCH_SIZE];
-    return this.db
-      .query<CompletedCandidate, (string | number)[]>(
+    if (queue === null) {
+      this.completedPageGlobalStmt ??= this.db.prepare(
         `SELECT id, queue, COALESCE(completed_at, created_at) AS retained_at
-         FROM jobs INDEXED BY ${indexName}
+         FROM jobs INDEXED BY idx_jobs_completed_retention_global
          WHERE state = 'completed'
            AND COALESCE(completed_at, created_at) <= ?
-           ${queuePredicate}
            AND (COALESCE(completed_at, created_at), id) > (?, ?)
          ORDER BY COALESCE(completed_at, created_at), id
          LIMIT ?`
-      )
-      .all(...parameters);
+      );
+      return this.completedPageGlobalStmt.all(
+        completedBefore,
+        cursorTimestamp,
+        cursorId,
+        SCAN_BATCH_SIZE
+      ) as CompletedCandidate[];
+    }
+    this.completedPageQueueStmt ??= this.db.prepare(
+      `SELECT id, queue, COALESCE(completed_at, created_at) AS retained_at
+       FROM jobs INDEXED BY idx_jobs_completed_retention
+       WHERE state = 'completed'
+         AND COALESCE(completed_at, created_at) <= ?
+         AND queue = ?
+         AND (COALESCE(completed_at, created_at), id) > (?, ?)
+       ORDER BY COALESCE(completed_at, created_at), id
+       LIMIT ?`
+    );
+    return this.completedPageQueueStmt.all(
+      completedBefore,
+      queue,
+      cursorTimestamp,
+      cursorId,
+      SCAN_BATCH_SIZE
+    ) as CompletedCandidate[];
   }
 }

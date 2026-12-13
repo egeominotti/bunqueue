@@ -197,7 +197,7 @@ Error response:
 ### Normalization, validation, and error redaction
 
 - **`camelKeys()`**: All command results except `snapshot:get` pass through `camelKeys()` (`commandHandler.ts:25-43`), which lowercases leading uppercase keys recursively while leaving user-data subtrees (`data`, `result`, `backoffConfig`, `repeat`) untouched.
-- **`sanitizeServerError()`**: Command exceptions are passed through `sanitizeServerError()` (`src/infrastructure/server/errors.ts:34-45`), which preserves actionable domain validation errors while redacting SQL/SQLite/PostgreSQL/network errors and `host:port` diagnostics to `"Internal server error"`.
+- **`sanitizeServerError()`**: Command exceptions are passed through `sanitizeServerError()` (`src/infrastructure/server/errors.ts`), which preserves actionable domain validation errors and exact-match PostgreSQL operation-gate backpressure/shutdown errors (`"PostgreSQL operation queue is saturated"`, `"PostgreSQL queue manager is shutting down"`, without SQLSTATE/driver error metadata) while redacting SQL/SQLite/PostgreSQL/network errors and `host:port` diagnostics to `"Internal server error"`.
 - **Input validation**:
   - `job:push` runs `validateQueueName`, `validateJobData`, and `validateJobOptions({ priority, delay })` in the same order and with the same messages as TCP `PUSH`.
   - `job:delay` runs `assertDelayArgument(command.delay)` (required finite number).

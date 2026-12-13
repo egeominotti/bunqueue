@@ -57,7 +57,7 @@ function tempDbPath(name = 'queue.db'): string {
 
 describe('SQLite schema v38 write-amplification & index pruning', () => {
   test('fresh v38 schema creates queue_event_counts and omits queue_events + 9 redundant indexes', () => {
-    expect(SCHEMA_VERSION).toBe(38);
+    expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(38);
     const db = new Database(':memory:');
     try {
       db.run(PRAGMA_SETTINGS);
@@ -181,7 +181,7 @@ describe('SQLite schema v38 write-amplification & index pruning', () => {
         verify
           .query<{ version: number }, []>('SELECT MAX(version) AS version FROM migrations')
           .get()?.version
-      ).toBe(38);
+      ).toBeGreaterThanOrEqual(38);
       expect(
         verify
           .query<{ name: string }, []>(

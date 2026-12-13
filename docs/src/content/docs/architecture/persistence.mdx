@@ -1,6 +1,6 @@
 ---
 title: 'SQLite Persistence: WAL, Write Buffer, S3 Backups'
-description: 'bunqueue SQLite persistence layer: WAL pragmas, schema v38 tables and indexes, write buffering, 5-step crash recovery, and S3 backup pipeline.'
+description: 'bunqueue SQLite persistence layer: WAL pragmas, schema v39 tables and indexes, write buffering, 5-step crash recovery, and S3 backup pipeline.'
 head:
   - tag: meta
     attrs:
@@ -11,7 +11,7 @@ head:
 import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
 import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
-Single-node persistence using `bun:sqlite` in WAL mode, batched write buffering, schema **v38** indexing, 5-step startup crash recovery, and WAL-safe S3 snapshots. PostgreSQL mode bypasses SQLite and runs DB-authoritative transactions ([Storage Backends](/guide/databases/)).
+Single-node persistence using `bun:sqlite` in WAL mode, batched write buffering, schema **v39** indexing, 5-step startup crash recovery, and WAL-safe S3 snapshots. PostgreSQL mode bypasses SQLite and runs DB-authoritative transactions ([Storage Backends](/guide/databases/)).
 
 <DocIsoDiagram id="architecture/persistence" />
 
@@ -55,7 +55,7 @@ Admissions batch in memory and flush via cached multi-row prepared `INSERT INTO 
 - **Buffered (default):** `queue.add('job', data)` trades up to a 10ms crash window for batched throughput.
 - **Durable (opt-in):** `queue.add('job', data, { durable: true })` commits synchronously before resolving. See [Benchmarks](/guide/benchmarks/) for measured throughput across modes.
 
-## Schema v38 (13 Tables & Indexes)
+## Schema v39 (13 Tables & Indexes)
 
 | Table | Purpose |
 | --- | --- |

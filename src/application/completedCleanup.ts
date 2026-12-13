@@ -5,7 +5,10 @@ import type { DependencyResultTracker } from './dependencyResultTracker';
 
 export interface CompletedCleanupContext {
   jobIndex: Map<JobId, { type: string; queueName?: string }>;
-  completedJobs: { delete(jobId: JobId): boolean };
+  completedJobs: {
+    delete(jobId: JobId): boolean;
+    [Symbol.iterator]?(): IterableIterator<JobId>;
+  };
   completedJobsData: { get(jobId: JobId): Job | undefined; delete(jobId: JobId): boolean };
   jobResults?: { delete(jobId: JobId): boolean };
   jobResultQueues?: {
@@ -22,27 +25,85 @@ export interface CompletedCleanupContext {
   storage: SqliteStorage | null;
 }
 
+interface MemoryCandidate {
+  jobId: JobId;
+  queue: string;
+  timestamp: number;
+}
+
+function collectMemoryCandidates(
+  queue: string | null,
+  completedBefore: number,
+  ctx: CompletedCleanupContext
+): { candidates: MemoryCandidate[]; sorted: boolean } {
+  const candidates: MemoryCandidate[] = [];
+  let sorted = true;
+  let prevTs = Number.NEGATIVE_INFINITY;
+  let prevId = '';
+
+  const consider = (
+    jobId: JobId,
+    location: { type: string; queueName?: string } | undefined
+  ): void => {
+    if (location?.type !== 'completed') return;
+    const ownerQueue = location.queueName ?? '';
+    if (queue !== null && ownerQueue !== queue) return;
+    if (ctx.dependencyResults.hasConsumers(jobId)) return;
+    const job = ctx.completedJobsData.get(jobId);
+    const timestamp = job?.completedAt ?? job?.createdAt ?? 0;
+    if (timestamp > completedBefore) return;
+    if (sorted && candidates.length > 0) {
+      if (
+        timestamp < prevTs ||
+        (timestamp === prevTs && compareSqliteBinaryText(jobId, prevId) < 0)
+      ) {
+        sorted = false;
+      }
+    }
+    prevTs = timestamp;
+    prevId = jobId;
+    candidates.push({ jobId, queue: ownerQueue, timestamp });
+  };
+
+  if (typeof ctx.completedJobs[Symbol.iterator] === 'function') {
+    for (const jobId of ctx.completedJobs as Iterable<JobId>) {
+      consider(jobId, ctx.jobIndex.get(jobId));
+    }
+  } else {
+    for (const [jobId, location] of ctx.jobIndex) {
+      consider(jobId, location);
+    }
+  }
+  return { candidates, sorted };
+}
+
+function sortMemoryCandidates(candidates: MemoryCandidate[]): void {
+  candidates.sort(
+    (left, right) =>
+      left.timestamp - right.timestamp || compareSqliteBinaryText(left.jobId, right.jobId)
+  );
+}
+
+function takeRemovals(
+  candidates: MemoryCandidate[],
+  count: number
+): Array<{ jobId: JobId; queue: string }> {
+  const result = new Array<{ jobId: JobId; queue: string }>(count);
+  for (let i = 0; i < count; i++) {
+    result[i] = { jobId: candidates[i].jobId, queue: candidates[i].queue };
+  }
+  return result;
+}
+
 function memoryCandidates(
   queue: string | null,
   completedBefore: number,
   limit: number,
   ctx: CompletedCleanupContext
 ): Array<{ jobId: JobId; queue: string }> {
-  return [...ctx.jobIndex]
-    .flatMap(([jobId, location]) => {
-      if (location.type !== 'completed') return [];
-      if (queue !== null && location.queueName !== queue) return [];
-      if (ctx.dependencyResults.hasConsumers(jobId)) return [];
-      const job = ctx.completedJobsData.get(jobId);
-      const timestamp = job?.completedAt ?? job?.createdAt ?? 0;
-      return timestamp <= completedBefore ? [{ jobId, timestamp }] : [];
-    })
-    .sort(
-      (left, right) =>
-        left.timestamp - right.timestamp || compareSqliteBinaryText(left.jobId, right.jobId)
-    )
-    .slice(0, limit)
-    .map(({ jobId }) => ({ jobId, queue: ctx.jobIndex.get(jobId)?.queueName ?? '' }));
+  const { candidates, sorted } = collectMemoryCandidates(queue, completedBefore, ctx);
+  if (!sorted) sortMemoryCandidates(candidates);
+  return takeRemovals(candidates, Math.min(candidates.length, limit));
 }
 
 /** Delete completed rows first, then converge every bounded in-memory projection. */
@@ -79,9 +140,14 @@ export function cleanExcessCompletedJobs(
       ctx.dependencyResults.hasConsumers(jobId)
     );
   } else {
-    const all = memoryCandidates(queue, Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER, ctx);
-    const excess = all.length - keep;
-    removals = excess > 0 ? all.slice(0, excess) : [];
+    const { candidates, sorted } = collectMemoryCandidates(queue, Number.MAX_SAFE_INTEGER, ctx);
+    const excess = candidates.length - keep;
+    if (excess <= 0) {
+      removals = [];
+    } else {
+      if (!sorted) sortMemoryCandidates(candidates);
+      removals = takeRemovals(candidates, excess);
+    }
   }
   for (const { jobId, queue: ownerQueue } of removals) {
     releaseCompletedProjections(jobId, ownerQueue, ctx);

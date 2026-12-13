@@ -5,7 +5,7 @@ Authoritative reference for bunqueue's data representations across its four boun
 | Boundary | Representation | Source of truth |
 | --- | --- | --- |
 | **In-memory** | `CompactJob` (internal queue storage) / plain TS `Job` + collections | `src/domain/types/*`, `src/domain/job/compactJob.ts`, `src/application/types/*` |
-| **Local persistence** | SQLite rows, `BLOB` = MessagePack (`SCHEMA_VERSION = 38`) | `src/infrastructure/persistence/schema.ts` |
+| **Local persistence** | SQLite rows, `BLOB` = MessagePack (`SCHEMA_VERSION = 39`) | `src/infrastructure/persistence/schema.ts` |
 | **Multi-broker persistence** | PostgreSQL 17-19 rows, `BYTEA` = MessagePack (`POSTGRES_SCHEMA_VERSION = 28`) | `src/infrastructure/persistence/postgres/schema.ts` |
 | **On-wire** | MessagePack-encoded `Command` / `Response` frames | `src/domain/types/commands/*`, `responses/*`, [Wire Protocol](./protocol.md) |
 
@@ -316,7 +316,7 @@ Discriminated union `Command` (`src/domain/types/commands/union.ts`):
 
 ## SQLite Schema
 
-Source: `src/infrastructure/persistence/schema.ts` (`SCHEMA_VERSION = 38`). PRAGMAs:
+Source: `src/infrastructure/persistence/schema.ts` (`SCHEMA_VERSION = 39`). PRAGMAs:
 `journal_mode=WAL`, `synchronous=NORMAL`, `cache_size=-64000`, `temp_store=MEMORY`,
 `mmap_size=268435456`, `page_size=4096`, `busy_timeout=5000`. All `BLOB` columns store
 MessagePack (`src/shared/msgpack.ts`).
@@ -370,7 +370,7 @@ CREATE TABLE IF NOT EXISTS jobs (
 `keepLogs`, `sizeLimit`, dedup/debounce policy, `weight` (> 1), `processedBy`, `durable`,
 `cronName`, `manuallyParked`, and hidden `groupFifoOrder` (grouped jobs only).
 
-Active v38 indexes on `jobs`:
+Active v39 indexes on `jobs`:
 
 ```sql
 CREATE INDEX idx_jobs_queue_created              ON jobs(queue, created_at, id);
@@ -389,6 +389,7 @@ CREATE TABLE IF NOT EXISTS flow_failures (
     mode TEXT NOT NULL, error TEXT NOT NULL, created_at INTEGER NOT NULL,
     PRIMARY KEY (parent_id, child_id)
 );
+CREATE INDEX idx_flow_failures_child ON flow_failures(child_id);
 
 CREATE TABLE IF NOT EXISTS dependency_completions (
     sequence INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT NOT NULL UNIQUE,
@@ -464,13 +465,14 @@ CREATE TABLE IF NOT EXISTS migration_progress (
   while live `waitingDeps` edges exist.
 - **`completed_job_counts`:** maintained by four `jobs` triggers (zero rows deleted).
 - **SQLite migrations (`migrations.ts`, `sqliteMigration.ts`):** rejects databases newer
-  than `SCHEMA_VERSION = 38`, ensures base schema idempotently, commits each version
+  than `SCHEMA_VERSION = 39`, ensures base schema idempotently, commits each version
   sequentially (ignoring only exact duplicate object errors), and checkpoints data
   backfills in `migration_progress` (500 rows / 8 MiB per tx). Major schema milestones:
   v1-16 base/cron/stacktrace/queue_state, v17-22 stall/dlq policies, v23-29 flow flags/
   `flow_failures`/`dependency_completions`, v30 `dlq_retry_state`, v31-32 separate job
   names, v33-36 telemetry/`extended_options`/`group_state`, v37 `completed_job_counts`,
-  v38 `queue_event_counts` (replacing `queue_events`) and dropping 9 redundant indexes.
+  v38 `queue_event_counts` (replacing `queue_events`) and dropping 9 redundant indexes,
+  v39 `idx_flow_failures_child` on `flow_failures(child_id)`.
 
 ---
 

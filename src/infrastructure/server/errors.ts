@@ -6,6 +6,10 @@ const INFRASTRUCTURE_MESSAGE =
 const HOST_ENDPOINT_MESSAGE =
   /(?:\b(?:localhost|[a-z0-9-]+(?:\.[a-z0-9-]+)+|\d{1,3}(?:\.\d{1,3}){3}):\d{2,5}\b|\[[0-9a-f:]+\]:\d{2,5})/i;
 const MAX_DIAGNOSTIC_LENGTH = 2_000;
+const SAFE_BACKPRESSURE_MESSAGES: ReadonlySet<string> = new Set([
+  'PostgreSQL operation queue is saturated',
+  'PostgreSQL queue manager is shutting down',
+]);
 
 function errorField(
   error: unknown,
@@ -34,11 +38,21 @@ function errorMessage(error: unknown): string {
 export function sanitizeServerError(error: unknown): string {
   const message = errorMessage(error);
   const code = errorField(error, 'code');
+  const errno = errorField(error, 'errno');
   const name = errorField(error, 'name');
-  const infrastructureError =
+  const driverOrCodeError =
     SQLSTATE_CODE.test(code) ||
     INFRASTRUCTURE_CODE.test(code) ||
-    /^(?:(?:Database|Postgres|SQLite|SQL).*Error|ConnectionError)$/i.test(name) ||
+    SQLSTATE_CODE.test(errno) ||
+    INFRASTRUCTURE_CODE.test(errno) ||
+    errorField(error, 'routine') !== '' ||
+    errorField(error, 'where') !== '' ||
+    /^(?:(?:Database|Postgres|SQLite|SQL).*Error|ConnectionError)$/i.test(name);
+  if (!driverOrCodeError && SAFE_BACKPRESSURE_MESSAGES.has(message)) {
+    return message;
+  }
+  const infrastructureError =
+    driverOrCodeError ||
     INFRASTRUCTURE_MESSAGE.test(message) ||
     HOST_ENDPOINT_MESSAGE.test(message);
   return infrastructureError ? 'Internal server error' : message;

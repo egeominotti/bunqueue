@@ -80,6 +80,8 @@ CREATE TABLE IF NOT EXISTS flow_failures (
     created_at INTEGER NOT NULL,
     PRIMARY KEY (parent_id, child_id)
 );
+CREATE INDEX IF NOT EXISTS idx_flow_failures_child
+    ON flow_failures(child_id);
 
 ${DEPENDENCY_COMPLETION_SCHEMA}
 
@@ -193,4 +195,4 @@ CREATE TABLE IF NOT EXISTS migrations (
 );
 `;
 /** Current schema version */
-export const SCHEMA_VERSION = 38;
+export const SCHEMA_VERSION = 39;

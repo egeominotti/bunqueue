@@ -52,7 +52,7 @@ Registers active jobs with a timeout in a min-heap keyed by `processingDeadline(
 
 Runs sequentially on each tick:
 1. Purge expired `removedResults` ([Core Queue Engine](./core-queue-engine.md#removed-result-retention)).
-2. If `completedRetentionMs` is set, delete up to `1,000` oldest eligible completed jobs (`completedCleanup.ts`, SQLite or memory) and emit `cleanup:completed-removed`.
+2. If `completedRetentionMs` is set, delete up to `1,000` oldest eligible completed jobs (`completedCleanup.ts`, SQLite or memory; memory scans `completedJobs` instead of full `jobIndex` and skips sorting when already ordered by `(completedAt, jobId)`) and emit `cleanup:completed-removed`.
 3. Refresh per-shard delayed counters; compact primary priority queues and `GroupScheduler` secondary heaps (`compactSecondaryQueues(0.2)`) at `> 20%` tombstones.
 4. Run maintenance sweeps:
    - **`recoverOrphanedProcessingEntries` (`orphanRecovery.ts`):** backstop for stall recovery. Recovers an active entry only when `startedAt !== null` (`0` eligible), queue stall detection is `enabled`, past `gracePeriod`, `now - max(startedAt, lastHeartbeat) > max(30 min, job.stallTimeout ?? stallInterval)`, and the job holds no unexpired lock of its current generation (`!(job.startedAt > lock.createdAt)`). Uses two-phase lock-free scan -> `handleStalledJob` under `shardLocks` then `processingLocks` with full recheck; `maxStalls: 0` is unlimited, positive `maxStalls` moves to DLQ at `stallCount + 1 >= maxStalls`, cron `preventOverlap` jobs are discarded.

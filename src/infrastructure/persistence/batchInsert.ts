@@ -6,7 +6,10 @@ import { pack, persistedJobStateForWrite, persistedStallCount } from './sqliteSe
 import type { BatchInsertResult } from './types/batch';
 
 const COLUMNS_PER_ROW = 38;
-const MAX_ROWS_PER_INSERT = Math.floor(999 / COLUMNS_PER_ROW);
+// SQLite 3.32+ supports 32,766 bind parameters; 128 * 38 = 4,864 keeps chunks large and bounded.
+const MAX_ROWS_PER_INSERT = Math.min(128, Math.floor(32_766 / COLUMNS_PER_ROW));
+const SMALL_STMT_CACHE_LIMIT = 32;
+const MAX_REMAINDER_STMT_CACHE = 16;
 
 function isConstraintError(error: Error): boolean {
   const code = (error as { code?: string }).code ?? '';
@@ -17,9 +20,17 @@ function isConstraintError(error: Error): boolean {
 export class BatchInsertManager {
   private readonly db: Database;
   private readonly cache = new Map<number, ReturnType<Database['prepare']>>();
+  private readonly remainderCache = new Map<number, ReturnType<Database['prepare']>>();
+  private readonly batchTx: (jobs: Job[], now: number) => void;
 
   constructor(db: Database) {
     this.db = db;
+    this.batchTx = db.transaction((jobs: Job[], now: number) => {
+      for (let offset = 0; offset < jobs.length; offset += MAX_ROWS_PER_INSERT) {
+        const end = Math.min(offset + MAX_ROWS_PER_INSERT, jobs.length);
+        this.insertJobsChunk(jobs, offset, end, now);
+      }
+    });
   }
 
   insertJobsBatch(jobs: Job[]): BatchInsertResult {
@@ -27,12 +38,7 @@ export class BatchInsertManager {
     const now = Date.now();
 
     try {
-      this.db.transaction(() => {
-        for (let offset = 0; offset < jobs.length; offset += MAX_ROWS_PER_INSERT) {
-          const chunk = jobs.slice(offset, offset + MAX_ROWS_PER_INSERT);
-          this.insertJobsChunk(chunk, now);
-        }
-      })();
+      this.batchTx(jobs, now);
       return { transient: [], conflicts: [] };
     } catch (error) {
       const batchError = error instanceof Error ? error : new Error(String(error));
@@ -43,9 +49,10 @@ export class BatchInsertManager {
   private insertRowByRow(jobs: Job[], now: number, batchError: Error): BatchInsertResult {
     const transient: Job[] = [];
     const conflicts: Job[] = [];
-    for (const job of jobs) {
+    for (let i = 0; i < jobs.length; i++) {
+      const job = jobs[i];
       try {
-        this.insertJobsChunk([job], now);
+        this.insertJobsChunk(jobs, i, i + 1, now);
       } catch (error) {
         const rowError = error instanceof Error ? error : new Error(String(error));
         if (isConstraintError(rowError)) conflicts.push(job);
@@ -56,7 +63,7 @@ export class BatchInsertManager {
   }
 
   private getBatchInsertStmt(size: number): ReturnType<Database['prepare']> {
-    let statement = this.cache.get(size);
+    let statement = this.cache.get(size) ?? this.remainderCache.get(size);
     if (!statement) {
       const rowPlaceholder = `(${Array(COLUMNS_PER_ROW).fill('?').join(', ')})`;
       const placeholders = Array(size).fill(rowPlaceholder).join(', ');
@@ -88,60 +95,70 @@ export class BatchInsertManager {
         progress=excluded.progress, progress_msg=excluded.progress_msg,
         last_heartbeat=excluded.last_heartbeat, stacktrace=excluded.stacktrace`;
       statement = this.db.prepare(sql);
-      if (size <= 100) this.cache.set(size, statement);
+      if (size <= SMALL_STMT_CACHE_LIMIT || size === MAX_ROWS_PER_INSERT) {
+        this.cache.set(size, statement);
+      } else {
+        if (this.remainderCache.size >= MAX_REMAINDER_STMT_CACHE) {
+          const oldestKey = this.remainderCache.keys().next().value;
+          if (oldestKey !== undefined) {
+            this.remainderCache.get(oldestKey)?.finalize();
+            this.remainderCache.delete(oldestKey);
+          }
+        }
+        this.remainderCache.set(size, statement);
+      }
     }
     return statement;
   }
 
-  private insertJobsChunk(jobs: Job[], now: number): void {
-    const statement = this.getBatchInsertStmt(jobs.length);
-    const values: unknown[] = [];
-    for (const job of jobs) {
+  private insertJobsChunk(jobs: Job[], start: number, end: number, now: number): void {
+    const count = end - start;
+    const statement = this.getBatchInsertStmt(count);
+    const values: unknown[] = new Array<unknown>(count * COLUMNS_PER_ROW);
+    let cursor = 0;
+    for (let i = start; i < end; i++) {
+      const job = jobs[i];
       const state = persistedJobStateForWrite(job, now);
       const dlqRetryState = getDlqRetryState(job);
-      values.push(
-        job.id,
-        job.queue,
-        job.name,
-        rawJobDataBytes(job) ?? pack(job.data),
-        job.priority,
-        job.createdAt,
-        job.runAt,
-        job.attempts,
-        job.maxAttempts,
-        job.backoff,
-        job.ttl,
-        job.timeout,
-        job.uniqueKey,
-        job.customId,
-        job.dependsOn.length > 0 ? pack(job.dependsOn) : null,
-        job.parentId,
-        job.childrenIds.length > 0 ? pack(job.childrenIds) : null,
-        job.tags.length > 0 ? pack(job.tags) : null,
-        state,
-        job.lifo ? 1 : 0,
-        job.groupId,
-        job.removeOnComplete === true ? 1 : 0,
-        job.removeOnFail === true ? 1 : 0,
-        job.failParentOnFailure ? 1 : 0,
-        job.removeDependencyOnFailure ? 1 : 0,
-        job.continueParentOnFailure ? 1 : 0,
-        job.ignoreDependencyOnFailure ? 1 : 0,
-        job.stallTimeout,
-        persistedStallCount(job),
-        (() => {
-          const tl = timelineForImmediatePack(job);
-          return tl ? pack(tl) : null;
-        })(),
-        dlqRetryState ? pack(dlqRetryState) : null,
-        encodeJobOptions(job),
-        job.startedAt,
-        job.completedAt,
-        state === 'completed' ? 100 : (job.progress ?? 0),
-        job.progressMessage ?? null,
-        job.lastHeartbeat ?? job.createdAt,
-        job.stacktrace ? pack(job.stacktrace) : null
-      );
+      const tl = timelineForImmediatePack(job);
+      values[cursor++] = job.id;
+      values[cursor++] = job.queue;
+      values[cursor++] = job.name;
+      values[cursor++] = rawJobDataBytes(job) ?? pack(job.data);
+      values[cursor++] = job.priority;
+      values[cursor++] = job.createdAt;
+      values[cursor++] = job.runAt;
+      values[cursor++] = job.attempts;
+      values[cursor++] = job.maxAttempts;
+      values[cursor++] = job.backoff;
+      values[cursor++] = job.ttl;
+      values[cursor++] = job.timeout;
+      values[cursor++] = job.uniqueKey;
+      values[cursor++] = job.customId;
+      values[cursor++] = job.dependsOn.length > 0 ? pack(job.dependsOn) : null;
+      values[cursor++] = job.parentId;
+      values[cursor++] = job.childrenIds.length > 0 ? pack(job.childrenIds) : null;
+      values[cursor++] = job.tags.length > 0 ? pack(job.tags) : null;
+      values[cursor++] = state;
+      values[cursor++] = job.lifo ? 1 : 0;
+      values[cursor++] = job.groupId;
+      values[cursor++] = job.removeOnComplete === true ? 1 : 0;
+      values[cursor++] = job.removeOnFail === true ? 1 : 0;
+      values[cursor++] = job.failParentOnFailure ? 1 : 0;
+      values[cursor++] = job.removeDependencyOnFailure ? 1 : 0;
+      values[cursor++] = job.continueParentOnFailure ? 1 : 0;
+      values[cursor++] = job.ignoreDependencyOnFailure ? 1 : 0;
+      values[cursor++] = job.stallTimeout;
+      values[cursor++] = persistedStallCount(job);
+      values[cursor++] = tl ? pack(tl) : null;
+      values[cursor++] = dlqRetryState ? pack(dlqRetryState) : null;
+      values[cursor++] = encodeJobOptions(job);
+      values[cursor++] = job.startedAt;
+      values[cursor++] = job.completedAt;
+      values[cursor++] = state === 'completed' ? 100 : (job.progress ?? 0);
+      values[cursor++] = job.progressMessage ?? null;
+      values[cursor++] = job.lastHeartbeat ?? job.createdAt;
+      values[cursor++] = job.stacktrace ? pack(job.stacktrace) : null;
     }
     statement.run(...(values as (string | number | bigint | null | Uint8Array)[]));
   }

@@ -50,13 +50,12 @@ network clients for other runtimes. Map:
   fails for the expected reason, use subagents to investigate fixes and prove the
   fix with the passing regression test (exercising the public/persistence path and
   asserting both returned results and affected counters/state).
+- **Verify findings before reporting**: never report an unverified theory as a bug, missing index, or bottleneck; confirm `file:line`, real callers, migrations, intentional security/concurrency invariants, and raw error logs first.
 - Preserve user changes. Never run `git reset`, `git checkout`, `git clean`, or
   discard unrelated edits unless the user explicitly requests it.
 - Keep all repository content in English, including source comments, tests,
   internal documentation, user-facing documentation and agent configuration.
-- Use `rg`/`rg --files` for searches and `apply_patch` for manual source edits.
-- Runtime source is TypeScript ESM, 2-space, single-quote, semicolon style;
-  `bun fmt` (configured in `bunfig.toml`) is authoritative.
+- Use `rg`/`rg --files` for searches; `bun fmt` (`bunfig.toml`) is authoritative for TS ESM style.
 - **MANDATORY:** type check only with `bun check` and format only with `bun fmt`,
   in every directory and every SDK (`bun run typecheck`, `bun run format:check`;
   `--no-script` inside scripts and CI). Never use `tsc --noEmit`, ESLint,
@@ -84,17 +83,7 @@ network clients for other runtimes. Map:
 
 ## Documentation
 
-- Every code change must update the corresponding internal technical
-  documentation under `/docs` in the same change-set. A code change is not
-  complete while its documentation is stale.
-- Update `docs/features/<slug>.md` when changing a module. New modules also need
-  links from `docs/README.md` and `docs/architecture.md`.
-- Update `docs/data-model.md` and/or the relevant feature document when changing
-  a public type, SQLite table or index, TCP command, HTTP endpoint, environment
-  variable, or default value.
-- Update `docs/architecture.md` when components, data flows, or the module map
-  change. The Astro user documentation under `docs/src/content/docs/` and its
-  changelog are separate from the internal technical reference.
+- Update corresponding internal `/docs` in the same change-set: `docs/features/<slug>.md` (link new modules from `docs/README.md` and `docs/architecture.md`), `docs/data-model.md` (public types, SQLite/PG tables or indexes, commands, endpoints, env vars, defaults), and `docs/architecture.md` (data-flow/module changes). User docs live separately under `docs/src/content/docs/`.
 - Public docs, blogs, and changelogs follow `bun.com/blog/bun-v1.4.3` structure (zero AI slop or em/en dashes) with click-to-zoom `.k8s-iso` diagrams (`docs/agents/release.md`, `docs/features/documentation-tooling.md`).
 
 ## Validation

@@ -11,6 +11,15 @@ head:
 
 ## [Unreleased]
 
+### Bug fixes
+
+- **Preserve PostgreSQL operation-gate backpressure and shutdown errors on the wire (`src/infrastructure/server/errors.ts`):** `sanitizeServerError()` previously matched `/Postgres(?:SQL)?/i` and redacted the intentional `'PostgreSQL operation queue is saturated'` and `'PostgreSQL queue manager is shutting down'` errors thrown by `PostgresOperationGate` into opaque `'Internal server error'` responses, hiding backpressure/shutdown status from callers and breaking the exact wire strings expected by all 5 clients/SDKs. Both exact messages now pass through when not carrying SQLSTATE/driver error metadata, while raw PostgreSQL/driver/SQL/host diagnostics remain redacted.
+
+### Performance
+
+- **Eliminate `KeepJobs` (`removeOnComplete: { count }`) quadratic scan and SQLite statement recompilation (`src/application/completedCleanup.ts`, `src/infrastructure/persistence/sqlite/completed.ts`, SQLite schema `v39`):** In-memory `KeepJobs` cleanup now iterates `completedJobs` instead of cloning and sorting the entire `jobIndex` and skips sorting when completions are already ordered by `(completedAt, jobId)`. SQLite `SqliteCompleted` now lazily caches its cleanup statements, single-queue count statement, candidate page queries, and transaction wrapper, and SQLite migration `39` (`SCHEMA_VERSION = 39`, additive index only) adds `idx_flow_failures_child` on `flow_failures(child_id)` so `DELETE FROM flow_failures WHERE parent_id = ? OR child_id = ?` uses index seeks instead of a full table scan.
+- **Inline `CompactJob.completedAt` and larger `BatchInsertManager` SQLite chunks (`src/domain/job/compactJob.ts`, `src/infrastructure/persistence/batchInsert.ts`):** `CompactJob` now initializes `completedAt: number | null = null` in an existing free inline slot (zero extra bytes, eliminating the JSC `StructureID` transition on ACK), and `BatchInsertManager` raises its multi-row upsert chunk size from the legacy `26`-row limit to `128` rows with a cached transaction wrapper and bounded remainder statement cache.
+
 ## [2.9.30] - 2026-12-12
 
 ### Upgrade notes

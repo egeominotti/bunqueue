@@ -18,7 +18,7 @@ queries. The optional server-only multi-broker backend lives separately in
 Owns:
 
 - SQLite `Database` handle, PRAGMA tuning, base schema, and incremental resumable
-  migrations (`SCHEMA_VERSION = 38`).
+  migrations (`SCHEMA_VERSION = 39`).
 - Buffered and immediate durable inserts (`insertJob`, `insertJobImmediate`,
   `insertJobsBatch`) plus two-phase admission metadata (`retireGenerationId`,
   `completionPins`) for fail-closed publication.
@@ -113,7 +113,7 @@ Supporting modules:
 
 - `sqliteBatch.ts` re-exports `BatchInsertManager` (`insertJobsBatch` -> `{ transient, conflicts, error? }`, never throws) and `WriteBuffer` (`add`, `addBatch`, `flush`, `flushIfReady`, `hasPending`, `getPendingJob(s)`, `setPendingState`, `updatePending`, `removePending`, `pendingCount`, `stop`, `stopGracefully(timeoutMs=5000)`, `getRetryState`, `onFlushSuccess`).
 - `sqliteSerializer.ts`: `pack`, `unpack`, `rowToJob`, `reconstructDlqEntry`, `persistedJobStateForWrite`, `CORRUPT_DEPENDS_ON`, `isCorruptDependsOn`.
-- `schema.ts`: `PRAGMA_SETTINGS`, `SCHEMA`, `MIGRATION_TABLE`, `SCHEMA_VERSION = 38`.
+- `schema.ts`: `PRAGMA_SETTINGS`, `SCHEMA`, `MIGRATION_TABLE`, `SCHEMA_VERSION = 39`.
 - `statements.ts`: `SQL_STATEMENTS`, `prepareStatements(db)`, `StatementName`, `DbJob`, `DbCron`, `DbQueueState`.
 
 ## Schema & Serialization
@@ -148,8 +148,8 @@ for full DDL.
    Synchronous `pushBatch` defers threshold flushes across the admission loop (supporting
    nesting) and performs at most one flush on outer exit. `flush()` atomically swaps
    `activeBuffer <-> flushBuffer` under a reentrancy guard; `BatchInsertManager` executes
-   one transaction of multi-row upserts chunked at `floor(999 / 38) = 26` rows with cached
-   prepared statements.
+   a cached transaction of multi-row upserts chunked at `128` rows (bounded statement cache
+   for small `<= 32`, full `128`, and up to `16` remainder chunk sizes).
 2. **Immediate durable (`durable: true`, `PUSHF`, or retiring admission):** bypasses
    `WriteBuffer`, commits under `safeWrite` (single transaction for batches/flows), then
    calls `writeBuffer.removePending(id)` so stale buffered inserts cannot overwrite the
@@ -233,7 +233,7 @@ for full DDL.
   5. Listeners bind only after migration and recovery finish; any post-storage init error
      runs reverse cleanup so startup fails cleanly.
 - **Schema migrations (`sqliteMigration.ts`):** rejects databases newer than
-  `SCHEMA_VERSION = 38`, ensures base schema idempotently, and commits each version
+  `SCHEMA_VERSION = 39`, ensures base schema idempotently, and commits each version
   sequentially (ignoring only exact duplicate object/column errors; I/O or corruption
   aborts without marking complete). Resumable data backfills commit keyset cursors in
   `migration_progress` (500 rows or 8 MiB per transaction, stderr progress logs).
@@ -286,11 +286,13 @@ for full DDL.
 - **Completed retention:** `completedRetentionMs` (default `null`; when set, deletes at
   most 1,000 rows per 10 s tick). Deleted pages return to SQLite's freelist; reclaiming
   filesystem space requires an offline `VACUUM`.
-- **Active v38 indexes:** `idx_jobs_queue_created`, `idx_jobs_queue_state_created`,
+- **Active v39 indexes:** `idx_jobs_queue_created`, `idx_jobs_queue_state_created`,
   partial `idx_jobs_run_at WHERE state IN ('waiting','prioritized','waiting-children','delayed')`,
   `idx_jobs_state_started`, `idx_jobs_completed_retention`,
-  `idx_jobs_completed_retention_global`, `idx_dependency_completions_queue`, and `dlq`
-  indexes on `queue`, `job_id`, and `entered_at`.
+  `idx_jobs_completed_retention_global`, `idx_flow_failures_child`,
+  `idx_dependency_completions_queue`, and `dlq` indexes on `queue`, `job_id`, and
+  `entered_at`. `SqliteCompleted` caches its cleanup statements, single-queue count
+  statement, candidate page statements, and transaction wrapper lazily per connection.
 
 ## Related Docs
 

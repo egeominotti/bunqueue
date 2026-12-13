@@ -40,8 +40,8 @@ describe('SQLite Performance Indexes', () => {
     }
   });
 
-  test('schema version is 38', () => {
-    expect(SCHEMA_VERSION).toBe(38);
+  test('schema version is 39', () => {
+    expect(SCHEMA_VERSION).toBe(39);
   });
 
   test('bounded dependency-completion table and queue index exist', () => {
@@ -140,6 +140,7 @@ describe('SQLite Performance Indexes', () => {
       'idx_jobs_queue_state_created',
       'idx_jobs_completed_retention',
       'idx_jobs_completed_retention_global',
+      'idx_flow_failures_child',
       'idx_dlq_entered_at',
     ];
     const droppedIndexes = [

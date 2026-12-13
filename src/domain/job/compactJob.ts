@@ -47,6 +47,7 @@ export class CompactJob {
   readonly createdAt: number;
   runAt: number;
   startedAt: number | null = null;
+  completedAt: number | null = null;
   attempts = 0;
   lastHeartbeat: number;
   readonly priority: number;
@@ -54,7 +55,6 @@ export class CompactJob {
   _tlTs = 0;
   _tl: JobTimelineEntry[] | undefined = undefined;
 
-  declare completedAt: number | null;
   declare readonly maxAttempts: number;
   declare readonly backoff: number;
   declare readonly backoffConfig: BackoffConfig | null;
