@@ -112,17 +112,19 @@ test('weekly dependency advisories remain scheduled after the workflow split', (
 
 test('TypeScript SDK isolates Bun parity/conformance (with PG) from runtime legs (without PG)', () => {
   const tsJob = parsedWorkflow.jobs.typescript;
+  const node20Job = parsedWorkflow.jobs['typescript-node20'];
   const runtimesJob = parsedWorkflow.jobs['typescript-runtimes'];
   expect(tsJob?.services?.postgres?.image).toBe('postgres:19.0-alpine');
+  expect(node20Job?.services).toBeUndefined();
   expect(runtimesJob?.services).toBeUndefined();
   expect(runtimesJob?.strategy?.['fail-fast']).toBe(false);
-  expect(runtimesJob?.strategy?.matrix?.runtime).toEqual(['bun-e2e', 'node', 'node20', 'deno']);
+  expect(runtimesJob?.strategy?.matrix?.runtime).toEqual(['bun-e2e', 'node', 'deno']);
+  expect(node20Job?.steps.some((step) => step.name === 'Canonical package in Node 20')).toBe(true);
   expect(
     tsJob?.steps.some((step) => step.name === 'Canonical API and shared behavior parity')
   ).toBe(true);
   expect(tsJob?.steps.some((step) => step.name === 'Protocol conformance')).toBe(true);
   const runtimeIf = (name: string) => runtimesJob?.steps.find((step) => step.name === name)?.if;
-  expect(runtimeIf('Canonical package in Node 20')).toBe("matrix.runtime == 'node20'");
   expect(runtimeIf('Canonical, integration, and e2e (node)')).toBe("matrix.runtime == 'node'");
   expect(runtimeIf('Canonical, integration, and e2e (deno)')).toBe("matrix.runtime == 'deno'");
   expect(runtimeIf('Integration, e2e, and Cloudflare Workers (bun)')).toBe(

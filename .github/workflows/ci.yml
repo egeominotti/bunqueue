@@ -111,7 +111,7 @@ jobs:
 
   typecheck:
     name: Type Check
-    needs: [changes]
+    needs: [changes, lint]
     if: needs.changes.outputs.code == 'true' || needs.changes.outputs.docs_code == 'true'
     runs-on: ubuntu-latest
     steps:
@@ -233,7 +233,7 @@ jobs:
 
   test-tcp:
     name: TCP Integration Tests
-    needs: [changes]
+    needs: [changes, lint]
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -254,7 +254,7 @@ jobs:
 
   test-embedded:
     name: Embedded Integration Tests
-    needs: [changes]
+    needs: [changes, test-core-e2e]
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -273,7 +273,7 @@ jobs:
 
   test-core-e2e:
     name: Core Public API E2E (Embedded + TCP)
-    needs: [changes]
+    needs: [changes, lint]
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -304,7 +304,14 @@ jobs:
   # ============================================
   docs:
     name: Docs Build
-    needs: [changes]
+    needs: [changes, lint]
+    if: >-
+      !cancelled() &&
+      needs.changes.result == 'success' &&
+      (needs.lint.result == 'success' ||
+        (needs.changes.outputs.code == 'false' &&
+          needs.changes.outputs.docs_code == 'false' &&
+          needs.lint.result == 'skipped'))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -371,9 +378,10 @@ jobs:
 
   test-websocket:
     name: WebSocket/SSE Integration Tests
-    needs: [changes]
+    needs: [changes, test-core-e2e]
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 

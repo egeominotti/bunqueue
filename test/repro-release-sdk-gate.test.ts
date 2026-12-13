@@ -1,7 +1,14 @@
 import { describe, expect, test } from 'bun:test';
 
 const root = `${import.meta.dir}/..`;
-const sdkNames = ['typescript', 'typescript-runtimes', 'python', 'go', 'rust'] as const;
+const sdkNames = [
+  'typescript',
+  'typescript-node20',
+  'typescript-runtimes',
+  'python',
+  'go',
+  'rust',
+] as const;
 const qualityJobs = [
   'lint',
   'typecheck',

@@ -1,6 +1,16 @@
 {
   "versions": {
-    "2.9.31": {},
+    "2.9.31": {
+      "tag": true,
+      "release": true,
+      "npm": true,
+      "docker": true,
+      "previousTag": "v2.9.30",
+      "author": "egeominotti",
+      "contributors": [
+        "egeominotti"
+      ]
+    },
     "2.9.30": {
       "tag": true,
       "release": true,

@@ -371,16 +371,59 @@ jobs:
         if: always()
         run: rm -rf sdk/rust/target/debug/incremental sdk/rust/target/package
 
+  # Node 20 canonical leg (~30s) runs in Wave 1 without PostgreSQL and unlocks the
+  # remaining non-PG runtime legs in Wave 2 so total Wave-1 jobs fit GitHub's 20-runner cap.
+  typescript-node20:
+    name: TypeScript (node20)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '20'
+      - name: Install server deps (for bun src/main.ts)
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Install + build SDK
+        working-directory: sdk/typescript
+        run: |
+          set -euo pipefail
+          bun install --frozen-lockfile --ignore-scripts
+          bun ../../scripts/build-portable-client.ts
+      - name: Canonical package in Node 20
+        working-directory: sdk/typescript
+        run: |
+          set -euo pipefail
+          logs=$(mktemp -d)
+          trap 'rm -rf "$logs"' EXIT
+          node tests/canonical-queue.mjs >"$logs/queue.log" 2>&1 &
+          pid_q=$!
+          node tests/canonical-worker.mjs >"$logs/worker.log" 2>&1 &
+          pid_w=$!
+          node tests/canonical-e2e.mjs >"$logs/e2e.log" 2>&1 &
+          pid_e=$!
+          rc=0
+          wait "$pid_q" || rc=1
+          wait "$pid_w" || rc=1
+          wait "$pid_e" || rc=1
+          cat "$logs/queue.log" "$logs/worker.log" "$logs/e2e.log"
+          exit "$rc"
+
   # Non-Bun runtime legs and Bun e2e/workers never connect to PostgreSQL, so running
-  # them in a separate job avoids starting 4 unused postgres:19.0-alpine containers.
+  # them in a separate Wave-2 job avoids starting 3 unused postgres:19.0-alpine containers
+  # and keeps Wave 1 at <=20 concurrent jobs on GitHub-hosted runners.
   typescript-runtimes:
     name: TypeScript (${{ matrix.runtime }})
+    needs: [typescript-node20]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        runtime: [bun-e2e, node, node20, deno]
+        runtime: [bun-e2e, node, deno]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -389,7 +432,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         if: matrix.runtime != 'deno'
         with:
-          node-version: ${{ matrix.runtime == 'node20' && '20' || '22' }}
+          node-version: '22'
       - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
         if: matrix.runtime == 'deno'
         with:
@@ -412,25 +455,6 @@ jobs:
           # Full API declaration parity and lint/typecheck are enforced on the `bun` leg
           # and required by sdk-gate; other runtime legs only need the portable build.
           bun ../../scripts/build-portable-client.ts
-      - name: Canonical package in Node 20
-        if: matrix.runtime == 'node20'
-        working-directory: sdk/typescript
-        run: |
-          set -euo pipefail
-          logs=$(mktemp -d)
-          trap 'rm -rf "$logs"' EXIT
-          node tests/canonical-queue.mjs >"$logs/queue.log" 2>&1 &
-          pid_q=$!
-          node tests/canonical-worker.mjs >"$logs/worker.log" 2>&1 &
-          pid_w=$!
-          node tests/canonical-e2e.mjs >"$logs/e2e.log" 2>&1 &
-          pid_e=$!
-          rc=0
-          wait "$pid_q" || rc=1
-          wait "$pid_w" || rc=1
-          wait "$pid_e" || rc=1
-          cat "$logs/queue.log" "$logs/worker.log" "$logs/e2e.log"
-          exit "$rc"
       - name: Canonical, integration, and e2e (node)
         if: matrix.runtime == 'node'
         working-directory: sdk/typescript
@@ -511,12 +535,13 @@ jobs:
     name: SDK gate
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    needs: [typescript, typescript-runtimes, python, go, rust]
+    needs: [typescript, typescript-node20, typescript-runtimes, python, go, rust]
     if: ${{ always() }}
     steps:
       - name: Require every official SDK
         env:
           TYPESCRIPT_RESULT: ${{ needs.typescript.result }}
+          TYPESCRIPT_NODE20_RESULT: ${{ needs.typescript-node20.result }}
           TYPESCRIPT_RUNTIMES_RESULT: ${{ needs.typescript-runtimes.result }}
           PYTHON_RESULT: ${{ needs.python.result }}
           GO_RESULT: ${{ needs.go.result }}
@@ -524,7 +549,7 @@ jobs:
         run: |
           set -euo pipefail
           for result in \
-            "$TYPESCRIPT_RESULT" "$TYPESCRIPT_RUNTIMES_RESULT" "$PYTHON_RESULT" \
-            "$GO_RESULT" "$RUST_RESULT"; do
+            "$TYPESCRIPT_RESULT" "$TYPESCRIPT_NODE20_RESULT" "$TYPESCRIPT_RUNTIMES_RESULT" \
+            "$PYTHON_RESULT" "$GO_RESULT" "$RUST_RESULT"; do
             test "$result" = success
           done

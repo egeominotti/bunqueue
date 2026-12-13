@@ -18,8 +18,19 @@ type Step = {
 };
 type Job = {
   if?: string;
+  needs?: string | string[];
   outputs?: Record<string, string>;
   steps?: Step[];
+  'timeout-minutes'?: number;
+  strategy?: {
+    matrix?: {
+      shard?: number[];
+      postgres?: unknown[];
+      batch?: string[];
+      include?: unknown[];
+      runtime?: string[];
+    };
+  };
 };
 type Workflow = { jobs: Record<string, Job> };
 
@@ -254,6 +265,42 @@ describe('docs-only test selector and CI speedup invariants', () => {
     expect(prepare?.run).toContain('zip -q -9');
     expect(prepare?.run).toContain('wait "$pid" || failed=1');
     expect(prepare?.run).toContain('test "$failed" -eq 0');
+  });
+
+  test('Wave-1 concurrency stays at exactly 20 jobs and docs still runs when lint is skipped on docs-only changes', () => {
+    const matrixSize = (job: Job): number => {
+      const m = job.strategy?.matrix;
+      if (!m) return 1;
+      if (m.include && !m.shard && !m.postgres && !m.runtime) return m.include.length;
+      return (
+        (m.shard?.length ?? 1) *
+        (m.postgres?.length ?? 1) *
+        (m.batch?.length ?? 1) *
+        (m.runtime?.length ?? 1)
+      );
+    };
+    const asNeeds = (job: Job) =>
+      !job.needs ? [] : Array.isArray(job.needs) ? job.needs : [job.needs];
+    const ciWave1 = Object.entries(ci.jobs)
+      .filter(([name, job]) => {
+        const deps = asNeeds(job);
+        return name !== 'sdk' && deps.length === 1 && deps[0] === 'changes';
+      })
+      .reduce((sum, [, job]) => sum + matrixSize(job), 0);
+    const sdkWave1 = Object.entries(sdk.jobs)
+      .filter(([, job]) => asNeeds(job).length === 0)
+      .reduce((sum, [, job]) => sum + matrixSize(job), 0);
+    expect(ciWave1 + sdkWave1).toBe(20);
+    expect(ci.jobs.docs?.needs).toEqual(['changes', 'lint']);
+    expect(ci.jobs.docs?.if).toContain('!cancelled()');
+    expect(ci.jobs.docs?.if).toContain("needs.lint.result == 'skipped'");
+    expect(ci.jobs.typecheck?.needs).toEqual(['changes', 'lint']);
+    expect(ci.jobs['test-tcp']?.needs).toEqual(['changes', 'lint']);
+    expect(ci.jobs['test-core-e2e']?.needs).toEqual(['changes', 'lint']);
+    expect(ci.jobs['test-embedded']?.needs).toEqual(['changes', 'test-core-e2e']);
+    expect(ci.jobs['test-websocket']?.needs).toEqual(['changes', 'test-core-e2e']);
+    expect(ci.jobs['test-websocket']?.['timeout-minutes']).toBe(15);
+    expect(sdk.jobs['typescript-runtimes']?.needs).toEqual(['typescript-node20']);
   });
 
   test('SDK build delegation and bounded caches stay in sync with package scripts', () => {

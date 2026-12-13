@@ -453,11 +453,14 @@ GitHub Actions uses fresh VMs with pinned Bun (`1.4.5`) and frozen lockfiles:
   methods across embedded and real TCP SQLite runtimes with zero test doubles
   ([Core Public API E2E](./features/core-public-api-e2e.md)).
 - **`.github/workflows/sdk.yml`:** reusable 4-language gate (`python`, `typescript` Bun
-  parity + conformance with PostgreSQL 19.0, `go`, `rust`, and `typescript-runtimes`
-  `bun-e2e`/`node`/`node20`/`deno` without unused Postgres containers) running native
-  test suites and SQLite + PostgreSQL conformance in parallel with buffered per-suite
-  logs, pre-built Rust conformance driver binary (no Cargo lock contention), SHA-pinned
-  `actions/cache`, and batched `declarationProgramBatch()` parity checks.
+  parity + conformance with PostgreSQL 19.0, `go`, `rust`, `typescript-node20`, and
+  Wave-2 `typescript-runtimes` `bun-e2e`/`node`/`deno` without unused Postgres containers)
+  running native test suites and SQLite + PostgreSQL conformance in parallel with buffered
+  per-suite logs, pre-built Rust conformance driver binary (no Cargo lock contention),
+  SHA-pinned `actions/cache`, and batched `declarationProgramBatch()` parity checks.
+  Together with `ci.yml`'s Wave-2 staging (`typecheck`, `test-tcp`, `test-core-e2e`, and
+  `docs` after `lint`, plus `test-embedded`/`test-websocket` after `test-core-e2e`),
+  Wave 1 stays at exactly 20 jobs so heavy suites never queue behind GitHub's 20-runner cap.
 - **Release, Docker, binary, and npm publication:** all published artifacts of a run build
   from one verified `source_sha`, binary builds (`build`, 8 targets) and native Docker
   smoke tests (`docker-test`, 4 variants x amd64/arm64) run in parallel after
