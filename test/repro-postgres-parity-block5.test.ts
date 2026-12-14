@@ -251,26 +251,50 @@ describe.skipIf(!postgresUrl)('PostgreSQL HA BullMQ Parity Block 5', () => {
         autoBatch: { enabled: false },
       });
       const raceSeen: number[] = [];
+      let releaseFirst!: () => void;
+      const firstReleased = new Promise<void>((resolve) => {
+        releaseFirst = resolve;
+      });
       const raceW = new Worker<{ n: number }, number>(
         'pg-b5-race',
         async (job) => {
           raceSeen.push(job.data.n);
-          await Bun.sleep(15);
+          if (job.data.n === 1) {
+            await firstReleased;
+          } else {
+            await Bun.sleep(15);
+          }
           return job.data.n;
         },
         { embedded: false, connection: connB }
       );
       workers.push(raceW as unknown as Worker);
       try {
-        await Promise.all(
-          Array.from({ length: 12 }, (_, idx) =>
+        // Synchronize job 1 into active state on Broker B before firing the concurrent burst
+        // on Broker A so keepLastIfActive always hits an active job instead of deduplicating
+        // all 12 pushes while job 1 is still waiting.
+        await raceQ.add(
+          'r',
+          { n: 1 },
+          { deduplication: { id: 'pg-race-key', keepLastIfActive: true } }
+        );
+        await waitUntil(() => raceSeen.includes(1), 'pg keepLastIfActive job 1 active');
+        await raceQ.add(
+          'r',
+          { n: 2 },
+          { deduplication: { id: 'pg-race-key', keepLastIfActive: true } }
+        );
+        const burst = Promise.all(
+          Array.from({ length: 10 }, (_, idx) =>
             raceQ.add(
               'r',
-              { n: idx + 1 },
+              { n: idx + 3 },
               { deduplication: { id: 'pg-race-key', keepLastIfActive: true } }
             )
           )
         );
+        releaseFirst();
+        await burst;
         await waitUntil(
           async () =>
             raceSeen.length >= 2 &&
@@ -278,11 +302,14 @@ describe.skipIf(!postgresUrl)('PostgreSQL HA BullMQ Parity Block 5', () => {
             (await raceQ.getActiveCount()) === 0,
           'pg keepLastIfActive concurrent stress'
         );
-        // Under concurrent Promise.all, commit order of the 12 pushes is non-deterministic,
-        // but zero AB-BA deadlocks occur, all executed values are in 1..12, and the queue drains cleanly.
+        // Under concurrent Promise.all, commit order of pushes 3..12 is non-deterministic,
+        // but zero AB-BA deadlocks occur, job 1 + at least one successor run with values in 1..12,
+        // and the queue drains cleanly.
+        expect(raceSeen[0]).toBe(1);
         expect(raceSeen.length).toBeGreaterThanOrEqual(2);
         expect(raceSeen.every((n) => n >= 1 && n <= 12)).toBe(true);
       } finally {
+        releaseFirst();
         await raceQ.disconnect();
       }
 

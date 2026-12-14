@@ -65,8 +65,9 @@
       "name": "Fix timing race in Block 5 PostgreSQL keepLastIfActive concurrent stress test",
       "description": "In CI run 48862079651 (commit 274d8d3e, attempt 1 failed PostgreSQL 19.0 Integration Tests; attempt 2 GREEN), test/repro-postgres-parity-block5.test.ts:274 timed out waiting for raceSeen.length >= 2 because all 12 Promise.all(raceQ.add(...)) pushes raced ahead of raceW pulling the first job, collapsing into 1 waiting job instead of hitting active keepLastIfActive. Synchronize job 1 active state before firing the concurrent batch.",
       "dependencies": [],
-      "status": "not-started",
-      "evidence": "Observed again 2026-12-14 in CI workflow_dispatch run https://github.com/egeominotti/bunqueue/actions/runs/49203862843 attempt 1 (PostgreSQL 17.x cluster, test/repro-postgres-parity-block5.test.ts:274); passed on attempt 2 rerun.",
+      "status": "in-progress",
+      "branch": "fix-block5-pg-keep-last-if-active-test-race",
+      "evidence": "Observed across CI runs 48862079651, 49108809349, 49203862843, and 49302790081 (attempt 1 & 2 on PG 19.0 cluster). Fixing test/repro-postgres-parity-block5.test.ts by holding job 1 active on Broker B before firing job 2 + concurrent burst + release.",
       "issue": null
     },
     {
@@ -1343,6 +1344,16 @@
       "dependencies": [],
       "status": "done",
       "evidence": "2026-11-13, base 2f1ad824; lands in the commit that adds this entry. bun run test:sandbox green on tree 4ab265ea (unit 11750 pass / 0 fail / 402 skip, tcp 553/0, embedded 349/0; artifacts/test-sandbox/2026-11-13T15-06-14.213Z/), the only change after it being this state update; skeptic CONDITIONAL on this gate and this state fix, both now done. Host checks before the gate: Delivered by sandboxed-worker-missing-cases in this change-set",
+      "issue": null
+    },
+    {
+      "id": "sandboxed-phase2-manual-fail-event-race",
+      "name": "Wait for local failed event after manual moveToFailed in test/sandboxed-phase2-api-parity.test.ts",
+      "description": "Reproduce first under parallel Linux sandbox execution (bun test --parallel=4): test/sandboxed-phase2-api-parity.test.ts:466 ('handles unawaited RPCs, bare DelayedError, active-listener cancel, manual transitions, and scale-down-then-up' [embedded]) flaked with expect(failed.get(jMF.id)?.message).toBe('manual-boom') receiving undefined because waitForState(queue, jMF.id, 'failed') observed the broker moveToFailed transition before the worker thread returned IPC settlement to emit the local 'failed' event.",
+      "dependencies": [],
+      "status": "not-started",
+      "branch": null,
+      "evidence": "Observed 2026-12-14 in Docker test:sandbox unit run artifacts/test-sandbox/2026-12-14T14-09-14.261Z/unit.log:14124-14132 on tree 6418a7d7 (unrelated untouched file; TCP leg passed in the same run).",
       "issue": null
     },
     {
