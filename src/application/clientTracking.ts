@@ -14,6 +14,12 @@ import type { LockContext } from './types';
 
 export { detachEndedClientJob, registerClientJob, unregisterClientJob } from './clientOwnership';
 
+/** Options controlling error cleanup for `releaseClientJobs`. */
+export interface ReleaseClientJobsOptions {
+  /** Keep unreleased client tracking entries on throw so retries or force-release can act on them. */
+  readonly preserveOnError?: boolean;
+}
+
 /**
  * A disconnecting client may release only a delivery it still owns, and only
  * when no renewal proves a worker is still holding it.
@@ -42,7 +48,11 @@ function isReleasable(clientId: string, jobId: JobId, ctx: LockContext): boolean
  * this client's to release. The rule is checked when collecting and again
  * under the shard and processing write locks.
  */
-export async function releaseClientJobs(clientId: string, ctx: LockContext): Promise<number> {
+export async function releaseClientJobs(
+  clientId: string,
+  ctx: LockContext,
+  options?: ReleaseClientJobsOptions
+): Promise<number> {
   const jobs = ctx.clientJobs.get(clientId);
   if (!jobs || jobs.size === 0) {
     dropClient(clientId, ctx);
@@ -89,6 +99,7 @@ export async function releaseClientJobs(clientId: string, ctx: LockContext): Pro
   }
 
   let released = 0;
+  let threw = false;
   const now = Date.now();
 
   try {
@@ -121,12 +132,17 @@ export async function releaseClientJobs(clientId: string, ctx: LockContext): Pro
     }
 
     return released;
+  } catch (error) {
+    threw = true;
+    throw error;
   } finally {
-    // Always clear client tracking, even if locking failed mid-flight.
-    // Prevents a leak in ctx.clientJobs that would otherwise accumulate
-    // across every TCP disconnect that hit a lock timeout. Jobs left in
-    // 'active' state will be recovered by the stall detector on its next tick.
-    dropClient(clientId, ctx);
+    // Clear client tracking on completion, or on error for single-shot callers
+    // that do not retry/fall back to forceReleaseClientJobs(). Retry loops pass
+    // preserveOnError: true so unreleased jobs stay visible to later attempts
+    // and to the forceReleaseClientJobs() fallback.
+    if (!threw || !options?.preserveOnError) {
+      dropClient(clientId, ctx);
+    }
   }
 }
 
@@ -162,9 +178,9 @@ export function forceReleaseClientJobs(clientId: string, ctx: LockContext): numb
 
   let touched = 0;
   for (const jobId of jobs) {
-    // Not this client's delivery any more (recovered, finished, or delivered
-    // again to another worker): its lock and timers belong to someone else.
-    if (!ownsCurrentDelivery(clientId, jobId, ctx)) continue;
+    // Skip stale deliveries and actively renewed deliveries (renewalCount > 0)
+    // being heartbeated by a live worker on another pooled connection.
+    if (!isReleasable(clientId, jobId, ctx)) continue;
     // Drop this delivery's lock token so it cannot survive the disconnect.
     ctx.jobLocks.delete(jobId);
 

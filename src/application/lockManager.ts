@@ -41,14 +41,9 @@ export {
   releaseClientJobs,
   forceReleaseClientJobs,
 } from './clientTracking';
+export type { ReleaseClientJobsOptions } from './clientTracking';
 
-/**
- * Check and handle expired locks.
- * Jobs with expired locks are requeued for retry.
- *
- * Uses proper locking to prevent race conditions.
- * Lock hierarchy: shards[N] -> processingShards[N] (per CLAUDE.md)
- */
+/** Check and handle expired locks, requeuing jobs for retry. Lock order: shards[N] -> processingShards[N]. */
 export async function checkExpiredLocks(ctx: LockContext): Promise<void> {
   const now = Date.now();
   const expiredLocks = getExpiredJobLocks(ctx.jobLocks);

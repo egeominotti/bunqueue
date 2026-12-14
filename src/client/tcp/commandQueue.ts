@@ -93,28 +93,34 @@ export class CommandQueue {
     return true;
   }
 
-  rejectAll(error: Error): void {
-    for (const command of this.pendingCommands.values()) {
+  rejectInFlight(error: Error): void {
+    const inFlight = [...this.inFlightByReqId.values()];
+    this.inFlightByReqId.clear();
+    for (const command of inFlight) {
       command.timeout.clear();
       command.promise?.catch(() => {});
       command.reject(error);
     }
+
+    if (this.currentCommand) {
+      const current = this.currentCommand;
+      this.currentCommand = null;
+      current.timeout.clear();
+      current.reject(error);
+    }
+  }
+
+  rejectAll(error: Error): void {
+    const pending = [...this.pendingCommands.values()];
     this.pendingCommands.clear();
     this.pendingQueue = [];
     this.queueHead = 0;
-
-    for (const command of this.inFlightByReqId.values()) {
+    for (const command of pending) {
       command.timeout.clear();
       command.promise?.catch(() => {});
       command.reject(error);
     }
-    this.inFlightByReqId.clear();
-
-    if (this.currentCommand) {
-      this.currentCommand.timeout.clear();
-      this.currentCommand.reject(error);
-      this.currentCommand = null;
-    }
+    this.rejectInFlight(error);
   }
 
   clearCurrent(error?: Error): void {

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Graceful `Worker.Close()` / `Worker.Stop()` lease preservation during drain (`worker.go`, `worker_poll.go`, `worker_process.go`):** Keep the `PULLB` connection open while active leases (`hasActiveLeasesLocked()`) are draining instead of interrupting it before `inFlight.Wait()`, preventing the broker from immediately requeuing unrenewed (`renewalCount === 0`) deliveries on socket disconnect. Interrupt `PULLB` immediately when idle or once the final active lease finishes or transitions so blocked 30 s long-polls exit promptly after drain, and release any late post-stop `PULLB` batch back to waiting via best-effort `MoveToWait` without executing it (`worker_close_drain_regression_test.go`).
+
 ### Added
 
 - BullMQ backoff jitter and custom worker backoff strategies (`C26`): add `BackoffOptions` (`Type`, `Delay`, `MaxDelay`, `Jitter`) and `BackoffStrategy` callback type, validate `backoff.jitter` in `[0, 1]` before wire I/O in `optionsToWire`, `applySchedulerJobOpts`, and `jsSafe`, add optional `WorkerOptions.BackoffStrategy` invoked on retryable custom `backoffConfig.type` failures (forwarding `FAIL.retryDelay` for `>= 0`, marking `unrecoverable` for `-1`, and emitting `"error"` with broker fallback on panic or `< -1`), and wire `backoffStrategy` (`linear150`, `zero`, `abort`) in `sdk/conformance/drivers/go/process.go`.

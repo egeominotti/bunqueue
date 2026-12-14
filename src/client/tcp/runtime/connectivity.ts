@@ -92,8 +92,8 @@ export abstract class TcpClientConnectivity extends TcpClientState {
     let released = false;
     let established = false;
     let closedBeforeEstablished = false;
+    let socket: SocketWrapper | null = null;
     const current = () => generation === this.generation && !released;
-    let socket: SocketWrapper;
     try {
       ({ socket } = await this.openConnection(
         {
@@ -108,11 +108,14 @@ export abstract class TcpClientConnectivity extends TcpClientState {
             if (current()) this.handleData(frame);
           },
           onClose: () => {
+            if (!current()) return;
             if (!established) {
               closedBeforeEstablished = true;
+              if (socket && this.socket === socket) this.socket = null;
+              this.commands.rejectInFlight(new Error('Connection lost'));
               return;
             }
-            if (current()) this.handleClose();
+            this.handleClose();
           },
           onError: (error) => {
             if (current()) this.emit('error', error);
@@ -130,7 +133,6 @@ export abstract class TcpClientConnectivity extends TcpClientState {
       this.release(socket);
       throw new Error('Connection lost');
     }
-    established = true;
     this.socket = socket;
 
     if (this.options.token) {
@@ -143,8 +145,14 @@ export abstract class TcpClientConnectivity extends TcpClientState {
         throw stillCurrent ? error : this.retiredError();
       }
       if (!current()) this.abandon(socket);
+      if (closedBeforeEstablished) {
+        released = true;
+        this.release(socket);
+        throw new Error('Connection lost');
+      }
     }
 
+    established = true;
     this.connected = true;
     this.connecting = false;
     this.health.recordConnected();

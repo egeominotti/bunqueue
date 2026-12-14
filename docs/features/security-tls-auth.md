@@ -1,6 +1,6 @@
 # Security: TLS, Auth, CORS
 
-> **Category:** Infrastructure · **Source:** `src/infrastructure/server/{tls,tlsReload,httpListener,httpAuth,http,tcp,handler}.ts`, `src/config/{resolve,auth,cloud}.ts`, `src/client/{resolveToken.ts,tcp/transport.ts,tcp/poolKey.ts}`, `src/shared/{hash,webhookValidation}.ts`, `src/application/webhookManager.ts`, `src/infrastructure/cloud/httpSender.ts`
+> **Category:** Infrastructure · **Source:** `src/infrastructure/server/{tls,tlsReload,httpListener,httpAuth,http,tcp,handler}.ts`, `src/config/{resolve,auth,cloud}.ts`, `src/client/{resolveToken.ts,tcp/tls.ts,tcp/transport.ts,tcp/poolKey.ts}`, `src/shared/{hash,webhookValidation}.ts`, `src/application/webhookManager.ts`, `src/infrastructure/cloud/httpSender.ts`
 
 ## Purpose & Scope
 
@@ -20,9 +20,9 @@ Delegated: per-client rate limiting ([Rate Limiting](./rate-limiting-and-concurr
   - Step 4: commits all swaps and retires old listeners gracefully (`stop(false)` / `stop()`), keeping established connections open on their original cert while new handshakes get the renewed cert.
   - **Docker note:** `docker kill -s HUP` marks containers without a declared `STOPSIGNAL` as manually stopped; prefer `docker exec <c> kill -HUP 1` or `--stop-signal SIGTERM` (required for distroless).
 
-## Client TLS & Verification (`client/tcp/transport.ts`)
+## Client TLS & Verification (`client/tcp/tls.ts`, `client/tcp/transport.ts`)
 
-`buildClientTls` maps `tls: true` (system CAs) or `{ rejectUnauthorized?, ca?, caFile?, cert?, certFile?, key?, keyFile?, passphrase?, servername? }` (reading `caFile` as `Buffer` bytes via `readFileSync`). Because `Bun.connect` does not auto-reject unauthorized peers, `createConnection` resolves TLS sockets on `handshake` (not `open`) and rejects with `TLS verification failed` on any non-null `authorizationError` unless `rejectUnauthorized: false` is explicitly set. Pool keys hash inline PEM fields alongside file paths and options so distinct TLS configs never share sockets.
+`buildClientTls` maps `tls: true` (system CAs) or `{ rejectUnauthorized?, ca?, caFile?, cert?, certFile?, key?, keyFile?, passphrase?, servername? }` (reading `caFile` as `Buffer` bytes via `readFileSync`). Because `Bun.connect` does not auto-reject unauthorized peers, `createConnection` resolves TLS sockets on `handshake` (not `open`) and rejects with `TLS verification failed` on any non-null `authorizationError` unless `rejectUnauthorized: false` is explicitly set. Even with `rejectUnauthorized: false`, `isTlsTransportFailure` still fails closed (`TLS handshake failed`) when `handshake` reports `!success` for a transport/protocol error (`ECONNRESET`, `EPROTO`, `ETIMEDOUT`, `EPIPE`, `ECONNABORTED`, `ERR_SSL_*`, `ERR_SOCKET_*`) or when no TLS cipher was negotiated (`getCipher()?.name` empty), while allowing completed TLS sessions with untrusted/self-signed certificates. Pool keys hash inline PEM fields alongside file paths and options so distinct TLS configs never share sockets.
 
 ## Authentication, Blank-Token Defense & CORS
 

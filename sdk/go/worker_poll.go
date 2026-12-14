@@ -147,6 +147,15 @@ func (w *Worker) pollOnce() error {
 	}
 	deliveryIDs := make([]uint64, len(batch))
 	w.mu.Lock()
+	if w.stopped {
+		shouldInterruptPull := !w.hasActiveLeasesLocked()
+		w.mu.Unlock()
+		w.releaseStoppedPullBatch(batch)
+		if shouldInterruptPull {
+			w.Connection.interrupt()
+		}
+		return nil
+	}
 	w.wasBusy = true
 	for i, item := range batch {
 		w.nextDelivery++
@@ -235,6 +244,21 @@ func (w *Worker) lastPullGenerationSnapshot() int {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.lastPullGeneration
+}
+
+const stoppedPullReleaseTimeout = time.Second
+
+func (w *Worker) releaseStoppedPullBatch(batch []pulledJob) {
+	for _, item := range batch {
+		_, err := w.commandConnection.CallTimeout(map[string]any{
+			"cmd":   "MoveToWait",
+			"id":    item.id,
+			"token": item.token,
+		}, stoppedPullReleaseTimeout)
+		if err != nil && isConnectionOrTimeoutError(err) {
+			return
+		}
+	}
 }
 
 func (w *Worker) setLastPullGeneration(gen int) {

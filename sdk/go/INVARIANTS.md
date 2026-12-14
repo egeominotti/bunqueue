@@ -91,10 +91,14 @@ commands are summarized in [CLAUDE.md](CLAUDE.md).
   leases and lifecycle state remain synchronized, including during concurrent
   `Stop`/`Close`. `Worker.Run()` guards against duplicate concurrent runs
   (`ErrWorkerAlreadyRunning`), `Stop()` before `Run()` exits immediately,
-  `Stop()`/`Close()` interrupt in-flight `PULLB` and hung startup/poll or
-  post-drain `heartbeatConnection` calls promptly, `Close()` drains in-flight
-  jobs while keeping job heartbeats alive, and `"closed"` is emitted once
-  outside `closeOnce` so re-entrant `Close()` never deadlocks.
+  `Stop()`/`Close()` interrupt idle `PULLB` and hung startup/poll or post-drain
+  `heartbeatConnection` calls promptly while keeping `PULLB` open until active
+  leases (`hasActiveLeasesLocked()`) finish or transition so unrenewed
+  deliveries are not prematurely requeued on broker disconnect, late post-stop
+  `PULLB` batches are released via best-effort `MoveToWait` without executing,
+  `Close()` drains in-flight jobs while keeping job heartbeats alive, and
+  `"closed"` is emitted once outside `closeOnce` so re-entrant `Close()` never
+  deadlocks.
 - A worker registers on `heartbeatConnection` (serialized by `registerMu`,
   recording the exact connection generation returned under `Connection.mu`)
   before pulling, after pull-connection reconnects (disconnecting stale

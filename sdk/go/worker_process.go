@@ -159,14 +159,19 @@ func (w *Worker) failJob(deliveryID uint64, job *Job, token string, procErr erro
 func (w *Worker) markDeliveryTransitioned(deliveryID uint64) {
 	w.mu.Lock()
 	var shouldFlush bool
+	var shouldInterruptPull bool
 	if entry, ok := w.active[deliveryID]; ok {
 		entry.transitioned = true
 		w.active[deliveryID] = entry
 		w.retireAckEligibilityLocked(deliveryID)
 		w.notifyActiveChanged()
 		shouldFlush = w.maybeTriggerAckFlushLocked()
+		shouldInterruptPull = w.stopped && !w.hasActiveLeasesLocked()
 	}
 	w.mu.Unlock()
+	if shouldInterruptPull {
+		w.Connection.interrupt()
+	}
 	if shouldFlush {
 		go w.runAckFlushLoop()
 	}
@@ -178,7 +183,11 @@ func (w *Worker) finishJob(deliveryID uint64, _ string, _ string) {
 	delete(w.active, deliveryID)
 	w.notifyActiveChanged()
 	shouldFlush := w.maybeTriggerAckFlushLocked()
+	shouldInterruptPull := w.stopped && !w.hasActiveLeasesLocked()
 	w.mu.Unlock()
+	if shouldInterruptPull {
+		w.Connection.interrupt()
+	}
 	if shouldFlush {
 		go w.runAckFlushLoop()
 	}

@@ -1,15 +1,18 @@
-import { readFileSync } from 'node:fs';
-import { isIP } from 'node:net';
 import type { Socket } from 'bun';
 import { FrameParser, FrameSizeError } from '../../infrastructure/server/protocol';
 import { SocketWriteQueue } from '../../infrastructure/server/socketWriteQueue';
 import { safeTimeout, type SafeTimer } from '../../shared/timers';
+import {
+  buildClientTls,
+  isTlsTransportFailure,
+  stripBrackets,
+  tlsRequiresVerification,
+} from './tls';
 import type { ClientTlsOptions, SocketWrapper } from './types';
 
-export const CLIENT_MAX_WRITE_QUEUE_BYTES = 64 * 1024 * 1024 + 4;
+export { buildClientTls, stripBrackets, tlsRequiresVerification };
 
-export const stripBrackets = (host: string): string =>
-  host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
+export const CLIENT_MAX_WRITE_QUEUE_BYTES = 64 * 1024 * 1024 + 4;
 
 /**
  * Socket events of one attempt. A failed attempt (refused, timed out, TLS rejected)
@@ -33,45 +36,6 @@ export interface ConnectionTarget {
   port?: number;
   socketPath?: string;
   tls?: boolean | ClientTlsOptions;
-}
-
-export function buildClientTls(
-  tls: boolean | ClientTlsOptions | undefined,
-  host?: string
-): true | Record<string, unknown> | undefined {
-  if (!tls) return undefined;
-  const bareHost = host ? stripBrackets(host) : host;
-  const defaultServerName = bareHost && isIP(bareHost) === 0 ? bareHost : undefined;
-  if (tls === true) return defaultServerName ? { serverName: defaultServerName } : true;
-  const serverName = tls.servername ?? defaultServerName;
-  const ca =
-    tls.ca !== undefined ? tls.ca : tls.caFile !== undefined ? readFileSync(tls.caFile) : undefined;
-  const cert =
-    tls.cert !== undefined
-      ? tls.cert
-      : tls.certFile !== undefined
-        ? readFileSync(tls.certFile)
-        : undefined;
-  const key =
-    tls.key !== undefined
-      ? tls.key
-      : tls.keyFile !== undefined
-        ? readFileSync(tls.keyFile)
-        : undefined;
-  return {
-    ...(tls.rejectUnauthorized !== undefined && { rejectUnauthorized: tls.rejectUnauthorized }),
-    ...(ca !== undefined && { ca }),
-    ...(cert !== undefined && { cert }),
-    ...(key !== undefined && { key }),
-    ...(tls.passphrase !== undefined && { passphrase: tls.passphrase }),
-    ...(serverName !== undefined && { serverName }),
-  };
-}
-
-export function tlsRequiresVerification(tls: boolean | ClientTlsOptions | undefined): boolean {
-  if (!tls) return false;
-  if (tls === true) return true;
-  return tls.rejectUnauthorized !== false;
 }
 
 type AttemptState = 'pending' | 'open' | 'failed';
@@ -218,6 +182,12 @@ export function createConnection(
           } catch {
             // Socket is already closing.
           }
+          return;
+        }
+        if (!success && isTlsTransportFailure(socket, authorizationError)) {
+          const reason = authorizationError?.message ?? 'handshake failed';
+          fail(new Error(`TLS handshake failed for ${targetDescription}: ${reason}`), false);
+          terminate(socket);
           return;
         }
         handshakeOk = true;

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Preserve queued commands on socket close during `Auth` (`src/client/tcp/commandQueue.ts`, `src/client/tcp/runtime/connectivity.ts`):** Defer setting `established = true` until `authenticate()` succeeds and reject only in-flight `Auth` via `CommandQueue.rejectInFlight('Connection lost')` on pre-established socket close, so queued user commands survive transient mid-`Auth` drops when `autoReconnect` is enabled and `getState()` transitions to `'disconnected'` before rejecting queued commands when `autoReconnect: false`.
+
 ### Testing
 
 - **Zero-mock TypeScript SDK test suite (`sdk/typescript/tests/real-tcp-proxy.ts`):** Eliminated all fake `Connection`/`Queue`/`Worker`/`Job`/`Broker` doubles, inline scripted MsgPack servers, and method monkey-patches across `38` TypeScript SDK test files (plus removed `mockTcpScopeIds` from portable client sources), migrating every unit, property, and E2E test to run against a real spawned `bunqueue` broker with transparent loopback TCP/UDS proxies for wire-level fault injection.

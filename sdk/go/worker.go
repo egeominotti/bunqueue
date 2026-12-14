@@ -179,9 +179,8 @@ func NewWorker(queue string, processor Processor, opts WorkerOptions) *Worker {
 	}
 }
 
-// On registers an event callback: ready, active, completed, failed, error,
-// drained, closed. Callbacks run on worker goroutines; a panicking callback
-// never kills the loop.
+// On registers an event callback (ready, active, completed, failed, error, drained, closed).
+// Callbacks run on worker goroutines; a panicking callback never kills the loop.
 func (w *Worker) On(event string, fn func(...any)) *Worker {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -189,9 +188,8 @@ func (w *Worker) On(event string, fn func(...any)) *Worker {
 	return w
 }
 
-// Run blocks pulling and processing jobs until Stop() or Close() is called.
-// Returns ErrWorkerAlreadyRunning if called concurrently while already running.
-// If Stop() or Close() was already called before Run(), Run exits immediately.
+// Run blocks pulling and processing jobs until Stop() or Close() is called
+// (returning ErrWorkerAlreadyRunning on duplicate concurrent runs).
 func (w *Worker) Run() error {
 	if err := w.validateStart(); err != nil {
 		return err
@@ -238,10 +236,11 @@ func (w *Worker) Run() error {
 	return nil
 }
 
-// Stop asks the pull loop to exit promptly and lets in-flight jobs drain.
+// Stop asks the pull loop to exit and keeps PULLB open while active leases drain.
 func (w *Worker) Stop() {
 	w.mu.Lock()
 	w.signalStopLocked()
+	shouldInterruptPull := !w.hasActiveLeasesLocked()
 	var stopHb chan struct{}
 	if w.hbStarted && !w.hbWatcherStarted {
 		w.hbWatcherStarted = true
@@ -249,7 +248,9 @@ func (w *Worker) Stop() {
 		w.heartbeatWG.Add(1)
 	}
 	w.mu.Unlock()
-	w.Connection.interrupt()
+	if shouldInterruptPull {
+		w.Connection.interrupt()
+	}
 	w.heartbeatConnection.interruptIfStopped()
 	if stopHb != nil {
 		go w.watchIdleHeartbeatInterrupt(stopHb)
