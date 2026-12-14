@@ -1,6 +1,23 @@
+import { fileURLToPath } from 'node:url';
 import { UnrecoverableError } from '../errors';
 import type { IPCResponse, SandboxThread } from '../sandboxed/types';
 import type { FlowJobData, Job } from '../types';
+import { persistJobCheckpoint } from './checkpointHook';
+
+export function resolveProcessorPath(processor: string | URL): string {
+  if (processor instanceof URL) {
+    if (processor.protocol !== 'file:') {
+      throw new TypeError(
+        `Worker processor URL must use file: protocol (got ${processor.protocol})`
+      );
+    }
+    return fileURLToPath(processor);
+  }
+  if (processor.trim().length === 0) {
+    throw new TypeError('Worker processor path must be a non-empty string');
+  }
+  return processor.startsWith('file://') ? fileURLToPath(processor) : processor;
+}
 
 function buildRpcFailureError(meta: Record<string, unknown> | undefined): Error {
   const message = typeof meta?.error === 'string' ? meta.error : 'Job failed';
@@ -21,6 +38,10 @@ async function invokeWorkerSandboxRpc<T extends FlowJobData, N extends string>(
     case 'updateProgress':
       await job.updateProgress(args[0] as number);
       return undefined;
+    case 'checkpointResult':
+      (job as { returnvalue?: unknown }).returnvalue = args[0];
+      await persistJobCheckpoint(job, args[0]);
+      return true;
     case 'stream':
       return await job.stream(args[0], args[1] as { event?: string } | undefined);
     case 'updateData':
@@ -99,6 +120,8 @@ async function invokeWorkerSandboxRpc<T extends FlowJobData, N extends string>(
       return job.toJSON();
     case 'asJSON':
       return job.asJSON();
+    case 'asJSONSandbox':
+      return job.asJSONSandbox();
     default:
       throw new Error(`Unsupported sandbox RPC method: ${method}`);
   }

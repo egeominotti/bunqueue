@@ -28,7 +28,10 @@ async function pruneBatch(
       (
         groups.rate_limit IS NULL
         AND groups.rate_duration_ms IS NULL
-        AND groups.concurrency_limit IS NULL
+        AND (
+          groups.concurrency_limit IS NULL
+          OR (groups.concurrency_expires_at IS NOT NULL AND groups.concurrency_expires_at <= clock.now)
+        )
         AND groups.paused = FALSE
         AND (groups.manual_rate_limit_until IS NULL OR groups.manual_rate_limit_until <= clock.now)
         AND (
@@ -57,7 +60,10 @@ async function pruneBatch(
         OR (
           groups.rate_limit IS NULL
           AND groups.rate_duration_ms IS NULL
-          AND groups.concurrency_limit IS NULL
+          AND (
+            groups.concurrency_limit IS NULL
+            OR (groups.concurrency_expires_at IS NOT NULL AND groups.concurrency_expires_at <= clock.now)
+          )
           AND groups.paused = FALSE
           AND (groups.manual_rate_limit_until IS NULL OR groups.manual_rate_limit_until <= clock.now)
           AND (
@@ -126,7 +132,10 @@ async function pruneBatch(
         AND groups.group_id = target.group_id
         AND groups.rate_limit IS NULL
         AND groups.rate_duration_ms IS NULL
-        AND groups.concurrency_limit IS NULL
+        AND (
+          groups.concurrency_limit IS NULL
+          OR (groups.concurrency_expires_at IS NOT NULL AND groups.concurrency_expires_at <= ${now})
+        )
         AND groups.paused = FALSE
         AND (groups.manual_rate_limit_until IS NULL OR groups.manual_rate_limit_until <= ${now})
         AND (

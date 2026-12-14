@@ -1,7 +1,9 @@
 import { safeTimeout } from '../../../shared/timers';
 import { WORKER_CONSTANTS } from '../constants';
 import { isQuietPullFailure } from '../pullFailureLog';
+import { acquirePullLeasePlan, bindScalarPoolLeases, releasePoolLeases } from '../poolLease';
 import { pullEmbedded, pullTcp, type PullConfig } from '../workerPull';
+import { resolvePullBatchBudget } from './batchAssembly';
 import { WorkerBuffer } from './buffer';
 import type { WorkerDelivery } from './state';
 
@@ -13,7 +15,8 @@ import type { WorkerDelivery } from './state';
  * streak, instead of the 100 ms..30 s backoff of a permanent refusal; only `drained` is
  * not emitted, since the queue was not seen empty.
  */
-type PullResult = 'pulled' | 'empty' | 'refused';
+type PullResult =
+  'pulled' | 'empty' | 'refused' | 'refresh' | 'pool-wait' | 'rate-limited' | 'deferred';
 
 export abstract class WorkerPolling<
   T = unknown,
@@ -49,18 +52,26 @@ export abstract class WorkerPolling<
   }
 
   protected async tryProcess(): Promise<void> {
-    if (!this.running || this._closing) return;
+    if (!this.running || this._closing) {
+      this.poolLease?.releaseReserved();
+      return;
+    }
 
     let refused = false;
     try {
       let item = this.getNextEligibleJob();
+      if (item && !this.opts.batch) this.poolLease?.releaseReserved();
       if (!item) {
         if (!this.rateLimiter.canProcessWithinLimit()) {
+          this.poolLease?.releaseReserved();
           this.scheduleRateLimitPoll();
           return;
         }
         const result = await this.doPullBatch();
-        if (!this.running || this._closing) return;
+        if (!this.running || this._closing || result === 'pool-wait') return;
+        if (result === 'rate-limited') return this.scheduleRateLimitPoll();
+        if (result === 'deferred') return this.schedulePoll(10);
+        if (result === 'refresh') return this.scheduleProcessing();
         refused = result === 'refused';
         // A pull the broker answered, even with no job, ends a failure streak; otherwise
         // occasional refusals between empty polls would escalate the backoff to 30 s.
@@ -70,6 +81,7 @@ export abstract class WorkerPolling<
 
       if (item) {
         if (this.activeJobs >= this.opts.concurrency) {
+          this.poolLease?.releaseReserved();
           this.requeueItem(item);
           this.schedulePoll(10);
           return;
@@ -84,10 +96,12 @@ export abstract class WorkerPolling<
           this.rateLimitWaitSlots = 1;
           const beforeActive = this.activeJobs;
           if (!this.startJob(item)) {
+            this.poolLease?.releaseReserved();
             this.requeueItem(item);
             this.scheduleRateLimitPoll();
             return;
           }
+          this.poolLease?.releaseReserved();
           item = null;
           // Native batch mode may hold items while refilling to minSize.
           if (this.activeJobs === beforeActive) {
@@ -107,11 +121,11 @@ export abstract class WorkerPolling<
           return;
         }
         const now = performance.now();
-        if (!refused && now - this.lastDrainedEmit > 1000) {
+        if (!refused && this.pendingPull === 0 && now - this.lastDrainedEmit > 1000) {
           this.lastDrainedEmit = now;
           this.emit('drained');
         }
-        const waitTime = this.opts.pollTimeout > 0 ? 10 : this.opts.drainDelay;
+        const waitTime = !this.poolLease && this.opts.pollTimeout > 0 ? 10 : this.opts.drainDelay;
         this.schedulePoll(waitTime);
       }
     } catch (error) {
@@ -121,37 +135,70 @@ export abstract class WorkerPolling<
   }
 
   protected async doPullBatch(): Promise<PullResult> {
-    if (!this.running || this._closing) return 'empty';
-    const groupBlockedBuffer =
-      this.groupLimiter !== null && this.pendingJobsHead < this.pendingJobs.length;
-    const capacity = this.opts.batch
-      ? this.opts.concurrency * this.opts.batch.size
-      : this.opts.concurrency;
-    const maxGroupBuffered = Math.min(1000, Math.max(capacity * 4, this.opts.batchSize * 2, 32));
-    const leased = groupBlockedBuffer ? this.activeJobs : this.pulledJobIds.size;
-    const bufferRoom = groupBlockedBuffer
-      ? Math.max(0, maxGroupBuffered - this.pulledJobIds.size - this.pendingPull)
-      : Infinity;
-    const slots = Math.min(capacity - leased - this.pendingPull, bufferRoom);
-    const rateSlots = this.rateLimiter.getAvailableSlots() - this.pendingPull;
-    const configuredBatchSize =
-      this.opts.batch?.groupAffinity && this.batchAffinity === undefined ? 1 : this.opts.batchSize;
-    const batchSize = Math.min(configuredBatchSize, slots, rateSlots, 1000);
-    if (batchSize <= 0) return 'empty';
+    if (!this.running || this._closing) {
+      this.poolLease?.releaseReserved();
+      return 'empty';
+    }
+    const budget = resolvePullBatchBudget({
+      batch: this.opts.batch,
+      concurrency: this.opts.concurrency,
+      batchSize: this.opts.batchSize,
+      batchAffinity: this.batchAffinity,
+      groupLimiter: this.groupLimiter,
+      hasBuffered: this.pendingJobsHead < this.pendingJobs.length,
+      activeJobs: this.activeJobs,
+      pulledCount: this.pulledJobIds.size,
+      rateMax: this.rateLimiter.getMaxLimit(),
+      availableRateSlots: this.rateLimiter.getAvailableSlots(),
+      pendingPull: this.pendingPull,
+    });
+    if (budget.kind !== 'proceed') {
+      this.poolLease?.releaseReserved();
+      if (budget.kind === 'rate-limited') this.rateLimitWaitSlots = budget.waitSlots;
+      return budget.kind;
+    }
+    const { batchSize } = budget;
 
+    const leasePlan = acquirePullLeasePlan(
+      this.poolLease,
+      this.opts.batch !== undefined,
+      batchSize
+    );
+    if (!leasePlan) {
+      this.registerPoolWaiter();
+      return 'pool-wait';
+    }
+    const { pullCount, scalarLeases } = leasePlan;
+
+    const groupVersion = this.groupConcurrencyVersion;
     const config = this.getPullConfig();
-    this.pendingPull += batchSize;
+    this.pendingPull += pullCount;
     try {
       const items = this.embedded
-        ? await pullEmbedded(config, batchSize)
-        : await pullTcp(config, this.tcp as NonNullable<typeof this.tcp>, batchSize, this._closing);
-      if (items.length === 0) return 'empty';
-      // The broker has already leased these jobs. Record ownership before
-      // releasing the pull reservation, even if pause landed during the pull.
-      const deliveries = items.map((item) => this.trackDelivery(item));
-      if (this._closing || this.closed) {
+        ? await pullEmbedded(config, pullCount)
+        : await pullTcp(config, this.tcp as NonNullable<typeof this.tcp>, pullCount, this._closing);
+      if (items.length === 0) {
+        return this.groupConcurrencyVersion !== groupVersion ? 'refresh' : 'empty';
+      }
+      // Record broker ownership before releasing the pull reservation.
+      const markBroker =
+        config.group?.batch !== undefined && pullCount >= config.group.batch.minSize;
+      const tracked = items.map((item) => {
+        const delivery = this.trackDelivery(item);
+        if (markBroker && delivery.job.groupId !== null) delivery.brokerBatch = true;
+        return delivery;
+      });
+      const { bound: deliveries, excess } = scalarLeases
+        ? bindScalarPoolLeases(tracked, scalarLeases)
+        : { bound: tracked, excess: [] };
+      if (excess.length > 0) await this.releaseUnstartedJobs(excess);
+      if (this._closing || this.closed || (this.poolLease !== null && !this.running)) {
         await this.releaseUnstartedJobs(deliveries);
         return 'empty';
+      }
+      if (leasePlan.freshBatchLease) {
+        this.poolLease!.holdBatchLease(leasePlan.freshBatchLease);
+        leasePlan.freshBatchLease = null;
       }
       this.bufferPulledJobs(deliveries);
       return 'pulled';
@@ -159,8 +206,30 @@ export abstract class WorkerPolling<
       if (isQuietPullFailure(error)) return 'refused';
       throw error;
     } finally {
-      this.pendingPull -= batchSize;
+      if (scalarLeases) releasePoolLeases(scalarLeases);
+      if (leasePlan.freshBatchLease) leasePlan.freshBatchLease();
+      this.pendingPull -= pullCount;
     }
+  }
+
+  protected registerPoolWaiter(): void {
+    this.poolLease?.ensureWaiter(
+      () =>
+        this.running &&
+        !this._closing &&
+        !this.closed &&
+        this.activeJobs < this.opts.concurrency &&
+        this.rateLimiter.canProcessWithinLimit(),
+      () => {
+        this.clearPollTimer();
+        void this.tryProcess();
+      },
+      () => {
+        if (!this.running || this._closing || this.closed) return;
+        if (this.activeJobs >= this.opts.concurrency) this.schedulePoll(10);
+        else if (!this.rateLimiter.canProcessWithinLimit()) this.scheduleRateLimitPoll();
+      }
+    );
   }
 
   private scheduleRateLimitPoll(): void {

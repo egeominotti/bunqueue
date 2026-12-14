@@ -3,6 +3,8 @@
  * pause, resume, drain, obliterate, isPaused
  */
 
+import type { ObliterateOptions } from '../../../domain/types/group';
+import { VERSION } from '../../../shared/version';
 import { getSharedManager } from '../../manager';
 import type { TcpConnectionPool } from '../../tcpPool';
 import { assertFlowTcpOk } from '../../flowJobTypes';
@@ -15,6 +17,7 @@ interface ControlContext extends BackgroundReporting {
   name: string;
   embedded: boolean;
   tcp: TcpConnectionPool | null;
+  dataPath?: string;
 }
 
 /** Pause the queue */
@@ -65,11 +68,21 @@ export async function drainAsync(ctx: ControlContext): Promise<number> {
 }
 
 /** Obliterate the queue (remove all jobs and data) */
-export function obliterate(ctx: ControlContext): void {
+export function obliterate(ctx: ControlContext, opts?: ObliterateOptions): void {
+  if (ctx.embedded) {
+    getSharedManager(ctx.dataPath).obliterate(ctx.name, opts);
+    clearCachedDlqConfig(ctx.name, ctx.tcp);
+    clearCachedStallConfig(ctx.name, ctx.tcp);
+    return;
+  }
   clearCachedDlqConfig(ctx.name, ctx.tcp);
   clearCachedStallConfig(ctx.name, ctx.tcp);
-  if (ctx.embedded) getSharedManager().obliterate(ctx.name);
-  else sendInBackground(ctx, { cmd: 'Obliterate', queue: ctx.name });
+  sendInBackground(ctx, {
+    cmd: 'Obliterate',
+    queue: ctx.name,
+    ...(opts?.force !== undefined && { force: opts.force }),
+    ...(opts?.count !== undefined && { count: opts.count }),
+  });
 }
 
 /**
@@ -78,16 +91,38 @@ export function obliterate(ctx: ControlContext): void {
  * multi-connection pool: a PUSH sent right after it can be processed first
  * and then wiped. Await this variant before enqueuing follow-up jobs.
  */
-export async function obliterateAsync(ctx: ControlContext): Promise<void> {
+export async function obliterateAsync(
+  ctx: ControlContext,
+  opts?: ObliterateOptions
+): Promise<void> {
   if (ctx.embedded) {
+    getSharedManager(ctx.dataPath).obliterate(ctx.name, opts);
     clearCachedDlqConfig(ctx.name, ctx.tcp);
     clearCachedStallConfig(ctx.name, ctx.tcp);
-    getSharedManager().obliterate(ctx.name);
   } else if (ctx.tcp) {
-    assertFlowTcpOk(await ctx.tcp.send({ cmd: 'Obliterate', queue: ctx.name }), 'Obliterate');
+    assertFlowTcpOk(
+      await ctx.tcp.send({
+        cmd: 'Obliterate',
+        queue: ctx.name,
+        ...(opts?.force !== undefined && { force: opts.force }),
+        ...(opts?.count !== undefined && { count: opts.count }),
+      }),
+      'Obliterate'
+    );
     clearCachedDlqConfig(ctx.name, ctx.tcp);
     clearCachedStallConfig(ctx.name, ctx.tcp);
   }
+}
+
+/** Return the broker/engine version string (`bunqueue:<VERSION>`). */
+export async function getVersion(ctx: ControlContext): Promise<string> {
+  if (ctx.embedded || !ctx.tcp) return `bunqueue:${VERSION}`;
+  const hello = await ctx.tcp.hello();
+  const server =
+    typeof hello.server === 'string' && hello.server.length > 0 ? hello.server : 'bunqueue';
+  const version =
+    typeof hello.version === 'string' && hello.version.length > 0 ? hello.version : VERSION;
+  return `${server}:${version}`;
 }
 
 /** Check if queue is paused (sync, embedded only) */

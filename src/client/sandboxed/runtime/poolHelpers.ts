@@ -1,4 +1,7 @@
-import { safeTimeout } from '../../../shared/timers';
+import type { Job as DomainJob } from '../../../domain/types/job';
+import { safeTimeout, type SafeTimer } from '../../../shared/timers';
+import { releasePoolLeases, type PoolRelease } from '../../worker/poolLease';
+import { QUIET_PULL } from '../../worker/pullFailureLog';
 import type { SandboxThread, WorkerProcess } from '../types';
 
 /** Create a freshly spawned WorkerProcess slot carrying forward restart counters. */
@@ -82,7 +85,13 @@ export async function dispatchPulledBatch<
     canDispatch: () => boolean;
     isForceStopping: () => boolean;
     release: (id: J['id'], token: string | null) => Promise<void>;
-    dispatch: (slot: WorkerProcess, job: J, token: string | null) => void;
+    dispatch: (
+      slot: WorkerProcess,
+      job: J,
+      token: string | null,
+      poolRelease: PoolRelease | null
+    ) => void;
+    leases?: PoolRelease[] | null;
   }
 ): Promise<void> {
   const excess: Array<{ job: J; token: string | null }> = [];
@@ -92,9 +101,180 @@ export async function dispatchPulledBatch<
       excess.push(item);
       continue;
     }
-    deps.dispatch(slot, item.job, item.token);
+    const lease = deps.leases ? (deps.leases.pop() ?? null) : null;
+    if (deps.leases && !lease) {
+      excess.push(item);
+      continue;
+    }
+    deps.dispatch(slot, item.job, item.token, lease);
   }
+  if (deps.leases) releasePoolLeases(deps.leases);
   if (excess.length > 0 && !deps.isForceStopping()) {
     await Promise.allSettled(excess.map(({ job, token }) => deps.release(job.id, token)));
   }
+}
+
+export interface SandboxedPullStep {
+  stage: 'spawn' | 'pull';
+  job: DomainJob | null;
+  token: string | null;
+}
+
+export interface SandboxedPullPassDeps {
+  readonly hasPool: boolean;
+  readonly pollInterval: number;
+  readonly isRunning: () => boolean;
+  readonly canDispatch: () => boolean;
+  readonly isForceStopping: () => boolean;
+  readonly resetErrors: () => void;
+  readonly pullSingle: (timeout: number) => Promise<{
+    result: { job: DomainJob | null; token: string | null } | typeof QUIET_PULL;
+    interrupted: boolean;
+  }>;
+  readonly pullBatch: (
+    count: number,
+    timeout: number
+  ) => Promise<{
+    result: Array<{ job: DomainJob; token: string | null }> | typeof QUIET_PULL;
+    interrupted: boolean;
+  }>;
+  readonly afterEmptyPull: () => boolean;
+  readonly waitPull: (ms: number) => Promise<void>;
+  readonly release: (id: DomainJob['id'], token: string | null) => Promise<void>;
+  readonly findIdle: () => WorkerProcess | undefined;
+  readonly threadForJob: (preferred: WorkerProcess) => Promise<WorkerProcess | null>;
+  readonly dispatch: (
+    slot: WorkerProcess,
+    job: DomainJob,
+    token: string | null,
+    poolRelease: PoolRelease | null
+  ) => void;
+}
+
+/** Execute one single or batch SandboxedWorker pull pass with guaranteed lease cleanup. */
+export async function executeSandboxedPullPass(
+  opts: {
+    step: SandboxedPullStep;
+    preferredIdle: WorkerProcess;
+    useBatch: boolean;
+    count: number;
+    leases: PoolRelease[] | null;
+  },
+  deps: SandboxedPullPassDeps
+): Promise<boolean> {
+  const { step, preferredIdle, useBatch, count, leases } = opts;
+  const pullTimeout = deps.hasPool ? 0 : 1000;
+  try {
+    step.stage = 'pull';
+    if (useBatch) {
+      const { result: pulled, interrupted } = await deps.pullBatch(count, pullTimeout);
+      deps.resetErrors();
+      if (pulled === QUIET_PULL || !Array.isArray(pulled)) {
+        if (leases) releasePoolLeases(leases);
+        if (!deps.isRunning() || deps.afterEmptyPull()) return true;
+        await deps.waitPull(deps.pollInterval);
+        return false;
+      }
+      if (pulled.length === 0) {
+        if (leases) releasePoolLeases(leases);
+        if (interrupted) return !deps.isRunning();
+        if (!deps.isRunning() || deps.afterEmptyPull()) return true;
+        if (deps.hasPool) await deps.waitPull(deps.pollInterval);
+        return !deps.isRunning();
+      }
+      await dispatchPulledBatch(pulled, {
+        findIdle: deps.findIdle,
+        canDispatch: deps.canDispatch,
+        isForceStopping: deps.isForceStopping,
+        release: deps.release,
+        dispatch: deps.dispatch,
+        leases,
+      });
+      return !deps.isRunning();
+    }
+
+    const { result: pulled, interrupted } = await deps.pullSingle(pullTimeout);
+    deps.resetErrors();
+    if (pulled === QUIET_PULL) {
+      if (leases) releasePoolLeases(leases);
+      if (!deps.isRunning() || deps.afterEmptyPull()) return true;
+      await deps.waitPull(deps.pollInterval);
+      return false;
+    }
+    const { job, token } = pulled;
+    if (!job) {
+      if (leases) releasePoolLeases(leases);
+      if (interrupted) return !deps.isRunning();
+      if (!deps.isRunning() || deps.afterEmptyPull()) return true;
+      if (deps.hasPool) await deps.waitPull(deps.pollInterval);
+      return !deps.isRunning();
+    }
+    if (!deps.canDispatch()) {
+      await deps.release(job.id, token);
+      return !deps.isRunning();
+    }
+    step.stage = 'spawn';
+    step.job = job;
+    step.token = token;
+    const thread = await deps.threadForJob(preferredIdle);
+    step.job = null;
+    if (!thread || !deps.canDispatch()) {
+      await deps.release(job.id, token);
+      return !deps.isRunning();
+    }
+    deps.dispatch(thread, job, token, leases ? (leases.pop() ?? null) : null);
+    return false;
+  } finally {
+    if (leases) releasePoolLeases(leases);
+  }
+}
+
+export interface PullLoopController {
+  wait(ms: number, isBackoff?: boolean): Promise<void>;
+  wake(cancelBackoff?: boolean, interruptPull?: boolean): void;
+  runPull<R>(
+    parent: AbortSignal | undefined,
+    run: (signal: AbortSignal) => Promise<R>
+  ): Promise<{ result: R; interrupted: boolean }>;
+}
+
+/** Cancellable wait timer + linked pull-abort coordinator for SandboxedPool. */
+export function createPullLoopController(): PullLoopController {
+  let pending: { timer: SafeTimer; resume: () => void; isBackoff: boolean } | null = null;
+  let activePullAbort: AbortController | null = null;
+  return {
+    wait(ms: number, isBackoff = false): Promise<void> {
+      return new Promise((resolve) => {
+        const resume = (): void => {
+          pending = null;
+          resolve();
+        };
+        pending = { timer: safeTimeout(resume, ms), resume, isBackoff };
+      });
+    },
+    wake(cancelBackoff = true, interruptPull = false): void {
+      if (interruptPull) activePullAbort?.abort();
+      const wait = pending;
+      if (!wait || (wait.isBackoff && !cancelBackoff)) return;
+      wait.timer.clear();
+      wait.resume();
+    },
+    async runPull<R>(
+      parent: AbortSignal | undefined,
+      run: (signal: AbortSignal) => Promise<R>
+    ): Promise<{ result: R; interrupted: boolean }> {
+      const controller = new AbortController();
+      const onParentAbort = () => controller.abort();
+      if (parent?.aborted) controller.abort();
+      else parent?.addEventListener('abort', onParentAbort, { once: true });
+      activePullAbort = controller;
+      try {
+        const result = await run(controller.signal);
+        return { result, interrupted: controller.signal.aborted && !parent?.aborted };
+      } finally {
+        parent?.removeEventListener('abort', onParentAbort);
+        if (activePullAbort === controller) activePullAbort = null;
+      }
+    },
+  };
 }

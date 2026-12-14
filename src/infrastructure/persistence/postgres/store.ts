@@ -1,3 +1,4 @@
+import type { ObliterateOptions } from '../../../domain/types/group';
 import type { JobId, KeepJobsPolicy } from '../../../domain/types/job';
 import {
   getPostgresQueueState,
@@ -20,6 +21,7 @@ import {
   updatePostgresProgress,
 } from './mutations';
 import { removePostgresJob, retryPostgresTerminalJob } from './destructiveMutations';
+import { checkpointPostgresResult } from './checkpointResult';
 import { completePostgresJob } from './completionOutcome';
 import { failPostgresJob } from './outcomes';
 import {
@@ -81,20 +83,8 @@ import { loadPostgresLifetimeMetrics } from './lifetimeMetrics';
 import { finalizePostgresLifetimeMetrics } from './lifetimeMetricsFinalizer';
 import { loadPostgresCloudReadModel } from './cloudReadModel';
 import { removePostgresUnprocessedChildren } from './removeUnprocessedChildren';
-import {
-  getPostgresGroupActiveCount,
-  getPostgresGroupConcurrency,
-  getPostgresGroupPaused,
-  getPostgresGroupJobsCount,
-  getPostgresGroupRateLimit,
-  getPostgresGroupRateLimitTtl,
-  removePostgresGroupConcurrency,
-  removePostgresGroupRateLimit,
-  rateLimitPostgresGroup,
-  setPostgresGroupConcurrency,
-  setPostgresGroupPaused,
-  setPostgresGroupRateLimit,
-} from './groups';
+import { removePostgresGroupConcurrency, removePostgresGroupRateLimit } from './groups';
+import { removePostgresGroupMeta } from './groupMaintenance';
 import { prunePostgresGroupStates } from './groupStateRetention';
 import {
   loadPostgresJobProjections,
@@ -113,36 +103,21 @@ function pruneCompletionTombstones(ctx: PostgresContext): Promise<void> {
 }
 /** Database-authoritative PostgreSQL queue store safe for concurrent brokers. */
 export class PostgresQueueStore extends PostgresLeaseStore {
-  getGroupJobsCount = (queue: string, groupId?: string) =>
-    getPostgresGroupJobsCount(this.context, queue, groupId);
-  getGroupActiveCount = (queue: string, groupId: string) =>
-    getPostgresGroupActiveCount(this.context, queue, groupId);
-  setGroupRateLimit = (queue: string, groupId: string, max: number, duration: number) =>
-    setPostgresGroupRateLimit(this.context, queue, groupId, max, duration);
-  getGroupRateLimit = (queue: string, groupId: string) =>
-    getPostgresGroupRateLimit(this.context, queue, groupId);
   removeGroupRateLimit = async (queue: string, groupId: string) => {
     const removed = await removePostgresGroupRateLimit(this.context, queue, groupId);
     if (removed) await pruneInactiveGroups(this.context);
     return removed;
   };
-  getGroupRateLimitTtl = (queue: string, groupId: string, maxJobs?: number) =>
-    getPostgresGroupRateLimitTtl(this.context, queue, groupId, maxJobs);
-  setGroupConcurrency = (queue: string, groupId: string, concurrency: number) =>
-    setPostgresGroupConcurrency(this.context, queue, groupId, concurrency);
-  getGroupConcurrency = (queue: string, groupId: string) =>
-    getPostgresGroupConcurrency(this.context, queue, groupId);
   removeGroupConcurrency = async (queue: string, groupId: string) => {
     const removed = await removePostgresGroupConcurrency(this.context, queue, groupId);
     if (removed) await pruneInactiveGroups(this.context);
     return removed;
   };
-  setGroupPaused = (queue: string, groupId: string, paused: boolean) =>
-    setPostgresGroupPaused(this.context, queue, groupId, paused);
-  getGroupPaused = (queue: string, groupId: string) =>
-    getPostgresGroupPaused(this.context, queue, groupId);
-  rateLimitGroup = (queue: string, groupId: string, duration: number) =>
-    rateLimitPostgresGroup(this.context, queue, groupId, duration);
+  removeGroupMeta = async (queue: string, groupId: string) => {
+    const removed = await removePostgresGroupMeta(this.context, queue, groupId);
+    if (removed) await pruneInactiveGroups(this.context);
+    return removed;
+  };
   async now(): Promise<number> {
     await this.initialize();
     return await databaseNow(this.context.sql);
@@ -257,6 +232,8 @@ export class PostgresQueueStore extends PostgresLeaseStore {
   updateData = (id: JobId, data: unknown) => updatePostgresJobData(this.context, id, data);
   updateProgress = (id: JobId, value: number, message?: string) =>
     updatePostgresProgress(this.context, id, value, message);
+  checkpointResult = (id: JobId, result: unknown, token?: string) =>
+    checkpointPostgresResult(this.context, id, result, token);
   changePriority = (id: JobId, priority: number, lifo?: boolean) =>
     changePostgresPriority(this.context, id, priority, lifo);
   changeDelay = (id: JobId, runAt: number, token?: string, options?: ChangePostgresDelayOptions) =>
@@ -287,13 +264,14 @@ export class PostgresQueueStore extends PostgresLeaseStore {
     durationMs: number | null,
     ttlMs?: number | null
   ) => setPostgresRateLimit(this.context, queue, limit, durationMs, ttlMs);
-  setConcurrency = (queue: string, limit: number | null) =>
-    setPostgresConcurrency(this.context, queue, limit);
+  setConcurrency = (queue: string, limit: number | null, ttlMs?: number | null) =>
+    setPostgresConcurrency(this.context, queue, limit, ttlMs);
   setStallConfig = (queue: string, config: Parameters<typeof setPostgresStallConfig>[2]) =>
     setPostgresStallConfig(this.context, queue, config);
   setDlqConfig = (queue: string, config: Parameters<typeof setPostgresDlqConfig>[2]) =>
     setPostgresDlqConfig(this.context, queue, config);
   drain = (queue: string) => drainPostgresQueue(this.context, queue);
-  obliterate = (queue: string) => obliteratePostgresQueue(this.context, queue);
+  obliterate = (queue: string, opts?: ObliterateOptions) =>
+    obliteratePostgresQueue(this.context, queue, opts);
   promoteMany = (queue: string, count?: number) => promotePostgresJobs(this.context, queue, count);
 }

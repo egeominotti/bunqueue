@@ -1,7 +1,10 @@
+import type { ConcurrencyPool } from '../../concurrencyPool';
+import type { Telemetry } from '../../telemetry';
 import type { SharedManager } from '../../manager';
 import type {
   ConnectionOptions,
   GroupWorkerOptions,
+  JobTtlMap,
   KeepJobs,
   RateLimiterOptions,
 } from '../../types';
@@ -34,6 +37,8 @@ export interface SandboxedWorkerOptions {
   killGraceMs?: number;
   /** Per-job timeout. Default 30000; `0` or `Infinity` disables it. */
   timeout?: number;
+  /** Optional worker-side per-job execution TTL in ms (scalar or per-job-name map). */
+  ttl?: number | JobTtlMap;
   autoRestart?: boolean;
   maxRestarts?: number;
   /** Wait while every thread is busy. Default 10; a finite number >= 1. */
@@ -79,6 +84,10 @@ export interface SandboxedWorkerOptions {
   dataPath?: string;
   /** Explicit mode override (`false` forces TCP even without `connection`; default: `!connection`). */
   embedded?: boolean;
+  /** Optional shared concurrency pool coordinating pre-pull slot limits across workers. */
+  concurrencyPool?: ConcurrencyPool;
+  /** Optional pluggable OpenTelemetry-compatible telemetry adapter. */
+  telemetry?: Telemetry;
 }
 
 export interface RequiredSandboxedWorkerOptions {
@@ -89,6 +98,7 @@ export interface RequiredSandboxedWorkerOptions {
   memoryCheckInterval: number;
   killGraceMs: number;
   timeout: number;
+  ttl: number | JobTtlMap | undefined;
   autoRestart: boolean;
   maxRestarts: number;
   pollInterval: number;

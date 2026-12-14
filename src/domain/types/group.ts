@@ -1,6 +1,111 @@
+/** Runtime status of a FIFO group. */
+export const GroupStatus = {
+  Waiting: 'waiting',
+  Limited: 'limited',
+  Maxed: 'maxed',
+  Paused: 'paused',
+} as const;
+
+export type GroupStatus = (typeof GroupStatus)[keyof typeof GroupStatus];
+
+/** Options for per-group concurrency overrides. */
+export interface ConcurrencyOptions {
+  ttlSeconds?: number;
+}
+
+/** Metadata configuration for a FIFO group. */
+export interface GroupMetaOptions {
+  concurrency?: number;
+  limit?: { max: number; duration: number };
+}
+
+/** Summary entry returned by `Queue.getGroups()`. */
+export interface GroupStatusEntry {
+  id: string;
+  status: GroupStatus;
+}
+
+/** Summary entry returned by `Queue.getGroupsByStatus()`. */
+export interface GroupStatusCountEntry {
+  id: string;
+  count: number;
+}
+
+/** Per-status pending group counts returned by `Queue.getGroupsCountByStatus()`. */
+export interface GroupsCountByStatus {
+  limited: number;
+  maxed: number;
+  paused: number;
+  waiting: number;
+}
+
+/** Options accepted by `Queue.obliterate()` and `Queue.obliterateAsync()`. */
+export interface ObliterateOptions {
+  count?: number;
+  force?: boolean;
+}
+
+const VALID_GROUP_STATUSES = new Set<string>(Object.values(GroupStatus));
+
+export function isGroupStatus(value: unknown): value is GroupStatus {
+  return typeof value === 'string' && VALID_GROUP_STATUSES.has(value);
+}
+
+export function validateGroupStatus(value: unknown): string | null {
+  return isGroupStatus(value)
+    ? null
+    : "status must be one of 'waiting', 'limited', 'maxed', or 'paused'";
+}
+
+export function assertGroupStatus(value: unknown): asserts value is GroupStatus {
+  const error = validateGroupStatus(value);
+  if (error) throw new Error(error);
+}
+
+export function validatePrioritiesList(value: unknown): string | null {
+  if (value === undefined) return null;
+  if (!Array.isArray(value)) return 'priorities must be an array of integers';
+  for (const item of value) {
+    if (typeof item !== 'number' || !Number.isSafeInteger(item)) {
+      return 'priorities must contain only safe integers';
+    }
+  }
+  return null;
+}
+
+/** Resolve Redis-style inclusive `[start, end]` indices against `total` items. */
+export function resolveInclusiveRange(
+  total: number,
+  start = 0,
+  end = -1
+): { offset: number; limit: number } | null {
+  if (total <= 0 || !Number.isFinite(start) || !Number.isFinite(end)) return null;
+  let normalizedStart = Math.trunc(start);
+  let normalizedEnd = Math.trunc(end);
+  if (normalizedStart < 0) normalizedStart = Math.max(0, total + normalizedStart);
+  if (normalizedEnd < 0) normalizedEnd = total + normalizedEnd;
+  if (normalizedStart >= total || normalizedEnd < 0 || normalizedStart > normalizedEnd) {
+    return null;
+  }
+  const clampedEnd = Math.min(total - 1, normalizedEnd);
+  return { offset: normalizedStart, limit: clampedEnd - normalizedStart + 1 };
+}
+
+/** Slice an array using Redis-style inclusive `[start, end]` bounds. */
+export function sliceInclusiveRange<T>(items: readonly T[], start = 0, end = -1): T[] {
+  const range = resolveInclusiveRange(items.length, start, end);
+  return range ? items.slice(range.offset, range.offset + range.limit) : [];
+}
+
 export interface GroupRateLimit {
   readonly max: number;
   readonly duration: number;
+}
+
+/** Broker-side non-blocking per-group batch threshold for `groupAffinity: true` pulls. */
+export interface GroupBatchPullOptions {
+  readonly minSize: number;
+  readonly timeoutMs: number;
 }
 
 /** Worker-side defaults enforced authoritatively by the broker. */
@@ -9,6 +114,8 @@ export interface GroupPullOptions {
   readonly limit?: GroupRateLimit;
   /** Internal batch affinity: undefined means any group; null means ungrouped only. */
   readonly affinity?: string | null;
+  /** Broker-side non-blocking per-group batch threshold (active when `affinity` is undefined). */
+  readonly batch?: GroupBatchPullOptions;
 }
 
 export interface GroupRateLimitOverride extends GroupRateLimit {}
@@ -104,10 +211,59 @@ export function validateGroupPullOptions(options: unknown): string | null {
     const durationError = validatePositiveSafeInteger(limit.duration, 'group.limit.duration');
     if (durationError) return durationError;
   }
+  if (group.batch !== undefined) {
+    if (!group.batch || typeof group.batch !== 'object' || Array.isArray(group.batch)) {
+      return 'group.batch must be an object';
+    }
+    const batch = group.batch as Record<string, unknown>;
+    const minSizeError = validatePositiveSafeInteger(batch.minSize, 'group.batch.minSize');
+    if (minSizeError) return minSizeError;
+    if (
+      typeof batch.timeoutMs !== 'number' ||
+      !Number.isSafeInteger(batch.timeoutMs) ||
+      batch.timeoutMs < 0
+    ) {
+      return 'group.batch.timeoutMs must be a non-negative safe integer';
+    }
+  }
   return null;
 }
 
 export function assertGroupPullOptions(options: unknown): asserts options is GroupPullOptions {
   const error = validateGroupPullOptions(options);
   if (error) throw new Error(error);
+}
+
+const MAX_CONCURRENCY_TTL_MS = Number.MAX_SAFE_INTEGER - 1e13;
+
+export function validateConcurrencyTtlSeconds(value: unknown): string | null {
+  if (value === undefined) return null;
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+    return 'ttlSeconds must be a positive finite number';
+  }
+  const ttlMs = Math.ceil(value * 1000);
+  if (!Number.isSafeInteger(ttlMs) || ttlMs <= 0 || ttlMs > MAX_CONCURRENCY_TTL_MS) {
+    return 'ttlSeconds must be a positive finite number';
+  }
+  return null;
+}
+
+export function validateConcurrencyOptions(options: unknown): string | null {
+  if (options === undefined) return null;
+  if (!options || typeof options !== 'object' || Array.isArray(options)) {
+    return 'concurrency options must be an object';
+  }
+  return validateConcurrencyTtlSeconds((options as Record<string, unknown>).ttlSeconds);
+}
+
+export function assertConcurrencyOptions(
+  options: unknown
+): asserts options is ConcurrencyOptions | undefined {
+  const error = validateConcurrencyOptions(options);
+  if (error) throw new Error(error);
+}
+
+export function resolveConcurrencyTtlMs(options?: ConcurrencyOptions): number | null {
+  assertConcurrencyOptions(options);
+  return options?.ttlSeconds === undefined ? null : Math.ceil(options.ttlSeconds * 1000);
 }

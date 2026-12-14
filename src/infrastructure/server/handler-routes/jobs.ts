@@ -34,7 +34,12 @@ import {
   handleRemoveDeduplicationKey,
   handleRemoveJobDeduplicationKey,
 } from '../handlers/introspection';
-import { handleCancel, handleGetProgress, handleProgress } from '../handlers/management';
+import {
+  handleCancel,
+  handleGetProgress,
+  handleProgress,
+  handleUpdateResult,
+} from '../handlers/management';
 import { handleExtendLock, handleExtendLocks } from '../handlers/monitoring';
 import {
   handleGetChildrenValues,
@@ -120,6 +125,8 @@ export async function routeManagementCommand(
       return handleCancel(command, context, requestId);
     case 'Progress':
       return handleProgress(command, context, requestId);
+    case 'UpdateResult':
+      return handleUpdateResult(command, context, requestId);
     case 'Update':
       return handleUpdate(command, context, requestId);
     case 'UpdateParent':

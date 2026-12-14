@@ -77,6 +77,8 @@ export interface CompactJobLike {
   readonly durable?: boolean;
   readonly manuallyParked?: boolean;
   readonly processedBy?: string;
+  readonly checkpointResult?: unknown;
+  readonly telemetry?: unknown;
   readonly _tlState: number;
   readonly _tlTs: number;
   readonly _tl: JobTimelineEntry[] | undefined;
@@ -122,6 +124,8 @@ export function encodeCompactJob(
   const hasWeight = j.weight !== undefined && j.weight > 1;
   const hasParked = j.manuallyParked !== undefined;
   const hasProc = j.processedBy !== undefined;
+  const hasCheckpoint = j.checkpointResult !== undefined;
+  const hasTelemetry = j.telemetry !== undefined;
   const count =
     47 +
     (hasCron ? 1 : 0) +
@@ -129,7 +133,9 @@ export function encodeCompactJob(
     (hasNextJob ? 1 : 0) +
     (hasWeight ? 1 : 0) +
     (hasParked ? 1 : 0) +
-    (hasProc ? 1 : 0);
+    (hasProc ? 1 : 0) +
+    (hasCheckpoint ? 1 : 0) +
+    (hasTelemetry ? 1 : 0);
   const d = depth + 1;
 
   ensureRoom(s, 3);
@@ -277,6 +283,8 @@ export function encodeCompactJob(
     writeRaw(s, K.processedBy);
     writeString(s, j.processedBy!);
   }
+  if (hasCheckpoint) wField(s, w, K.checkpointResult, j.checkpointResult, d);
+  if (hasTelemetry) wField(s, w, K.telemetry, j.telemetry, d);
 
   if (j._tl === undefined) {
     if (j._tlState === 0) writeRaw(s, TIMELINE_EMPTY);

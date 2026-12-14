@@ -50,6 +50,7 @@ export class ShardLifecycle extends ShardMetrics {
     this.limiterManager.deleteQueue(queue);
     this.groupScheduler.clearQueue(queue);
     this.groupLimiterManager.clearQueue(queue);
+    this.expiryWakeTimers.cancelQueue(queue);
     this.clearActiveGroups(queue);
     this.waiterManager.clearQueue(queue);
     return Array.from(removed);
@@ -63,6 +64,7 @@ export class ShardLifecycle extends ShardMetrics {
     this.groupScheduler.clear();
     this.limiterManager.clear();
     this.groupLimiterManager.clear();
+    this.expiryWakeTimers.clear();
     this.dependencyTracker.clear();
     this.uniqueKeyManager.clear();
     this.activeGroups.clear();

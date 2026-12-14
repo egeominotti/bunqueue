@@ -153,6 +153,7 @@ async function retryEntry(
   if (!entry) return;
   scheduleNextRetry(entry, config);
   const job = stored.job;
+  delete job.checkpointResult;
   retainDlqRetryState(job, entry);
   job.attempts = 0;
   job.runAt = now;

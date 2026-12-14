@@ -14,9 +14,30 @@ function abortError(source: AbortSignal | AbortHandleLike): Error {
   return new DOMException('Job processing aborted', 'AbortError');
 }
 
+export interface ResolveProcessorResultOptions<T> {
+  readonly onNext?: (value: T) => void | Promise<void>;
+  readonly onEmit?: (value: T) => void;
+  readonly drainTimeoutMs?: number;
+}
+
+const DEFAULT_CHECKPOINT_DRAIN_TIMEOUT_MS = 5_000;
+
+function drainCheckpointChain(chain: Promise<void>, timeoutMs: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    chain,
+    new Promise<void>((res) => {
+      timer = setTimeout(res, timeoutMs);
+    }),
+  ]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer);
+  });
+}
+
 export async function resolveProcessorResult<T>(
   value: Promise<T> | ObservableLike<T> | T,
-  source: AbortSignal | AbortHandleLike
+  source: AbortSignal | AbortHandleLike,
+  options?: ResolveProcessorResultOptions<T>
 ): Promise<T> {
   if (source.aborted) {
     if (value instanceof Promise) void value.catch(() => undefined);
@@ -26,6 +47,9 @@ export async function resolveProcessorResult<T>(
     return await value;
   }
   const signal = 'signal' in source ? source.signal : source;
+  const onEmit = options?.onEmit;
+  const onNext = options?.onNext;
+  const drainTimeoutMs = options?.drainTimeoutMs ?? DEFAULT_CHECKPOINT_DRAIN_TIMEOUT_MS;
 
   return await new Promise<T>((resolve, reject) => {
     let settled = false;
@@ -33,6 +57,7 @@ export async function resolveProcessorResult<T>(
     let lastValue: T;
     let cleanup: (() => void) | undefined;
     let cleaned = false;
+    let checkpointChain: Promise<void> = Promise.resolve();
     const runCleanup = () => {
       if (cleaned || !cleanup) return;
       cleaned = true;
@@ -46,8 +71,8 @@ export async function resolveProcessorResult<T>(
       if (settled) return;
       settled = true;
       signal.removeEventListener('abort', onAbort);
-      callback();
       runCleanup();
+      void drainCheckpointChain(checkpointChain, drainTimeoutMs).then(callback, callback);
     };
     const onAbort = () => finish(() => reject(abortError(signal)));
     signal.addEventListener('abort', onAbort, { once: true });
@@ -55,8 +80,24 @@ export async function resolveProcessorResult<T>(
     try {
       const subscription = value.subscribe({
         next(nextValue) {
+          if (settled) return;
           hasValue = true;
           lastValue = nextValue;
+          if (onEmit) {
+            try {
+              onEmit(nextValue);
+            } catch {
+              // Sync emit hook must not break Observable settlement.
+            }
+          }
+          if (onNext) {
+            checkpointChain = checkpointChain
+              .then(() => onNext(nextValue))
+              .then(
+                () => undefined,
+                () => undefined
+              );
+          }
         },
         error(error) {
           finish(() => reject(error));

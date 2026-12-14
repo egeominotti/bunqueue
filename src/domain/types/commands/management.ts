@@ -11,6 +11,12 @@ export interface ProgressCommand extends BaseCommand {
   readonly progress: number;
   readonly message?: string;
 }
+export interface UpdateResultCommand extends BaseCommand {
+  readonly cmd: 'UpdateResult';
+  readonly id: string;
+  readonly result: unknown;
+  readonly token?: string;
+}
 export interface UpdateCommand extends BaseCommand {
   readonly cmd: 'Update';
   readonly id: string;
@@ -61,6 +67,8 @@ export interface DrainCommand extends BaseCommand {
 export interface ObliterateCommand extends BaseCommand {
   readonly cmd: 'Obliterate';
   readonly queue: string;
+  readonly count?: number;
+  readonly force?: boolean;
 }
 export interface ListQueuesCommand extends BaseCommand {
   readonly cmd: 'ListQueues';

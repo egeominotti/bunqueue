@@ -21,8 +21,8 @@ Delegated: event origin ([Job Lifecycle](./job-lifecycle.md)), SSE/WS routes ([H
 - **TCP / HTTP:** `AddWebhook`, `RemoveWebhook`, `ListWebhooks`, `SetWebhookEnabled` (`GET|POST /webhooks`, `DELETE /webhooks/:id`, `PUT /webhooks/:id/enabled`); `AddLog`, `GetLogs`, `ClearLogs` (`GET|POST|DELETE /jobs/:id/logs`); `SubscribeEvents`, `UnsubscribeEvents`.
 - **Vocabularies:**
   - `WEBHOOK_EVENTS`: `job.pushed`, `job.started`, `job.completed`, `job.failed`, `job.progress` (`job.stalled` is legacy-only, never emitted, rejected on new webhooks).
-  - `EventType`: `pushed`, `pulled`, `completed`, `failed`, `progress`, `stalled`, `removed`, `delayed`, `duplicated`, `retried`, `waiting-children`, `drained`, `paused`, `resumed`.
-  - Dashboard events: `webhook:{added,removed,fired,failed,enabled,disabled}`.
+  - `EventType`: `pushed`, `pulled`, `completed`, `failed`, `progress`, `stalled`, `removed`, `delayed`, `duplicated`, `retried`, `waiting-children`, `drained`, `paused`, `resumed`, `groups:paused`, `groups:resumed`, `cleaned`, `custom`.
+  - Dashboard & WS events: `webhook:{added,removed,fired,failed,enabled,disabled}`, `groups:{paused,resumed,*}`.
 
 ## Control Flow & Contracts
 
@@ -47,7 +47,7 @@ Delegated: event origin ([Job Lifecycle](./job-lifecycle.md)), SSE/WS routes ([H
 ### Client Tracking & Disconnect Release
 
 - Every pull registers `{ clientId, delivery: jobIndexEntry }` via `registerClientJob` (one owner per delivery; identity-matched on the exact `jobIndex` object so a stale owner never touches a newer delivery). Every delivery-ending transition (`handleStalledJob`, lock expiry, timeout, management claims, stale-lease replacement, disconnect release, obliterate) calls `detachClientJob`; periodic `pruneEndedClientDeliveries` cleans cross-connection pooled ACK/FAIL entries.
-- On TCP disconnect, `releaseClientJobsWithRetry` retries `releaseClientJobs` 3 times (`100/200/400 ms`), falling back to lock-free `forceReleaseClientJobs` (which drops `jobLocks` and zeros `startedAt`/`lastHeartbeat` for currently owned deliveries so stall detection reclaims them). `dropClient` runs in `finally` to prevent leaks.
+- On TCP disconnect, `releaseClientJobsWithRetry` (`src/infrastructure/server/tcp/clientRelease.ts`) retries `releaseClientJobs(clientId, { preserveOnError: true })` up to 3 times (`100/200 ms` backoffs between attempts, no trailing sleep after the final attempt). `releaseClientJobs` runs `dropClient` in `finally` only when `!threw || !options?.preserveOnError`, so on `LockTimeoutError` under retry it keeps the client registered across attempts and into the lock-free `forceReleaseClientJobs` fallback (`src/infrastructure/server/tcp/connections.ts`, which filters via `isReleasable()` to skip stale and actively renewed `renewalCount > 0` deliveries, drops `jobLocks`, zeros `startedAt`/`lastHeartbeat`, and calls `dropClient` once finished). Standalone single-shot `releaseClientJobs()` callers (`preserveOnError` omitted) still call `dropClient` in `finally` to prevent map leaks.
 - `releaseClientJobs` acquires **shardLocks -> processingLocks** (hierarchy order), re-checks `ownsCurrentDelivery` and `lock.renewalCount === 0` (protecting pooled workers heartbeating on another socket), releases resources, discards `cron:*` `preventOverlap` jobs, or requeues and persists `SqliteStorage.markReleased(job)` (updating `WriteBuffer` pending state if buffered) without charging an attempt or stall. After graceful shutdown drain, `TcpServer.stop()` calls `closeAll(true)` to leave remaining active jobs for startup recovery.
 - **PostgreSQL:** disconnect release row-locks the exact generation, fences by immutable token, skips renewed leases (`lease_renewals > 0`), and preserves dependency-protected cron jobs.
 

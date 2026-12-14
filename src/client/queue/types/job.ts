@@ -25,6 +25,7 @@ export interface JobReflectionMeta {
   stacktrace?: string[] | null;
   returnvalue?: unknown;
   failedReason?: string;
+  gid?: string;
 }
 
 export interface ReflectedFields {
@@ -38,6 +39,7 @@ export interface ReflectedFields {
   stacktrace: string[] | null;
   returnvalue: unknown;
   failedReason: string | undefined;
+  gid: string | undefined;
 }
 
 export interface SimpleJobContext {

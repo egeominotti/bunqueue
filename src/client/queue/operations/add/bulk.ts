@@ -1,3 +1,4 @@
+import { rehydrateEmbeddedPushError, toPushError } from '../../../errors';
 import { getSharedManager } from '../../../manager';
 import type { TcpConnectionPool } from '../../../tcpPool';
 import type { Job, JobOptions } from '../../../types';
@@ -79,10 +80,16 @@ export async function addBulk<T>(
         debounceId: options.debounce?.id,
         debounceTtl: options.debounce?.ttl,
         weight: options.weight,
+        telemetry: options.telemetry,
       };
     });
 
-    const ids = await manager.pushBatch(context.name, inputs);
+    let ids;
+    try {
+      ids = await manager.pushBatch(context.name, inputs);
+    } catch (error) {
+      throw rehydrateEmbeddedPushError(error);
+    }
     const simpleCtx = {
       queueName: context.name,
       embedded: context.embedded,
@@ -115,7 +122,7 @@ export async function addBulk<T>(
 
   const response = await tcp.send({ cmd: 'PUSHB', queue: context.name, jobs: batchJobs });
   if (response?.ok !== true) {
-    throw new Error(typeof response?.error === 'string' ? response.error : 'Failed to add jobs');
+    throw toPushError(typeof response?.error === 'string' ? response.error : 'Failed to add jobs');
   }
   if (!Array.isArray(response.ids) || response.ids.length !== jobs.length) {
     const actual = Array.isArray(response.ids) ? response.ids.length : typeof response.ids;

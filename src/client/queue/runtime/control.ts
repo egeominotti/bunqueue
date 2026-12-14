@@ -39,12 +39,16 @@ export class QueueControl<T = unknown, R = unknown, N extends string = string> e
     return controlOps.drainAsync(this.ctx);
   }
 
-  obliterate() {
-    controlOps.obliterate(this.ctx);
+  obliterate(opts?: { count?: number; force?: boolean }) {
+    controlOps.obliterate(this.ctx, opts);
   }
 
-  obliterateAsync() {
-    return controlOps.obliterateAsync(this.ctx);
+  obliterateAsync(opts?: { count?: number; force?: boolean }) {
+    return controlOps.obliterateAsync(this.ctx, opts);
+  }
+
+  getVersion(): Promise<string> {
+    return controlOps.getVersion(this.ctx);
   }
 
   isPaused() {

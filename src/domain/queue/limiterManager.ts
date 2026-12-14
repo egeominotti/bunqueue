@@ -141,15 +141,26 @@ export class LimiterManager {
    * that hold a slot. A new limiter (first limit, or after a clear) is seeded
    * from `activeJobIds`, the jobs of the queue that are active right now, so
    * they count toward the limit and release their slot when they finish.
+   * @param ttlMs optional auto-expiry in ms (null/undefined = permanent).
    */
-  setConcurrency(queue: string, limit: number, activeJobIds?: () => Iterable<JobId>): void {
+  setConcurrency(
+    queue: string,
+    limit: number,
+    activeJobIds?: () => Iterable<JobId>,
+    ttlMs?: number | null,
+    now = Date.now()
+  ): void {
+    this.expireConcurrencyIfNeeded(queue, now);
     const limiter = this.concurrencyLimiters.get(queue);
     if (limiter) {
       limiter.setLimit(limit);
     } else {
       this.concurrencyLimiters.set(queue, new ConcurrencyLimiter(limit, activeJobIds?.()));
     }
-    this.getState(queue).concurrencyLimit = limit;
+    const state = this.getState(queue);
+    state.concurrencyLimit = limit;
+    const ttl = typeof ttlMs === 'number' && Number.isFinite(ttlMs) && ttlMs > 0 ? ttlMs : null;
+    state.concurrencyExpiresAt = ttl === null ? null : now + ttl;
   }
 
   /** Clear concurrency limit */
@@ -158,12 +169,24 @@ export class LimiterManager {
     const state = this.queueState.get(queue);
     if (state) {
       state.concurrencyLimit = null;
+      state.concurrencyExpiresAt = null;
       this.pruneDefaultState(queue, state);
     }
   }
 
+  /** Drop the concurrency limit if its TTL has elapsed. */
+  expireConcurrencyIfNeeded(queue: string, now = Date.now()): boolean {
+    const expiresAt = this.queueState.get(queue)?.concurrencyExpiresAt;
+    if (expiresAt !== null && expiresAt !== undefined && now >= expiresAt) {
+      this.clearConcurrency(queue);
+      return true;
+    }
+    return false;
+  }
+
   /** Try to acquire a concurrency slot for the job about to become active. */
-  tryAcquireConcurrency(queue: string, jobId: JobId): boolean {
+  tryAcquireConcurrency(queue: string, jobId: JobId, now = Date.now()): boolean {
+    this.expireConcurrencyIfNeeded(queue, now);
     const limiter = this.concurrencyLimiters.get(queue);
     return !limiter || limiter.tryAcquire(jobId);
   }
@@ -173,13 +196,21 @@ export class LimiterManager {
     this.concurrencyLimiters.get(queue)?.release(jobId);
   }
 
-  /** Read the configured global concurrency limit. */
-  getConcurrency(queue: string): number | null {
+  /** Read the configured global concurrency limit after lazy expiry. */
+  getConcurrency(queue: string, now = Date.now()): number | null {
+    this.expireConcurrencyIfNeeded(queue, now);
     return this.queueState.get(queue)?.concurrencyLimit ?? null;
   }
 
+  /** Read the concurrency limit expiry epoch ms (null if permanent or unset). */
+  getConcurrencyExpiresAt(queue: string, now = Date.now()): number | null {
+    this.expireConcurrencyIfNeeded(queue, now);
+    return this.queueState.get(queue)?.concurrencyExpiresAt ?? null;
+  }
+
   /** Whether all configured global concurrency slots are currently occupied. */
-  isConcurrencyMaxed(queue: string): boolean {
+  isConcurrencyMaxed(queue: string, now = Date.now()): boolean {
+    this.expireConcurrencyIfNeeded(queue, now);
     const limiter = this.concurrencyLimiters.get(queue);
     return limiter ? limiter.getActive() >= limiter.getLimit() : false;
   }
@@ -196,6 +227,7 @@ export class LimiterManager {
     const configured: string[] = [];
     for (const [queue, state] of this.queueState) {
       this.expireRateLimitIfNeeded(queue, now);
+      this.expireConcurrencyIfNeeded(queue, now);
       if (state.paused || state.rateLimit !== null || state.concurrencyLimit !== null) {
         configured.push(queue);
       }

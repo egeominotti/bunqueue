@@ -2,6 +2,7 @@ export {
   routeConfigCommand,
   routeCronCommand,
   routeDlqCommand,
+  routeGroupAdminCommand,
   routeQueueControlCommand,
   routeRateLimitCommand,
 } from './handler-routes/control';

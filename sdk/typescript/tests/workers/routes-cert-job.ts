@@ -19,9 +19,9 @@ export async function certJob(env: Env): Promise<Record<string, unknown>> {
   const wire = new TcpConnectionPool(tcpConn(env));
 
   try {
-    // 5 static Job methods
+    // 6 static Job methods
     const created = await tracker.invoke('Job', 'create', () =>
-      Job.create(queue, 'static-one', { value: 1 }, { durable: true })
+      Job.create(queue, 'static-one', { value: 1 }, { durable: true, group: { id: 'wk-grp' } })
     );
     ensure(created.data.value === 1 && created.id.length > 0, 'Job.create failed');
 
@@ -41,11 +41,39 @@ export async function certJob(env: Env): Promise<Record<string, unknown>> {
     ensure(json.id === created.id && json.data.value === 1, 'Job.toJSON mismatch');
     const raw = tracker.call('Job', 'asJSON', () => created.asJSON());
     ensure(JSON.parse(raw.data).value === 1, 'Job.asJSON mismatch');
+    const sandbox = tracker.call('Job', 'asJSONSandbox', () => created.asJSONSandbox());
+    ensure(
+      sandbox.id === created.id &&
+        sandbox.queueName === queue.name &&
+        sandbox.prefix === 'bull' &&
+        sandbox.gid === 'wk-grp' &&
+        sandbox.data.value === 1,
+      'Job.asJSONSandbox mismatch'
+    );
 
     const revived = tracker.call('Job', 'fromJSON', () =>
       Job.fromJSON<{ value: number }>(queue, raw, created.id)
     );
     ensure(revived.id === created.id && revived.data.value === 1, 'Job.fromJSON mismatch');
+
+    const cloned = tracker.call('Job', 'fromJob', () => Job.fromJob(queue, created));
+    ensure(
+      cloned !== created &&
+        cloned.id === created.id &&
+        cloned.data.value === 1 &&
+        cloned.gid === 'wk-grp' &&
+        cloned.queueName === queue.name,
+      'Job.fromJob mismatch'
+    );
+
+    tracker.call('Job', 'setBatch', () => created.setBatch([created, bulk[1]]));
+    const batch = tracker.call('Job', 'getBatch', () => created.getBatch());
+    ensure(
+      batch.length === 2 && batch[0]?.id === created.id && batch[1]?.id === bulk[1].id,
+      'Job.setBatch/getBatch mismatch'
+    );
+    batch.pop();
+    ensure(created.getBatch().length === 2, 'Job.getBatch did not return defensive copy');
 
     await tracker.invoke('Job', 'addJobLog', () =>
       Job.addJobLog(queue, created.id, 'static-log-line')

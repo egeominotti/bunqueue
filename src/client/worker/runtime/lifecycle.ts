@@ -1,5 +1,6 @@
 import { jobId } from '../../../domain/types/job';
 import { getSharedManager } from '../../manager';
+import { releaseHeldPoolLease } from '../poolLease';
 import { safeEmitWorkerEvent } from '../safeEmit';
 import { WorkerManual } from './manual';
 import type { WorkerDelivery } from './state';
@@ -33,9 +34,14 @@ export abstract class WorkerLifecycle<
     this.paused = false;
     safeEmitWorkerEvent(this, 'closing', 'closing-listener', '', 'closing queue');
     this.clearPollTimer();
+    this.poolLease?.cancelAndReleaseHeld();
+    this.batchAffinity = undefined;
+    this.batchWaitDeadline = null;
     this.ackBatcher.notifyCapacityChanged();
+    const buffered = this.pendingJobs.slice(this.pendingJobsHead);
     this.pendingJobs = [];
     this.pendingJobsHead = 0;
+    for (const delivery of buffered) releaseHeldPoolLease(delivery);
 
     await this.releaseUnstartedJobs([...this.currentDeliveries.values()]);
     while (this.activeJobs > 0 && !this._forceClose) await Bun.sleep(50);
@@ -78,6 +84,7 @@ export abstract class WorkerLifecycle<
 
     if (this.sandboxCleanup) await this.sandboxCleanup();
     if (this.tcpPool) this.tcpPool.close();
+    this.poolLease?.releaseAllLive();
     this.closed = true;
     this._closing = false;
     safeEmitWorkerEvent(this, 'closed', 'closed-listener', '');
@@ -89,10 +96,26 @@ export abstract class WorkerLifecycle<
       for (const delivery of deliveries) {
         if (this.isCurrentDelivery(delivery) && !this.isActiveDelivery(delivery)) {
           await this.releasePulledJob(delivery);
+        } else if (!this.isActiveDelivery(delivery)) {
+          releaseHeldPoolLease(delivery);
         }
       }
     } finally {
       this.returningBatches--;
+    }
+  }
+
+  protected override onPausePoolCleanup(): void {
+    if (!this.poolLease) return;
+    this.poolLease.cancelAndReleaseHeld();
+    this.batchAffinity = undefined;
+    this.batchWaitDeadline = null;
+    if (this.pendingJobsHead < this.pendingJobs.length) {
+      const buffered = this.pendingJobs.slice(this.pendingJobsHead);
+      this.pendingJobs = [];
+      this.pendingJobsHead = 0;
+      for (const delivery of buffered) releaseHeldPoolLease(delivery);
+      void this.releaseUnstartedJobs(buffered);
     }
   }
 

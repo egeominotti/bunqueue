@@ -12,6 +12,7 @@ export const WS_SETTLEMENT_COMMANDS = new Set<string>([
   'ExtendLock',
   'ExtendLocks',
   'MoveToWait',
+  'UpdateResult',
   'UnregisterWorker',
 ]);
 
@@ -28,6 +29,8 @@ export const WS_EVENT_MAP: Record<string, string> = {
   retried: 'job:retried',
   'waiting-children': 'job:waiting-children',
   drained: 'queue:drained',
+  'groups:paused': 'groups:paused',
+  'groups:resumed': 'groups:resumed',
 };
 
 export const VALID_WS_PATTERNS = new Set([
@@ -65,6 +68,9 @@ export const VALID_WS_PATTERNS = new Set([
   'queue:idle',
   'queue:threshold',
   'queue:*',
+  'groups:paused',
+  'groups:resumed',
+  'groups:*',
   'dlq:added',
   'dlq:retried',
   'dlq:retry-all',

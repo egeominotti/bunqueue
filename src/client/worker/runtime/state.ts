@@ -9,6 +9,7 @@ import { countImmediatelyStartableAckDeliveries } from '../ackFrontier';
 import { FORCE_EMBEDDED, WORKER_CONSTANTS } from '../constants';
 import { GroupConcurrencyLimiter } from '../groupConcurrency';
 import { DeliveryAbortRegistry, type AbortHandleLike } from '../lazyAbort';
+import { releaseHeldPoolLease, WorkerPoolLease, type PoolRelease } from '../poolLease';
 import type { HeartbeatDeps } from '../workerHeartbeat';
 import { WorkerRateLimiter } from '../workerRateLimiter';
 import type { ExtendedWorkerOptions, TcpConnection, WorkerEventMap } from '../types';
@@ -25,6 +26,8 @@ export interface WorkerDelivery extends PulledJob {
   generation: number;
   reservedGroup?: string | null;
   lockLost?: boolean;
+  poolRelease?: PoolRelease | null;
+  brokerBatch?: boolean;
 }
 
 export abstract class WorkerState<
@@ -44,6 +47,7 @@ export abstract class WorkerState<
   protected readonly ackBatcher: AckBatcher;
   protected readonly rateLimiter: WorkerRateLimiter;
   protected readonly groupLimiter: GroupConcurrencyLimiter | null;
+  protected readonly poolLease: WorkerPoolLease | null;
 
   protected running = false;
   protected paused = false;
@@ -75,7 +79,9 @@ export abstract class WorkerState<
   protected pendingJobsHead = 0;
   protected processingScheduled = false;
   protected batchAffinity: string | null | undefined;
+  protected batchWaitDeadline: number | null = null;
   protected pendingPull = 0;
+  protected groupConcurrencyVersion = 0;
   protected lastDrainedEmit = Number.NEGATIVE_INFINITY;
   protected stalledUnsubscribe: (() => void) | null = null;
   protected stalledSubscription: TcpEventSubscription | null = null;
@@ -130,6 +136,10 @@ export abstract class WorkerState<
       options.limiter?.groupKey ? null : (options.limiter ?? null)
     );
     this.groupLimiter = GroupConcurrencyLimiter.fromOptions(options.limiter);
+    this.poolLease =
+      this.processor && this.opts.concurrencyPool
+        ? new WorkerPoolLease(this.opts.concurrencyPool)
+        : null;
     this.ackBatcher = new AckBatcher({
       batchSize: this.opts.batchSize,
       interval: WORKER_CONSTANTS.DEFAULT_ACK_INTERVAL,
@@ -212,10 +222,12 @@ export abstract class WorkerState<
       this.pulledJobIds.delete(jobId);
       this.jobTokens.delete(jobId);
     }
+    releaseHeldPoolLease(delivery);
     if (!this.activeDeliveries.has(jobId)) this.cancelledJobs.delete(jobId);
   }
 
   protected forgetDelivery(delivery: WorkerDelivery): void {
+    releaseHeldPoolLease(delivery);
     if (!this.isCurrentDelivery(delivery)) return;
     const jobId = String(delivery.job.id);
     this.currentDeliveries.delete(jobId);
@@ -232,6 +244,8 @@ export abstract class WorkerState<
   }
 
   protected clearDeliveries(): void {
+    for (const delivery of this.currentDeliveries.values()) releaseHeldPoolLease(delivery);
+    this.poolLease?.releaseAllLive();
     this.currentDeliveries.clear();
     this.activeDeliveries.clear();
     this.unqueuedAckCandidates.clear();

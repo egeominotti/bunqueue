@@ -3,6 +3,7 @@ import type { QueueState } from '../../types/queue';
 import type { ShardOptions } from '../../types/shard';
 import { DependencyTracker } from '../dependencyTracker';
 import { DlqShard } from '../dlqShard';
+import { ExpiryWakeTimers } from '../expiryWakeTimers';
 import { LimiterManager } from '../limiterManager';
 import { IndexedPriorityQueue } from '../priorityQueue';
 import { GroupLimiterManager } from '../groupLimiterManager';
@@ -29,6 +30,7 @@ export class ShardState {
   protected readonly dependencyTracker = new DependencyTracker();
   protected readonly temporalManager = new TemporalManager();
   protected readonly waiterManager = new WaiterManager();
+  protected readonly expiryWakeTimers = new ExpiryWakeTimers();
   protected readonly counters: ShardCounters;
 
   constructor(options: ShardOptions = {}) {

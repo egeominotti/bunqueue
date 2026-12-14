@@ -2,11 +2,19 @@ import type { DlqEntry, DlqFilter, DlqStats } from '../../domain/types/dlq';
 import type { Job, JobId } from '../../domain/types/job';
 import type { PostgresCounts } from '../../infrastructure/persistence/postgres';
 import { assertPostgresOperationNotAborted } from '../../infrastructure/persistence/postgres/transactionRetry';
-import { PostgresQueueManagerGroupQueries } from './groupQueries';
+import { PostgresQueueManagerGroups } from './groups';
+import { resolvePostgresQueueLimits, resolvePostgresQueueLimitStatus } from './limitViews';
 import { buildPostgresDlqStats, formatPostgresJobCounts } from './snapshotViews';
 import { waitForPostgresJobCompletion } from './waitCompletion';
 
-export class PostgresQueueManagerQueries extends PostgresQueueManagerGroupQueries {
+export class PostgresQueueManagerQueries extends PostgresQueueManagerGroups {
+  protected readonly locklessClaims = new Set<JobId>();
+
+  protected override forgetToken(id: JobId): void {
+    this.locklessClaims.delete(id);
+    super.forgetToken(id);
+  }
+
   override getJobIndex() {
     return this.postgresSnapshot.locations();
   }
@@ -133,36 +141,14 @@ export class PostgresQueueManagerQueries extends PostgresQueueManagerGroupQuerie
     rateLimit: number | null;
     concurrencyLimit: number | null;
   } {
-    const state = this.postgresSnapshot.queueState(queue);
-    const hasRateLimit = state?.rateLimit !== null && state?.rateLimit !== undefined;
-    const rateExpired =
-      hasRateLimit && state.rateExpiresAt !== null && state.rateExpiresAt <= Date.now();
-    return {
-      rateLimit: hasRateLimit && !rateExpired ? state.rateLimit : null,
-      concurrencyLimit: state?.concurrencyLimit ?? null,
-    };
+    return resolvePostgresQueueLimits(this.postgresSnapshot.queueState(queue));
   }
 
   override getQueueLimitStatus(queue: string, _maxJobs?: number) {
-    const state = this.postgresSnapshot.queueState(queue);
-    const active = this.postgresSnapshot.counts(queue).active;
-    const concurrencyLimit = state?.concurrencyLimit ?? null;
-    const duration = state?.rateDurationMs ?? 1000;
-    const now = Date.now();
-    const hasRateLimit = state?.rateLimit !== null && state?.rateLimit !== undefined;
-    const rateExpired = hasRateLimit && state.rateExpiresAt !== null && state.rateExpiresAt <= now;
-    const activeRateLimit =
-      hasRateLimit && !rateExpired ? { max: state.rateLimit!, duration } : null;
-    const rateLimitTtl =
-      activeRateLimit && state?.rateWindowStartedAt
-        ? Math.min(duration, Math.max(0, state.rateWindowStartedAt + duration - now))
-        : 0;
-    return {
-      rateLimit: activeRateLimit,
-      rateLimitTtl,
-      concurrencyLimit,
-      maxed: concurrencyLimit !== null && active >= concurrencyLimit,
-    };
+    return resolvePostgresQueueLimitStatus(
+      this.postgresSnapshot.queueState(queue),
+      this.postgresSnapshot.counts(queue).active
+    );
   }
 
   override getQueueJobCounts(queueName: string) {

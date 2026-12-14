@@ -5,16 +5,25 @@
 
 import type { Job as DomainJob, JobId } from '../../domain/types/job';
 import { jobId } from '../../domain/types/job';
-import type { GroupPullOptions } from '../../domain/types/group';
 import { hasActiveKeepJobs, normalizeKeepJobs } from '../../domain/types/jobs/retention';
 import type { PullFilterOptions } from '../../domain/types/pullFilter';
 import type { SharedManager } from '../manager';
 import type { JobStreamReceipt, KeepJobs } from '../types';
 import { progressUpdate } from '../queue/commandArgs';
 import { computeStackLines } from '../worker/processorHandlers';
-import { racePullBatchWithAbort, racePullWithAbort } from './tcpQueueOps';
+import {
+  racePullBatchWithAbort,
+  racePullWithAbort,
+  resolveGroupPullOptions,
+  type GroupPullOptionsSource,
+} from './tcpQueueOps';
 
-export { createTcpOps, type TcpAckBatchingOptions } from './tcpQueueOps';
+export {
+  createTcpOps,
+  resolveGroupPullOptions,
+  type GroupPullOptionsSource,
+  type TcpAckBatchingOptions,
+} from './tcpQueueOps';
 
 export interface SandboxedPullOptions {
   readonly lockTtl?: number;
@@ -83,6 +92,7 @@ export interface QueueOps {
    * number is stored as-is, anything else rejects with `progress must be a number`.
    */
   updateProgress(id: JobId, progress: unknown): Promise<void>;
+  checkpointResult(id: JobId, result: unknown, token?: string): Promise<boolean>;
   addLog(id: JobId, message: string): Promise<void>;
   streamChunk(id: JobId, data: unknown, event?: string, token?: string): Promise<JobStreamReceipt>;
   sendHeartbeat(ids: string[], tokens?: string[]): Promise<string[]>;
@@ -94,7 +104,7 @@ export function createEmbeddedOps(
   manager: SharedManager,
   pullFilter?: PullFilterOptions,
   workerName?: string,
-  group?: GroupPullOptions
+  group?: GroupPullOptionsSource
 ): QueueOps {
   const release = async (id: JobId, token?: string) => {
     await manager.moveActiveToWait(id, token);
@@ -102,6 +112,7 @@ export function createEmbeddedOps(
   return {
     pull: (queue, workerId, timeout, opts) => {
       const useLocks = opts?.useLocks !== false;
+      const currentGroup = resolveGroupPullOptions(group);
       const pullPromise = useLocks
         ? manager.pullWithLock(
             queue,
@@ -109,12 +120,12 @@ export function createEmbeddedOps(
             timeout,
             opts?.lockTtl,
             opts?.signal,
-            group,
+            currentGroup,
             pullFilter,
             workerName
           )
         : manager
-            .pull(queue, timeout, opts?.signal, group, pullFilter, workerName)
+            .pull(queue, timeout, opts?.signal, currentGroup, pullFilter, workerName)
             .then((job) => ({ job, token: null }));
       return racePullWithAbort(pullPromise, opts?.signal, (id, token) => {
         void release(id, token ?? undefined).catch(() => undefined);
@@ -124,6 +135,7 @@ export function createEmbeddedOps(
       ? {
           pullBatch: (queue, workerId, count, timeout, opts) => {
             const useLocks = opts?.useLocks !== false;
+            const currentGroup = resolveGroupPullOptions(group);
             const batchPromise = useLocks
               ? manager
                   .pullBatchWithLock(
@@ -133,7 +145,7 @@ export function createEmbeddedOps(
                     timeout,
                     opts?.lockTtl,
                     opts?.signal,
-                    group,
+                    currentGroup,
                     pullFilter,
                     workerName
                   )
@@ -141,7 +153,15 @@ export function createEmbeddedOps(
                     jobs.map((job, i) => ({ job, token: tokens[i] || null }))
                   )
               : manager
-                  .pullBatch(queue, count, timeout, opts?.signal, group, pullFilter, workerName)
+                  .pullBatch(
+                    queue,
+                    count,
+                    timeout,
+                    opts?.signal,
+                    currentGroup,
+                    pullFilter,
+                    workerName
+                  )
                   .then((jobs) => jobs.map((job) => ({ job, token: null })));
             return racePullBatchWithAbort(batchPromise, opts?.signal, (id, token) => {
               void release(id, token ?? undefined).catch(() => undefined);
@@ -197,6 +217,9 @@ export function createEmbeddedOps(
     updateProgress: async (id, progress) => {
       const update = progressUpdate(progress);
       await manager.updateProgress(id, update.progress, update.message);
+    },
+    checkpointResult: async (id, result, token) => {
+      return await manager.checkpointResult(id, result, token);
     },
     addLog: async (id, message) => {
       manager.addLog(id, message);

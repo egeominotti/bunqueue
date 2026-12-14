@@ -27,6 +27,7 @@ export class PostgresQueueManagerOperations extends PostgresQueueManagerCloud {
       await super.shutdownPostgres();
     } finally {
       this.clientReleaseSessions.clear();
+      this.locklessClaims.clear();
     }
   }
 
@@ -51,6 +52,21 @@ export class PostgresQueueManagerOperations extends PostgresQueueManagerCloud {
       const updated = await this.postgresStore.updateProgress(id, update.progress, update.message);
       if (updated) await this.refreshJob(id);
       return updated;
+    }, 'critical');
+  }
+
+  override async checkpointResult(id: JobId, result: unknown, token?: string): Promise<boolean> {
+    return await this.runPostgresOperation(async () => {
+      await this.postgresReady;
+      const effectiveToken =
+        token !== undefined
+          ? token
+          : this.locklessClaims.has(id)
+            ? (this.activeTokens.get(id) ?? undefined)
+            : undefined;
+      const applied = await this.postgresStore.checkpointResult(id, result, effectiveToken);
+      if (applied) await this.refreshJob(id);
+      return applied;
     }, 'critical');
   }
 
@@ -224,6 +240,7 @@ export class PostgresQueueManagerOperations extends PostgresQueueManagerCloud {
       activeTokens: this.activeTokens,
       lockTimeoutMs: this.postgresStore?.config?.lockTimeoutMs,
       tokenFor: (id) => this.tokenFor(id),
+      forgetToken: (id) => this.forgetToken(id),
       unregisterClientJob: (clientId, id) => this.unregisterClientJob(clientId, id),
       releaseClientLease: (id, token) => this.postgresStore.releaseClientLease(id, token),
       refreshJob: (id, queueHint, notify) => this.refreshJob(id, queueHint, notify),

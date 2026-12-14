@@ -25,10 +25,7 @@ export abstract class SqliteJobLifecycle extends SqliteAdmission {
   private markActiveBatchTx: ((updates: readonly ActiveJobWrite[]) => number) | null = null;
   private markCompletedBatchTx: ((updates: readonly CompletedJobWrite[]) => number) | null = null;
   private updateJobStateWithOptionsStmt: ReturnType<SqliteAdmission['db']['prepare']> | null = null;
-  /**
-   * Buffer a plain admission. A durable admission, or one that retires a previous
-   * generation, commits the retirement and the successor row in one transaction.
-   */
+  /** Buffer plain admissions; durable or generation-retiring ones commit immediately. */
   insertJob(job: Job, durable?: boolean, admission?: DurableAdmissionMetadata): void {
     assertWellFormedJobId(job.id);
     if (durable || this.retiresGeneration(admission)) {
@@ -41,7 +38,11 @@ export abstract class SqliteJobLifecycle extends SqliteAdmission {
 
   insertJobImmediate(job: Job, admission?: DurableAdmissionMetadata): void {
     if (!this.hasAdmissionMetadata(admission)) {
-      this.safeWrite(() => this.runInsertJobStmt(job));
+      this.safeWrite(() => {
+        if (job.checkpointResult !== undefined)
+          this.db.transaction(() => this.runInsertJobStmt(job))();
+        else this.runInsertJobStmt(job);
+      });
       this.writeBuffer.removePending(job.id);
       return;
     }
@@ -102,23 +103,24 @@ export abstract class SqliteJobLifecycle extends SqliteAdmission {
         job.lastHeartbeat ?? job.createdAt,
         job.stacktrace ? pack(job.stacktrace) : null
       );
+    if (job.checkpointResult !== undefined) {
+      this.db
+        .query('UPDATE jobs SET checkpoint_result = ? WHERE id = ?')
+        .run(pack(job.checkpointResult), job.id);
+    }
   }
 
   protected flushIfBuffered(jobId: JobId): void {
     if (!this.writeBuffer.hasPending(String(jobId))) return;
     try {
       this.writeBuffer.flushIfReady();
-    } catch {
-      // Flush errors are already reported by the buffer callbacks.
-    }
+    } catch {}
   }
 
   protected flushPendingBatch(): void {
     try {
       this.writeBuffer.flushIfReady();
-    } catch {
-      // Flush errors are already reported by the buffer callbacks.
-    }
+    } catch {}
   }
 
   private getActiveWithOptionsStmt() {
@@ -201,12 +203,7 @@ export abstract class SqliteJobLifecycle extends SqliteAdmission {
     this.safeWrite(() => tx(updates) > 0);
   }
 
-  /**
-   * Persist an active job's return to its queue without a charged attempt (a worker
-   * disconnect release): the queued state the live broker holds it in, `started_at`
-   * cleared, attempts and stall count untouched. A job still in the WriteBuffer keeps
-   * that state when its insert lands, so startup recovery never sees it as `active`.
-   */
+  /** Persist an active job's return to its queue without charging an attempt (disconnect release). */
   markReleased(job: Job): void {
     const state = queuedJobState(job);
     this.writeBuffer.setPendingState(job.id, state);

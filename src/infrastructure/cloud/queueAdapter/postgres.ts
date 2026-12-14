@@ -70,6 +70,7 @@ function defaultQueueState(queue: string): PostgresQueueState {
     rateExpiresAt: null,
     rateCount: 0,
     concurrencyLimit: null,
+    concurrencyExpiresAt: null,
     stallConfig: DEFAULT_STALL_CONFIG,
     dlqConfig: DEFAULT_DLQ_CONFIG,
   };
@@ -129,7 +130,10 @@ export class PostgresCloudQueueAdapter implements CloudQueueAdapter {
     const states = new Map(model.queueStates.map((state) => [state.queue, state]));
     const queues = [...names].sort().map((name) => {
       const state = states.get(name) ?? defaultQueueState(name);
-      const rateExpired = state.rateExpiresAt !== null && state.rateExpiresAt <= Date.now();
+      const now = Date.now();
+      const rateExpired = state.rateExpiresAt !== null && state.rateExpiresAt <= now;
+      const concurrencyExpired =
+        state.concurrencyExpiresAt !== null && state.concurrencyExpiresAt <= now;
       return {
         name,
         counts: cloudCounts(
@@ -138,7 +142,7 @@ export class PostgresCloudQueueAdapter implements CloudQueueAdapter {
         ),
         paused: state.paused,
         rateLimit: rateExpired ? null : state.rateLimit,
-        concurrencyLimit: state.concurrencyLimit,
+        concurrencyLimit: concurrencyExpired ? null : state.concurrencyLimit,
         stallConfig: state.stallConfig,
         dlqConfig: state.dlqConfig,
       };

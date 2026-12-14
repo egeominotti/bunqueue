@@ -13,7 +13,7 @@ import {
 import { withWriteLock } from '../../shared/lock';
 import { shardIndex } from '../../shared/hash';
 import { latencyTracker } from '../latencyTracker';
-import { checkReadyThreshold, waitForNextCandidate } from './pullFilter';
+import { checkReadyThreshold, lockBatchGroupAffinity, waitForNextCandidate } from './pullFilter';
 import { finalizeProcessing, finalizeProcessingBatch } from './pullFinalization';
 import {
   createDequeueScan,
@@ -96,8 +96,7 @@ export async function pullJob(
       return job;
     }
 
-    // No job available, check timeout
-    // Cache Date.now() to avoid multiple syscalls per iteration
+    // No job available, check timeout (cache Date.now() once per iteration)
     const now = Date.now();
     if (deadline === 0 || now >= deadline || ctx.isShutdown?.()) {
       return null;
@@ -111,6 +110,7 @@ export async function pullJob(
       nextRunAt: attempt.nextRunAt,
       signal,
       pullFilter: normalizedFilter,
+      groupOptions,
       sinceEpoch: attempt.notifyEpoch,
     });
   }
@@ -219,8 +219,7 @@ export async function pullJobBatch(
       // the timeout/wait logic below (nothing to deliver this round)
     }
 
-    // No jobs available, check timeout
-    // Cache Date.now() to avoid multiple syscalls per iteration
+    // No jobs available, check timeout (cache Date.now() once per iteration)
     const now = Date.now();
     if (deadline === 0 || now >= deadline || ctx.isShutdown?.()) {
       return [];
@@ -234,6 +233,7 @@ export async function pullJobBatch(
       nextRunAt: attempt.nextRunAt,
       signal,
       pullFilter,
+      groupOptions: normalizedOptions.group,
       sinceEpoch: attempt.notifyEpoch,
     });
   }
@@ -283,6 +283,7 @@ async function tryPullBatchFromShard(
         const result = tryDequeueNextJob(shard, queue, now, ctx, scan);
         if (result.status !== 'job') break;
         jobs.push(result.job);
+        if (jobs.length === 1) scan.groupOptions = lockBatchGroupAffinity(groupOptions, result.job);
       }
 
       return { jobs, nextRunAt: scan.nextRunAt, notifyEpoch };

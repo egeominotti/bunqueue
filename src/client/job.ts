@@ -6,6 +6,7 @@ import type {
   JobDependenciesCount,
   JobJson,
   JobJsonRaw,
+  JobJsonSandbox,
   JobQueueLike,
   JobQueueMethods,
   JobStateType,
@@ -13,12 +14,14 @@ import type {
   RetryJobOpts,
 } from './types/job';
 import type { JobOptions } from './types/options';
+import { buildBaseJobJsonSandbox, hydrateJobFromJob } from './jobClone';
 import { buildBaseJobJson, buildBaseJobJsonRaw, hydrateJobFromJson } from './jobJson';
 
 export type { JobQueueLike, JobQueueMethods } from './types/job';
 
-/** Module-private queue binding so `class Job` stays structurally typed (zero private fields). */
+/** Module-private queue & batch bindings so `class Job` stays structurally typed (zero private fields). */
 const jobQueueBindings = new WeakMap<object, JobQueueMethods>();
+const jobBatchBindings = new WeakMap<object, Job<unknown, unknown, string>[]>();
 
 function queueFor(job: object): JobQueueMethods | undefined {
   return jobQueueBindings.get(job);
@@ -51,8 +54,8 @@ export class Job<T = unknown, R = unknown, N extends string = string> {
   processedBy?: string;
   deduplicationId?: string;
   repeatJobKey?: string;
+  gid?: string;
   attemptsStarted!: number;
-  getBatch?: () => Job<T, R, N>[];
   setAsFailed?: (error: Error) => void;
 
   constructor(queue?: JobQueueMethods, name?: N, data?: T, opts: JobOptions = {}, id = '') {
@@ -72,6 +75,7 @@ export class Job<T = unknown, R = unknown, N extends string = string> {
     this.priority = typeof opts.priority === 'number' ? opts.priority : 0;
     this.opts = opts;
     this.deduplicationId = opts.jobId ?? opts.deduplication?.id;
+    this.gid = opts.group?.id !== undefined ? String(opts.group.id) : undefined;
   }
 
   static async fromId<T = unknown, R = unknown, N extends string = string>(
@@ -91,6 +95,18 @@ export class Job<T = unknown, R = unknown, N extends string = string> {
     hydrateJobFromJson<T, R, N>(job, queue?.name ?? '', json, jobId);
     if (queue) jobQueueBindings.set(job, queue);
     return job;
+  }
+
+  static fromJob<T = unknown, R = unknown, N extends string = string>(
+    queue: JobQueueMethods,
+    job: Job<T, R, N>
+  ): Job<T, R, N> {
+    const cloned = new Job<T, R, N>();
+    hydrateJobFromJob<T, R, N>(cloned, queue?.name ?? job?.queueName ?? '', job);
+    if (queue) jobQueueBindings.set(cloned, queue);
+    const batch = typeof job.getBatch === 'function' ? job.getBatch() : [];
+    if (batch.length > 0) cloned.setBatch(batch);
+    return cloned;
   }
 
   static create<T = unknown, R = unknown, N extends string = string>(
@@ -202,6 +218,16 @@ export class Job<T = unknown, R = unknown, N extends string = string> {
   }
   asJSON(): JobJsonRaw {
     return buildBaseJobJsonRaw(this);
+  }
+  asJSONSandbox(): JobJsonSandbox<T, R, N> {
+    return buildBaseJobJsonSandbox(this, this.toJSON());
+  }
+  setBatch(jobs: Job<T, R, N>[]): void {
+    jobBatchBindings.set(this, [...jobs] as Job<unknown, unknown, string>[]);
+  }
+  getBatch(): Job<T, R, N>[] {
+    const batch = jobBatchBindings.get(this);
+    return batch ? ([...batch] as Job<T, R, N>[]) : [];
   }
   moveToCompleted(returnValue: unknown, token?: string, _fetchNext?: boolean): Promise<unknown> {
     return (

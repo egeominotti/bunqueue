@@ -243,6 +243,7 @@ export class QueueManagerDelivery extends QueueManagerState {
       ctx.customIdMap.delete(completedJob.customId);
     }
     setDlqRetryState(completedJob, null);
+    delete completedJob.checkpointResult;
     const now = Date.now();
     const retention = resolveEffectiveKeepJobs(completedJob.removeOnComplete, removeOnComplete);
     if (retention.mode !== 'remove-immediately') {
@@ -259,11 +260,12 @@ export class QueueManagerDelivery extends QueueManagerState {
       ctx.completedJobsData.set(jobId, completedJob);
       ctx.storage?.markCompleted(jobId, now, completedJob.timeline);
       ctx.completedJobs.add(jobId);
-      if (retention.mode === 'prune') {
-        if (applyCompletedKeepJobs(completedJob.queue, retention, now, ctx).includes(jobId)) {
-          commitRemovedCompletion(completedJob, ctx, now);
-          ctx.removedResults?.record(jobId, completedJob.queue, result);
-        }
+      if (
+        retention.mode === 'prune' &&
+        applyCompletedKeepJobs(completedJob.queue, retention, now, ctx).includes(jobId)
+      ) {
+        commitRemovedCompletion(completedJob, ctx, now);
+        ctx.removedResults?.record(jobId, completedJob.queue, result);
       }
     } else {
       commitRemovedCompletion(completedJob, ctx, now);
@@ -287,12 +289,8 @@ export class QueueManagerDelivery extends QueueManagerState {
       data: result,
     });
     ctx.onJobCompleted(jobId);
-    if (
-      completedJob.repeat &&
-      ctx.onRepeat &&
-      (completedJob.repeat.limit === undefined ||
-        completedJob.repeat.count < completedJob.repeat.limit)
-    ) {
+    const rep = completedJob.repeat;
+    if (rep && ctx.onRepeat && (rep.limit === undefined || rep.count < rep.limit)) {
       ctx.onRepeat(completedJob);
     }
     return true;

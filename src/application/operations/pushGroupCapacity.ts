@@ -1,3 +1,4 @@
+import { GroupMaxSizeExceededError } from '../../domain/types/errors';
 import type { Shard } from '../../domain/queue/shard';
 import { isUniqueKeyExpired } from '../../domain/types/deduplication';
 import {
@@ -255,7 +256,7 @@ export function validateBatchGroupCapacity(
     if (input.groupId && input.groupMaxSize !== undefined) {
       const sameGroupQueued = rep?.location === 'queue' && rep.job.groupId === input.groupId;
       if (getCount(s, input.groupId) - (sameGroupQueued ? 1 : 0) >= input.groupMaxSize) {
-        throw new Error(
+        throw new GroupMaxSizeExceededError(
           `Group ${input.groupId} has reached its maximum size of ${input.groupMaxSize}`
         );
       }

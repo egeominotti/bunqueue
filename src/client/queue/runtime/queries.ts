@@ -13,106 +13,41 @@ import { assertAddOptions } from '../operations/add/validation';
 import * as jobStreamOps from '../operations/jobStream';
 import * as queryOps from '../operations/query';
 import * as queryStateOps from '../operations/queryStates';
-import * as groupOps from '../operations/groups';
-import { normalizeGroupId } from '../../groupId';
 import { safeEmitQueueEvent } from '../types/events';
-import { QueueState } from './state';
+import { traceProducerAdd, traceProducerAddBulk } from '../../telemetryHelpers';
+import { QueueGroups } from './groups';
 
 /** Job creation, lookup, state-listing, and count operations. */
-export class QueueQueries<T = unknown, R = unknown, N extends string = string> extends QueueState<
+export class QueueQueries<T = unknown, R = unknown, N extends string = string> extends QueueGroups<
   T,
   R,
   N
 > {
-  getGroupJobsCount(groupId: string): Promise<number> {
-    return groupOps.getGroupJobsCount(this.ctx, groupId);
-  }
-
-  getGroupsJobsCount(maxCount?: number): Promise<number> {
-    return groupOps.getGroupsJobsCount(this.ctx, maxCount);
-  }
-
-  getGroupActiveCount(groupId: string): Promise<number> {
-    return groupOps.getGroupActiveCount(this.ctx, groupId);
-  }
-
-  setGroupRateLimit(groupId: string, max: number, duration: number): Promise<void> {
-    return groupOps.setGroupRateLimit(this.ctx, groupId, max, duration);
-  }
-
-  getGroupRateLimit(groupId: string): Promise<{ max: number; duration: number } | null> {
-    return groupOps.getGroupRateLimit(this.ctx, groupId);
-  }
-
-  removeGroupRateLimit(groupId: string): Promise<number> {
-    return groupOps.removeGroupRateLimit(this.ctx, groupId);
-  }
-
-  getGroupRateLimitTtl(groupId: string, maxJobs?: number): Promise<number> {
-    return groupOps.getGroupRateLimitTtl(this.ctx, groupId, maxJobs);
-  }
-
-  setGroupConcurrency(groupId: string, concurrency: number): Promise<void> {
-    return groupOps.setGroupConcurrency(this.ctx, groupId, concurrency);
-  }
-
-  getGroupConcurrency(groupId: string): Promise<number | null> {
-    return groupOps.getGroupConcurrency(this.ctx, groupId);
-  }
-
-  removeGroupConcurrency(groupId: string): Promise<number> {
-    return groupOps.removeGroupConcurrency(this.ctx, groupId);
-  }
-
-  pauseGroup(groupId: string): Promise<boolean> {
-    return groupOps.pauseGroup(this.ctx, groupId);
-  }
-
-  resumeGroup(groupId: string): Promise<boolean> {
-    return groupOps.resumeGroup(this.ctx, groupId);
-  }
-
-  isGroupPaused(groupId: string): Promise<boolean> {
-    return groupOps.isGroupPaused(this.ctx, groupId);
-  }
-
-  async getGroupJobs(groupId: string, start = 0, end = -1): Promise<Job<T, R, N>[]> {
-    const normalized = normalizeGroupId(groupId);
-    const jobs = (await this.getJobsAsync({
-      state: ['waiting', 'prioritized', 'delayed'],
-      start: 0,
-      end: -1,
-      asc: true,
-    })) as Job<T, R, N>[];
-    const grouped = jobs.filter((job) => String(job.opts.group?.id) === normalized);
-    return grouped.slice(start, end < 0 ? undefined : end + 1);
-  }
-
-  async getCountsPerPriorityForGroup(groupId: string): Promise<Record<number, number>> {
-    const counts: Record<number, number> = {};
-    for (const job of await this.getGroupJobs(groupId)) {
-      counts[job.priority] = (counts[job.priority] ?? 0) + 1;
-    }
-    return counts;
-  }
-
   add(name: N, data: T, opts?: JobOptions): Promise<Job<T, R, N>> {
     const defaultOpts = this.opts.defaultJobOptions;
-    const isDurable = Boolean(opts?.durable ?? defaultOpts?.durable);
-    const hasGroupMaxSize = (opts?.group?.maxSize ?? defaultOpts?.group?.maxSize) !== undefined;
-    const hasParent = (opts?.parent ?? defaultOpts?.parent) !== undefined;
-    let pending: Promise<Job<T, R, N>>;
-    if (this.addBatcher && !isDurable && !hasGroupMaxSize && !hasParent) {
-      // Validate before batching: an invalid add must not fail the rest of its PUSHB.
-      try {
-        assertAddOptions(defaultOpts, opts);
-      } catch (error) {
-        return Promise.reject(error as Error);
+    const pending = traceProducerAdd(
+      this.opts.telemetry,
+      this.queueKey,
+      name,
+      opts,
+      defaultOpts?.telemetry,
+      (effectiveOpts) => {
+        const isDurable = Boolean(effectiveOpts?.durable ?? defaultOpts?.durable);
+        const hasGroupMaxSize =
+          (effectiveOpts?.group?.maxSize ?? defaultOpts?.group?.maxSize) !== undefined;
+        const hasParent = (effectiveOpts?.parent ?? defaultOpts?.parent) !== undefined;
+        if (this.addBatcher && !isDurable && !hasGroupMaxSize && !hasParent) {
+          // Validate before batching: an invalid add must not fail the rest of its PUSHB.
+          try {
+            assertAddOptions(defaultOpts, effectiveOpts);
+          } catch (error) {
+            return Promise.reject(error as Error);
+          }
+          return this.addBatcher.enqueue(name, data, effectiveOpts) as Promise<Job<T, R, N>>;
+        }
+        return addOps.add(this.addCtx, name, data, effectiveOpts) as Promise<Job<T, R, N>>;
       }
-      pending = this.addBatcher.enqueue(name, data, opts) as Promise<Job<T, R, N>>;
-    } else {
-      pending = addOps.add(this.addCtx, name, data, opts) as Promise<Job<T, R, N>>;
-    }
+    );
     if (this.listenerCount('waiting') === 0) return pending;
     return pending.then((job) => {
       safeEmitQueueEvent(this, 'waiting', job);
@@ -121,7 +56,13 @@ export class QueueQueries<T = unknown, R = unknown, N extends string = string> e
   }
 
   addBulk(jobs: Array<{ name: N; data: T; opts?: JobOptions }>): Promise<Job<T, R, N>[]> {
-    const pending = addOps.addBulk(this.addCtx, jobs) as Promise<Job<T, R, N>[]>;
+    const pending = traceProducerAddBulk(
+      this.opts.telemetry,
+      this.queueKey,
+      jobs,
+      this.opts.defaultJobOptions?.telemetry,
+      (tracedJobs) => addOps.addBulk(this.addCtx, tracedJobs) as Promise<Job<T, R, N>[]>
+    );
     if (this.listenerCount('waiting') === 0) return pending;
     return pending.then((added) => {
       for (const job of added) safeEmitQueueEvent(this, 'waiting', job);

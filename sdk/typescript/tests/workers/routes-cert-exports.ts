@@ -9,11 +9,14 @@ import {
   closeSharedTcpClient,
   CommandError,
   CommandTimeoutError,
+  ConcurrencyPool,
   ConnectionClosedError,
   consoleLogger,
   defineConfig,
   DelayedError,
   getSharedPool,
+  GroupMaxSizeExceededError,
+  GroupStatus,
   isUnrecoverableError,
   MAX_FRAME_SIZE,
   MetricsTime,
@@ -26,6 +29,7 @@ import {
   RateLimitError,
   SerializationError,
   shutdownManager,
+  SpanKind,
   TcpConnectionPool,
   UNRECOVERABLE_ERROR_BRAND,
   UnrecoverableError,
@@ -34,7 +38,7 @@ import {
   Worker,
   WorkerPro,
 } from 'bunqueue-client';
-import { ensure, tcpConn, uniq } from './cert-helpers.ts';
+import { ensure, ensureEqual, tcpConn, uniq } from './cert-helpers.ts';
 import { CertTracker } from './cert-tracker.ts';
 import type { Env } from './routes-basic.ts';
 
@@ -60,6 +64,7 @@ export async function certExports(env: Env): Promise<Record<string, unknown>> {
     ['CommandError', CommandError],
     ['CommandTimeoutError', CommandTimeoutError],
     ['ConnectionClosedError', ConnectionClosedError],
+    ['GroupMaxSizeExceededError', GroupMaxSizeExceededError],
     ['SerializationError', SerializationError],
   ] as const;
   for (const [name, Ctor] of sdkErrors) {
@@ -151,6 +156,55 @@ export async function certExports(env: Env): Promise<Record<string, unknown>> {
       'MetricsTime long'
     );
   });
+  tracker.callKey('GroupStatus', () => {
+    ensure(
+      GroupStatus.Waiting === 'waiting' &&
+        GroupStatus.Limited === 'limited' &&
+        GroupStatus.Maxed === 'maxed' &&
+        GroupStatus.Paused === 'paused',
+      `GroupStatus mismatch: ${JSON.stringify(GroupStatus)}`
+    );
+  });
+  tracker.callKey('SpanKind', () => {
+    ensure(
+      SpanKind.INTERNAL === 0 &&
+        SpanKind.SERVER === 1 &&
+        SpanKind.CLIENT === 2 &&
+        SpanKind.PRODUCER === 3 &&
+        SpanKind.CONSUMER === 4,
+      `SpanKind mismatch: ${JSON.stringify(SpanKind)}`
+    );
+  });
+
+  // ConcurrencyPool slot acquisition, FIFO queuing, AbortSignal, and idempotent release
+  const pool = new ConcurrencyPool({ max: 2 });
+  const poolState = () => ({ max: pool.max, active: pool.active, waiting: pool.waiting });
+  const rel1 = tracker.call('ConcurrencyPool', 'tryAcquire', () => pool.tryAcquire());
+  ensure(typeof rel1 === 'function', 'ConcurrencyPool.tryAcquire #1 returned null');
+  ensureEqual(poolState(), { max: 2, active: 1, waiting: 0 }, 'ConcurrencyPool #1 state');
+  const rel2 = pool.tryAcquire();
+  ensure(typeof rel2 === 'function', 'ConcurrencyPool.tryAcquire #2 returned null');
+  ensureEqual(poolState(), { max: 2, active: 2, waiting: 0 }, 'ConcurrencyPool #2 state');
+  ensure(pool.tryAcquire() === null, 'ConcurrencyPool.tryAcquire must return null when full');
+  const poolWaiter = tracker.invoke('ConcurrencyPool', 'acquire', () => pool.acquire());
+  ensureEqual(poolState(), { max: 2, active: 2, waiting: 1 }, 'ConcurrencyPool waiter count');
+  const ac = new AbortController();
+  const abortedAcquire = pool.acquire(ac.signal);
+  ac.abort(new Error('wk-pool-abort'));
+  let abortErr = '';
+  try {
+    await abortedAcquire;
+  } catch (err) {
+    abortErr = err instanceof Error ? err.message : String(err);
+  }
+  ensure(abortErr === 'wk-pool-abort', `ConcurrencyPool abort mismatch: ${abortErr}`);
+  rel1();
+  rel1();
+  const rel3 = await poolWaiter;
+  ensureEqual(poolState(), { max: 2, active: 2, waiting: 0 }, 'ConcurrencyPool waiter handoff');
+  rel2();
+  rel3();
+  ensureEqual(poolState(), { max: 2, active: 0, waiting: 0 }, 'ConcurrencyPool idle state');
   tracker.callKey('QueuePro', () => ensure(QueuePro === Queue, 'QueuePro'));
   tracker.callKey('WorkerPro', () => ensure(WorkerPro === Worker, 'WorkerPro'));
   tracker.callKey('QueueEventsPro', () => ensure(QueueEventsPro === QueueEvents, 'QueueEventsPro'));

@@ -151,6 +151,7 @@ export function buildJobOpts(
         : undefined,
     group: job.groupId ? { id: job.groupId } : undefined,
     ...(job.weight !== undefined && job.weight > 1 ? { weight: job.weight } : {}),
+    ...(job.telemetry !== undefined ? { telemetry: { ...job.telemetry } } : {}),
   };
 }
 
@@ -188,10 +189,12 @@ interface PublicJobJsonSource<T> {
   readonly returnvalue?: unknown;
   readonly failedReason?: string;
   readonly parentKey?: string;
+  readonly gid?: string;
 }
 
 /** Serialize a PublicJob + live internal job fields to JobJson. */
 export function buildJobJson<T>(pub: PublicJobJsonSource<T>, job: InternalJob): JobJson<T> {
+  const gid = pub.gid ?? job.groupId ?? undefined;
   return {
     id: pub.id,
     name: pub.name,
@@ -208,11 +211,13 @@ export function buildJobJson<T>(pub: PublicJobJsonSource<T>, job: InternalJob): 
     processedOn: job.startedAt ?? undefined,
     queueQualifiedName: `bull:${job.queue}`,
     parentKey: pub.parentKey,
+    ...(gid !== undefined ? { gid } : {}),
   };
 }
 
 /** Serialize a PublicJob + live internal job fields to raw stringified JobJsonRaw. */
 export function buildJobJsonRaw<T>(pub: PublicJobJsonSource<T>, job: InternalJob): JobJsonRaw {
+  const gid = pub.gid ?? job.groupId ?? undefined;
   return {
     id: pub.id,
     name: pub.name,
@@ -228,5 +233,6 @@ export function buildJobJsonRaw<T>(pub: PublicJobJsonSource<T>, job: InternalJob
     finishedOn: job.completedAt ? String(job.completedAt) : undefined,
     processedOn: job.startedAt ? String(job.startedAt) : undefined,
     parentKey: pub.parentKey,
+    ...(gid !== undefined ? { gid } : {}),
   };
 }

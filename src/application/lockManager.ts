@@ -44,7 +44,7 @@ export {
 export type { ReleaseClientJobsOptions } from './clientTracking';
 
 /** Check and handle expired locks, requeuing jobs for retry. Lock order: shards[N] -> processingShards[N]. */
-export async function checkExpiredLocks(ctx: LockContext): Promise<void> {
+export async function checkExpiredLocks(ctx: LockContext, queue?: string): Promise<void> {
   const now = Date.now();
   const expiredLocks = getExpiredJobLocks(ctx.jobLocks);
   const stallRetryTokens = getStallRetryTokens(ctx.jobLocks);
@@ -64,9 +64,12 @@ export async function checkExpiredLocks(ctx: LockContext): Promise<void> {
       const procIdx = processingShardIndex(jobId);
       const job = ctx.processingShards[procIdx].get(jobId);
       if (job && !isLeaseFromEarlierGeneration(job, lock)) {
+        if (queue !== undefined && job.queue !== queue) continue;
         expired.push({ jobId, lock, procIdx, shardIdx: shardIndex(job.queue), job });
       } else {
-        if (ctx.jobIndex.get(jobId)?.type === 'queue') stallRetryTokens.set(jobId, lock.token);
+        const loc = ctx.jobIndex.get(jobId);
+        if (queue !== undefined && loc && loc.queueName !== queue) continue;
+        if (loc?.type === 'queue') stallRetryTokens.set(jobId, lock.token);
         map.delete(jobId);
       }
     }

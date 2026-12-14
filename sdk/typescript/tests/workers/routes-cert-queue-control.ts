@@ -24,6 +24,11 @@ export async function certQueueControl(env: Env): Promise<Record<string, unknown
 
   try {
     await tracker.invoke('Queue', 'waitUntilReady', () => queue.waitUntilReady());
+    const version = await tracker.invoke('Queue', 'getVersion', () => queue.getVersion());
+    ensure(
+      typeof version === 'string' && /^bunqueue:\d+\.\d+\.\d+/.test(version),
+      `Queue.getVersion returned unexpected value: ${String(version)}`
+    );
     const health = tracker.call('Queue', 'getHealth', () => queue.getHealth());
     ensure(health !== null, 'Queue.getHealth returned null over TCP');
 

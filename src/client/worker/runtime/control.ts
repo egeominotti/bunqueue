@@ -2,7 +2,7 @@ import { hostname } from 'node:os';
 import { jobId } from '../../../domain/types/job';
 import { EventType } from '../../../domain/types/queue';
 import { assertDuration } from '../../../shared/durations';
-import { safeInterval, safeTimeout, type SafeTimer } from '../../../shared/timers';
+import { safeInterval } from '../../../shared/timers';
 import { getSharedManager } from '../../manager';
 import { assertTcpOk } from '../../flowJobTypes';
 import { coerceNumericString } from '../../tcp/numeric';
@@ -12,8 +12,9 @@ import type { Job } from '../../types';
 import { settleHeartbeatOutcome, snapshotRenewableDeliveries } from '../heartbeatFence';
 import { safeEmitWorkerEvent } from '../safeEmit';
 import { runEmbeddedHeartbeatTick, startHeartbeat } from '../workerHeartbeat';
-import { resolveWorkerConcurrency } from './options';
+import { resolveWorkerConcurrency, updateGroupConcurrency } from './options';
 import { WorkerState } from './state';
+import { workerDelay } from './workerDelay';
 
 export abstract class WorkerControl<
   T = unknown,
@@ -130,6 +131,7 @@ export abstract class WorkerControl<
     this.running = false;
     this.paused = true;
     this.clearPollTimer();
+    this.onPausePoolCleanup();
     this.ackBatcher.notifyCapacityChanged();
     safeEmitWorkerEvent(this, 'paused', 'paused-listener', '');
   }
@@ -173,7 +175,21 @@ export abstract class WorkerControl<
     const previous = this.opts.concurrency;
     (this.opts as { concurrency: number }).concurrency = clamped;
     this.ackBatcher.notifyCapacityChanged();
+    if (clamped <= this.activeJobs) this.poolLease?.cancelWaitAndReleaseReserved();
     if (clamped > previous && this.running && !this._closing) this.poll();
+  }
+
+  get groupConcurrency(): number | undefined {
+    return this.opts.group?.concurrency;
+  }
+
+  set groupConcurrency(value: number) {
+    const { next, previous } = updateGroupConcurrency(this.opts.group, value);
+    this.opts.group = next;
+    if (value > previous && this.running && !this._closing) {
+      this.groupConcurrencyVersion++;
+      if (this.pendingPull === 0) this.poll();
+    }
   }
 
   get closing(): Promise<void> | null {
@@ -269,23 +285,10 @@ export abstract class WorkerControl<
    * controller that is already aborted, rejects with `Delay aborted`.
    */
   async delay(milliseconds?: number, abortController?: AbortController): Promise<void> {
-    const requested = coerceNumericString(milliseconds ?? 0);
-    if (typeof requested === 'number' && requested <= 0) return;
-    const ms = assertDuration(requested, 'Worker.delay: milliseconds');
-    if (ms === 0) return;
-    const signal = abortController?.signal;
-    if (signal?.aborted) throw new Error('Delay aborted');
-    return new Promise<void>((resolve, reject) => {
-      let timer: SafeTimer | null = null;
-      const onAbort = (): void => {
-        timer?.clear();
-        reject(new Error('Delay aborted'));
-      };
-      timer = safeTimeout(() => {
-        signal?.removeEventListener('abort', onAbort);
-        resolve();
-      }, ms);
-      signal?.addEventListener('abort', onAbort, { once: true });
-    });
+    return workerDelay(milliseconds, abortController);
+  }
+
+  protected onPausePoolCleanup(): void {
+    this.poolLease?.cancelAndReleaseHeld();
   }
 }

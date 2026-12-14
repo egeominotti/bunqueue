@@ -14,6 +14,25 @@ export async function runJobContract(mode: CoreE2eMode): Promise<CoverageTracker
     ensure(json.id === mutable.id && json.data.value === 1, 'toJSON did not preserve job data');
     const raw = tracker.call('Job', 'asJSON', () => mutable.asJSON());
     ensure(JSON.parse(raw.data).value === 1, 'asJSON did not serialize job data');
+    const sandbox = tracker.call('Job', 'asJSONSandbox', () => mutable.asJSONSandbox());
+    ensure(
+      sandbox.id === mutable.id &&
+        sandbox.name === 'mutable' &&
+        sandbox.queueName === queue.name &&
+        sandbox.prefix === 'bull' &&
+        sandbox.data.value === 1,
+      'asJSONSandbox did not preserve sandbox job shape'
+    );
+    const batchSibling = await queue.add('batch-sibling', { value: 99 }, { durable: true });
+    tracker.call('Job', 'setBatch', () => mutable.setBatch([mutable, batchSibling]));
+    const batch = tracker.call('Job', 'getBatch', () => mutable.getBatch());
+    ensure(
+      batch.length === 2 && batch[0]?.id === mutable.id && batch[1]?.id === batchSibling.id,
+      'Job.setBatch/getBatch did not preserve batch jobs'
+    );
+    batch.pop();
+    ensure(mutable.getBatch().length === 2, 'Job.getBatch did not return a defensive copy');
+    await batchSibling.remove();
     await tracker.invoke('Job', 'updateData', () => mutable.updateData({ value: 2 }));
     await tracker.invoke('Job', 'updateProgress', () => mutable.updateProgress(40, 'phase one'));
     await tracker.invoke('Job', 'log', () => mutable.log('persisted job log'));

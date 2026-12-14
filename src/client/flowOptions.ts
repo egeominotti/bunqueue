@@ -80,6 +80,7 @@ export function flowJobInput(
     ignoreDependencyOnFailure: opts.ignoreDependencyOnFailure,
     timestamp: opts.timestamp,
     weight: opts.weight,
+    telemetry: opts.telemetry,
     groupId: opts.group ? normalizeGroupId(opts.group.id) : undefined,
     groupMaxSize: opts.group?.maxSize,
   };

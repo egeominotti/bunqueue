@@ -218,10 +218,14 @@ export class PostgresQueueManagerLease extends PostgresQueueManagerDelivery {
     const current = this.postgresSnapshot.get(row.job.id);
     if (current?.state !== 'active' || current.token !== row.token) return false;
     if (!this.projectionRefreshes.consumeDirect(ticket, row.job.queue)) return false;
-    applyPostgresJobProjection(this.postgresSnapshot, this.activeTokens, row.job.id, {
-      row,
-      completion: null,
-    });
+    applyPostgresJobProjection(
+      this.postgresSnapshot,
+      this.activeTokens,
+      row.job.id,
+      { row, completion: null },
+      (j) => this.detachClient(j),
+      (j) => this.forgetToken(j)
+    );
     return true;
   }
 

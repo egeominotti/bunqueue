@@ -1,8 +1,13 @@
 import type { Command } from '../../../../domain/types/command';
+import {
+  validateConcurrencyTtlSeconds,
+  type ConcurrencyOptions,
+  type ObliterateOptions,
+} from '../../../../domain/types/group';
 import type { Response } from '../../../../domain/types/response';
 import * as response from '../../../../domain/types/response';
 import type { HandlerContext } from '../../types';
-import { sanitizeConfigNumbers, toFiniteNumber } from './configNumbers';
+import { parseObliterateOptions, sanitizeConfigNumbers, toFiniteNumber } from './configNumbers';
 
 export function handleIsPaused(
   command: Extract<Command, { cmd: 'IsPaused' }>,
@@ -31,13 +36,17 @@ export function handleObliterate(
   context: HandlerContext,
   requestId?: string
 ): Response | Promise<Response> {
+  const { opts, error } = parseObliterateOptions(command);
+  if (error) return response.error(error, requestId);
   const manager = context.queueManager as typeof context.queueManager & {
-    obliterateDurable?: (queue: string) => Promise<void>;
+    obliterateDurable?: (queue: string, opts?: ObliterateOptions) => Promise<void>;
   };
   if (manager.obliterateDurable) {
-    return manager.obliterateDurable(command.queue).then(() => response.ok(undefined, requestId));
+    return manager
+      .obliterateDurable(command.queue, opts)
+      .then(() => response.ok(undefined, requestId));
   }
-  manager.obliterate(command.queue);
+  manager.obliterate(command.queue, opts);
   return response.ok(undefined, requestId);
 }
 
@@ -168,23 +177,29 @@ export function handleSetConcurrency(
 ): Response | Promise<Response> {
   const limit = toFiniteNumber(command.limit);
   if (limit === undefined) return response.error('limit must be a finite number', requestId);
+  const ttlError = validateConcurrencyTtlSeconds(command.ttlSeconds);
+  if (ttlError) return response.error(ttlError, requestId);
+  const opts = command.ttlSeconds !== undefined ? { ttlSeconds: command.ttlSeconds } : undefined;
   const manager = context.queueManager as typeof context.queueManager & {
-    setConcurrencyDurable?: (queue: string, limit: number | null) => Promise<void>;
+    setConcurrencyDurable?: (
+      queue: string,
+      limit: number | null,
+      opts?: ConcurrencyOptions
+    ) => Promise<void>;
+  };
+  const payload = {
+    queue: command.queue,
+    concurrency: limit,
+    ...(command.ttlSeconds !== undefined && { ttlSeconds: command.ttlSeconds }),
   };
   if (manager.setConcurrencyDurable) {
-    return manager.setConcurrencyDurable(command.queue, limit).then(() => {
-      manager.emitDashboardEvent('concurrency:set', {
-        queue: command.queue,
-        concurrency: limit,
-      });
+    return manager.setConcurrencyDurable(command.queue, limit, opts).then(() => {
+      manager.emitDashboardEvent('concurrency:set', payload);
       return response.ok(undefined, requestId);
     });
   }
-  manager.setConcurrency(command.queue, limit);
-  manager.emitDashboardEvent('concurrency:set', {
-    queue: command.queue,
-    concurrency: limit,
-  });
+  manager.setConcurrency(command.queue, limit, opts);
+  manager.emitDashboardEvent('concurrency:set', payload);
   return response.ok(undefined, requestId);
 }
 

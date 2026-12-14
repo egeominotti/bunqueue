@@ -4,6 +4,7 @@
  */
 
 import type { Job, JobOptions, ConnectionOptions } from './types';
+import type { Telemetry } from './telemetry';
 
 /** FlowProducer options */
 export interface FlowProducerOptions {
@@ -19,6 +20,8 @@ export interface FlowProducerOptions {
   prefixKey?: string;
   /** Default job options applied beneath per-queue and per-node options. */
   defaultJobOptions?: Omit<Partial<JobOptions>, 'jobId'>;
+  /** Optional pluggable OpenTelemetry-compatible telemetry adapter. */
+  telemetry?: Telemetry;
 }
 
 /** Step definition in a flow (legacy bunqueue API) */

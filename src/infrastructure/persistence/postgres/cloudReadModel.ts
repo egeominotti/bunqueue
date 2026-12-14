@@ -94,7 +94,8 @@ export async function loadPostgresCloudReadModel(
         `,
         tx<PostgresQueueStateRow[]>`
           SELECT queue, paused, rate_limit, rate_duration_ms, rate_window_started_at,
-                 rate_expires_at, rate_count, concurrency_limit, stall_config, dlq_config
+                 rate_expires_at, rate_count, concurrency_limit, concurrency_expires_at,
+                 stall_config, dlq_config
           FROM bunqueue_queue_state
           WHERE namespace = ${ctx.config.namespace}
           ORDER BY queue

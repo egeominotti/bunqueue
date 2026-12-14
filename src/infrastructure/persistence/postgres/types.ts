@@ -128,6 +128,8 @@ export interface PostgresQueueState {
   readonly rateExpiresAt: number | null;
   readonly rateCount: number;
   readonly concurrencyLimit: number | null;
+  readonly concurrencyExpiresAt: number | null;
+  readonly concurrencyTtlMs?: number | null;
   readonly stallConfig: StallConfig;
   readonly dlqConfig: DlqConfig;
 }
@@ -194,6 +196,7 @@ export interface PostgresStoreEvent {
   readonly leaseBrokerId?: string | null;
   readonly leaseUntil?: number | null;
   readonly leaseDurationMs?: number | null;
+  readonly groupId?: string;
 }
 
 /** Event delivered from the durable journal after its transaction commit is sequenced. */

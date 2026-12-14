@@ -15,6 +15,7 @@ export interface ClientReleaseDeps {
   readonly activeTokens: Map<JobId, string>;
   readonly lockTimeoutMs?: number;
   tokenFor(id: JobId): string | null;
+  forgetToken?(id: JobId): void;
   unregisterClientJob(clientId: string, id: JobId): void;
   releaseClientLease(id: JobId, token: string): Promise<boolean>;
   refreshJob(id: JobId, queueHint?: string, notify?: boolean): Promise<void>;
@@ -87,7 +88,10 @@ async function releaseSession(
     const released = await deps.releaseClientLease(id, token);
     session.leases.delete(id);
     deps.unregisterClientJob(clientId, id);
-    if (deps.activeTokens.get(id) === token) deps.activeTokens.delete(id);
+    if (deps.activeTokens.get(id) === token) {
+      if (deps.forgetToken) deps.forgetToken(id);
+      else deps.activeTokens.delete(id);
+    }
     if (released) session.released++;
     await deps.refreshJob(id, undefined, released);
   }

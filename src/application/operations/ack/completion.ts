@@ -57,6 +57,7 @@ export async function ackJob(
 
   if (job.customId && ctx.customIdMap) ctx.customIdMap.delete(job.customId);
   setDlqRetryState(job, null);
+  delete job.checkpointResult;
 
   const retention = resolveEffectiveKeepJobs(job.removeOnComplete, options.removeOnComplete);
   if (retention.mode !== 'remove-immediately') {

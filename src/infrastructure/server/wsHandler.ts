@@ -124,6 +124,7 @@ export class WsHandler {
     if (event.progress !== undefined) eventData.progress = event.progress;
     if (event.prev) eventData.prev = event.prev;
     if (event.delay !== undefined) eventData.delay = event.delay;
+    if (event.groupId !== undefined) eventData.groupId = event.groupId;
 
     let newMsg: string | null = null;
     let legacyMsg: string | null = null;

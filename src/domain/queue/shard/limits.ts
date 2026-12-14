@@ -1,5 +1,10 @@
 import type { Job, JobId } from '../../types/job';
-import type { GroupPullOptions, GroupRateLimitOverride } from '../../types/group';
+import type {
+  GroupMetaOptions,
+  GroupPullOptions,
+  GroupRateLimitOverride,
+  GroupStatus,
+} from '../../types/group';
 import type { GroupCandidate, GroupEligibility } from '../groupScheduler';
 import type { QueueState } from '../../types/queue';
 import { ShardKeys } from './keys';
@@ -36,7 +41,8 @@ export class ShardLimits extends ShardKeys {
         ),
       options?.affinity,
       minWaitMs,
-      tags
+      tags,
+      options?.batch
     );
   }
   /** Admit job `jobId` into its group; on success the job holds one group slot. */
@@ -68,6 +74,54 @@ export class ShardLimits extends ShardKeys {
   getGroupsJobsCount(queue: string): number {
     return this.groupScheduler.getGroupsJobsCount(queue);
   }
+  getPendingGroupEntries(queue: string): Array<{ id: string; count: number }> {
+    return this.groupScheduler.getPendingGroupEntries(queue);
+  }
+  getGroupJobs(queue: string, groupId: string, start = 0, end = -1): Job[] {
+    return this.groupScheduler.getGroupJobs(queue, groupId, start, end);
+  }
+  getCountsPerPriorityForGroup(
+    queue: string,
+    groupId: string,
+    priorities?: readonly number[]
+  ): Record<string, number> {
+    return this.groupScheduler.getCountsPerPriorityForGroup(queue, groupId, priorities);
+  }
+  classifyGroupStatus(queue: string, groupId: string, now = Date.now()): GroupStatus {
+    return this.groupLimiterManager.classifyStatus(
+      queue,
+      groupId,
+      this.getGroupActiveCount(queue, groupId),
+      now
+    );
+  }
+  getGroupStatus(queue: string, groupId: string, now = Date.now()): GroupStatus | null {
+    const pending = this.groupScheduler.getGroupJobsCount(queue, groupId);
+    const active = this.getGroupActiveCount(queue, groupId);
+    if (
+      pending === 0 &&
+      active === 0 &&
+      !this.groupLimiterManager.hasAnyState(queue, groupId, now)
+    ) {
+      return null;
+    }
+    return this.groupLimiterManager.classifyStatus(queue, groupId, active, now);
+  }
+  getGroupMeta(queue: string, groupId: string, now = Date.now()): GroupMetaOptions {
+    const concurrency = this.groupLimiterManager.getConcurrency(queue, groupId, now);
+    const limit = this.groupLimiterManager.getRateLimit(queue, groupId);
+    return {
+      ...(concurrency !== null ? { concurrency } : {}),
+      ...(limit !== null ? { limit } : {}),
+    };
+  }
+  clearGroupState(queue: string, groupId: string): void {
+    this.expiryWakeTimers.cancel(`group:${queue}\0${groupId}`);
+    this.groupLimiterManager.clearGroup(queue, groupId);
+  }
+  getTrackedGroupIds(queue: string): string[] {
+    return this.groupLimiterManager.getGroupIdsForQueue(queue);
+  }
   cleanExpiredGroupWindows(now: number): void {
     this.groupLimiterManager.pruneExpiredWindows(now);
   }
@@ -90,14 +144,28 @@ export class ShardLimits extends ShardKeys {
   getGroupRateLimitTtl(queue: string, groupId: string, maxJobs?: number): number {
     return this.groupLimiterManager.getRateLimitTtl(queue, groupId, maxJobs);
   }
-  setGroupConcurrency(queue: string, groupId: string, concurrency: number): void {
-    this.groupLimiterManager.setConcurrency(queue, groupId, concurrency);
+  setGroupConcurrency(
+    queue: string,
+    groupId: string,
+    concurrency: number,
+    expiresAt: number | null = null
+  ): void {
+    this.groupLimiterManager.setConcurrency(queue, groupId, concurrency, expiresAt);
+    this.expiryWakeTimers.schedule(queue, `group:${queue}\0${groupId}`, expiresAt, () => {
+      this.groupLimiterManager.expireConcurrencyIfNeeded(queue, groupId);
+      const queued = this.groupScheduler.getGroupJobsCount(queue, groupId);
+      if (queued > 0) this.waiterManager.notifyBatch(queue, queued);
+    });
   }
-  getGroupConcurrency(queue: string, groupId: string): number | null {
-    return this.groupLimiterManager.getConcurrency(queue, groupId);
+  getGroupConcurrency(queue: string, groupId: string, now?: number): number | null {
+    return this.groupLimiterManager.getConcurrency(queue, groupId, now);
   }
-  removeGroupConcurrency(queue: string, groupId: string): number {
-    return this.groupLimiterManager.removeConcurrency(queue, groupId);
+  getGroupConcurrencyExpiresAt(queue: string, groupId: string, now?: number): number | null {
+    return this.groupLimiterManager.getConcurrencyExpiresAt(queue, groupId, now);
+  }
+  removeGroupConcurrency(queue: string, groupId: string, now?: number): number {
+    this.expiryWakeTimers.cancel(`group:${queue}\0${groupId}`);
+    return this.groupLimiterManager.removeConcurrency(queue, groupId, now);
   }
   pauseGroup(queue: string, groupId: string): boolean {
     return this.groupLimiterManager.pause(queue, groupId);
@@ -132,28 +200,47 @@ export class ShardLimits extends ShardKeys {
   getRateLimitTtl(queue: string, maxJobs?: number): number {
     return this.limiterManager.getRateLimitTtl(queue, maxJobs);
   }
-  setConcurrency(queue: string, limit: number, activeJobIds?: () => Iterable<JobId>): void {
-    this.limiterManager.setConcurrency(queue, limit, activeJobIds);
+  setConcurrency(
+    queue: string,
+    limit: number,
+    activeJobIds?: () => Iterable<JobId>,
+    ttlMs?: number | null
+  ): void {
+    this.limiterManager.setConcurrency(queue, limit, activeJobIds, ttlMs);
+    const expiresAt = this.limiterManager.getConcurrencyExpiresAt(queue);
+    this.expiryWakeTimers.schedule(queue, `global:${queue}`, expiresAt, () => {
+      this.limiterManager.expireConcurrencyIfNeeded(queue);
+      const queued = this.queues.get(queue)?.size ?? 0;
+      if (queued > 0) this.waiterManager.notifyBatch(queue, queued);
+    });
   }
   clearConcurrency(queue: string): void {
+    this.expiryWakeTimers.cancel(`global:${queue}`);
     this.limiterManager.clearConcurrency(queue);
   }
-  tryAcquireConcurrency(queue: string, jobId: JobId): boolean {
-    return this.limiterManager.tryAcquireConcurrency(queue, jobId);
+  expireConcurrencyIfNeeded(queue: string, now?: number): boolean {
+    return this.limiterManager.expireConcurrencyIfNeeded(queue, now);
+  }
+  tryAcquireConcurrency(queue: string, jobId: JobId, now?: number): boolean {
+    return this.limiterManager.tryAcquireConcurrency(queue, jobId, now);
   }
   releaseConcurrency(queue: string, jobId: JobId): void {
     this.limiterManager.releaseConcurrency(queue, jobId);
   }
-  getConcurrency(queue: string): number | null {
-    return this.limiterManager.getConcurrency(queue);
+  getConcurrency(queue: string, now?: number): number | null {
+    return this.limiterManager.getConcurrency(queue, now);
   }
-  isConcurrencyMaxed(queue: string): boolean {
-    return this.limiterManager.isConcurrencyMaxed(queue);
+  getConcurrencyExpiresAt(queue: string, now?: number): number | null {
+    return this.limiterManager.getConcurrencyExpiresAt(queue, now);
+  }
+  isConcurrencyMaxed(queue: string, now?: number): boolean {
+    return this.limiterManager.isConcurrencyMaxed(queue, now);
   }
   get queueState(): Map<string, QueueState> {
     return this.limiterManager.getStateMap();
   }
   clearQueueLimiters(queue: string): void {
+    this.expiryWakeTimers.cancelQueue(queue);
     this.limiterManager.deleteQueue(queue);
   }
   /**

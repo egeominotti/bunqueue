@@ -35,9 +35,10 @@ describe('BullMQ Pro advanced compatibility', () => {
     ).rejects.toThrow('maximum size');
 
     expect(await producer.getCountsPerPriorityForGroup('A')).toEqual({ 1: 1, 9: 1 });
+    // Broker-authoritative group order (priority ASC, runAt ASC, groupOrder ASC, id ASC).
     expect((await producer.getGroupJobs('A')).map((job) => job.data.value)).toEqual([
-      'low',
       'high',
+      'low',
     ]);
     expect(await producer.pauseGroup('A')).toBe(true);
     expect(await producer.pauseGroup('A')).toBe(false);

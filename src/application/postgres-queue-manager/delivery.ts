@@ -1,11 +1,5 @@
 import type { AtomicFlowBatchInput, AtomicFlowBatchResult } from '../../domain/types/flow';
-import {
-  assertGroupPriority,
-  assertGroupPullOptions,
-  assertOptionalGroupId,
-  assertPositiveSafeInteger,
-  type GroupPullOptions,
-} from '../../domain/types/group';
+import { assertGroupPullOptions, type GroupPullOptions } from '../../domain/types/group';
 import {
   assertPullFilterOptions,
   normalizePullFilter,
@@ -27,7 +21,6 @@ import {
   pullTimeoutArgument,
 } from '../../domain/job/options';
 import { assertPostgresOperationNotAborted } from '../../infrastructure/persistence/postgres/transactionRetry';
-import { validateRepeatJobInput } from '../repeatJobs';
 import {
   refreshInsertedFlowJobs,
   resolvePostgresPushClock,
@@ -35,16 +28,8 @@ import {
   runDirectPushBatch,
   type DirectAdmissionContext,
 } from './directAdmissions';
+import { computePostgresPullWaitMs, validatePostgresPushInput } from './limitViews';
 import { PostgresQueueManagerTerminalDelivery } from './terminalDelivery';
-
-function validatePushInput(input: ReturnType<typeof normalizeJobInput>): void {
-  assertOptionalGroupId(input.groupId);
-  if (input.groupId !== undefined) assertGroupPriority(input.priority);
-  if (input.groupMaxSize !== undefined) {
-    assertPositiveSafeInteger(input.groupMaxSize, 'group.maxSize');
-  }
-  validateRepeatJobInput(input);
-}
 
 export class PostgresQueueManagerDelivery extends PostgresQueueManagerTerminalDelivery {
   private directAdmissionContext(): DirectAdmissionContext {
@@ -65,7 +50,7 @@ export class PostgresQueueManagerDelivery extends PostgresQueueManagerTerminalDe
       async () => {
         await this.postgresReady;
         assertPostgresOperationNotAborted(signal);
-        validatePushInput(input);
+        validatePostgresPushInput(input);
         const id = input.customId ? jobId(input.customId) : generateJobId();
         const { now, rebaseTimestamps } = await resolvePostgresPushClock(
           this.postgresStore,
@@ -93,7 +78,7 @@ export class PostgresQueueManagerDelivery extends PostgresQueueManagerTerminalDe
       async () => {
         await this.postgresReady;
         assertPostgresOperationNotAborted(signal);
-        for (const input of inputs) validatePushInput(input);
+        for (const input of inputs) validatePostgresPushInput(input);
         const { now, rebaseTimestamps } = await resolvePostgresPushClock(
           this.postgresStore,
           inputs,
@@ -154,7 +139,9 @@ export class PostgresQueueManagerDelivery extends PostgresQueueManagerTerminalDe
       pullFilter,
       normalizeWorkerName(workerName)
     );
-    return claims[0]?.job ?? null;
+    const claim = claims[0];
+    if (claim) this.locklessClaims.add(claim.job.id);
+    return claim?.job ?? null;
   }
 
   override async pullWithLock(
@@ -181,6 +168,7 @@ export class PostgresQueueManagerDelivery extends PostgresQueueManagerTerminalDe
       this.resolveProcessedBy(owner, workerName)
     );
     const claim = claims[0];
+    if (claim) this.locklessClaims.delete(claim.job.id);
     return claim ? { job: claim.job, token: claim.token } : { job: null, token: null };
   }
 
@@ -204,6 +192,7 @@ export class PostgresQueueManagerDelivery extends PostgresQueueManagerTerminalDe
       pullFilter,
       normalizeWorkerName(workerName)
     );
+    for (const claim of claims) this.locklessClaims.add(claim.job.id);
     return claims.map((claim) => claim.job);
   }
 
@@ -230,6 +219,7 @@ export class PostgresQueueManagerDelivery extends PostgresQueueManagerTerminalDe
       pullFilter,
       this.resolveProcessedBy(owner, workerName)
     );
+    for (const claim of claims) this.locklessClaims.delete(claim.job.id);
     return {
       jobs: claims.map((claim) => claim.job),
       tokens: claims.map((claim) => claim.token),
@@ -259,6 +249,7 @@ export class PostgresQueueManagerDelivery extends PostgresQueueManagerTerminalDe
     const waitMs = timeoutMs > 0 ? timeoutMs : 0;
     const deadline = Date.now() + waitMs;
     do {
+      let wakeDelayMs: number | null = null;
       const claims = await this.runPostgresOperation(async () => {
         // Re-checked where the claim starts: a drain or disconnect that began during an
         // await above (readiness, write flush, operation admission) claims nothing.
@@ -274,7 +265,12 @@ export class PostgresQueueManagerDelivery extends PostgresQueueManagerTerminalDe
             leaseDurationMs,
             groupOptions,
             normalizedFilter,
-            processedBy
+            processedBy,
+            waitMs > 0
+              ? (delayMs) => {
+                  wakeDelayMs = delayMs;
+                }
+              : undefined
           );
           const deliveredByJob = claimOp ? directEvents.endClaimOp(claimOp) : undefined;
           for (const claim of admitted) {
@@ -287,13 +283,17 @@ export class PostgresQueueManagerDelivery extends PostgresQueueManagerTerminalDe
         }
       });
       if (claims.length > 0 || waitMs === 0 || signal?.aborted) return claims;
-      const remaining = deadline - Date.now();
+      const now = Date.now();
+      const remaining = deadline - now;
       if (remaining <= 0) return [];
-      await this.postgresStore.waitForWork(
-        queue,
-        Math.min(remaining, this.postgresStore.config.pollIntervalMs),
-        signal
+      const waitBudget = computePostgresPullWaitMs(
+        remaining,
+        this.postgresStore.config.pollIntervalMs,
+        this.postgresSnapshot.queueState(queue),
+        now,
+        wakeDelayMs
       );
+      await this.postgresStore.waitForWork(queue, waitBudget, signal);
     } while (!signal?.aborted);
     return [];
   }

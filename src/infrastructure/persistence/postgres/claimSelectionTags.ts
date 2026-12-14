@@ -2,6 +2,7 @@ import type { TransactionSQL } from 'bun';
 import type { GroupPullOptions } from '../../../domain/types/group';
 import type { PostgresContext } from './context';
 import type { PostgresJobRow } from './types';
+import { selectTaggedGroupedBatchCandidates } from './claimSelectionGroupBatchTags';
 
 export async function selectTaggedUngroupedCandidates(
   tx: TransactionSQL,
@@ -88,6 +89,16 @@ export async function selectTaggedGroupedCandidates(
   }
 ): Promise<PostgresJobRow[]> {
   const { queue, now, eligibleBefore, capacity, options, tags } = input;
+  if (options?.batch && options.affinity === undefined) {
+    return await selectTaggedGroupedBatchCandidates(tx, ctx, {
+      queue,
+      now,
+      eligibleBefore,
+      capacity,
+      options,
+      tags,
+    });
+  }
   const tagList = [...tags];
   const concurrency = options?.concurrency ?? null;
   const rateMax = options?.limit?.max ?? null;
@@ -116,8 +127,15 @@ export async function selectTaggedGroupedCandidates(
             CASE WHEN CAST(${concurrency} AS BIGINT) IS NULL THEN ${capacity}
               ELSE GREATEST(
                 0,
-                COALESCE(groups.concurrency_limit, CAST(${concurrency} AS BIGINT))
-                  - COALESCE(active.count, 0)
+                COALESCE(
+                  CASE
+                    WHEN groups.concurrency_expires_at IS NOT NULL
+                     AND groups.concurrency_expires_at <= ${now}
+                    THEN NULL
+                    ELSE groups.concurrency_limit
+                  END,
+                  CAST(${concurrency} AS BIGINT)
+                ) - COALESCE(active.count, 0)
               )
             END
           ) AS slot_available

@@ -1,3 +1,4 @@
+import { GroupMaxSizeExceededError } from '../../domain/types/errors';
 import { createCompactJob } from '../../domain/job/create';
 import { type Job, type JobId, type JobInput, normalizeJobPayload } from '../../domain/types/job';
 import {
@@ -125,7 +126,7 @@ export async function pushJobBatch(
               shard.getGroupJobsCount(queue, job.groupId) - (sameGroupQueuedReplacement ? 1 : 0) >=
                 input.groupMaxSize
             ) {
-              throw new Error(
+              throw new GroupMaxSizeExceededError(
                 `Group ${job.groupId} has reached its maximum size of ${input.groupMaxSize}`
               );
             }

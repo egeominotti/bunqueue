@@ -61,6 +61,7 @@ function prepareCompletions(
       throw invalidToken(String(input.id));
     }
     const job = decodePostgresJob(row).job;
+    delete job.checkpointResult;
     const dedupNextInput = row.unique_key ? job.deduplicationNextJob : undefined;
     delete job.deduplicationNextJob;
     job.completedAt = now;

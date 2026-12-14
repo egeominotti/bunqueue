@@ -85,6 +85,7 @@ export async function handlePush(
         debounceId: cmd.debounceId,
         debounceTtl: cmd.debounceTtl,
         weight: cmd.weight,
+        telemetry: cmd.telemetry,
         timestamp: cmd.timestamp,
       },
       ctx.connectionSignal

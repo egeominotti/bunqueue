@@ -154,4 +154,10 @@ DROP INDEX IF EXISTS idx_queue_metric_buckets_window;
 `,
   // Index flow_failures(child_id) so OR parent_id/child_id deletes avoid full table scans.
   39: 'CREATE INDEX IF NOT EXISTS idx_flow_failures_child ON flow_failures(child_id);',
+  // Persist concurrency TTL expiry for queues/groups and reserve checkpoint_result for jobs.
+  40: [
+    'ALTER TABLE queue_state ADD COLUMN concurrency_expires_at INTEGER;',
+    'ALTER TABLE group_state ADD COLUMN concurrency_expires_at INTEGER;',
+    'ALTER TABLE jobs ADD COLUMN checkpoint_result BLOB;',
+  ],
 };

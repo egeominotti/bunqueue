@@ -22,6 +22,7 @@ export async function hasCurrentPostgresCatalogObjects(tx: TransactionSQL): Prom
         ('bunqueue_workers', 'broker_session_id', 'text', FALSE, 'none'),
         ('bunqueue_queue_state', 'rate_limit', 'bigint', FALSE, 'none'),
         ('bunqueue_queue_state', 'rate_count', 'bigint', TRUE, 'zero'),
+        ('bunqueue_queue_state', 'concurrency_expires_at', 'bigint', FALSE, 'none'),
         ('bunqueue_queue_state', 'group_sequence', 'bigint', TRUE, 'zero'),
         ('bunqueue_event_retention_state', 'namespace', 'text', TRUE, 'none'),
         ('bunqueue_event_retention_state', 'queue', 'text', TRUE, 'none'),

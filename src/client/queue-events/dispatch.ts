@@ -10,6 +10,8 @@ import type {
   DrainedEvent,
   DuplicatedEvent,
   FailedEvent,
+  GroupsPausedEvent,
+  GroupsResumedEvent,
   ProgressEvent,
   QueueEventType,
   RemovedEvent,
@@ -39,6 +41,8 @@ export interface QueueEventsListenerMap<R, P> {
   cleaned: (data: CleanedEvent, id?: string) => void;
   paused: (data: Record<string, never>, id?: string) => void;
   resumed: (data: Record<string, never>, id?: string) => void;
+  'groups:paused': (data: GroupsPausedEvent, id?: string) => void;
+  'groups:resumed': (data: GroupsResumedEvent, id?: string) => void;
   error: (error: Error, event?: JobEvent) => void;
 }
 
@@ -193,6 +197,12 @@ export function dispatchQueueEvent(emitter: EventEmitter, event: JobEvent): void
       break;
     case EventType.Resumed:
       emitter.emit('resumed', {}, eventId);
+      break;
+    case EventType.GroupsPaused:
+      emitter.emit('groups:paused', { groupId: event.groupId ?? '' }, eventId);
+      break;
+    case EventType.GroupsResumed:
+      emitter.emit('groups:resumed', { groupId: event.groupId ?? '' }, eventId);
       break;
     case EventType.Custom:
       if (event.customEventName) {

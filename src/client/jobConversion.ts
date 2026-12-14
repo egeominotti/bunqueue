@@ -103,7 +103,8 @@ class PublicJob<T, R = unknown, N extends string = string> extends Job<T, R, N> 
     this.processedOn = job.startedAt ?? undefined;
     this.finishedOn = job.completedAt ?? undefined;
     this.stacktrace = ctx.stacktrace ?? job.stacktrace ?? null;
-    this.returnvalue = ctx.returnvalue as R | undefined;
+    this.returnvalue = (ctx.returnvalue !== undefined ? ctx.returnvalue : job.checkpointResult) as
+      R | undefined;
     this.failedReason = ctx.failedReason;
     this.stalledCounter = job.stallCount;
     this.priority = job.priority;
@@ -118,6 +119,7 @@ class PublicJob<T, R = unknown, N extends string = string> extends Job<T, R, N> 
     this.processedBy = ctx.processedBy ?? job.processedBy;
     this.deduplicationId = job.customId ?? job.uniqueKey ?? undefined;
     this.repeatJobKey = buildRepeatJobKey(job);
+    this.gid = job.groupId ?? undefined;
     this.attemptsStarted = job.attempts;
     this.#ctx = ctx;
   }

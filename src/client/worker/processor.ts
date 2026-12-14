@@ -10,9 +10,12 @@ import type { Job as InternalJob } from '../../domain/types/job';
 import { getSharedManager } from '../manager';
 import type { ManualMove, ProcessorConfig } from './types';
 import { LazyAbortHandle } from './lazyAbort';
+import { registerJobCheckpoint } from './checkpointHook';
 import { handleJobFailure, handleManualMove, isJobNotFoundError } from './processorOutcome';
 import { resolveProcessorResult } from './processorResult';
 import { safeEmitWorkerError, safeEmitWorkerEvent } from './safeEmit';
+import { isControlFlowException } from '../telemetryCore';
+import { traceConsumerProcess, type ConsumerOutcome } from '../telemetryHelpers';
 import { getStatelessHandlers, WorkerJobContext } from './workerJobContext';
 
 export type { ProcessorConfig } from './types';
@@ -36,6 +39,33 @@ function safeEmitProcessorError(emitter: EventEmitter, error: Error): void {
   safeEmitWorkerError(emitter, error);
 }
 
+function resolveWorkerTelemetryOutcome<T, R, N extends string>(
+  manualMove: ManualMove,
+  config: ProcessorConfig<T, R, N>,
+  thrown: { readonly hasError: boolean; readonly error?: unknown }
+): ConsumerOutcome {
+  if (config.shouldAbandonOutcome?.()) return { status: 'aborted' };
+  const manual = manualMove.result;
+  if (manual) {
+    if (manual.type === 'completed') return { status: 'completed' };
+    if (manual.type === 'failed') {
+      return {
+        status: 'failed',
+        error: manual.error ?? new Error('Job manually moved to failed'),
+      };
+    }
+    return { status: 'aborted' };
+  }
+  if (thrown.hasError) {
+    return isControlFlowException(thrown.error)
+      ? { status: 'aborted' }
+      : { status: 'failed', error: thrown.error };
+  }
+  const ttlError = config.getTtlError?.();
+  if (ttlError) return { status: 'failed', error: ttlError };
+  return { status: 'completed' };
+}
+
 /**
  * Process a single job
  */
@@ -57,6 +87,24 @@ export async function processJob<T, R, N extends string = string>(
   );
   const job = createPublicJob<T & FlowJobData, unknown, N>(jobCtx);
   jobCtx.jobHolder.current = job as unknown as Job<FlowJobData>;
+  const persistCheckpoint = async (val: unknown): Promise<void> => {
+    if (config.shouldAbandonOutcome?.()) return;
+    try {
+      if (embedded) {
+        await getSharedManager().checkpointResult(internalJob.id, val, token ?? undefined);
+      } else if (tcp) {
+        await tcp.send({
+          cmd: 'UpdateResult',
+          id: jobIdStr,
+          result: val,
+          ...(token ? { token } : {}),
+        });
+      }
+    } catch {
+      // Incremental checkpointing is best-effort; terminal ACK/FAIL remains authoritative.
+    }
+  };
+  registerJobCheckpoint(job, persistCheckpoint);
 
   if (emitter.listenerCount('active') > 0) {
     safeEmitWorkerEvent(emitter, 'active', 'active-listener', jobIdStr, job);
@@ -72,7 +120,31 @@ export async function processJob<T, R, N extends string = string>(
     };
     const abortSource =
       abortController instanceof LazyAbortHandle ? abortController : abortController.signal;
-    result = await resolveProcessorResult(processor(job, processorCtx), abortSource);
+    result = await traceConsumerProcess(
+      config.telemetry,
+      config.name,
+      {
+        id: jobIdStr,
+        name: internalJob.name,
+        attemptsMade: internalJob.attempts,
+        telemetryMetadata: internalJob.telemetry?.metadata,
+      },
+      async () => {
+        try {
+          return await resolveProcessorResult(processor(job, processorCtx), abortSource, {
+            onEmit: (val) => {
+              (job as { returnvalue?: unknown }).returnvalue = val;
+            },
+            onNext: persistCheckpoint,
+          });
+        } finally {
+          config.onProcessorSettled?.();
+        }
+      },
+      {
+        resolveOutcome: (thrown) => resolveWorkerTelemetryOutcome(manualMove, config, thrown),
+      }
+    );
   } catch (error) {
     config.onAckUnavailable?.();
     if (config.shouldAbandonOutcome?.()) return;
@@ -89,6 +161,13 @@ export async function processJob<T, R, N extends string = string>(
 
   // An explicit broker disposition owns the generation, so skip auto-ACK.
   if (await handleManualMove(manualMove, job, config, internalJob)) return;
+
+  const ttlError = config.getTtlError?.();
+  if (ttlError) {
+    config.onAckUnavailable?.();
+    await handleJobFailure(internalJob, ttlError, config, { job, jobIdStr, token });
+    return;
+  }
 
   // Normal path: auto-ACK (isolated from processor failure handling so an ACK error
   // never invokes handleJobFailure / FAIL for a job whose processor succeeded).

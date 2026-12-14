@@ -1,4 +1,5 @@
 import type { KeepJobsPolicy } from './retention';
+import type { JobTelemetryOptions } from './telemetry';
 
 export type JobId = string & { readonly __brand: 'JobId' };
 export type LockToken = string & { readonly __brand: 'LockToken' };
@@ -103,6 +104,10 @@ export interface Job {
   dynamicChildStartedAt?: number;
   /** Worker name or ID that claimed this job on active transition. */
   processedBy?: string;
+  /** Incremental checkpointed returnvalue preserved across retries and recovery. */
+  checkpointResult?: unknown;
+  /** Optional serialized OpenTelemetry trace propagation metadata. */
+  readonly telemetry?: JobTelemetryOptions;
   timeline: JobTimelineEntry[];
 }
 
@@ -153,6 +158,7 @@ export interface JobInput {
   debounceId?: string;
   debounceTtl?: number;
   weight?: number;
+  telemetry?: JobTelemetryOptions;
   timestamp?: number;
 }
 

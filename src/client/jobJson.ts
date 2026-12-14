@@ -93,6 +93,7 @@ export interface ParsedJobFields<T, R, N extends string> {
   processedBy?: string;
   deduplicationId?: string;
   repeatJobKey?: string;
+  gid?: string;
 }
 
 export function hydrateJobFromJson<T, R, N extends string>(
@@ -116,6 +117,8 @@ export function hydrateJobFromJson<T, R, N extends string>(
   const rawDedup = rec.deduplicationId ?? rec.deid;
   const rawProcessedBy = rec.processedBy ?? rec.pb;
   const rawRepeatJobKey = rec.repeatJobKey ?? rec.rjk;
+  const rawGid =
+    rec.gid ?? (typeof rec.groupId === 'string' ? rec.groupId : undefined) ?? opts.group?.id;
 
   target.id =
     overrideId !== undefined ? String(overrideId) : rec.id !== undefined ? String(rec.id) : '';
@@ -143,6 +146,12 @@ export function hydrateJobFromJson<T, R, N extends string>(
   target.parent = parseParentFromKey(rec.parent, parentKey);
   target.processedBy = typeof rawProcessedBy === 'string' ? rawProcessedBy : undefined;
   target.repeatJobKey = typeof rawRepeatJobKey === 'string' ? rawRepeatJobKey : undefined;
+  target.gid =
+    typeof rawGid === 'string' && rawGid.length > 0
+      ? rawGid
+      : typeof rawGid === 'number' && Number.isSafeInteger(rawGid)
+        ? String(rawGid)
+        : undefined;
 }
 
 export function parseJobJsonFields<T, R, N extends string>(
@@ -170,6 +179,7 @@ export function buildBaseJobJson<T, R, N extends string>(job: {
   processedOn?: number;
   queueName: string;
   parentKey?: string;
+  gid?: string;
 }): JobJson<T, R, N> {
   return {
     id: job.id,
@@ -187,6 +197,7 @@ export function buildBaseJobJson<T, R, N extends string>(job: {
     processedOn: job.processedOn,
     queueQualifiedName: `bull:${job.queueName}`,
     parentKey: job.parentKey,
+    ...(job.gid !== undefined ? { gid: job.gid } : {}),
   };
 }
 
@@ -205,6 +216,7 @@ export function buildBaseJobJsonRaw(job: {
   finishedOn?: number;
   processedOn?: number;
   parentKey?: string;
+  gid?: string;
 }): JobJsonRaw {
   return {
     id: job.id,
@@ -221,5 +233,6 @@ export function buildBaseJobJsonRaw(job: {
     finishedOn: job.finishedOn === undefined ? undefined : String(job.finishedOn),
     processedOn: job.processedOn === undefined ? undefined : String(job.processedOn),
     parentKey: job.parentKey,
+    ...(job.gid !== undefined ? { gid: job.gid } : {}),
   };
 }

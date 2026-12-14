@@ -104,6 +104,7 @@ function applyCommonWireOptions(
   if (options.weight !== undefined && options.weight !== null && options.weight !== 1) {
     payload.weight = options.weight;
   }
+  if (options.telemetry !== undefined) payload.telemetry = options.telemetry;
   if (options.durable !== undefined) payload.durable = options.durable;
   if (options.repeat !== undefined) payload.repeat = compact(buildRepeatOptions(options.repeat));
   if (options.parent !== undefined) {
@@ -172,6 +173,7 @@ export function buildJobData(data: unknown, options: ExtendedJobOptions): unknow
 export function reflectionMeta(options: ExtendedJobOptions): {
   priority?: number;
   delay?: number;
+  gid?: string;
   opts: JobOptions;
 } {
   if (options === EMPTY_JOB_OPTIONS) return { priority: undefined, delay: undefined, opts: {} };
@@ -181,9 +183,11 @@ export function reflectionMeta(options: ExtendedJobOptions): {
       : clampDuration(effectiveJobDelay(coerceNumericString(options.delay)));
   const priority = coerceNumericString(options.group?.priority ?? options.priority) as
     number | undefined;
+  const gid = resolveGroupId(options);
   return {
     priority,
     delay,
+    ...(gid !== undefined ? { gid } : {}),
     opts: delay === options.delay ? { ...options } : { ...options, delay },
   };
 }

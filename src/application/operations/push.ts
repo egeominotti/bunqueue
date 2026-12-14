@@ -3,6 +3,7 @@
  * Single-job push logic and stable batch re-export
  */
 
+import { GroupMaxSizeExceededError } from '../../domain/types/errors';
 import { createCompactJob } from '../../domain/job/create';
 import { type Job, type JobId, type JobInput, cloneJob } from '../../domain/types/job';
 import {
@@ -99,7 +100,9 @@ export async function pushJob(queue: string, input: JobInput, ctx: PushContext):
       shard.getGroupJobsCount(queue, job.groupId) - (sameGroupQueuedReplacement ? 1 : 0) >=
         input.groupMaxSize
     ) {
-      throw new Error(`Group ${job.groupId} has reached its maximum size of ${input.groupMaxSize}`);
+      throw new GroupMaxSizeExceededError(
+        `Group ${job.groupId} has reached its maximum size of ${input.groupMaxSize}`
+      );
     }
     shard.assignGroupFifoOrder(job);
 

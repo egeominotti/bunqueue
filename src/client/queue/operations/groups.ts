@@ -1,3 +1,4 @@
+import { assertConcurrencyOptions, type ConcurrencyOptions } from '../../../domain/types/group';
 import { getSharedManager } from '../../manager';
 import type { TcpConnectionPool } from '../../tcpPool';
 import { normalizeGroupId } from '../../groupId';
@@ -24,7 +25,10 @@ async function send(ctx: GroupContext, command: Record<string, unknown>) {
   return { ...response, ...data };
 }
 
-export async function getGroupJobsCount(ctx: GroupContext, groupId: string): Promise<number> {
+export async function getGroupJobsCount(
+  ctx: GroupContext,
+  groupId: string | number
+): Promise<number> {
   const id = normalizeGroupId(groupId);
   if (ctx.embedded) return await manager(ctx).getGroupJobsCount(ctx.name, id);
   const response = await send(ctx, { cmd: 'GetGroupJobsCount', groupId: id });
@@ -37,7 +41,10 @@ export async function getGroupsJobsCount(ctx: GroupContext, maxCount = 100): Pro
   return Number(response.count ?? 0);
 }
 
-export async function getGroupActiveCount(ctx: GroupContext, groupId: string): Promise<number> {
+export async function getGroupActiveCount(
+  ctx: GroupContext,
+  groupId: string | number
+): Promise<number> {
   const id = normalizeGroupId(groupId);
   if (ctx.embedded) return await manager(ctx).getGroupActiveCount(ctx.name, id);
   const response = await send(ctx, { cmd: 'GetGroupActiveCount', groupId: id });
@@ -46,7 +53,7 @@ export async function getGroupActiveCount(ctx: GroupContext, groupId: string): P
 
 export async function setGroupRateLimit(
   ctx: GroupContext,
-  groupId: string,
+  groupId: string | number,
   max: number,
   duration: number
 ): Promise<void> {
@@ -60,7 +67,7 @@ export async function setGroupRateLimit(
 
 export async function getGroupRateLimit(
   ctx: GroupContext,
-  groupId: string
+  groupId: string | number
 ): Promise<{ max: number; duration: number } | null> {
   const id = normalizeGroupId(groupId);
   if (ctx.embedded) return await manager(ctx).getGroupRateLimit(ctx.name, id);
@@ -68,7 +75,10 @@ export async function getGroupRateLimit(
   return (response.limit as { max: number; duration: number } | null | undefined) ?? null;
 }
 
-export async function removeGroupRateLimit(ctx: GroupContext, groupId: string): Promise<number> {
+export async function removeGroupRateLimit(
+  ctx: GroupContext,
+  groupId: string | number
+): Promise<number> {
   const id = normalizeGroupId(groupId);
   if (ctx.embedded) return await manager(ctx).removeGroupRateLimit(ctx.name, id);
   const response = await send(ctx, { cmd: 'RemoveGroupRateLimit', groupId: id });
@@ -77,7 +87,7 @@ export async function removeGroupRateLimit(ctx: GroupContext, groupId: string): 
 
 export async function getGroupRateLimitTtl(
   ctx: GroupContext,
-  groupId: string,
+  groupId: string | number,
   maxJobs?: number
 ): Promise<number> {
   const id = normalizeGroupId(groupId);
@@ -90,20 +100,27 @@ export async function getGroupRateLimitTtl(
 
 export async function setGroupConcurrency(
   ctx: GroupContext,
-  groupId: string,
-  concurrency: number
+  groupId: string | number,
+  concurrency: number,
+  opts?: ConcurrencyOptions
 ): Promise<void> {
   const id = normalizeGroupId(groupId);
+  assertConcurrencyOptions(opts);
   if (ctx.embedded) {
-    await manager(ctx).setGroupConcurrency(ctx.name, id, concurrency);
+    await manager(ctx).setGroupConcurrency(ctx.name, id, concurrency, opts);
     return;
   }
-  await send(ctx, { cmd: 'SetGroupConcurrency', groupId: id, concurrency });
+  await send(ctx, {
+    cmd: 'SetGroupConcurrency',
+    groupId: id,
+    concurrency,
+    ...(opts?.ttlSeconds !== undefined && { ttlSeconds: opts.ttlSeconds }),
+  });
 }
 
 export async function getGroupConcurrency(
   ctx: GroupContext,
-  groupId: string
+  groupId: string | number
 ): Promise<number | null> {
   const id = normalizeGroupId(groupId);
   if (ctx.embedded) return await manager(ctx).getGroupConcurrency(ctx.name, id);
@@ -111,28 +128,31 @@ export async function getGroupConcurrency(
   return typeof response.concurrency === 'number' ? response.concurrency : null;
 }
 
-export async function removeGroupConcurrency(ctx: GroupContext, groupId: string): Promise<number> {
+export async function removeGroupConcurrency(
+  ctx: GroupContext,
+  groupId: string | number
+): Promise<number> {
   const id = normalizeGroupId(groupId);
   if (ctx.embedded) return await manager(ctx).removeGroupConcurrency(ctx.name, id);
   const response = await send(ctx, { cmd: 'RemoveGroupConcurrency', groupId: id });
   return Number(response.removed ?? 0);
 }
 
-export async function pauseGroup(ctx: GroupContext, groupId: string): Promise<boolean> {
+export async function pauseGroup(ctx: GroupContext, groupId: string | number): Promise<boolean> {
   const id = normalizeGroupId(groupId);
   if (ctx.embedded) return await manager(ctx).pauseGroup(ctx.name, id);
   const response = await send(ctx, { cmd: 'PauseGroup', groupId: id });
   return response.changed === true;
 }
 
-export async function resumeGroup(ctx: GroupContext, groupId: string): Promise<boolean> {
+export async function resumeGroup(ctx: GroupContext, groupId: string | number): Promise<boolean> {
   const id = normalizeGroupId(groupId);
   if (ctx.embedded) return await manager(ctx).resumeGroup(ctx.name, id);
   const response = await send(ctx, { cmd: 'ResumeGroup', groupId: id });
   return response.changed === true;
 }
 
-export async function isGroupPaused(ctx: GroupContext, groupId: string): Promise<boolean> {
+export async function isGroupPaused(ctx: GroupContext, groupId: string | number): Promise<boolean> {
   const id = normalizeGroupId(groupId);
   if (ctx.embedded) return await manager(ctx).isGroupPaused(ctx.name, id);
   const response = await send(ctx, { cmd: 'IsGroupPaused', groupId: id });

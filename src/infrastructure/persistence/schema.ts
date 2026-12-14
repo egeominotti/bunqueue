@@ -58,7 +58,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     timeline BLOB,
     stacktrace BLOB,
     dlq_retry_state BLOB,
-    extended_options BLOB
+    extended_options BLOB,
+    checkpoint_result BLOB
 );
 
 -- Indexes for common queries
@@ -141,6 +142,7 @@ CREATE TABLE IF NOT EXISTS queue_state (
     paused INTEGER NOT NULL DEFAULT 0,
     rate_limit INTEGER,
     concurrency_limit INTEGER,
+    concurrency_expires_at INTEGER,
     rate_limit_duration INTEGER,
     rate_limit_expires_at INTEGER,
     stall_enabled INTEGER,
@@ -158,6 +160,7 @@ CREATE TABLE IF NOT EXISTS group_state (
     rate_limit INTEGER,
     rate_duration INTEGER,
     concurrency_limit INTEGER,
+    concurrency_expires_at INTEGER,
     paused INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (queue, group_id)
 );
@@ -195,4 +198,4 @@ CREATE TABLE IF NOT EXISTS migrations (
 );
 `;
 /** Current schema version */
-export const SCHEMA_VERSION = 39;
+export const SCHEMA_VERSION = 40;

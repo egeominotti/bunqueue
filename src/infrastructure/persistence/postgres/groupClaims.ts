@@ -100,6 +100,31 @@ export async function refreshPostgresGroupRateWindows(
   `;
 }
 
+/** Record the worker's group concurrency default on pending/active group rows. */
+export async function recordPostgresWorkerGroupConcurrency(
+  tx: TransactionSQL,
+  ctx: PostgresContext,
+  queue: string,
+  options: GroupPullOptions | undefined
+): Promise<void> {
+  if (options?.concurrency === undefined || options.affinity === null) return;
+  const affinity = typeof options.affinity === 'string' ? options.affinity : null;
+  await tx`
+    UPDATE bunqueue_group_state AS groups
+    SET last_worker_concurrency = ${options.concurrency}
+    WHERE groups.namespace = ${ctx.config.namespace}
+      AND groups.queue = ${queue}
+      AND (CAST(${affinity} AS TEXT) IS NULL OR groups.group_id = CAST(${affinity} AS TEXT))
+      AND groups.last_worker_concurrency IS DISTINCT FROM ${options.concurrency}
+      AND EXISTS (
+        SELECT 1 FROM bunqueue_jobs AS job
+        WHERE job.namespace = groups.namespace AND job.queue = groups.queue
+          AND job.group_id = groups.group_id
+          AND job.state IN ('waiting', 'prioritized', 'delayed', 'active')
+      )
+  `;
+}
+
 /** Consume group budgets and move the durable round-robin cursor after row locks are secured. */
 export async function commitPostgresGroupClaims(
   tx: TransactionSQL,
@@ -126,11 +151,16 @@ export async function commitPostgresGroupClaims(
     });
   }
   const entries = [...turns.entries()];
+  const workerConcurrency = options?.concurrency ?? null;
   await tx`
     UPDATE bunqueue_group_state AS groups
     SET last_served = batch.last_served,
         rate_count = groups.rate_count + CASE WHEN ${options?.limit !== undefined}
-          THEN batch.claimed_weight ELSE 0 END
+          THEN batch.claimed_weight ELSE 0 END,
+        last_worker_concurrency = COALESCE(
+          CAST(${workerConcurrency} AS BIGINT),
+          groups.last_worker_concurrency
+        )
     FROM unnest(
       ${tx.array(
         entries.map(([groupId]) => groupId),

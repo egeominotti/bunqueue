@@ -5,7 +5,7 @@ import { encodeJobOptions } from './jobOptionsBlob';
 import { pack, persistedJobStateForWrite, persistedStallCount } from './sqliteSerializer';
 import type { BatchInsertResult } from './types/batch';
 
-const COLUMNS_PER_ROW = 38;
+const COLUMNS_PER_ROW = 39;
 // SQLite 3.32+ supports 32,766 bind parameters; 128 * 38 = 4,864 keeps chunks large and bounded.
 const MAX_ROWS_PER_INSERT = Math.min(128, Math.floor(32_766 / COLUMNS_PER_ROW));
 const SMALL_STMT_CACHE_LIMIT = 32;
@@ -74,7 +74,7 @@ export class BatchInsertManager {
         fail_parent_on_failure, remove_dependency_on_failure,
         continue_parent_on_failure, ignore_dependency_on_failure,
         stall_timeout, stall_count, timeline, dlq_retry_state, extended_options,
-        started_at, completed_at, progress, progress_msg, last_heartbeat, stacktrace
+        started_at, completed_at, progress, progress_msg, last_heartbeat, stacktrace, checkpoint_result
       ) VALUES ${placeholders}
       ON CONFLICT(id) DO UPDATE SET
         queue=excluded.queue, name=excluded.name, data=excluded.data, priority=excluded.priority,
@@ -93,7 +93,8 @@ export class BatchInsertManager {
         extended_options=excluded.extended_options,
         started_at=excluded.started_at, completed_at=excluded.completed_at,
         progress=excluded.progress, progress_msg=excluded.progress_msg,
-        last_heartbeat=excluded.last_heartbeat, stacktrace=excluded.stacktrace`;
+        last_heartbeat=excluded.last_heartbeat, stacktrace=excluded.stacktrace,
+        checkpoint_result=excluded.checkpoint_result`;
       statement = this.db.prepare(sql);
       if (size <= SMALL_STMT_CACHE_LIMIT || size === MAX_ROWS_PER_INSERT) {
         this.cache.set(size, statement);
@@ -159,6 +160,7 @@ export class BatchInsertManager {
       values[cursor++] = job.progressMessage ?? null;
       values[cursor++] = job.lastHeartbeat ?? job.createdAt;
       values[cursor++] = job.stacktrace ? pack(job.stacktrace) : null;
+      values[cursor++] = job.checkpointResult !== undefined ? pack(job.checkpointResult) : null;
     }
     statement.run(...(values as (string | number | bigint | null | Uint8Array)[]));
   }

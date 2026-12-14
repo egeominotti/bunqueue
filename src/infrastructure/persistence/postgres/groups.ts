@@ -3,9 +3,10 @@ import {
   assertPositiveSafeInteger,
   type GroupRateLimitOverride,
 } from '../../../domain/types/group';
+import { jobId } from '../../../domain/types/job';
 import type { TransactionSQL } from 'bun';
 import { postgresAdvisoryLockName } from './advisoryLocks';
-import { databaseNow, type PostgresContext } from './context';
+import { databaseNow, recordPostgresEvent, type PostgresContext } from './context';
 
 interface GroupStateRow {
   rate_limit: number | string | bigint | null;
@@ -162,50 +163,11 @@ export async function getPostgresGroupRateLimitTtl(
   return remaining > 0 ? remaining : -2;
 }
 
-export async function setPostgresGroupConcurrency(
-  ctx: PostgresContext,
-  queue: string,
-  groupId: string,
-  concurrency: number
-): Promise<void> {
-  assertGroupId(groupId);
-  assertPositiveSafeInteger(concurrency, 'concurrency');
-  await ctx.sql`
-    INSERT INTO bunqueue_group_state (namespace, queue, group_id, concurrency_limit)
-    VALUES (${ctx.config.namespace}, ${queue}, ${groupId}, ${concurrency})
-    ON CONFLICT (namespace, queue, group_id) DO UPDATE
-    SET concurrency_limit = EXCLUDED.concurrency_limit
-  `;
-}
-
-export async function getPostgresGroupConcurrency(
-  ctx: PostgresContext,
-  queue: string,
-  groupId: string
-): Promise<number | null> {
-  assertGroupId(groupId);
-  const rows = await ctx.sql<{ concurrency_limit: number | null }[]>`
-    SELECT concurrency_limit FROM bunqueue_group_state
-    WHERE namespace = ${ctx.config.namespace} AND queue = ${queue} AND group_id = ${groupId}
-  `;
-  const value = rows[0]?.concurrency_limit;
-  return value === undefined || value === null ? null : Number(value);
-}
-
-export async function removePostgresGroupConcurrency(
-  ctx: PostgresContext,
-  queue: string,
-  groupId: string
-): Promise<number> {
-  assertGroupId(groupId);
-  const rows = await ctx.sql<{ group_id: string }[]>`
-    UPDATE bunqueue_group_state SET concurrency_limit = NULL
-    WHERE namespace = ${ctx.config.namespace} AND queue = ${queue} AND group_id = ${groupId}
-      AND concurrency_limit IS NOT NULL
-    RETURNING group_id
-  `;
-  return rows.length;
-}
+export {
+  getPostgresGroupConcurrency,
+  removePostgresGroupConcurrency,
+  setPostgresGroupConcurrency,
+} from './concurrencyWake';
 
 export async function setPostgresGroupPaused(
   ctx: PostgresContext,
@@ -214,15 +176,35 @@ export async function setPostgresGroupPaused(
   paused: boolean
 ): Promise<boolean> {
   assertGroupId(groupId);
-  const rows = await ctx.sql<{ changed: boolean }[]>`
-    INSERT INTO bunqueue_group_state (namespace, queue, group_id, paused)
-    VALUES (${ctx.config.namespace}, ${queue}, ${groupId}, ${paused})
-    ON CONFLICT (namespace, queue, group_id) DO UPDATE
-    SET paused = EXCLUDED.paused
-    WHERE bunqueue_group_state.paused IS DISTINCT FROM EXCLUDED.paused
-    RETURNING TRUE AS changed
-  `;
-  return rows.length > 0;
+  return await ctx.sql.begin(async (tx) => {
+    const rows = paused
+      ? await tx<{ changed: boolean }[]>`
+          INSERT INTO bunqueue_group_state (namespace, queue, group_id, paused)
+          VALUES (${ctx.config.namespace}, ${queue}, ${groupId}, TRUE)
+          ON CONFLICT (namespace, queue, group_id) DO UPDATE
+          SET paused = TRUE
+          WHERE bunqueue_group_state.paused IS DISTINCT FROM TRUE
+          RETURNING TRUE AS changed
+        `
+      : await tx<{ changed: boolean }[]>`
+          UPDATE bunqueue_group_state
+          SET paused = FALSE
+          WHERE namespace = ${ctx.config.namespace}
+            AND queue = ${queue}
+            AND group_id = ${groupId}
+            AND paused = TRUE
+          RETURNING TRUE AS changed
+        `;
+    if (rows.length === 0) return false;
+    await recordPostgresEvent(tx, ctx, {
+      queue,
+      type: paused ? 'groups:paused' : 'groups:resumed',
+      jobId: jobId(''),
+      occurredAt: await databaseNow(tx),
+      groupId,
+    });
+    return true;
+  });
 }
 
 export async function getPostgresGroupPaused(

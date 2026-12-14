@@ -74,6 +74,7 @@ export async function completePostgresJob(
       return { transition: notApplied(row), dedupNext: null };
     }
     const job = decodePostgresJob(row).job;
+    delete job.checkpointResult;
     const dedupNextInput = row.unique_key ? job.deduplicationNextJob : undefined;
     delete job.deduplicationNextJob;
     job.completedAt = now;

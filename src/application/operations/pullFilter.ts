@@ -1,6 +1,7 @@
 import type { IndexedPriorityQueue } from '../../domain/queue/priorityQueue';
 import type { Shard } from '../../domain/queue/shard';
-import { isExpired, isReady } from '../../domain/types/job';
+import type { GroupPullOptions } from '../../domain/types/group';
+import { type Job, isExpired, isReady } from '../../domain/types/job';
 import {
   hasPullFilter,
   jobMatchesPullTags,
@@ -50,8 +51,22 @@ export function checkReadyThreshold(
   };
 }
 
+export function recordWakeAt(scan: { nextRunAt: number | null }, wakeAt: number | null): void {
+  if (wakeAt === null) return;
+  scan.nextRunAt = scan.nextRunAt === null ? wakeAt : Math.min(scan.nextRunAt, wakeAt);
+}
+
+/** Lock remaining `pullBatch` picks to the first claimed job's group (or ungrouped-only). */
+export function lockBatchGroupAffinity(
+  groupOptions: GroupPullOptions | undefined,
+  first: Job
+): GroupPullOptions | undefined {
+  if (!groupOptions?.batch || groupOptions.affinity !== undefined) return groupOptions;
+  return { ...groupOptions, affinity: first.groupId ?? null, batch: undefined };
+}
+
 /**
- * Wait until a notification arrives, the next delay/minWaitMs matures, or the pull deadline.
+ * Wait until a notification arrives, the next delay/minWaitMs/batch-timeout matures, or deadline.
  */
 export async function waitForNextCandidate(options: {
   shard: Shard;
@@ -61,11 +76,18 @@ export async function waitForNextCandidate(options: {
   nextRunAt: number | null;
   signal?: AbortSignal;
   pullFilter?: PullFilterOptions;
+  groupOptions?: GroupPullOptions;
   sinceEpoch?: number;
 }): Promise<void> {
-  const { shard, queue, deadline, now, nextRunAt, signal, pullFilter, sinceEpoch } = options;
+  const { shard, queue, deadline, now, nextRunAt, signal, pullFilter, groupOptions, sinceEpoch } =
+    options;
   const remaining = deadline - now;
   const untilNextRun = nextRunAt === null ? remaining : nextRunAt - now;
   const wait = untilNextRun < remaining ? Math.max(1, untilNextRun) : remaining;
-  await shard.waitForJob(queue, wait, signal, hasPullFilter(pullFilter), sinceEpoch);
+  const deferred =
+    hasPullFilter(pullFilter) ||
+    Boolean(
+      groupOptions?.batch && groupOptions.batch.minSize > 1 && groupOptions.affinity === undefined
+    );
+  await shard.waitForJob(queue, wait, signal, deferred, sinceEpoch);
 }

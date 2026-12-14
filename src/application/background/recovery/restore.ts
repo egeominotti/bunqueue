@@ -36,11 +36,20 @@ export function restoreQueueState(ctx: BackgroundContext, queueStates: QueueStat
       }
     }
     if (queueState.concurrencyLimit !== null) {
-      // Startup recovery has already moved every stored active job back to waiting
-      // or the DLQ, so this seed is empty; it keeps the limit exact regardless.
-      shard.setConcurrency(queueState.name, queueState.concurrencyLimit, () =>
-        activeJobIdsOf(queueState.name, ctx.processingShards, ctx.jobIndex)
-      );
+      const remainingTtl =
+        queueState.concurrencyExpiresAt === null
+          ? undefined
+          : queueState.concurrencyExpiresAt - Date.now();
+      if (remainingTtl === undefined || remainingTtl > 0) {
+        // Startup recovery has already moved every stored active job back to waiting
+        // or the DLQ, so this seed is empty; it keeps the limit exact regardless.
+        shard.setConcurrency(
+          queueState.name,
+          queueState.concurrencyLimit,
+          () => activeJobIdsOf(queueState.name, ctx.processingShards, ctx.jobIndex),
+          remainingTtl
+        );
+      }
     }
     if (shard.getConfiguredQueueNames().includes(queueState.name)) {
       ctx.registerQueueName(queueState.name);

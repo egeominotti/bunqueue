@@ -88,6 +88,7 @@ export const CERT_ROUTES = [
   '/cert-queue-moves',
   '/cert-queue-dlq-cron',
   '/cert-queue-groups-limits',
+  '/cert-queue-groups-v7',
   '/cert-flow',
   '/cert-job',
   '/cert-job-deps',

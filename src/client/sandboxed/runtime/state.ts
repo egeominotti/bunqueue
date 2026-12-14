@@ -8,11 +8,14 @@ import {
   type PullFilterOptions,
 } from '../../../domain/types/pullFilter';
 import type { ConnectionOptions, Job } from '../../types';
+import type { Telemetry } from '../../telemetry';
+import { assertConcurrencyPool } from '../../concurrencyPool';
 import { rejectLegacyConnectionOptions } from '../../legacyConnectionOptions';
 import { getSharedManager, type SharedManager } from '../../manager';
 import { resolveToken } from '../../resolveToken';
 import { getSharedPool, type TcpConnectionPool } from '../../tcpPool';
-import { resolveWorkerName } from '../../worker/runtime/options';
+import { cloneGroupOptions, resolveWorkerName } from '../../worker/runtime/options';
+import { SandboxedPoolLease } from '../../worker/poolLease';
 import { WorkerRateLimiter } from '../../worker/workerRateLimiter';
 import { type QueueOps, createEmbeddedOps, createTcpOps } from '../queueOps';
 import type {
@@ -29,6 +32,7 @@ import {
   resolveMemoryCheckInterval,
   resolveProcessorPath,
   resolveSandboxedDurations,
+  resolveTtl,
 } from './options';
 import { SandboxedRegistration } from './registration';
 
@@ -100,7 +104,8 @@ export abstract class SandboxedState<T = unknown> extends EventEmitter {
   protected readonly cancelReasons = new Map<string, string>();
   protected nextDeliveryId = 0;
   protected readonly rateLimiter: WorkerRateLimiter;
-  protected readonly group: GroupPullOptions | undefined;
+  protected readonly poolLease: SandboxedPoolLease | null;
+  protected group: GroupPullOptions | undefined;
   protected readonly registration: SandboxedRegistration;
   protected pullPromise: Promise<void> | null = null;
   protected wrapperPath: string | null = null;
@@ -121,6 +126,7 @@ export abstract class SandboxedState<T = unknown> extends EventEmitter {
   protected readonly autoStart: boolean;
   protected readonly autoStartPollMs: number;
   protected readonly pullFilter: PullFilterOptions | undefined;
+  protected readonly telemetry: Telemetry | undefined;
   protected lastActivityTime = 0;
   protected autoStartTimer: SafeTimer | null = null;
 
@@ -136,6 +142,7 @@ export abstract class SandboxedState<T = unknown> extends EventEmitter {
     const processor = resolveProcessorPath(options.processor);
     const isolation = resolveIsolation(options.isolation);
     const durations = resolveSandboxedDurations(options, !useEmbedded);
+    const ttl = resolveTtl(options.ttl);
     const concurrency = resolveConcurrency(options.concurrency);
     const maxMemory = resolveMaxMemory(options.maxMemory);
     const memoryCheckInterval = resolveMemoryCheckInterval(options.memoryCheckInterval);
@@ -147,9 +154,12 @@ export abstract class SandboxedState<T = unknown> extends EventEmitter {
     const tags = assertPullFilterTags(options.tags, 'SandboxedWorker: ');
     this.pullFilter = normalizePullFilter({ minWaitMs, minWaiting, tags });
     if (options.group) assertGroupPullOptions(options.group);
-    this.group = options.group;
+    const concurrencyPool = assertConcurrencyPool(options.concurrencyPool, 'SandboxedWorker');
+    this.group = cloneGroupOptions(options.group);
     this.rateLimiter = new WorkerRateLimiter(options.limiter ?? null);
+    this.poolLease = concurrencyPool ? new SandboxedPoolLease(concurrencyPool) : null;
     this.queueName = queueName;
+    this.telemetry = options.telemetry;
     this.queueKey = (options.prefixKey ?? '') + queueName;
     this.workerId = `sandboxed-worker-${this.queueKey}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
     this.connection = !useEmbedded
@@ -167,7 +177,7 @@ export abstract class SandboxedState<T = unknown> extends EventEmitter {
       this.customManager =
         options.manager ?? (options.dataPath ? getSharedManager(options.dataPath) : null);
       const manager = this.customManager ?? getSharedManager();
-      this.ops = createEmbeddedOps(manager, this.pullFilter, this.workerName, this.group);
+      this.ops = createEmbeddedOps(manager, this.pullFilter, this.workerName, () => this.group);
     }
 
     this.heartbeatInterval = durations.heartbeatInterval;
@@ -183,6 +193,7 @@ export abstract class SandboxedState<T = unknown> extends EventEmitter {
       memoryCheckInterval,
       killGraceMs,
       timeout: durations.timeout,
+      ttl,
       autoRestart: options.autoRestart ?? true,
       maxRestarts,
       pollInterval: durations.pollInterval,
@@ -215,7 +226,7 @@ export abstract class SandboxedState<T = unknown> extends EventEmitter {
   }
 
   protected buildTcpOps(tcp: TcpConnectionPool): QueueOps {
-    return createTcpOps(tcp, this.pullFilter, this.workerName, this.group, {
+    return createTcpOps(tcp, this.pullFilter, this.workerName, () => this.group, {
       getMaxBatchSize: () => this.activeOrSettlingCount(),
       onThresholdError: (err) => this.safeEmitError(err),
     });

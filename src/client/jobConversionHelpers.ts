@@ -57,6 +57,7 @@ export function buildJobProperties<T>(
   | 'processedBy'
   | 'deduplicationId'
   | 'repeatJobKey'
+  | 'gid'
   | 'attemptsStarted'
 > {
   const { stacktrace, token, processedBy, returnvalue, failedReason } = options;
@@ -79,7 +80,7 @@ export function buildJobProperties<T>(
     finishedOn: job.completedAt ?? undefined,
     // Fall back to the stack persisted on the internal job at FAIL time (#74)
     stacktrace: stacktrace ?? job.stacktrace ?? null,
-    returnvalue,
+    returnvalue: returnvalue !== undefined ? returnvalue : job.checkpointResult,
     failedReason,
     stalledCounter: job.stallCount,
     priority: job.priority,
@@ -93,6 +94,7 @@ export function buildJobProperties<T>(
     // `opts.jobId ?? opts.deduplication?.id` (#90).
     deduplicationId: job.customId ?? job.uniqueKey ?? undefined,
     repeatJobKey: buildRepeatJobKey(job),
+    gid: job.groupId ?? undefined,
     attemptsStarted: job.attempts,
   };
 }
@@ -152,6 +154,7 @@ export function buildSerializationMethods<T>(
   // Fall back to the stack persisted on the internal job at FAIL time (#74)
   const stack = stacktrace ?? job.stacktrace ?? null;
   const payload = resolvePublicJobPayload(job);
+  const gid = job.groupId ?? undefined;
   return {
     toJSON: () => ({
       id,
@@ -169,6 +172,7 @@ export function buildSerializationMethods<T>(
       processedOn: job.startedAt ?? undefined,
       queueQualifiedName: `bull:${job.queue}`,
       parentKey: buildParentKey(job),
+      ...(gid !== undefined ? { gid } : {}),
     }),
     asJSON: () => ({
       id,
@@ -185,6 +189,7 @@ export function buildSerializationMethods<T>(
       finishedOn: job.completedAt ? String(job.completedAt) : undefined,
       processedOn: job.startedAt ? String(job.startedAt) : undefined,
       parentKey: buildParentKey(job),
+      ...(gid !== undefined ? { gid } : {}),
     }),
   };
 }

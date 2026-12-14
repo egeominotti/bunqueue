@@ -22,6 +22,8 @@ export interface PostgresQueueStateRow {
   rate_expires_at: number | string | bigint | null;
   rate_count: number | string | bigint;
   concurrency_limit: number | null;
+  concurrency_expires_at: number | string | bigint | null;
+  db_now?: number | string | bigint | null;
   stall_config: Uint8Array | null;
   dlq_config: Uint8Array | null;
 }
@@ -34,6 +36,14 @@ export function decodePostgresQueueState(
   queue: string,
   row?: PostgresQueueStateRow
 ): PostgresQueueState {
+  const concurrencyExpiresAt = optionalNumber(row?.concurrency_expires_at);
+  const dbNow = optionalNumber(row?.db_now);
+  const concurrencyExpired =
+    concurrencyExpiresAt !== null && dbNow !== null && concurrencyExpiresAt <= dbNow;
+  const concurrencyTtlMs =
+    !concurrencyExpired && concurrencyExpiresAt !== null && dbNow !== null
+      ? Math.max(1, concurrencyExpiresAt - dbNow)
+      : null;
   return {
     queue,
     paused: row?.paused ?? false,
@@ -42,7 +52,9 @@ export function decodePostgresQueueState(
     rateWindowStartedAt: optionalNumber(row?.rate_window_started_at),
     rateExpiresAt: optionalNumber(row?.rate_expires_at),
     rateCount: row ? Number(row.rate_count) : 0,
-    concurrencyLimit: row?.concurrency_limit ?? null,
+    concurrencyLimit: concurrencyExpired ? null : (row?.concurrency_limit ?? null),
+    concurrencyExpiresAt: concurrencyExpired ? null : concurrencyExpiresAt,
+    concurrencyTtlMs,
     stallConfig: decodePostgresValue(
       row?.stall_config ?? null,
       DEFAULT_STALL_CONFIG,
@@ -74,7 +86,9 @@ export async function getPostgresQueueState(
 ): Promise<PostgresQueueState> {
   const rows = await sql<PostgresQueueStateRow[]>`
     SELECT queue, paused, rate_limit, rate_duration_ms, rate_window_started_at, rate_expires_at,
-           rate_count, concurrency_limit, stall_config, dlq_config
+           rate_count, concurrency_limit, concurrency_expires_at,
+           FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::BIGINT AS db_now,
+           stall_config, dlq_config
     FROM bunqueue_queue_state
     WHERE namespace = ${ctx.config.namespace} AND queue = ${queue}
   `;
@@ -129,15 +143,31 @@ export async function setPostgresRateLimit(
 export async function setPostgresConcurrency(
   ctx: PostgresContext,
   queue: string,
-  limit: number | null
+  limit: number | null,
+  ttlMs?: number | null
 ): Promise<void> {
+  if (
+    limit !== null &&
+    ttlMs !== undefined &&
+    ttlMs !== null &&
+    (typeof ttlMs !== 'number' || !Number.isFinite(ttlMs) || ttlMs <= 0)
+  ) {
+    throw new Error('ttlSeconds must be a positive finite number');
+  }
+  const normalizedTtl =
+    limit !== null && ttlMs !== undefined && ttlMs !== null ? Math.ceil(ttlMs) : null;
   await ctx.sql.begin(async (tx) => {
+    const now = await databaseNow(tx);
+    const expiresAt = normalizedTtl === null ? null : now + normalizedTtl;
     await tx`
-      INSERT INTO bunqueue_queue_state (namespace, queue, concurrency_limit)
-      VALUES (${ctx.config.namespace}, ${queue}, ${limit})
-      ON CONFLICT (namespace, queue) DO UPDATE SET concurrency_limit = excluded.concurrency_limit
+      INSERT INTO bunqueue_queue_state
+        (namespace, queue, concurrency_limit, concurrency_expires_at)
+      VALUES (${ctx.config.namespace}, ${queue}, ${limit}, ${expiresAt})
+      ON CONFLICT (namespace, queue) DO UPDATE SET
+        concurrency_limit = excluded.concurrency_limit,
+        concurrency_expires_at = excluded.concurrency_expires_at
     `;
-    await recordQueueInvalidation(tx, ctx, queue, 'queue-concurrency-changed');
+    await recordQueueInvalidation(tx, ctx, queue, 'queue-concurrency-changed', now);
   });
 }
 

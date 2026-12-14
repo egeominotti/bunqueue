@@ -4,6 +4,7 @@ import { dirname } from 'node:path';
 import process from 'node:process';
 import * as sdk from 'bunqueue-client';
 import { runBunqueueContract } from '../../test/core-e2e/contracts/bunqueue-contract';
+import { runConcurrencyPoolContract } from '../../test/core-e2e/contracts/concurrency-pool-contract';
 import { runFlowProducerContract } from '../../test/core-e2e/contracts/flow-producer-contract';
 import { runJobContract } from '../../test/core-e2e/contracts/job-contract';
 import { runQueueControlContract } from '../../test/core-e2e/contracts/queue-control-contract';
@@ -13,6 +14,7 @@ import { runQueueEventsContract } from '../../test/core-e2e/contracts/queue-even
 import { runQueueFlowContract } from '../../test/core-e2e/contracts/queue-flow-contract';
 import { runQueueForwardContract } from '../../test/core-e2e/contracts/queue-forward-contract';
 import { runQueueGroupContract } from '../../test/core-e2e/contracts/queue-group-contract';
+import { runQueueGroupsV7Contract } from '../../test/core-e2e/contracts/queue-groups-v7-contract';
 import { runQueueLimitsWorkerContract } from '../../test/core-e2e/contracts/queue-limits-worker-contract';
 import { runQueueQueryContract } from '../../test/core-e2e/contracts/queue-query-contract';
 import { runSandboxedWorkerContract } from '../../test/core-e2e/contracts/sandboxed-worker-contract';
@@ -45,12 +47,14 @@ const CANONICAL_CONTRACTS: ReadonlyArray<
   ['queue-query', runQueueQueryContract],
   ['queue-control', runQueueControlContract],
   ['queue-limits-worker', runQueueLimitsWorkerContract],
+  ['queue-groups-v7', runQueueGroupsV7Contract],
   ['queue-cron', runQueueCronContract],
   ['queue-dlq', runQueueDlqContract],
   ['queue-flow', runQueueFlowContract],
   ['queue-forward', runQueueForwardContract],
   ['flow-producer', runFlowProducerContract],
   ['worker', runWorkerContract],
+  ['concurrency-pool', runConcurrencyPoolContract],
   ['sandboxed-worker', runSandboxedWorkerContract],
   ['job', runJobContract],
   ['queue-events', runQueueEventsContract],

@@ -5,8 +5,8 @@ Authoritative reference for bunqueue's data representations across its four boun
 | Boundary | Representation | Source of truth |
 | --- | --- | --- |
 | **In-memory** | `CompactJob` (internal queue storage) / plain TS `Job` + collections | `src/domain/types/*`, `src/domain/job/compactJob.ts`, `src/application/types/*` |
-| **Local persistence** | SQLite rows, `BLOB` = MessagePack (`SCHEMA_VERSION = 39`) | `src/infrastructure/persistence/schema.ts` |
-| **Multi-broker persistence** | PostgreSQL 17-19 rows, `BYTEA` = MessagePack (`POSTGRES_SCHEMA_VERSION = 28`) | `src/infrastructure/persistence/postgres/schema.ts` |
+| **Local persistence** | SQLite rows, `BLOB` = MessagePack (`SCHEMA_VERSION = 40`) | `src/infrastructure/persistence/schema.ts` |
+| **Multi-broker persistence** | PostgreSQL 17-19 rows, `BYTEA` = MessagePack (`POSTGRES_SCHEMA_VERSION = 29`) | `src/infrastructure/persistence/postgres/schema.ts` |
 | **On-wire** | MessagePack-encoded `Command` / `Response` frames | `src/domain/types/commands/*`, `responses/*`, [Wire Protocol](./protocol.md) |
 
 In memory/SQLite mode, jobs live in sharded `PriorityQueue`s and flush through
@@ -116,6 +116,8 @@ export interface Job {
   readonly weight?: number; // > 1 only; omitted when 1, persisted in extended_options
   readonly durable?: boolean; // persisted in extended_options
   processedBy?: string; // claiming worker name/id, persisted in extended_options
+  checkpointResult?: unknown; // incremental Observable returnvalue (SQLite jobs.checkpoint_result / PG bunqueue_jobs.result)
+  readonly telemetry?: JobTelemetryOptions; // { metadata?, omitContext? }, persisted in extended_options / PG payload
 
   timeline: JobTimelineEntry[]; // capped at MAX_TIMELINE_ENTRIES = 20
 }
@@ -200,6 +202,7 @@ normalizes `id` (non-empty `<= 256` chars, no `\0`) to `groupId`.
 | `dedup` | `{ ttl?, extend?, replace? }` | `ttl` finite, clamped; precedence `replace > extend > reject` |
 | `debounceId` / `debounceTtl` | `string \| null` / `number \| null` | `debounceTtl` finite, clamped |
 | `weight` | `number?` (`1`) | Positive safe integer (`> 1` stored in `extended_options` / PG `weight`) |
+| `telemetry` | `JobTelemetryOptions?` (`undefined`) | `{ metadata?: string (<= 16384 chars), omitContext?: boolean }` (stored in `extended_options` / PG `payload`) |
 | `stackTraceLimit` / `keepLogs` / `sizeLimit` | `10` / `null` / `null` | Finite numbers |
 | `failParentOnFailure`, `removeDependencyOnFailure`, `continueParentOnFailure`, `ignoreDependencyOnFailure` | `boolean` (`false`) | Flow child-failure propagation flags |
 | `timestamp` | `number` (`Date.now()`) | Finite within `+/-MAX_JOB_DURATION_MS` |
@@ -209,15 +212,25 @@ normalizes `id` (non-empty `<= 256` chars, no `\0`) to `groupId`.
 
 ## Queue, DLQ, Cron, Worker, Webhook, Stall & Config Types
 
-- **Queue (`src/domain/types/queue.ts`):** `QueueState { name, paused, rateLimit, rateLimitDuration, rateLimitExpiresAt, concurrencyLimit, activeCount }`,
-  backed by token-bucket `RateLimiter` and holder-set `ConcurrencyLimiter` (seeded with
-  already-active job IDs on `setLimit`). Group slots use `activeGroupHolders: Map<queue, Map<JobId, groupId>>`.
+- **Queue (`src/domain/types/queue.ts`, `src/domain/types/group.ts`, `src/domain/types/errors.ts`):** `QueueState { name, paused, rateLimit, rateLimitDuration, rateLimitExpiresAt, concurrencyLimit, concurrencyExpiresAt, activeCount }`,
+  backed by token-bucket `RateLimiter`, holder-set `ConcurrencyLimiter` (seeded with
+  already-active job IDs on `setLimit`), and `ExpiryWakeTimers` for temporary concurrency
+  TTLs (`ConcurrencyOptions { ttlSeconds? }`). Group slots use
+  `activeGroupHolders: Map<queue, Map<JobId, groupId>>`; `GroupStatus` defines
+  `'waiting' | 'limited' | 'maxed' | 'paused'` (`GroupMetaOptions`, `GroupStatusEntry`,
+  `GroupStatusCountEntry`, `GroupsCountByStatus`, `ObliterateOptions`,
+  `GroupBatchPullOptions { minSize, timeoutMs }`, `GroupMaxSizeExceededError`).
   `JobLocation` uses frozen flyweights for `queue`/`dlq` and unique per-delivery objects
   for `processing` (referenced by `ClientJobOwner { clientId, delivery }`).
-  `EventType` defines 14 events (`pushed`, `pulled`, `completed`, `failed`, `progress`,
+  `EventType` defines 18 events (`pushed`, `pulled`, `completed`, `failed`, `progress`,
   `stalled`, `removed`, `delayed`, `duplicated`, `retried`, `waiting-children`, `drained`,
-  `paused`, `resumed`). `GroupWorkerOptions { concurrency?, limit?: { max, duration } }`
-  travels with `PULL`/`PULLB`.
+  `paused`, `resumed`, `groups:paused`, `groups:resumed`, `cleaned`, `custom`).
+  `GroupWorkerOptions { concurrency?, limit?: { max, duration } }` and `GroupPullOptions`
+  (adding internal `affinity?` and `batch?: GroupBatchPullOptions`) travel with `PULL`/`PULLB`.
+  Client runtime types also include `ConcurrencyPool` / `ConcurrencyPoolOptions`,
+  `JobTtlMap`, `JobJsonSandbox`, and zero-dependency OpenTelemetry interfaces
+  (`SpanKind`, `Telemetry`, `Tracer`, `Span`, `ContextManager`, `Meter`, `Counter`,
+  `Histogram`, `TelemetryJobOptions`).
 - **DLQ (`src/domain/types/dlq.ts`):** `FailureReason` (`explicit_fail`,
   `max_attempts_exceeded`, `timeout`, `stalled`, `ttl_expired`, `worker_lost`, `unknown`),
   `AttemptRecord { attempt, startedAt, failedAt, reason, error, duration }`,
@@ -268,16 +281,21 @@ Discriminated union `Command` (`src/domain/types/commands/union.ts`):
 - **Query:** `GetJob`, `GetState`, `GetResult`, `GetJobs` (`asc` defaults `true`),
   `GetJobCounts`, `GetCountsPerPriority`, `GetJobByCustomId`, `Count`, `GetProgress`,
   `GetQueueLimits`, `GetDeduplicationJobId`
-- **Management:** `Cancel`, `Progress`, `Update`, `ChangePriority`, `Promote`,
-  `PromoteJobs`, `WaitJob`, `MoveToDelayed`, `MoveToWaitingChildren`, `MoveToWait`,
-  `ChangeDelay`, `Discard`, `RemoveDeduplicationKey`, `RemoveJobDeduplicationKey`
-- **Queue control & DLQ:** `Pause`, `Resume`, `IsPaused`, `Drain`, `Obliterate`,
+- **Management:** `Cancel`, `Progress`, `UpdateResult` (lease-fenced incremental checkpoint),
+  `Update`, `ChangePriority`, `Promote`, `PromoteJobs`, `WaitJob`, `MoveToDelayed`,
+  `MoveToWaitingChildren`, `MoveToWait`, `ChangeDelay`, `Discard`,
+  `RemoveDeduplicationKey`, `RemoveJobDeduplicationKey`
+- **Queue control & DLQ:** `Pause`, `Resume`, `IsPaused`, `Drain`, `Obliterate` (`force?`, `count?`),
   `ListQueues`, `Clean`, `Dlq`, `GetDlqStats`, `RetryDlq`, `PurgeDlq`, `RemoveDlqJob`,
   `RetryCompleted`
-- **Limits & groups:** `RateLimit`, `RateLimitClear`, `SetConcurrency`,
+- **Limits & groups:** `RateLimit`, `RateLimitClear`, `SetConcurrency` (`ttlSeconds?`),
   `ClearConcurrency`, `GetGroupJobsCount`, `GetGroupsJobsCount`, `GetGroupActiveCount`,
-  `Set/Get/RemoveGroupRateLimit`, `GetGroupRateLimitTtl`, `Set/Get/RemoveGroupConcurrency`,
-  `PauseGroup`, `ResumeGroup`, `IsGroupPaused`, `RateLimitGroup`
+  `Set/Get/RemoveGroupRateLimit`, `GetGroupRateLimitTtl`, `SetGroupConcurrency` (`ttlSeconds?`),
+  `Get/RemoveGroupConcurrency`, `PauseGroup`, `ResumeGroup`, `IsGroupPaused`, `RateLimitGroup`,
+  `GetGroups`, `GetGroupsByStatus`, `GetGroupsCount`, `GetGroupsCountByStatus`,
+  `GetGroupStatus`, `GetGroupJobs`, `GetCountsPerPriorityForGroup`, `DeleteGroup`,
+  `DeleteGroups`, `GetGroupMeta`, `RemoveGroupMeta`, `RemoveOrphanedJobs`,
+  `RepairMaxedGroup`, `RepairStalledKey`
 - **Config, cron, logs, workers, webhooks:** `Set/GetStallConfig`, `Set/GetDlqConfig`,
   `Cron`, `CronDelete`, `CronList`, `CronGet`, `AddLog`, `GetLogs`, `ClearLogs`,
   `Heartbeat`, `JobHeartbeat`, `JobHeartbeatB`, `Ping`, `Register/UnregisterWorker`,
@@ -316,7 +334,7 @@ Discriminated union `Command` (`src/domain/types/commands/union.ts`):
 
 ## SQLite Schema
 
-Source: `src/infrastructure/persistence/schema.ts` (`SCHEMA_VERSION = 39`). PRAGMAs:
+Source: `src/infrastructure/persistence/schema.ts` (`SCHEMA_VERSION = 40`). PRAGMAs:
 `journal_mode=WAL`, `synchronous=NORMAL`, `cache_size=-64000`, `temp_store=MEMORY`,
 `mmap_size=268435456`, `page_size=4096`, `busy_timeout=5000`. All `BLOB` columns store
 MessagePack (`src/shared/msgpack.ts`).
@@ -362,15 +380,18 @@ CREATE TABLE IF NOT EXISTS jobs (
     timeline BLOB,
     stacktrace BLOB,
     dlq_retry_state BLOB,
-    extended_options BLOB
+    extended_options BLOB,
+    checkpoint_result BLOB
 );
 ```
 
 `extended_options` (`jobOptionsBlob.ts`) stores `backoffConfig`, `repeat`, `stackTraceLimit`,
-`keepLogs`, `sizeLimit`, dedup/debounce policy, `weight` (> 1), `processedBy`, `durable`,
-`cronName`, `manuallyParked`, and hidden `groupFifoOrder` (grouped jobs only).
+`keepLogs`, `sizeLimit`, dedup/debounce policy, `weight` (> 1), `processedBy`, `telemetry`,
+`durable`, `cronName`, `manuallyParked`, and hidden `groupFifoOrder` (grouped jobs only).
+`checkpoint_result` (v40) stores the latest incremental Observable checkpoint BLOB while the
+job is active or retrying and is cleared on completion.
 
-Active v39 indexes on `jobs`:
+Active v40 indexes on `jobs`:
 
 ```sql
 CREATE INDEX idx_jobs_queue_created              ON jobs(queue, created_at, id);
@@ -424,14 +445,15 @@ CREATE TABLE IF NOT EXISTS cron_jobs (
 
 CREATE TABLE IF NOT EXISTS queue_state (
     name TEXT PRIMARY KEY, paused INTEGER NOT NULL DEFAULT 0, rate_limit INTEGER,
-    concurrency_limit INTEGER, rate_limit_duration INTEGER, rate_limit_expires_at INTEGER,
-    stall_enabled INTEGER, stall_interval INTEGER, max_stalls INTEGER,
-    stall_grace_period INTEGER, dlq_config BLOB
+    concurrency_limit INTEGER, concurrency_expires_at INTEGER, rate_limit_duration INTEGER,
+    rate_limit_expires_at INTEGER, stall_enabled INTEGER, stall_interval INTEGER,
+    max_stalls INTEGER, stall_grace_period INTEGER, dlq_config BLOB
 );
 
 CREATE TABLE IF NOT EXISTS group_state (
     queue TEXT NOT NULL, group_id TEXT NOT NULL, rate_limit INTEGER, rate_duration INTEGER,
-    concurrency_limit INTEGER, paused INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (queue, group_id)
+    concurrency_limit INTEGER, concurrency_expires_at INTEGER, paused INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (queue, group_id)
 );
 
 CREATE TABLE IF NOT EXISTS queue_event_counts (
@@ -465,20 +487,22 @@ CREATE TABLE IF NOT EXISTS migration_progress (
   while live `waitingDeps` edges exist.
 - **`completed_job_counts`:** maintained by four `jobs` triggers (zero rows deleted).
 - **SQLite migrations (`migrations.ts`, `sqliteMigration.ts`):** rejects databases newer
-  than `SCHEMA_VERSION = 39`, ensures base schema idempotently, commits each version
+  than `SCHEMA_VERSION = 40`, ensures base schema idempotently, commits each version
   sequentially (ignoring only exact duplicate object errors), and checkpoints data
   backfills in `migration_progress` (500 rows / 8 MiB per tx). Major schema milestones:
   v1-16 base/cron/stacktrace/queue_state, v17-22 stall/dlq policies, v23-29 flow flags/
   `flow_failures`/`dependency_completions`, v30 `dlq_retry_state`, v31-32 separate job
   names, v33-36 telemetry/`extended_options`/`group_state`, v37 `completed_job_counts`,
   v38 `queue_event_counts` (replacing `queue_events`) and dropping 9 redundant indexes,
-  v39 `idx_flow_failures_child` on `flow_failures(child_id)`.
+  v39 `idx_flow_failures_child` on `flow_failures(child_id)`,
+  v40 `queue_state.concurrency_expires_at`, `group_state.concurrency_expires_at`, and
+  `jobs.checkpoint_result`.
 
 ---
 
 ## PostgreSQL 17-19 Schema
 
-Source: `src/infrastructure/persistence/postgres/schema.ts` (`POSTGRES_SCHEMA_VERSION = 28`).
+Source: `src/infrastructure/persistence/postgres/schema.ts` (`POSTGRES_SCHEMA_VERSION = 29`).
 Server-only multi-broker backend validated on PostgreSQL 17, 18.6, and 19.0 (minimum 17;
 19.0 pinned and recommended). Every tenant table partitions by `namespace` (default
 `'default'`).
@@ -490,14 +514,14 @@ Primary key: `(namespace, id)`.
 | Column family | Columns / meaning |
 | --- | --- |
 | Identity | `namespace`, `id`, `queue` |
-| Encoded model | `payload BYTEA` (complete MessagePack `Job`, including `processedBy`) |
+| Encoded model | `payload BYTEA` (complete MessagePack `Job`, including `processedBy` and `telemetry`) |
 | Lifecycle | `state` (`waiting`/`prioritized`/`delayed`/`waiting-children`/`active`/`completed`/`failed`), `run_at`, `created_at`, `started_at`, `completed_at`, `attempts`, `max_attempts`, `ttl`, `timeout`, `version` |
 | Ordering & routing | `priority`, `lifo`, `group_id`, `group_order BIGINT` (from `bunqueue_group_order_seq CACHE 1`), `weight BIGINT NOT NULL DEFAULT 1`, `tags TEXT[] NOT NULL DEFAULT '{}'` |
 | Idempotency & parent | `unique_key`, `unique_expires_at`, `custom_id`, `parent_id` |
 | Lease fence | `lease_owner`, `lease_broker_id`, `lease_broker_session_id`, `lease_token`, `lease_until` (`[0, 8640000000000000]`, see [Lease deadlines](./features/postgres-multibroker.md#lease-deadlines)), `lease_duration_ms BIGINT` (`[1, 8640000000000000]` while active, `NULL` otherwise), `lease_renewals` |
-| Terminal state | `result`, `dlq_entry`, `dlq_retry_state`, `error`, `failure_reason` |
+| Terminal & checkpoint state | `result` (completed returnvalue, or active/retrying incremental Observable checkpoint decoded to `checkpointResult`), `dlq_entry`, `dlq_retry_state`, `error`, `failure_reason` |
 
-Active v28 indexes on `bunqueue_jobs`:
+Active v29 indexes on `bunqueue_jobs`:
 
 - `bunqueue_jobs_ready_idx(namespace, queue, priority DESC, run_at, id)` (pending)
 - `bunqueue_jobs_state_idx(namespace, queue, state, created_at, id)`
@@ -519,8 +543,8 @@ Active v28 indexes on `bunqueue_jobs`:
 | `bunqueue_completions` | `(namespace, job_id)` | Completion proof + optional result (`NULL` result = completed job removed by `Cancel`); queue & retention indexes; unreferenced rows capped at `maxCompletedJobs`, live-referenced proofs pinned. |
 | `bunqueue_flow_failures` | `(namespace, parent_id, child_id)` | Durable child failure policy (`fail`/`remove`/`ignore`/`continue`), error, timestamp; pending propagation rows vs live `ignore`/`continue` values; background repair pass heals legacy missing rows. |
 | `bunqueue_repeat_links` | `(namespace, original_id)` | Exactly one successor per completed repeat job. |
-| `bunqueue_queue_state` | `(namespace, queue)` | `paused`, `BIGINT` `rate_limit`/`rate_count`, `rate_duration_ms`, `rate_window_started_at`, `rate_expires_at`, `concurrency_limit`, `group_sequence`, MessagePack `stall_config`/`dlq_config`. Default-policy claims take `FOR SHARE`; configured limits take `FOR UPDATE`. |
-| `bunqueue_group_state` | `(namespace, queue, group_id)` | `BIGINT` rate/concurrency overrides, fixed-window counters, `paused`, `manual_rate_limit_until`, `last_served` (HOT-friendly; no secondary rotation index). Bounded retention sweeps <= 1,000 inactive rows/tx. |
+| `bunqueue_queue_state` | `(namespace, queue)` | `paused`, `BIGINT` `rate_limit`/`rate_count`, `rate_duration_ms`, `rate_window_started_at`, `rate_expires_at`, `concurrency_limit`, `concurrency_expires_at` (v29), `group_sequence`, MessagePack `stall_config`/`dlq_config`. Default-policy claims take `FOR SHARE`; configured limits take `FOR UPDATE`. |
+| `bunqueue_group_state` | `(namespace, queue, group_id)` | `BIGINT` rate/concurrency overrides, `concurrency_expires_at` (v29), `last_worker_concurrency` (v29), fixed-window counters, `paused`, `manual_rate_limit_until`, `last_served` (HOT-friendly; no secondary rotation index). Bounded retention sweeps <= 1,000 inactive rows/tx. |
 | `bunqueue_crons` | `(namespace, name)` | MessagePack cron payload, `next_run`, `executions`, `max_limit`; due index `(namespace, next_run, name)`. |
 | `bunqueue_workers` | `(namespace, id)` | Owning `broker_id` + `broker_session_id`, `client_id`, queues, MessagePack worker, `last_seen`; session cleanup index. |
 | `bunqueue_brokers` | `(namespace, broker_id)` | `session_id`, `started_at`, `heartbeat_at` for duplicate detection, stale takeover, and oldest-live-session reconciliation. |

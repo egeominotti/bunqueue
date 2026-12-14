@@ -1,4 +1,5 @@
 import type { TransactionSQL } from 'bun';
+import { GroupMaxSizeExceededError } from '../../../domain/types/errors';
 import { MAX_TIMELINE_ENTRIES, type Job, type JobId } from '../../../domain/types/job';
 import { resolveJobWeight } from '../../../domain/types/jobWeight';
 import { decodePostgresJob, encodePostgresValue, postgresStateForJob } from './codec';
@@ -264,7 +265,7 @@ export async function admitPostgresJob(
         AND group_id = ${job.groupId} AND state IN ('waiting', 'prioritized', 'delayed')
     `;
     if (Number(group.count) >= options.groupMaxSize) {
-      throw new Error(
+      throw new GroupMaxSizeExceededError(
         `Group ${job.groupId} has reached its maximum size of ${options.groupMaxSize}`
       );
     }

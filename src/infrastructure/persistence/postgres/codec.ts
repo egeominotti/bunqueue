@@ -48,7 +48,18 @@ export function decodePostgresJob(row: PostgresJobRow): PostgresStoredJob {
     null,
     `postgresDlqRetry:${row.id}`
   );
-  const normalizedJob = { ...job, id: jobId(String(job.id)) };
+  const normalizedJob: Job = { ...job, id: jobId(String(job.id)) };
+  if (row.state === 'completed') {
+    delete normalizedJob.checkpointResult;
+  } else if (row.result !== null) {
+    normalizedJob.checkpointResult = decodePostgresValue<unknown>(
+      row.result,
+      null,
+      `postgresCheckpoint:${row.id}`
+    );
+  } else {
+    delete normalizedJob.checkpointResult;
+  }
   setDlqRetryState(normalizedJob, dlqRetryState);
   const decodedDlqEntry = decodePostgresValue<DlqEntry | null>(
     row.dlq_entry,
@@ -88,6 +99,7 @@ interface EventPayload {
   leaseBrokerId?: string | null;
   leaseUntil?: number | null;
   leaseDurationMs?: number | null;
+  groupId?: string;
 }
 
 export function decodePostgresEvent(row: {
@@ -139,6 +151,7 @@ export function decodePostgresEvent(row: {
       leaseDurationMs:
         payload.leaseDurationMs === undefined ? null : numeric(payload.leaseDurationMs),
     }),
+    ...(typeof payload.groupId === 'string' && { groupId: payload.groupId }),
   };
 }
 

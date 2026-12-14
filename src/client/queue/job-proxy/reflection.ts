@@ -19,6 +19,7 @@ export function buildJobJson<T>(job: Job<T>): JobJson<T> {
     finishedOn: job.finishedOn,
     queueQualifiedName: `bull:${job.queueName}`,
     parentKey: job.parentKey,
+    ...(job.gid !== undefined ? { gid: job.gid } : {}),
   };
 }
 
@@ -38,6 +39,7 @@ export function buildJobJsonRaw<T>(job: Job<T>): JobJsonRaw {
     processedOn: job.processedOn === undefined ? undefined : String(job.processedOn),
     finishedOn: job.finishedOn === undefined ? undefined : String(job.finishedOn),
     parentKey: job.parentKey,
+    ...(job.gid !== undefined ? { gid: job.gid } : {}),
   };
 }
 
@@ -61,5 +63,6 @@ export function reflectFields(
     stacktrace: meta?.stacktrace ?? null,
     returnvalue: meta?.returnvalue,
     failedReason: meta?.failedReason,
+    gid: meta?.gid ?? (opts.group?.id !== undefined ? String(opts.group.id) : undefined),
   };
 }

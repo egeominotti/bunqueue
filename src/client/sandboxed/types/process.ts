@@ -1,5 +1,20 @@
 import type { Job as DomainJob } from '../../../domain/types/job';
+import type { JobStreamReceipt, StreamChunkOptions } from '../../../domain/types/jobStream';
 import type { SafeTimer } from '../../../shared/timers';
+import type {
+  ChangePriorityOpts,
+  GetDependenciesOpts,
+  JobDependencies,
+  JobDependenciesCount,
+  JobJson,
+  JobJsonRaw,
+  JobJsonSandbox,
+  JobStateType,
+  RemoveJobOpts,
+  RetryJobOpts,
+} from '../../types/job';
+import type { JobOptions } from '../../types/options';
+import type { ActiveConsumerSpan } from '../../telemetryHelpers';
 
 /**
  * The pool only posts jobs to and terminates a sandbox thread: Bun's Web Worker
@@ -27,6 +42,12 @@ export interface WorkerProcess {
   consecutiveCrashes?: number;
   /** The per-job timeout armed for `currentJob`; cancel it with `clear()`. */
   timeoutId: SafeTimer | null;
+  /** Optional worker-side TTL timer armed when shorter than `effectiveTimeout`. */
+  ttlTimer?: SafeTimer | null;
+  /** Bounded grace timer armed after TTL cooperative abort before hard termination. */
+  ttlGraceTimer?: SafeTimer | null;
+  /** Set once worker-side TTL expires for the current delivery (prevents late ACK). */
+  ttlError?: string;
   lastIdleAt: number;
   /** Not running: recycled while idle, terminated by its job timeout, or crashed. */
   terminated: boolean;
@@ -61,6 +82,10 @@ export interface WorkerProcess {
    * `ready`. A message reaching a thread before then could be lost. Unset = loaded.
    */
   loading?: boolean;
+  /** One-shot `ConcurrencyPool` lease held while this slot processes its current job. */
+  poolRelease?: (() => void) | null;
+  /** Active OpenTelemetry consumer span handle for the current delivery, if enabled. */
+  telemetrySpan?: ActiveConsumerSpan | null;
 }
 
 export type SandboxControlFlowKind = 'delayed' | 'rateLimit' | 'waiting' | 'waitingChildren';
@@ -87,9 +112,79 @@ export interface SerializedSandboxJob {
   processedOn?: number;
   deduplicationId?: string;
   repeatJobKey?: string;
+  gid?: string;
   stacktrace: string[] | null;
   returnvalue: unknown;
   failedReason?: string;
+}
+
+/** Public job interface passed to sandboxed worker processors. */
+export interface SandboxedJob<T = unknown, R = unknown, N extends string = string> {
+  id: string;
+  name: N;
+  data: T;
+  queue: string;
+  queueName: string;
+  attempts: number;
+  attemptsMade: number;
+  attemptsStarted: number;
+  opts: JobOptions;
+  token?: string;
+  timestamp: number;
+  delay: number;
+  priority: number;
+  parent?: { id: string; queueQualifiedName: string };
+  parentKey?: string;
+  parentId?: string;
+  processedBy?: string;
+  stalledCounter: number;
+  processedOn?: number;
+  deduplicationId?: string;
+  repeatJobKey?: string;
+  gid?: string;
+  stacktrace: string[] | null;
+  returnvalue?: R;
+  failedReason?: string;
+  progress(value: number | object): void;
+  updateProgress(value: number | object): Promise<void>;
+  log(message: string): Promise<void>;
+  stream(data: unknown, opts?: StreamChunkOptions): Promise<JobStreamReceipt>;
+  updateData(data: T): Promise<void>;
+  extendLock(token: string, duration: number): Promise<number>;
+  getState(): Promise<JobStateType>;
+  isWaiting(): Promise<boolean>;
+  isActive(): Promise<boolean>;
+  isDelayed(): Promise<boolean>;
+  isCompleted(): Promise<boolean>;
+  isFailed(): Promise<boolean>;
+  isWaitingChildren(): Promise<boolean>;
+  getChildrenValues<ChildR = unknown>(): Promise<Record<string, ChildR>>;
+  getFailedChildrenValues(): Promise<Record<string, string>>;
+  getIgnoredChildrenFailures(): Promise<Record<string, string>>;
+  getDependencies(opts?: GetDependenciesOpts): Promise<JobDependencies>;
+  getDependenciesCount(opts?: GetDependenciesOpts): Promise<JobDependenciesCount>;
+  moveToDelayed(timestamp: number, token?: string): Promise<void>;
+  moveToWait(token?: string): Promise<boolean>;
+  moveToWaitingChildren(
+    token?: string,
+    opts?: { child?: { id: string; queue: string } }
+  ): Promise<boolean>;
+  moveToCompleted(returnValue: unknown, token?: string): Promise<unknown>;
+  moveToFailed(error: Error, token?: string): Promise<void>;
+  discard(): void;
+  changeDelay(delay: number): Promise<void>;
+  changePriority(opts: ChangePriorityOpts): Promise<void>;
+  promote(): Promise<void>;
+  remove(opts?: RemoveJobOpts): Promise<void>;
+  retry(state?: 'completed' | 'failed', opts?: RetryJobOpts): Promise<void>;
+  clearLogs(keepLogs?: number): Promise<void>;
+  removeChildDependency(): Promise<boolean>;
+  removeDeduplicationKey(): Promise<boolean>;
+  removeUnprocessedChildren(): Promise<void>;
+  toJSON(): Promise<JobJson<T, R, N>>;
+  asJSON(): Promise<JobJsonRaw>;
+  asJSONSandbox(): Promise<JobJsonSandbox<T, R, N>>;
+  fail(error: string | Error): void;
 }
 
 export type IPCRequest =

@@ -1,11 +1,32 @@
 import type { Command } from '../../../domain/types/command';
-import { validatePositiveSafeInteger } from '../../../domain/types/group';
+import {
+  validateConcurrencyTtlSeconds,
+  validatePositiveSafeInteger,
+} from '../../../domain/types/group';
 import type { Response } from '../../../domain/types/response';
 import * as resp from '../../../domain/types/response';
 import { validateGroupId, validateQueueName } from '../protocol';
 import type { HandlerContext } from '../types';
 
-type GroupCommand = Extract<Command, { groupId: string }>;
+type GroupCommand = Extract<
+  Command,
+  {
+    cmd:
+      | 'GetGroupJobsCount'
+      | 'GetGroupActiveCount'
+      | 'SetGroupRateLimit'
+      | 'GetGroupRateLimit'
+      | 'RemoveGroupRateLimit'
+      | 'GetGroupRateLimitTtl'
+      | 'SetGroupConcurrency'
+      | 'GetGroupConcurrency'
+      | 'RemoveGroupConcurrency'
+      | 'PauseGroup'
+      | 'ResumeGroup'
+      | 'IsGroupPaused'
+      | 'RateLimitGroup';
+  }
+>;
 
 function validate(command: GroupCommand): string | null {
   const queueError = validateQueueName(command.queue);
@@ -66,7 +87,11 @@ export async function handleGroupCommand(
     case 'SetGroupConcurrency': {
       const concurrencyError = validatePositiveSafeInteger(command.concurrency, 'concurrency');
       if (concurrencyError) return resp.error(concurrencyError, requestId);
-      await manager.setGroupConcurrency(command.queue, command.groupId, command.concurrency);
+      const ttlError = validateConcurrencyTtlSeconds(command.ttlSeconds);
+      if (ttlError) return resp.error(ttlError, requestId);
+      const opts =
+        command.ttlSeconds !== undefined ? { ttlSeconds: command.ttlSeconds } : undefined;
+      await manager.setGroupConcurrency(command.queue, command.groupId, command.concurrency, opts);
       return resp.ok(undefined, requestId);
     }
     case 'GetGroupConcurrency':

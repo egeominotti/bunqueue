@@ -137,6 +137,7 @@ export async function retryPostgresTerminalJob(
         if (protectedIds.length > 0) return false;
       }
       const job = decodePostgresJob(row).job;
+      delete job.checkpointResult;
       const lockedIds = new Set<string>([String(id), ...initialDependencyIds.map(String)]);
       const missingDependencyIds = job.dependsOn.filter((depId) => !lockedIds.has(String(depId)));
       if (

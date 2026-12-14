@@ -3,6 +3,7 @@ export * from './cron';
 export * from './dashboard';
 export * from './dlq';
 export * from './extended';
+export * from './groups';
 export * from './limits';
 export * from './management';
 export * from './monitoring';

@@ -60,6 +60,26 @@ export async function handleProgress(
   return resp.error(`${PROGRESS_NOT_ACTIVE_ERROR} (current state: ${state})`, reqId);
 }
 
+/** Handle UpdateResult command (lease-fenced incremental checkpoint). */
+export async function handleUpdateResult(
+  cmd: Extract<Command, { cmd: 'UpdateResult' }>,
+  ctx: HandlerContext,
+  reqId?: string
+): Promise<Response> {
+  if (typeof cmd.id !== 'string' || cmd.id.length === 0 || cmd.id.length > 256) {
+    return resp.error('Job ID must be a non-empty string', reqId);
+  }
+  if (cmd.token !== undefined && typeof cmd.token !== 'string') {
+    return resp.error('token must be a string', reqId);
+  }
+  try {
+    const applied = await ctx.queueManager.checkpointResult(jobId(cmd.id), cmd.result, cmd.token);
+    return { ok: true, applied, reqId };
+  } catch (error) {
+    return resp.error(sanitizeServerError(error), reqId);
+  }
+}
+
 /** Handle GetProgress command */
 export async function handleGetProgress(
   cmd: Extract<Command, { cmd: 'GetProgress' }>,

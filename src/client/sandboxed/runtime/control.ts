@@ -3,8 +3,10 @@ import { getSharedManager } from '../../manager';
 import { coerceNumericString } from '../../tcp/numeric';
 import type { PoolHealth } from '../../tcpPool';
 import type { Job } from '../../types';
+import { updateGroupConcurrency } from '../../worker/runtime/options';
 import { safeEmitWorkerEvent } from '../../worker/safeEmit';
 import { resolveConcurrency } from './options';
+import { isSlotIdle } from './poolHelpers';
 import { SandboxedLifecycle } from './lifecycle';
 
 /**
@@ -15,6 +17,7 @@ export abstract class SandboxedControl<T = unknown> extends SandboxedLifecycle<T
   pause(): void {
     if (!this.running || this.paused) return;
     this.paused = true;
+    this.poolLease?.abortWait();
     this.wakePullLoop();
     safeEmitWorkerEvent(this, 'paused', 'paused-listener', '');
   }
@@ -86,6 +89,19 @@ export abstract class SandboxedControl<T = unknown> extends SandboxedLifecycle<T
       }
     }
     this.compactExcessWorkers();
+    if (!this.workers.some((w) => isSlotIdle(w))) this.poolLease?.abortWait();
+  }
+
+  get groupConcurrency(): number | undefined {
+    return this.group?.concurrency;
+  }
+
+  set groupConcurrency(value: number) {
+    const { next, previous } = updateGroupConcurrency(this.group, value);
+    this.group = next;
+    if (value !== previous && this.running && !this.getStoppingPromise()) {
+      this.wakePullLoop(true, true);
+    }
   }
 
   /** Return aggregated TCP connection pool health, or null in embedded mode / after stop. */

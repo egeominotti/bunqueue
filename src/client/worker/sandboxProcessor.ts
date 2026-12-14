@@ -1,10 +1,11 @@
-import { fileURLToPath } from 'node:url';
 import type { IPCResponse, WorkerProcess } from '../sandboxed/types';
 import { spawnSandboxThread } from '../sandboxed/runtime/spawn';
 import { READY_TIMEOUT_MS, type ThreadEvents } from '../sandboxed/runtime/thread';
 import { cleanupWrapperScript, createWrapperScript } from '../sandboxed/wrapper';
 import type { FlowJobData, Job, Processor, ProcessorContext } from '../types';
-import { executeWorkerSandboxRpc } from './sandboxProcessorRpc';
+import { executeWorkerSandboxRpc, resolveProcessorPath } from './sandboxProcessorRpc';
+
+const ORDERED_WORKER_RPC = new Set(['stream', 'updateProgress', 'checkpointResult']);
 
 export interface ResolvedWorkerProcessor<T, R, N extends string> {
   processor: Processor<T, R, N> | null;
@@ -16,21 +17,6 @@ interface PooledSlot {
   onMessage: ((msg: IPCResponse) => void) | null;
   onDeath: ((reason: string) => void) | null;
   cancelReady?: (reason: Error) => void;
-}
-
-function resolveProcessorPath(processor: string | URL): string {
-  if (processor instanceof URL) {
-    if (processor.protocol !== 'file:') {
-      throw new TypeError(
-        `Worker processor URL must use file: protocol (got ${processor.protocol})`
-      );
-    }
-    return fileURLToPath(processor);
-  }
-  if (processor.trim().length === 0) {
-    throw new TypeError('Worker processor path must be a non-empty string');
-  }
-  return processor.startsWith('file://') ? fileURLToPath(processor) : processor;
 }
 
 class SandboxProcessorPool {
@@ -235,7 +221,7 @@ class SandboxProcessorPool {
               job,
               message: msg,
             });
-          if (msg.method === 'stream' || msg.method === 'updateProgress') enqueueSideEffect(runRpc);
+          if (msg.method && ORDERED_WORKER_RPC.has(msg.method)) enqueueSideEffect(runRpc);
           else void runRpc();
         } else if (msg.type === 'result') {
           finish(true, msg.result, true);
@@ -258,6 +244,8 @@ class SandboxProcessorPool {
             attempts: job.attemptsMade,
             parentId: job.parent?.id ?? null,
             processedBy: job.processedBy,
+            returnvalue: job.returnvalue,
+            ...(job.gid !== undefined ? { gid: job.gid } : {}),
           },
         });
       } catch (postErr) {

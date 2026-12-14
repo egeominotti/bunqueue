@@ -18,15 +18,15 @@ queries. The optional server-only multi-broker backend lives separately in
 Owns:
 
 - SQLite `Database` handle, PRAGMA tuning, base schema, and incremental resumable
-  migrations (`SCHEMA_VERSION = 39`).
+  migrations (`SCHEMA_VERSION = 40`).
 - Buffered and immediate durable inserts (`insertJob`, `insertJobImmediate`,
   `insertJobsBatch`) plus two-phase admission metadata (`retireGenerationId`,
   `completionPins`) for fail-closed publication.
 - Scalar and transactional batch state writes (`markActive`/`markActiveBatch`,
   `markCompleted`/`markCompletedBatch`, `commitCompletionWrites`, `markReleased`,
   `markWaitingChildren`, `markFailed`, `updateForRetry`, `updateJobData`,
-  `updateRunAt`/`updateRunAtBatch`, `updateJobChildrenIds`, `clearJobUniqueKey`,
-  `deleteJob`).
+  `updateJobCheckpointResult`, `updateRunAt`/`updateRunAtBatch`,
+  `updateJobChildrenIds`, `clearJobUniqueKey`, `deleteJob`).
 - Results, DLQ rows, cron schedules, queue/group control state, the durable
   `flow_failures` outbox, payload-free `dependency_completions` proofs, and trigger-maintained
   `completed_job_counts`.
@@ -77,8 +77,9 @@ Key `SqliteStorage` method groups:
 - **State transitions:** `markActive`, `markActiveBatch`, `markReleased`,
   `markWaitingChildren`, `markCompleted`, `markCompletedBatch`, `commitCompletionWrites`,
   `settleCompletionWrite`, `markFailed`, `updateForRetry`, `updateJobData`,
-  `updateJobPriority`, `updateJobProgress`, `updateRunAt`, `updateRunAtBatch`,
-  `updateJobChildrenIds`, `clearJobUniqueKey`, `deleteJob`.
+  `updateJobCheckpointResult`, `updateJobPriority`, `updateJobProgress`, `updateRunAt`,
+  `updateRunAtBatch`, `updateJobChildrenIds`, `clearJobUniqueKey`, `deleteJob`,
+  `deleteGroupStateForGroup`, `removeOrphanedJobResults`.
 - **Queue destruction & flow:** `deleteJobsForQueue(queue, postDeleteReferences, limit)`,
   `commitFailedJob(jobId, dlqEntry, flowFailure)`, `insertFlowJobsBatch(jobs)`,
   `commitRemoveUnprocessedChildren(input)`, `pinDependencyCompletionsBatch(ids)`,
@@ -113,7 +114,7 @@ Supporting modules:
 
 - `sqliteBatch.ts` re-exports `BatchInsertManager` (`insertJobsBatch` -> `{ transient, conflicts, error? }`, never throws) and `WriteBuffer` (`add`, `addBatch`, `flush`, `flushIfReady`, `hasPending`, `getPendingJob(s)`, `setPendingState`, `updatePending`, `removePending`, `pendingCount`, `stop`, `stopGracefully(timeoutMs=5000)`, `getRetryState`, `onFlushSuccess`).
 - `sqliteSerializer.ts`: `pack`, `unpack`, `rowToJob`, `reconstructDlqEntry`, `persistedJobStateForWrite`, `CORRUPT_DEPENDS_ON`, `isCorruptDependsOn`.
-- `schema.ts`: `PRAGMA_SETTINGS`, `SCHEMA`, `MIGRATION_TABLE`, `SCHEMA_VERSION = 39`.
+- `schema.ts`: `PRAGMA_SETTINGS`, `SCHEMA`, `MIGRATION_TABLE`, `SCHEMA_VERSION = 40`.
 - `statements.ts`: `SQL_STATEMENTS`, `prepareStatements(db)`, `StatementName`, `DbJob`, `DbCron`, `DbQueueState`.
 
 ## Schema & Serialization
@@ -126,15 +127,15 @@ for full DDL.
 
 | Table | Primary Key & Purpose |
 | --- | --- |
-| `jobs` | `id TEXT PK`. Full job columns plus `timeline`, `stacktrace`, `dlq_retry_state`, and `extended_options` BLOBs (`backoffConfig`, `repeat`, `stackTraceLimit`, `keepLogs`, `sizeLimit`, dedup/debounce, `durable`, hidden grouped FIFO ordinal). Omitted `stall_count` normalizes to `0`. |
+| `jobs` | `id TEXT PK`. Full job columns plus `timeline`, `stacktrace`, `dlq_retry_state`, `extended_options` BLOB (`backoffConfig`, `repeat`, `stackTraceLimit`, `keepLogs`, `sizeLimit`, dedup/debounce, `weight`, `processedBy`, `telemetry` zero-migration carry-through, `durable`, hidden grouped FIFO ordinal), and `checkpoint_result` BLOB (v40 incremental Observable checkpoint, cleared on completion). Omitted `stall_count` normalizes to `0`. |
 | `flow_failures` | `(parent_id, child_id)`. Durable propagation outbox and live store for `ignore`/`continue` child errors. |
 | `dependency_completions` | `sequence` / unique `job_id`. Payload-free proof for removed completed jobs; unpinned rows are FIFO-bounded, pinned rows are held by live `waitingDeps` edges. |
 | `completed_job_counts` | `queue TEXT PK`. Exact retained-completed count per queue maintained by `jobs` triggers; empty rows are deleted. |
 | `job_results` | `job_id TEXT PK`. Persisted MessagePack return values. |
 | `dlq` | `id INTEGER PK AUTOINCREMENT`. Append-only DLQ history (`entry` BLOB); one `job_id` may have multiple rows. |
 | `cron_jobs` | `name TEXT PK`. Recurring schedules including `dedup`, `skip_missed_on_restart`, `skip_if_no_worker`, `prevent_overlap`, and `job_options`. |
-| `queue_state` | `name TEXT PK`. Persisted pause, rate/concurrency limits, stall config, and `dlq_config` BLOB. |
-| `group_state` | `(queue, group_id)`. Per-group rate, duration, concurrency overrides, and durable pause state (rows deleted when last override clears). |
+| `queue_state` | `name TEXT PK`. Persisted pause, rate/concurrency limits (including v40 `concurrency_expires_at`), stall config, and `dlq_config` BLOB. |
+| `group_state` | `(queue, group_id)`. Per-group rate, duration, concurrency overrides (including v40 `concurrency_expires_at`), and durable pause state (rows deleted when last override clears). |
 | `queue_event_counts` | `queue TEXT PK`. Exact bounded event count per queue without storing per-event payload rows. |
 | `queue_metrics_meta` / `queue_metric_buckets` | `(queue, type)` cumulative totals and `(queue, type, minute)` pruned minute buckets. |
 | `migrations` / `migration_progress` | Applied `version` history and `(version, phase)` resumable keyset backfill checkpoints. |
@@ -233,7 +234,10 @@ for full DDL.
   5. Listeners bind only after migration and recovery finish; any post-storage init error
      runs reverse cleanup so startup fails cleanly.
 - **Schema migrations (`sqliteMigration.ts`):** rejects databases newer than
-  `SCHEMA_VERSION = 39`, ensures base schema idempotently, and commits each version
+  `SCHEMA_VERSION = 40` (v40 adds `queue_state.concurrency_expires_at`,
+  `group_state.concurrency_expires_at`, and `jobs.checkpoint_result`; PostgreSQL advances
+  to `POSTGRES_SCHEMA_VERSION = 29` while `opts.telemetry` persists without new DDL in
+  SQLite `extended_options` and PostgreSQL `payload`), ensures base schema idempotently, and commits each version
   sequentially (ignoring only exact duplicate object/column errors; I/O or corruption
   aborts without marking complete). Resumable data backfills commit keyset cursors in
   `migration_progress` (500 rows or 8 MiB per transaction, stderr progress logs).
@@ -286,7 +290,7 @@ for full DDL.
 - **Completed retention:** `completedRetentionMs` (default `null`; when set, deletes at
   most 1,000 rows per 10 s tick). Deleted pages return to SQLite's freelist; reclaiming
   filesystem space requires an offline `VACUUM`.
-- **Active v39 indexes:** `idx_jobs_queue_created`, `idx_jobs_queue_state_created`,
+- **Active v40 indexes:** `idx_jobs_queue_created`, `idx_jobs_queue_state_created`,
   partial `idx_jobs_run_at WHERE state IN ('waiting','prioritized','waiting-children','delayed')`,
   `idx_jobs_state_started`, `idx_jobs_completed_retention`,
   `idx_jobs_completed_retention_global`, `idx_flow_failures_child`,

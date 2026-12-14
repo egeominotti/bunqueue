@@ -28,6 +28,7 @@ import { certJobDeps } from './routes-cert-job-deps.ts';
 import { certQueueControl } from './routes-cert-queue-control.ts';
 import { certQueueDlqCron } from './routes-cert-queue-dlq-cron.ts';
 import { certQueueGroupsLimits } from './routes-cert-queue-groups-limits.ts';
+import { certQueueGroupsV7 } from './routes-cert-queue-groups-v7.ts';
 import { certQueueMoves } from './routes-cert-queue-moves.ts';
 import { certQueueQuery } from './routes-cert-queue-query.ts';
 import { simpleMode } from './routes-simple.ts';
@@ -60,6 +61,7 @@ const ROUTES: Record<string, Route> = {
   '/cert-queue-moves': certQueueMoves,
   '/cert-queue-dlq-cron': certQueueDlqCron,
   '/cert-queue-groups-limits': certQueueGroupsLimits,
+  '/cert-queue-groups-v7': certQueueGroupsV7,
   '/cert-flow': certFlow,
   '/cert-job': certJob,
   '/cert-job-deps': certJobDeps,

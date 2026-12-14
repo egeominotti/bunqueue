@@ -30,6 +30,7 @@ export const SETTLEMENT_COMMANDS = new Set<string>([
   'ExtendLock',
   'ExtendLocks',
   'MoveToWait',
+  'UpdateResult',
   'UnregisterWorker',
 ]);
 

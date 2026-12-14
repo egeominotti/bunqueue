@@ -28,6 +28,7 @@ function requiresQueueInvalidation(event: PostgresStoreEvent): boolean {
   if (event.type === 'completions-pruned' || event.type === 'dlq-pruned') {
     return !event.prunedJobIds;
   }
+  if (event.type === 'groups:paused' || event.type === 'groups:resumed') return false;
   return event.type.startsWith('queue-') || (!event.job && event.state === null);
 }
 
@@ -173,7 +174,7 @@ export class PostgresEventStream {
     void this.drain(false);
   }
 
-  private wake(queue: string): void {
+  wake(queue: string): void {
     const registrations = this.waiters.get(queue);
     if (!registrations) return;
     for (const registration of [...registrations]) registration.resolve();

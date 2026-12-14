@@ -117,6 +117,7 @@ export async function routeQueueConfigRoutes(
         queue,
         // Accept the natural `concurrency` field for this endpoint as well as `limit`.
         limit: (body['concurrency'] ?? body['limit']) as number,
+        ...(body['ttlSeconds'] !== undefined && { ttlSeconds: body['ttlSeconds'] as number }),
       },
       ctx
     );

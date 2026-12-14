@@ -2,6 +2,7 @@
  * Rate Limit and Concurrency Operations
  */
 
+import { assertConcurrencyOptions, type ConcurrencyOptions } from '../../domain/types/group';
 import { assertTcpOk } from '../flowJobTypes';
 import { getSharedManager } from '../manager';
 import type { TcpConnectionPool } from '../tcpPool';
@@ -34,23 +35,40 @@ async function getQueueLimits(ctx: RateLimitContext, maxJobs?: number): Promise<
 }
 
 /** Set global concurrency limit */
-export function setGlobalConcurrency(ctx: RateLimitContext, concurrency: number): void {
+export function setGlobalConcurrency(
+  ctx: RateLimitContext,
+  concurrency: number,
+  opts?: ConcurrencyOptions
+): void {
+  assertConcurrencyOptions(opts);
   if (ctx.embedded) {
-    getSharedManager().setConcurrency(ctx.name, concurrency);
+    getSharedManager().setConcurrency(ctx.name, concurrency, opts);
   } else {
-    sendInBackground(ctx, { cmd: 'SetConcurrency', queue: ctx.name, limit: concurrency });
+    sendInBackground(ctx, {
+      cmd: 'SetConcurrency',
+      queue: ctx.name,
+      limit: concurrency,
+      ...(opts?.ttlSeconds !== undefined && { ttlSeconds: opts.ttlSeconds }),
+    });
   }
 }
 
 /** Set global concurrency limit and resolve once the server has applied it. */
 export async function setGlobalConcurrencyAsync(
   ctx: RateLimitContext,
-  concurrency: number
+  concurrency: number,
+  opts?: ConcurrencyOptions
 ): Promise<void> {
-  if (ctx.embedded) getSharedManager().setConcurrency(ctx.name, concurrency);
+  assertConcurrencyOptions(opts);
+  if (ctx.embedded) getSharedManager().setConcurrency(ctx.name, concurrency, opts);
   else if (ctx.tcp) {
     assertTcpOk(
-      await ctx.tcp.send({ cmd: 'SetConcurrency', queue: ctx.name, limit: concurrency }),
+      await ctx.tcp.send({
+        cmd: 'SetConcurrency',
+        queue: ctx.name,
+        limit: concurrency,
+        ...(opts?.ttlSeconds !== undefined && { ttlSeconds: opts.ttlSeconds }),
+      }),
       'SetConcurrency'
     );
   }

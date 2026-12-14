@@ -1,5 +1,6 @@
 import type { Job as DomainJob } from '../domain/types/job';
 import type { AtomicFlowBatchInput, AtomicFlowBatchResult } from '../domain/types/flow';
+import { rehydrateEmbeddedPushError, toPushError } from './errors';
 import { getSharedManager } from './manager';
 import type { TcpConnectionPool } from './tcpPool';
 
@@ -16,12 +17,16 @@ export async function commitFlow(
 ): Promise<DomainJob[]> {
   if (batch.jobs.length === 0) return [];
   if (ctx.embedded) {
-    return (await getSharedManager(ctx.dataPath).pushFlow(batch)).jobs;
+    try {
+      return (await getSharedManager(ctx.dataPath).pushFlow(batch)).jobs;
+    } catch (error) {
+      throw rehydrateEmbeddedPushError(error);
+    }
   }
   if (!ctx.tcp) throw new Error('TCP connection not initialized');
   const response = await ctx.tcp.send({ cmd: 'PUSHF', jobs: batch.jobs });
   if (response.ok !== true) {
-    throw new Error(typeof response.error === 'string' ? response.error : 'Failed to add flow');
+    throw toPushError(typeof response.error === 'string' ? response.error : 'Failed to add flow');
   }
   const result = response.data as AtomicFlowBatchResult | undefined;
   const hasRootDedup = batch.jobs.some(

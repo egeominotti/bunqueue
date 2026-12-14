@@ -133,8 +133,10 @@ async function failExpiredLease(
 /** Reclaim expired active leases. Row locks make the sweep safe across many brokers. */
 export async function recoverExpiredPostgresLeases(
   ctx: PostgresContext,
-  limit = 100
+  limit = 100,
+  queue?: string
 ): Promise<number> {
+  const targetQueue = queue ?? null;
   const result = await runPostgresTransactionWithRetry(ctx, async (tx) => {
     const propagations: PostgresDlqLimitRequest['propagation'][] = [];
     const dedupNextJobs: Array<{ queue: string; input: NonNullable<Job['deduplicationNextJob']> }> =
@@ -144,6 +146,7 @@ export async function recoverExpiredPostgresLeases(
     const initialCandidates = await tx<Array<{ id: string }>>`
       SELECT id FROM bunqueue_jobs
       WHERE namespace = ${ctx.config.namespace}
+        AND (CAST(${targetQueue} AS TEXT) IS NULL OR queue = CAST(${targetQueue} AS TEXT))
         AND state = 'active'
         AND lease_until <= ${now}
       ORDER BY lease_until, id

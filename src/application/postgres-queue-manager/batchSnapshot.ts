@@ -31,14 +31,18 @@ export function applyPostgresJobProjection(
   activeTokens: Map<JobId, string>,
   id: JobId,
   projection: PostgresJobProjection,
-  onDetachClient?: (id: JobId) => void
+  onDetachClient?: (id: JobId) => void,
+  onForgetToken?: (id: JobId) => void
 ): void {
   snapshot.reconcile(id, projection.row, projection.completion);
   const token = activeTokens.get(id);
   const inactive = projection.row?.state !== 'active';
   if (token && (inactive || projection.row.token !== token)) {
-    activeTokens.delete(id);
-    onDetachClient?.(id);
+    if (onForgetToken) onForgetToken(id);
+    else {
+      activeTokens.delete(id);
+      onDetachClient?.(id);
+    }
   } else if (inactive) {
     onDetachClient?.(id);
   }
@@ -54,7 +58,8 @@ export function replacePostgresQueueSnapshot(
   results: readonly PostgresCompletionResult[],
   keep: (id: JobId) => boolean,
   onDetachClient?: (id: JobId) => void,
-  completedCount?: number
+  completedCount?: number,
+  onForgetToken?: (id: JobId) => void
 ): void {
   const priorQueueIds = new Set<JobId>();
   for (const id of activeTokens.keys()) {
@@ -67,8 +72,11 @@ export function replacePostgresQueueSnapshot(
     const token = activeTokens.get(id);
     const inactive = row?.state !== 'active';
     if (token && (inactive || row.token !== token)) {
-      activeTokens.delete(id);
-      onDetachClient?.(id);
+      if (onForgetToken) onForgetToken(id);
+      else {
+        activeTokens.delete(id);
+        onDetachClient?.(id);
+      }
     } else if (inactive) {
       onDetachClient?.(id);
     }

@@ -1,3 +1,4 @@
+import { GroupMaxSizeExceededError } from '../../domain/types/errors';
 import type {
   AtomicFlowBatchInput,
   AtomicFlowBatchResult,
@@ -179,7 +180,9 @@ function assertGroupCapacity(
       ctx.shards[shardIndex(job.queue)].getGroupJobsCount(job.queue, job.groupId);
     const maxSize = batch.jobs[index].input.groupMaxSize;
     if (maxSize !== undefined && current >= maxSize) {
-      throw new Error(`Group ${job.groupId} has reached its maximum size of ${maxSize}`);
+      throw new GroupMaxSizeExceededError(
+        `Group ${job.groupId} has reached its maximum size of ${maxSize}`
+      );
     }
     counts.set(key, current + 1);
   }

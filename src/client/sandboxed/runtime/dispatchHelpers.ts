@@ -1,11 +1,14 @@
-import { processingTimeoutDelay } from '../../../domain/job/timeoutRule';
 import type { Job as DomainJob } from '../../../domain/types/job';
 import { UnrecoverableError } from '../../errors';
 import { toPublicJob } from '../../jobConversion';
 import type { KeepJobs } from '../../types';
+import { releaseHeldPoolLease } from '../../worker/poolLease';
 import type { QueueOps } from '../queueOps';
 import type { IPCRequest, SandboxControlFlowKind, WorkerProcess } from '../types';
 import { log } from './log';
+import { clearWorkerTimer, resolveEffectiveTimeout } from './ttl';
+
+export { clearWorkerTimer, resolveEffectiveTimeout };
 
 export interface FailDetails {
   readonly errorName?: string;
@@ -51,8 +54,9 @@ export function buildIpcJobRequest(
       ...(pub.processedOn !== undefined ? { processedOn: pub.processedOn } : {}),
       ...(pub.deduplicationId ? { deduplicationId: pub.deduplicationId } : {}),
       ...(pub.repeatJobKey ? { repeatJobKey: pub.repeatJobKey } : {}),
+      ...(pub.gid !== undefined ? { gid: pub.gid } : {}),
       stacktrace: pub.stacktrace,
-      returnvalue: undefined,
+      returnvalue: pub.returnvalue,
       ...(pub.failedReason ? { failedReason: pub.failedReason } : {}),
     },
   };
@@ -66,28 +70,10 @@ function clonePlainOpts(opts: Record<string, unknown>): Record<string, unknown> 
   return out;
 }
 
-/** Resolve effective timeout as the min of worker timeout and broker per-job timeout. */
-export function resolveEffectiveTimeout(
-  workerTimeoutOption: number,
-  job: DomainJob
-): number | null {
-  const workerTimeout = workerTimeoutOption > 0 ? workerTimeoutOption : null;
-  const jobTimeout = processingTimeoutDelay(job);
-  if (jobTimeout === null) return workerTimeout;
-  const clamped = Math.max(0, jobTimeout);
-  return workerTimeout === null ? clamped : Math.min(workerTimeout, clamped);
-}
-
-/** Clear and null out a worker's active job timer. */
-export function clearWorkerTimer(worker: WorkerProcess): void {
-  if (!worker.timeoutId) return;
-  worker.timeoutId.clear();
-  worker.timeoutId = null;
-}
-
 /** Reset per-job runtime fields on a worker slot when settlement or teardown finishes. */
 export function clearWorkerJobFields(worker: WorkerProcess): void {
   clearWorkerTimer(worker);
+  worker.ttlError = undefined;
   worker.busy = false;
   worker.settling = false;
   worker.outcomeInFlight = false;
@@ -102,6 +88,12 @@ export function clearWorkerJobFields(worker: WorkerProcess): void {
   worker.pendingIpc = undefined;
   worker.pendingRpc = undefined;
   worker.lastIdleAt = Date.now();
+  if (worker.telemetrySpan) {
+    const span = worker.telemetrySpan;
+    worker.telemetrySpan = null;
+    span.finish('aborted');
+  }
+  releaseHeldPoolLease(worker);
 }
 
 /** Initialize per-job runtime fields when dispatching a job onto a sandbox worker slot. */
@@ -112,6 +104,9 @@ export function initWorkerJobFields(
   deliveryId: number
 ): void {
   worker.busy = true;
+  worker.ttlTimer = null;
+  worker.ttlGraceTimer = null;
+  worker.ttlError = undefined;
   worker.settling = false;
   worker.outcomeInFlight = false;
   worker.dispatched = false;
@@ -124,6 +119,10 @@ export function initWorkerJobFields(
   worker.lockLost = false;
   worker.pendingIpc = undefined;
   worker.pendingRpc = undefined;
+  if (worker.telemetrySpan) {
+    worker.telemetrySpan.finish('aborted');
+    worker.telemetrySpan = null;
+  }
 }
 
 /** Drain in-flight ordered IPC messages and concurrent RPCs before sending final outcome. */
@@ -268,7 +267,8 @@ export function enqueueWorkerIpc(
   worker: WorkerProcess,
   job: DomainJob,
   outcomeSignal: AbortSignal | undefined,
-  task: () => Promise<void>
+  task: () => Promise<void>,
+  onSkipped?: () => void
 ): void {
   const prev = worker.pendingIpc ?? Promise.resolve();
   worker.pendingIpc = prev.then(() => {
@@ -279,6 +279,7 @@ export function enqueueWorkerIpc(
       outcomeSignal?.aborted ||
       (!worker.settling && worker.terminated)
     ) {
+      onSkipped?.();
       return;
     }
     return task();

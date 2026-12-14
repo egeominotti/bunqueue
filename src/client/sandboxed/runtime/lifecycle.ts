@@ -195,6 +195,7 @@ export abstract class SandboxedLifecycle<T = unknown> extends SandboxedState<T> 
     const startingTeardown = !this.stopping && !this.closedEmitted;
     this.running = false;
     this.paused = false;
+    this.poolLease?.abortWait();
     // Embedded cancels manager waiters synchronously; TCP graceful stop awaits in-flight long-poll.
     if (force || !this.tcp) this.pullAbort?.abort();
     this.wakePullLoop();
@@ -287,6 +288,6 @@ export abstract class SandboxedLifecycle<T = unknown> extends SandboxedState<T> 
 
   protected abstract spawnWorker(index: number): Promise<void>;
   protected abstract pullLoop(): Promise<void>;
-  protected abstract wakePullLoop(cancelBackoff?: boolean): void;
+  protected abstract wakePullLoop(cancelBackoff?: boolean, interruptPull?: boolean): void;
   protected abstract startHeartbeat(): void;
 }

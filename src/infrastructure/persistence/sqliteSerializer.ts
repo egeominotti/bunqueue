@@ -101,19 +101,7 @@ export function persistedJobStateForWrite(job: Job, now: number = Date.now()): P
   return queuedJobState(job, now);
 }
 
-/**
- * Symbol marker stamped on a Job whose `depends_on` blob failed to decode.
- *
- * A corrupt dependency list must NOT collapse into `dependsOn: []` (which the
- * recovery path treats as "ready, no deps" -> out-of-order execution). Rather
- * than parking the job behind a magic-string dependency (which could collide
- * with a real user-supplied jobId, and which leaks into waitingDeps forever),
- * we signal corruption with a Symbol-keyed flag that cannot collide with any
- * user data. The recovery path detects this flag and routes the job to the DLQ.
- *
- * A Symbol property is non-enumerable to JSON/msgpack and is never persisted,
- * so it only exists on the in-memory Job for the duration of recovery.
- */
+/** Non-enumerable marker stamped when `depends_on` fails to decode; recovery routes to DLQ. */
 export const CORRUPT_DEPENDS_ON = Symbol('bunqueue.corruptDependsOn');
 const PERSISTED_JOB_STATE = Symbol('bunqueue.persistedJobState');
 
@@ -239,6 +227,14 @@ export function rowToJob(row: DbJob): Job {
     debounceTtl: extended.debounceTtl,
     ...(extended.weight !== undefined && { weight: extended.weight }),
     ...(extended.processedBy !== undefined && { processedBy: extended.processedBy }),
+    ...(extended.telemetry !== undefined && { telemetry: extended.telemetry }),
+    ...(row.checkpoint_result != null && {
+      checkpointResult: unpack<unknown>(
+        row.checkpoint_result,
+        undefined,
+        `${jobContext}:checkpoint`
+      ),
+    }),
     durable: extended.durable,
     timeline: unpackArray<JobTimelineEntry>(row.timeline, `${jobContext}:timeline`),
     stacktrace: unpackNullableArray<string>(row.stacktrace, `${jobContext}:stacktrace`),

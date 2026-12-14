@@ -128,7 +128,7 @@ export async function loadAllPostgresJobs(
     SELECT * FROM (
       SELECT
         id, payload, state, created_at,
-        CASE WHEN ${includeResult}::boolean THEN result ELSE NULL::bytea END AS result,
+        result,
         error, dlq_entry, dlq_retry_state,
         lease_token, lease_owner, lease_broker_id, lease_until, lease_duration_ms,
         lease_renewals, version
@@ -177,7 +177,7 @@ export async function loadQueuePostgresJobs(
     SELECT * FROM (
       SELECT
         id, payload, state, created_at,
-        CASE WHEN ${includeResult}::boolean THEN result ELSE NULL::bytea END AS result,
+        result,
         error, dlq_entry, dlq_retry_state,
         lease_token, lease_owner, lease_broker_id, lease_until, lease_duration_ms,
         lease_renewals, version

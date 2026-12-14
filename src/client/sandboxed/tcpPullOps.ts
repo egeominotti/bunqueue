@@ -10,6 +10,16 @@ import { parseJobFromResponse } from '../worker/jobParser';
 import { PullRefusedError } from '../worker/workerPull';
 import type { SandboxedPullOptions } from './queueOps';
 
+/** Static group pull options or a live getter evaluated on every pull. */
+export type GroupPullOptionsSource = GroupPullOptions | (() => GroupPullOptions | undefined);
+
+/** Resolve a static or dynamic group pull options source. */
+export function resolveGroupPullOptions(
+  group: GroupPullOptionsSource | undefined
+): GroupPullOptions | undefined {
+  return typeof group === 'function' ? group() : group;
+}
+
 export interface PulledDelivery {
   readonly job: DomainJob;
   readonly token: string | null;
@@ -136,7 +146,7 @@ export function createTcpPullOps(
   release: (id: JobId, token?: string) => Promise<void>,
   pullFilter?: PullFilterOptions,
   workerName?: string,
-  group?: GroupPullOptions
+  group?: GroupPullOptionsSource
 ) {
   const onLateJob = (id: JobId, token: string | null) => {
     void release(id, token ?? undefined).catch(() => undefined);
@@ -153,7 +163,7 @@ export function createTcpPullOps(
         opts,
         pullFilter,
         workerName,
-        group
+        resolveGroupPullOptions(group)
       );
       const useLocks = opts?.useLocks !== false;
       const pullPromise = tcp.send(cmd, sendOpts).then((res) => {
@@ -184,7 +194,7 @@ export function createTcpPullOps(
         opts,
         pullFilter,
         workerName,
-        group
+        resolveGroupPullOptions(group)
       );
       const pullPromise = tcp.send(cmd, sendOpts).then((res) => {
         if (res.ok !== true) throw new PullRefusedError('PULLB', res);

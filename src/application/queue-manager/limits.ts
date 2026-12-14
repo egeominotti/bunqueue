@@ -10,6 +10,8 @@ import { QueueManagerControl } from './control';
 import {
   assertGroupId,
   assertPositiveSafeInteger,
+  resolveConcurrencyTtlMs,
+  type ConcurrencyOptions,
   type GroupRateLimitOverride,
 } from '../../domain/types/group';
 
@@ -67,12 +69,19 @@ export class QueueManagerLimits extends QueueManagerControl {
     return this.shards[shardIndex(queue)].getGroupRateLimitTtl(queue, groupId, maxJobs);
   }
 
-  setGroupConcurrency(queue: string, groupId: string, concurrency: number): void | Promise<void> {
+  setGroupConcurrency(
+    queue: string,
+    groupId: string,
+    concurrency: number,
+    opts?: ConcurrencyOptions
+  ): void | Promise<void> {
     assertGroupId(groupId);
     assertPositiveSafeInteger(concurrency, 'concurrency');
+    const ttlMs = resolveConcurrencyTtlMs(opts);
+    const expiresAt = ttlMs === null ? null : Date.now() + ttlMs;
     const shard = this.shards[shardIndex(queue)];
-    this.storage?.saveGroupConcurrency(queue, groupId, concurrency);
-    shard.setGroupConcurrency(queue, groupId, concurrency);
+    this.storage?.saveGroupConcurrency(queue, groupId, concurrency, expiresAt);
+    shard.setGroupConcurrency(queue, groupId, concurrency, expiresAt);
     this.registerQueueName(queue);
     shard.notifyBatch(queue, Math.max(1, shard.getGroupJobsCount(queue, groupId)));
   }
@@ -93,25 +102,23 @@ export class QueueManagerLimits extends QueueManagerControl {
   }
 
   pauseGroup(queue: string, groupId: string): boolean | Promise<boolean> {
-    assertGroupId(groupId);
-    const shard = this.shards[shardIndex(queue)];
-    const changed = shard.pauseGroup(queue, groupId);
-    if (changed) {
-      this.registerQueueName(queue);
-      this.storage?.saveGroupPaused(queue, groupId, true);
-    }
-    return changed;
+    return this.setGroupPaused(queue, groupId, true);
   }
 
   resumeGroup(queue: string, groupId: string): boolean | Promise<boolean> {
+    return this.setGroupPaused(queue, groupId, false);
+  }
+
+  private setGroupPaused(queue: string, groupId: string, paused: boolean): boolean {
     assertGroupId(groupId);
     const shard = this.shards[shardIndex(queue)];
-    const changed = shard.resumeGroup(queue, groupId);
-    if (changed) {
-      this.storage?.saveGroupPaused(queue, groupId, false);
-      shard.notifyBatch(queue, Math.max(1, shard.getGroupJobsCount(queue, groupId)));
-    }
-    return changed;
+    const changed = paused ? shard.pauseGroup(queue, groupId) : shard.resumeGroup(queue, groupId);
+    if (!changed) return false;
+    if (paused) this.registerQueueName(queue);
+    this.storage?.saveGroupPaused(queue, groupId, paused);
+    if (!paused) shard.notifyBatch(queue, Math.max(1, shard.getGroupJobsCount(queue, groupId)));
+    this.emitGroupPauseEvent(queue, groupId, paused);
+    return true;
   }
 
   isGroupPaused(queue: string, groupId: string): boolean | Promise<boolean> {
@@ -199,18 +206,26 @@ export class QueueManagerLimits extends QueueManagerControl {
     this.persistQueueState(queue);
   }
 
-  setConcurrency(queue: string, limit: number): void {
+  setConcurrency(queue: string, limit: number, opts?: ConcurrencyOptions): void {
+    const ttlMs = resolveConcurrencyTtlMs(opts);
+    const shard = this.shards[shardIndex(queue)];
     // Jobs already active count toward a new limit (BullMQ global concurrency).
-    this.shards[shardIndex(queue)].setConcurrency(queue, limit, () =>
-      activeJobIdsOf(queue, this.processingShards, this.jobIndex)
+    shard.setConcurrency(
+      queue,
+      limit,
+      () => activeJobIdsOf(queue, this.processingShards, this.jobIndex),
+      ttlMs
     );
     this.registerQueueName(queue);
     this.persistQueueState(queue);
+    shard.notifyBatch(queue, Math.max(1, shard.queues.get(queue)?.size ?? 0));
   }
 
   clearConcurrency(queue: string): void {
-    this.shards[shardIndex(queue)].clearConcurrency(queue);
+    const shard = this.shards[shardIndex(queue)];
+    shard.clearConcurrency(queue);
     this.persistQueueState(queue);
+    shard.notifyBatch(queue, Math.max(1, shard.queues.get(queue)?.size ?? 0));
   }
 
   protected override persistQueueState(queue: string): void {
@@ -247,6 +262,7 @@ export class QueueManagerLimits extends QueueManagerControl {
       paused,
       rateLimit,
       concurrencyLimit,
+      concurrencyExpiresAt: state?.concurrencyExpiresAt ?? null,
       rateLimitDuration: state?.rateLimitDuration ?? null,
       rateLimitExpiresAt: state?.rateLimitExpiresAt ?? null,
       stallConfig,
@@ -260,6 +276,7 @@ export class QueueManagerLimits extends QueueManagerControl {
   } {
     const shard = this.shards[shardIndex(queue)];
     shard.expireRateLimitIfNeeded(queue);
+    shard.expireConcurrencyIfNeeded(queue);
     const state = shard.peekState(queue);
     return {
       rateLimit: state?.rateLimit ?? null,

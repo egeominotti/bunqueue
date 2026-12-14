@@ -5,6 +5,7 @@ import type { AckBatcher } from '../ackBatcher';
 import type { TcpConnection } from './transport';
 
 import type { AbortHandleLike } from '../lazyAbort';
+import type { Telemetry } from '../../telemetry';
 
 export interface ProcessorConfig<T, R, N extends string = string> {
   name: string;
@@ -21,7 +22,10 @@ export interface ProcessorConfig<T, R, N extends string = string> {
   onAckQueued?: () => void;
   onAckUnavailable?: () => void;
   shouldAbandonOutcome?: () => boolean;
+  getTtlError?: () => Error | null;
+  onProcessorSettled?: () => void;
   abortController?: AbortController | AbortHandleLike;
+  telemetry?: Telemetry;
 }
 
 export interface FailureContext<T extends FlowJobData, R = unknown, N extends string = string> {

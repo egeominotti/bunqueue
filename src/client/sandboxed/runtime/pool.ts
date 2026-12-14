@@ -1,34 +1,29 @@
 import type { Job as DomainJob } from '../../../domain/types/job';
-import { safeTimeout, type SafeTimer } from '../../../shared/timers';
 import { WORKER_CONSTANTS } from '../../worker/constants';
-import { PullFailureLog, QUIET_PULL, quietPullOrThrow } from '../../worker/pullFailureLog';
+import { PullFailureLog, quietPullOrThrow } from '../../worker/pullFailureLog';
 import { safeEmitWorkerEvent } from '../../worker/safeEmit';
-import { releasePulledJob } from '../queueOps';
+import { releasePulledJob, type SandboxedPullOptions } from '../queueOps';
 import type { IPCResponse, WorkerProcess } from '../types';
 import { SandboxedControl } from './control';
 import { failUndispatchedJob } from './dispatchHelpers';
 import { log } from './log';
 import {
+  createPullLoopController,
   createWorkerSlotRecord,
-  dispatchPulledBatch,
+  executeSandboxedPullPass,
   findRecyclableSlot,
   isSlotIdle,
   isSlotLoading,
   recycleSpareIdleSlots,
+  type SandboxedPullStep,
 } from './poolHelpers';
 import { spawnSandboxWorker } from './spawn';
 import { READY_TIMEOUT_MS, type ThreadEvents, watchThread } from './thread';
 
-/** Where a pull-loop pass failed, and the job it had pulled but not dispatched. */
-interface PullStep {
-  stage: 'spawn' | 'pull';
-  job: DomainJob | null;
-  token: string | null;
-}
-
+/** Pull and dispatch until stopped, backing off on pull/spawn failures. */
 export abstract class SandboxedPool<T = unknown> extends SandboxedControl<T> {
-  /** The pull loop's pending wait (pollInterval or an error backoff), if any. */
-  private pollWait: { timer: SafeTimer; resume: () => void; isBackoff: boolean } | null = null;
+  /** Pull-loop wait timer and per-pull abort coordinator. */
+  private readonly pullController = createPullLoopController();
   /** Consecutive failed passes of the pull loop; an answered pull resets it. */
   private pullErrors = 0;
   /** Rate limit of the console line for pull failures nobody listens to. */
@@ -64,7 +59,7 @@ export abstract class SandboxedPool<T = unknown> extends SandboxedControl<T> {
   /** Pull and dispatch until stopped, backing off on pull/spawn failures. */
   protected async pullLoop(): Promise<void> {
     while (this.running) {
-      const step: PullStep = { stage: 'spawn', job: null, token: null };
+      const step: SandboxedPullStep = { stage: 'spawn', job: null, token: null };
       try {
         if (await this.pullOnce(step)) return;
       } catch (error) {
@@ -74,7 +69,7 @@ export abstract class SandboxedPool<T = unknown> extends SandboxedControl<T> {
   }
 
   /** One pass of the pull loop; true when the loop ends. */
-  private async pullOnce(step: PullStep): Promise<boolean> {
+  private async pullOnce(step: SandboxedPullStep): Promise<boolean> {
     if (this.paused) {
       await this.waitPull(this.options.pollInterval);
       return false;
@@ -87,71 +82,51 @@ export abstract class SandboxedPool<T = unknown> extends SandboxedControl<T> {
     const idleSlots = this.workers.filter((w) => isSlotIdle(w));
     if (idleSlots.length === 0) return this.awaitThread();
 
-    if (idleSlots.length > 1 && this.ops.pullBatch && !this.rateLimiter.getRateLimiterInfo()) {
-      return this.pullBatchOnce(Math.min(idleSlots.length, 1000), step);
-    }
-
-    const idle = idleSlots[0];
-    step.stage = 'pull';
-    const pulled = await this.ops
-      .pull(this.queueKey, this.workerId, 1000, {
-        lockTtl: this.options.lockDuration,
-        useLocks: this.options.useLocks,
-        signal: this.pullAbort?.signal,
-      })
-      .catch(quietPullOrThrow);
-    this.pullErrors = 0;
-    if (pulled === QUIET_PULL) {
-      if (!this.running || this.afterEmptyPull()) return true;
-      await this.waitPull(this.options.pollInterval);
-      return false;
-    }
-    const { job, token } = pulled;
-    if (!job) return !this.running || this.afterEmptyPull();
-    if (!this.running || this.paused || this.rateLimiter.isRateLimited()) {
-      await releasePulledJob(this.ops, job.id, token);
-      return !this.running;
-    }
-
-    step.stage = 'spawn';
-    step.job = job;
-    step.token = token;
-    const thread = await this.threadForJob(idle);
-    step.job = null;
-    if (!thread || !this.running || this.paused || this.rateLimiter.isRateLimited()) {
-      await releasePulledJob(this.ops, job.id, token);
-      return !this.running;
-    }
-    this.rateLimiter.recordJobForLimiter(job.weight ?? 1);
-    this.dispatch(thread, job, token);
-    return false;
-  }
-
-  private async pullBatchOnce(count: number, step: PullStep): Promise<boolean> {
-    step.stage = 'pull';
-    const pulled = await this.ops.pullBatch!(this.queueKey, this.workerId, count, 1000, {
-      lockTtl: this.options.lockDuration,
-      useLocks: this.options.useLocks,
-      signal: this.pullAbort?.signal,
-    }).catch(quietPullOrThrow);
-    this.pullErrors = 0;
-    if (pulled === QUIET_PULL || !Array.isArray(pulled)) {
-      if (!this.running || this.afterEmptyPull()) return true;
-      await this.waitPull(this.options.pollInterval);
-      return false;
-    }
-    if (pulled.length === 0) return !this.running || this.afterEmptyPull();
-    await dispatchPulledBatch(pulled, {
-      findIdle: () => this.liveIdleThread(),
-      canDispatch: () => this.running && !this.paused && !this.rateLimiter.isRateLimited(),
-      isForceStopping: () => this.isForceStopping(),
-      release: (id, token) => releasePulledJob(this.ops, id, token),
-      dispatch: (slot, job, token) => {
-        this.rateLimiter.recordJobForLimiter(job.weight ?? 1);
-        this.dispatch(slot, job, token);
-      },
-    });
-    return !this.running;
+    const canBatch =
+      idleSlots.length > 1 && Boolean(this.ops.pullBatch) && !this.rateLimiter.getRateLimiterInfo();
+    const maxCount = canBatch ? Math.min(idleSlots.length, 1000) : 1;
+    const leases = this.poolLease
+      ? await this.poolLease.acquireForPull(
+          maxCount,
+          () => this.running && !this.paused && this.rateLimiter.getTimeUntilNextSlot() <= 0,
+          () => this.workers.filter((w) => isSlotIdle(w)).length
+        )
+      : null;
+    if (this.poolLease && !leases) return !this.running;
+    const count = leases ? leases.length : maxCount;
+    return executeSandboxedPullPass(
+      { step, preferredIdle: idleSlots[0], useBatch: count > 1 && canBatch, count, leases },
+      {
+        hasPool: this.poolLease !== null,
+        pollInterval: this.options.pollInterval,
+        isRunning: () => this.running,
+        canDispatch: () => this.running && !this.paused && !this.rateLimiter.isRateLimited(),
+        isForceStopping: () => this.isForceStopping(),
+        resetErrors: () => {
+          this.pullErrors = 0;
+        },
+        pullSingle: (timeout) =>
+          this.runPull((opts) =>
+            this.ops.pull(this.queueKey, this.workerId, timeout, opts).catch(quietPullOrThrow)
+          ),
+        pullBatch: (batchCount, timeout) =>
+          this.runPull((opts) =>
+            this.ops.pullBatch!(this.queueKey, this.workerId, batchCount, timeout, opts).catch(
+              quietPullOrThrow
+            )
+          ),
+        afterEmptyPull: () => this.afterEmptyPull(),
+        waitPull: (ms) => this.waitPull(ms),
+        release: (id, token) => releasePulledJob(this.ops, id, token),
+        findIdle: () => this.liveIdleThread(),
+        threadForJob: (preferred) => this.threadForJob(preferred),
+        dispatch: (slot, job, token, poolRelease) => {
+          this.rateLimiter.recordJobForLimiter(job.weight ?? 1);
+          slot.poolRelease = poolRelease;
+          this.dispatch(slot, job, token);
+        },
+      }
+    );
   }
 
   private liveIdleThread(): WorkerProcess | undefined {
@@ -216,7 +191,7 @@ export abstract class SandboxedPool<T = unknown> extends SandboxedControl<T> {
     return true;
   }
 
-  private async recoverPullLoop(errorValue: unknown, step: PullStep): Promise<void> {
+  private async recoverPullLoop(errorValue: unknown, step: SandboxedPullStep): Promise<void> {
     const error = errorValue instanceof Error ? errorValue : new Error(String(errorValue));
     if (step.job) {
       if (!this.running) {
@@ -254,7 +229,7 @@ export abstract class SandboxedPool<T = unknown> extends SandboxedControl<T> {
     await retry;
   }
 
-  private reportLoopError(error: Error, stage: PullStep['stage']): void {
+  private reportLoopError(error: Error, stage: SandboxedPullStep['stage']): void {
     if (stage === 'pull') {
       this.pullFailureLog.report(`SandboxedWorker "${this.queueName}"`, this, error);
       return;
@@ -268,21 +243,20 @@ export abstract class SandboxedPool<T = unknown> extends SandboxedControl<T> {
     }
   }
 
-  private waitPull(ms: number, isBackoff = false): Promise<void> {
-    return new Promise((resolve) => {
-      const resume = (): void => {
-        this.pollWait = null;
-        resolve();
-      };
-      this.pollWait = { timer: safeTimeout(resume, ms), resume, isBackoff };
-    });
+  private runPull<R>(
+    run: (opts: SandboxedPullOptions) => Promise<R>
+  ): Promise<{ result: R; interrupted: boolean }> {
+    return this.pullController.runPull(this.pullAbort?.signal, (signal) =>
+      run({ lockTtl: this.options.lockDuration, useLocks: this.options.useLocks, signal })
+    );
   }
 
-  protected wakePullLoop(cancelBackoff = true): void {
-    const wait = this.pollWait;
-    if (!wait || (wait.isBackoff && !cancelBackoff)) return;
-    wait.timer.clear();
-    wait.resume();
+  private waitPull(ms: number, isBackoff = false): Promise<void> {
+    return this.pullController.wait(ms, isBackoff);
+  }
+
+  protected wakePullLoop(cancelBackoff = true, interruptPull = false): void {
+    this.pullController.wake(cancelBackoff, interruptPull);
   }
 
   protected recycleIdleWorkers(): void {

@@ -5,6 +5,7 @@
 
 export type {
   SandboxedIsolationMode,
+  SandboxedJob,
   SandboxedWorkerOptions,
   RequiredSandboxedWorkerOptions,
   WorkerProcess,

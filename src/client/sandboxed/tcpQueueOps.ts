@@ -4,7 +4,6 @@
  */
 
 import type { JobId } from '../../domain/types/job';
-import type { GroupPullOptions } from '../../domain/types/group';
 import { hasActiveKeepJobs, normalizeKeepJobs } from '../../domain/types/jobs/retention';
 import type { PullFilterOptions } from '../../domain/types/pullFilter';
 import type { TcpConnectionPool } from '../tcpPool';
@@ -16,9 +15,14 @@ import { isDefinitiveLeaseRejection } from '../worker/heartbeatFence';
 import { sendTcpOutcomeWithRetry } from '../worker/outcomeRetry';
 import { parseBatchStaleIds } from '../worker/workerHeartbeat';
 import type { QueueOps } from './queueOps';
-import { createTcpPullOps } from './tcpPullOps';
+import { createTcpPullOps, type GroupPullOptionsSource } from './tcpPullOps';
 
-export { racePullBatchWithAbort, racePullWithAbort } from './tcpPullOps';
+export {
+  racePullBatchWithAbort,
+  racePullWithAbort,
+  resolveGroupPullOptions,
+  type GroupPullOptionsSource,
+} from './tcpPullOps';
 
 export interface TcpAckBatchingOptions {
   readonly getMaxBatchSize: () => number;
@@ -30,7 +34,7 @@ export function createTcpOps(
   tcp: TcpConnectionPool,
   pullFilter?: PullFilterOptions,
   workerName?: string,
-  group?: GroupPullOptions,
+  group?: GroupPullOptionsSource,
   ackBatching?: TcpAckBatchingOptions
 ): QueueOps {
   const release = async (id: JobId, token?: string) => {
@@ -179,6 +183,15 @@ export function createTcpOps(
     async updateProgress(id, progress) {
       const res = await tcp.send({ cmd: 'Progress', id: String(id), ...progressUpdate(progress) });
       assertProgressUpdated(res);
+    },
+    async checkpointResult(id, result, token) {
+      const res = await tcp.send({
+        cmd: 'UpdateResult',
+        id: String(id),
+        result,
+        ...(token !== undefined && { token }),
+      });
+      return res.ok === true && res.applied === true;
     },
     async addLog(id, message) {
       try {

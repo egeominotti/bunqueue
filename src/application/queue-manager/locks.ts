@@ -2,6 +2,7 @@ import type { JobId, JobLock, LockToken } from '../../domain/types/job';
 import { DEFAULT_LOCK_TTL } from '../../domain/types/job';
 import { assertLockDuration } from '../../domain/job/options';
 import * as lockMgr from '../lockManager';
+import { checkpointJobResult } from '../operations/checkpointResult';
 import { clearJobLeaseTracking } from '../operations/jobClaim';
 import { QueueManagerAck } from './ack';
 
@@ -91,5 +92,20 @@ export class QueueManagerLocks extends QueueManagerAck {
 
   forceReleaseClientJobs(clientId: string): number {
     return lockMgr.forceReleaseClientJobs(clientId, this.contextFactory.getLockContext());
+  }
+
+  checkpointResult(jobId: JobId, result: unknown, token?: string): Promise<boolean> {
+    return checkpointJobResult(
+      jobId,
+      result,
+      {
+        storage: this.storage,
+        processingShards: this.processingShards,
+        processingLocks: this.processingLocks,
+        jobIndex: this.jobIndex,
+        jobLocks: this.jobLocks,
+      },
+      token
+    );
   }
 }

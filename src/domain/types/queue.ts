@@ -15,6 +15,8 @@ export interface QueueState {
   /** Epoch ms after which the rate limit self-expires (null = permanent). */
   rateLimitExpiresAt: number | null;
   concurrencyLimit: number | null;
+  /** Epoch ms after which the concurrency limit self-expires (null = permanent). */
+  concurrencyExpiresAt: number | null;
   activeCount: number;
 }
 
@@ -27,6 +29,7 @@ export function createQueueState(name: string): QueueState {
     rateLimitDuration: null,
     rateLimitExpiresAt: null,
     concurrencyLimit: null,
+    concurrencyExpiresAt: null,
     activeCount: 0,
   };
 }
@@ -166,6 +169,8 @@ export const enum EventType {
   Drained = 'drained',
   Paused = 'paused',
   Resumed = 'resumed',
+  GroupsPaused = 'groups:paused',
+  GroupsResumed = 'groups:resumed',
   Cleaned = 'cleaned',
   Custom = 'custom',
 }
@@ -193,6 +198,8 @@ export interface JobEvent {
   readonly attemptsMade?: number;
   /** Custom event name published by QueueEventsProducer */
   readonly customEventName?: string;
+  /** Group identifier (for groups:paused and groups:resumed events) */
+  readonly groupId?: string;
   /** Internal marker used to exclude retry-attempt failures from terminal metrics. */
   readonly terminal?: boolean;
 }

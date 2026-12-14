@@ -105,6 +105,46 @@ export class ShardKeys extends ShardState {
   getGroupActiveCount(queue: string, groupId: string): number {
     return this.activeGroupCounts.get(queue)?.get(groupId) ?? 0;
   }
+  /** Reconcile active group holders for `(queue, groupId)` against live processing jobs. */
+  reconcileActiveGroupHolders(
+    queue: string,
+    groupId: string,
+    isLiveHolder: (jobId: JobId) => boolean
+  ): number {
+    const holders = this.activeGroupHolders.get(queue);
+    let removed = 0;
+    let liveCount = 0;
+    if (holders) {
+      for (const [jobId, heldGroup] of [...holders.entries()]) {
+        if (heldGroup !== groupId) continue;
+        if (isLiveHolder(jobId)) {
+          liveCount++;
+        } else {
+          holders.delete(jobId);
+          removed++;
+        }
+      }
+      if (holders.size === 0) this.activeGroupHolders.delete(queue);
+    }
+    const counts = this.activeGroupCounts.get(queue);
+    if (liveCount > 0) {
+      if (counts) counts.set(groupId, liveCount);
+      else this.activeGroupCounts.set(queue, new Map([[groupId, liveCount]]));
+      let groups = this.activeGroups.get(queue);
+      if (!groups) {
+        groups = new Set();
+        this.activeGroups.set(queue, groups);
+      }
+      groups.add(groupId);
+    } else {
+      counts?.delete(groupId);
+      if (counts?.size === 0) this.activeGroupCounts.delete(queue);
+      const groups = this.activeGroups.get(queue);
+      groups?.delete(groupId);
+      if (groups?.size === 0) this.activeGroups.delete(queue);
+    }
+    return removed;
+  }
   /** Forget every active group slot of the queue (obliterate, empty-queue cleanup). */
   protected clearActiveGroups(queue: string): void {
     this.activeGroups.delete(queue);

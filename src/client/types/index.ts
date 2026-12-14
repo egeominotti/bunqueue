@@ -12,6 +12,8 @@ export type {
   DrainedEvent,
   DuplicatedEvent,
   FailedEvent,
+  GroupsPausedEvent,
+  GroupsResumedEvent,
   ProgressEvent,
   QueueEventsOptions,
   RemovedEvent,
@@ -37,6 +39,8 @@ export type {
   StreamChunkOptions,
   StreamJobOptions,
 } from '../../domain/types/jobStream';
+export { GroupStatus } from '../../domain/types/group';
+export type { ConcurrencyOptions, GroupMetaOptions } from '../../domain/types/group';
 export type {
   ChangePriorityOpts,
   GetDependenciesOpts,
@@ -45,6 +49,7 @@ export type {
   JobDependenciesCount,
   JobJson,
   JobJsonRaw,
+  JobJsonSandbox,
   JobStateType,
 } from './job';
 export type { QueueMetrics, QueueMetricsMeta, QueueMetricType } from './metrics';
@@ -63,9 +68,26 @@ export type {
   BackoffStrategy,
   BatchWorkerOptions,
   GroupWorkerOptions,
+  JobTtlMap,
   RateLimiterOptions,
   StallConfig,
   WorkerOptions,
 } from './worker';
+export { SpanKind } from '../telemetry';
+export type {
+  Attributes,
+  AttributeValue,
+  ContextManager,
+  Counter,
+  Exception,
+  Histogram,
+  Meter,
+  Span,
+  SpanOptions,
+  Telemetry,
+  TelemetryJobOptions,
+  TimeInput,
+  Tracer,
+} from '../telemetry';
 export { createPublicJob, toDlqEntry, toPublicJob } from '../jobConversion';
 export type { CreatePublicJobOptions, ToPublicJobOptions } from '../jobConversion';

@@ -138,8 +138,8 @@ afterAll(async () => {
 describe.skipIf(!postgresUrl)(
   'PostgreSQL schema v28 write-amp & background sweep optimizations',
   () => {
-    test('schema v28 omits 5 redundant indexes and v27 -> v28 migration drops them cleanly', async () => {
-      expect(POSTGRES_SCHEMA_VERSION).toBe(28);
+    test('schema v28 omits 5 redundant indexes and v27 -> current migration drops them cleanly', async () => {
+      expect(POSTGRES_SCHEMA_VERSION).toBeGreaterThanOrEqual(28);
       await withIsolatedDatabase(async (sql, url) => {
         const ctx = makeCtx(sql, url, 'schema-v28');
         await initializePostgresSchema(ctx);
@@ -156,7 +156,7 @@ describe.skipIf(!postgresUrl)(
         expect(await indexExists(DROPPED_PG_INDEXES)).toEqual([]);
 
         // Simulate v27 DB that still has all 5 legacy indexes
-        await sql`DELETE FROM bunqueue_schema_migrations WHERE version = 28`;
+        await sql`DELETE FROM bunqueue_schema_migrations WHERE version >= 28`;
         await sql`
         INSERT INTO bunqueue_schema_migrations (version, applied_at, min_compatible_version)
         VALUES (27, ${Date.now()}, 27)
@@ -174,13 +174,13 @@ describe.skipIf(!postgresUrl)(
           .simple();
         expect((await indexExists(DROPPED_PG_INDEXES)).length).toBe(5);
 
-        // Upgrading to v28 drops all 5 legacy indexes and takes fast path on second init
+        // Upgrading drops all 5 legacy indexes and takes fast path on second init
         await initializePostgresSchema(ctx);
         expect(await indexExists(DROPPED_PG_INDEXES)).toEqual([]);
         const [ver] = await sql<{ version: number }[]>`
         SELECT MAX(version) AS version FROM bunqueue_schema_migrations
       `;
-        expect(Number(ver.version)).toBe(28);
+        expect(Number(ver.version)).toBe(POSTGRES_SCHEMA_VERSION);
         await initializePostgresSchema(ctx);
       });
     });

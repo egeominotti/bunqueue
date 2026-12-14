@@ -92,6 +92,8 @@ export const JOB_KEYS = {
   durable: encKey('durable'),
   manuallyParked: encKey('manuallyParked'),
   processedBy: encKey('processedBy'),
+  checkpointResult: encKey('checkpointResult'),
+  telemetry: encKey('telemetry'),
   timeline: encKey('timeline'),
 };
 

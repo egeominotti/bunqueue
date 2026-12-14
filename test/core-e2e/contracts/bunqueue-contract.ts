@@ -3,8 +3,8 @@ import { CoreE2eHarness, type CoreE2eMode } from '../support/harness';
 import { pullAndFailJob } from '../support/job-fixtures';
 import { CoverageTracker, ensure, eventually } from '../support/tracker';
 
-// Bunqueue's own `batch` option has a different shape than WorkerOptions.batch.
-type AppWorkerOptions = Omit<WorkerOptions, 'batch'>;
+// Bunqueue's own `batch` and `ttl` options have different shapes than WorkerOptions.
+type AppWorkerOptions = Omit<WorkerOptions, 'batch' | 'ttl'>;
 
 export async function runBunqueueContract(mode: CoreE2eMode): Promise<CoverageTracker> {
   const harness = await CoreE2eHarness.start(mode, 'bunqueue');

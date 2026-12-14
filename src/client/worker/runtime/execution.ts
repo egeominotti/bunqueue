@@ -2,7 +2,7 @@ import { hostname } from 'node:os';
 import { processingTimeoutDelay } from '../../../domain/job/timeoutRule';
 import { hasActiveKeepJobs } from '../../../domain/types/jobs/retention';
 import { resolveJobWeight } from '../../../domain/types/jobWeight';
-import { safeInterval, safeTimeout, type SafeTimer } from '../../../shared/timers';
+import { safeInterval, safeTimeout } from '../../../shared/timers';
 import { isClientClosedError } from '../../tcp/errors';
 import { assertTcpOk } from '../../flowJobTypes';
 import { getSharedManager } from '../../manager';
@@ -14,8 +14,9 @@ import type { Processor } from '../../types';
 import { settleHeartbeatOutcome, snapshotRenewableDeliveries } from '../heartbeatFence';
 import type { HeartbeatDeps } from '../workerHeartbeat';
 import type { PullConfig } from '../workerPull';
+import { armDeliveryTimers } from '../workerTtl';
 import { WorkerPolling } from './polling';
-import { assembleWorkerBatch } from './batchAssembly';
+import { planBatchStart, resolvePullGroupOptions, resolvePullPollTimeout } from './batchAssembly';
 import type { WorkerDelivery } from './state';
 
 export class WorkerExecution<
@@ -23,7 +24,6 @@ export class WorkerExecution<
   R = unknown,
   N extends string = string,
 > extends WorkerPolling<T, R, N> {
-  private batchWaitDeadline: number | null = null;
   private batchFillPending = false;
   private registering = false;
   private workerHeartbeatInFlight = false;
@@ -47,47 +47,42 @@ export class WorkerExecution<
   private startBatch(first: WorkerDelivery): boolean {
     const options = this.opts.batch;
     if (!options || !this.processor) return false;
-    const rateMax = this.rateLimiter.getMaxLimit();
-    const maxBatchSize = Math.min(options.size, rateMax);
-    const effectiveMinSize = Math.min(options.minSize, maxBatchSize);
-    if (options.groupAffinity && this.batchAffinity === undefined) {
-      this.batchAffinity = first.job.groupId;
-    }
-    const { deliveries, batchCost, weightCapped } = assembleWorkerBatch({
+    const plan = planBatchStart({
       first,
-      maxBatchSize,
-      rateMax,
-      groupAffinity: options.groupAffinity,
+      options,
+      rateLimiter: this.rateLimiter,
       groupLimiter: this.groupLimiter,
+      poolLease: this.poolLease,
+      batchWaitDeadline: this.batchWaitDeadline,
       getBufferedJob: () => this.getBufferedJob(),
       requeueItem: (item) => this.requeueItem(item),
     });
-
-    const now = performance.now();
-    const ignoresMinimum = !options.groupAffinity && deliveries.some(({ job }) => job.groupId);
-    if (deliveries.length < effectiveMinSize && !ignoresMinimum && !weightCapped) {
-      if (options.timeout > 0) this.batchWaitDeadline ??= now + options.timeout;
-      if (this.batchWaitDeadline === null || now < this.batchWaitDeadline) {
-        for (let index = deliveries.length - 1; index >= 0; index--) {
-          this.requeueItem(deliveries[index]);
-        }
-        const retryDelay =
-          this.batchWaitDeadline === null ? 10 : Math.min(10, this.batchWaitDeadline - now);
-        this.fillPendingBatch(retryDelay);
-        return true;
+    if (plan.kind === 'refill') {
+      if (options.groupAffinity && this.batchAffinity === undefined) {
+        this.batchAffinity = first.job.groupId;
       }
+      this.batchWaitDeadline = plan.nextDeadline;
+      this.fillPendingBatch(plan.retryDelay);
+      return true;
     }
-    if (!this.rateLimiter.tryAcquire(batchCost)) {
-      this.rateLimitWaitSlots = batchCost;
-      for (let index = deliveries.length - 1; index >= 1; index--) {
-        this.requeueItem(deliveries[index]);
-      }
+    if (plan.kind === 'pool-wait') {
+      this.registerPoolWaiter();
+      return true;
+    }
+    if (plan.kind === 'rate-limited') {
+      this.rateLimitWaitSlots = plan.waitSlots;
       return false;
     }
+    if (plan.batchRelease) plan.deliveries[0].poolRelease = plan.batchRelease;
     this.batchWaitDeadline = null;
     this.batchAffinity = undefined;
-    const batch = new BatchExecution(this.processor, deliveries.length);
-    this.startDeliveries(deliveries, batch);
+    const batch = new BatchExecution(
+      this.processor,
+      plan.deliveries.length,
+      this.queueKey,
+      this.opts.telemetry
+    );
+    this.startDeliveries(plan.deliveries, batch);
     return true;
   }
 
@@ -113,20 +108,17 @@ export class WorkerExecution<
 
   private runDelivery(
     delivery: WorkerDelivery,
-    processor: Processor<T, R, N>
-  ): { jobId: string; controller: AbortHandleLike; timer: SafeTimer | null; done: Promise<void> } {
+    processor: Processor<T, R, N>,
+    isBatch = false
+  ): { jobId: string; controller: AbortHandleLike; done: Promise<void> } {
     const jobId = String(delivery.job.id);
     const controller = this.createAbortController(jobId);
-    let timedOut = false;
-    // Abort (and abandon the outcome) only on a deadline the broker enforces too.
-    const timeoutMs = processingTimeoutDelay(delivery.job);
-    const timer =
-      timeoutMs !== null
-        ? safeTimeout(() => {
-            timedOut = true;
-            controller.abort(new Error(`Job ${jobId} timed out after ${delivery.job.timeout}ms`));
-          }, timeoutMs)
-        : null;
+    const timers = armDeliveryTimers({
+      job: delivery.job,
+      timeoutMs: processingTimeoutDelay(delivery.job),
+      workerTtl: this.opts.ttl,
+      controller,
+    });
     const done = processJob(delivery.job, {
       name: this.queueKey,
       processor,
@@ -142,14 +134,21 @@ export class WorkerExecution<
       backoffStrategy: this.opts.settings?.backoffStrategy,
       onAckQueued: () => this.queueAckCandidate(delivery),
       onAckUnavailable: () => this.retireAckCandidate(delivery),
-      shouldAbandonOutcome: () => timedOut || this._forceClose || !this.isCurrentDelivery(delivery),
+      shouldAbandonOutcome: () =>
+        timers.isTimedOut() || this._forceClose || !this.isCurrentDelivery(delivery),
+      getTtlError: timers.getTtlError,
+      onProcessorSettled: timers.clearTtl,
       abortController: controller,
+      telemetry: isBatch ? undefined : this.opts.telemetry,
       onOutcome: (ok) => {
         if (ok) this.processedCount++;
         else this.failedCount++;
       },
-    }).finally(() => this.retireAckCandidate(delivery));
-    return { jobId, controller, timer, done };
+    }).finally(() => {
+      timers.clear();
+      this.retireAckCandidate(delivery);
+    });
+    return { jobId, controller, done };
   }
 
   private startDeliveries(
@@ -162,7 +161,6 @@ export class WorkerExecution<
       this.beginDelivery(delivery);
       const run = this.runDelivery(delivery, processor);
       const onSettled = () => {
-        run.timer?.clear();
         this.releaseAbortController(run.jobId, run.controller);
         this.activeJobs--;
         this.finishDelivery(delivery);
@@ -173,15 +171,12 @@ export class WorkerExecution<
     }
 
     for (const delivery of deliveries) this.beginDelivery(delivery);
+    const isBatch = processor instanceof BatchExecution;
     const runs = deliveries.map((delivery, index) =>
-      this.runDelivery(
-        delivery,
-        processor instanceof BatchExecution ? processor.handler(index) : processor
-      )
+      this.runDelivery(delivery, isBatch ? processor.handler(index) : processor, isBatch)
     );
     void Promise.allSettled(runs.map((r) => r.done)).then(() => {
       for (const r of runs) {
-        r.timer?.clear();
         this.releaseAbortController(r.jobId, r.controller);
       }
       this.activeJobs--;
@@ -279,16 +274,23 @@ export class WorkerExecution<
   }
 
   protected getPullConfig(): PullConfig {
-    const group =
-      this.opts.batch?.groupAffinity && this.batchAffinity !== undefined
-        ? { ...this.opts.group, affinity: this.batchAffinity }
-        : this.opts.group;
+    const group = resolvePullGroupOptions(
+      this.opts.group,
+      this.opts.batch,
+      this.batchAffinity,
+      this.groupLimiter,
+      this.rateLimiter.getMaxLimit()
+    );
     return {
       name: this.queueKey,
       workerId: this.workerId,
       workerName: this.workerName,
       useLocks: this.opts.useLocks,
-      pollTimeout: this.opts.pollTimeout,
+      pollTimeout: resolvePullPollTimeout(
+        this.poolLease,
+        this.opts.pollTimeout,
+        this.batchWaitDeadline
+      ),
       lockDuration: this.opts.lockDuration,
       group,
       pullFilter: this.opts.pullFilter,

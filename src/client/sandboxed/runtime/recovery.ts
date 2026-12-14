@@ -8,6 +8,7 @@ import type { WorkerProcess } from '../types';
 import { SandboxedDispatch } from './dispatch';
 import { buildSandboxedEventJob } from './eventJob';
 import { log } from './log';
+import { isSlotIdle } from './poolHelpers';
 
 export class SandboxedRecovery<T = unknown> extends SandboxedDispatch<T> {
   /**
@@ -38,6 +39,7 @@ export class SandboxedRecovery<T = unknown> extends SandboxedDispatch<T> {
     if (worker.excess) {
       worker.retired = true;
       this.compactExcessWorkers();
+      if (!this.workers.some((w) => isSlotIdle(w))) this.poolLease?.abortWait();
       return;
     }
     if (this.options.autoRestart && worker.consecutiveCrashes < this.options.maxRestarts) {
@@ -51,6 +53,7 @@ export class SandboxedRecovery<T = unknown> extends SandboxedDispatch<T> {
       return;
     }
     worker.retired = true;
+    if (!this.workers.some((w) => isSlotIdle(w))) this.poolLease?.abortWait();
     log('error', 'Sandbox thread retired', {
       workerIndex: index,
       restarts: worker.restarts,
@@ -71,6 +74,7 @@ export class SandboxedRecovery<T = unknown> extends SandboxedDispatch<T> {
     if (worker.excess) {
       worker.retired = true;
       this.compactExcessWorkers();
+      if (!this.workers.some((w) => isSlotIdle(w))) this.poolLease?.abortWait();
       return;
     }
     if (this.options.autoRestart) {
@@ -85,6 +89,7 @@ export class SandboxedRecovery<T = unknown> extends SandboxedDispatch<T> {
       return;
     }
     worker.retired = true;
+    if (!this.workers.some((w) => isSlotIdle(w))) this.poolLease?.abortWait();
     this.wakePullLoop();
   }
 

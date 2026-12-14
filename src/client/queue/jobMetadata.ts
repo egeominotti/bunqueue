@@ -26,8 +26,14 @@ export function metadataFromJob(job: TerminalJobView, embeddedResult?: unknown):
         : undefined,
     opts,
     stacktrace: job.stacktrace ?? null,
-    returnvalue: Object.hasOwn(job, 'returnvalue') ? job.returnvalue : embeddedResult,
+    returnvalue:
+      Object.hasOwn(job, 'returnvalue') && job.returnvalue !== undefined
+        ? job.returnvalue
+        : embeddedResult !== undefined
+          ? embeddedResult
+          : job.checkpointResult,
     failedReason: job.failedReason ?? lastFailedReason(job),
+    gid: job.groupId ?? undefined,
   };
 }
 

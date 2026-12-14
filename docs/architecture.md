@@ -73,28 +73,38 @@ client · cli · mcp   Facades: SDK (Queue/Worker/Flow/Workflow), CLI/TUI, MCP s
 ```
 
 - **`domain/`:** pure, synchronous entities (`Shard`, column-backed `IndexedPriorityQueue`,
-  lazy `GroupScheduler`, `DlqShard`, `UniqueKeyManager`, `LimiterManager`,
-  `GroupLimiterManager`, `DependencyTracker`, `TemporalManager`, `WaiterManager`,
-  `ShardCounters`, `jobStreamStore.ts`, `CompactJob` with lazy `_rawData` pass-through
-  and direct `MSGPACK_ENCODE` slab serialization), shared `src/domain/job/options.ts`
-  validation, `timeoutRule.ts`, `cancellation.ts`, and `flowFailureRepair.ts`.
+  lazy `GroupScheduler`, `groupSchedulerBatch.ts`, `DlqShard`, `UniqueKeyManager`,
+  `LimiterManager`, `GroupLimiterManager`, `groupLimiterStatus.ts`, `ExpiryWakeTimers`,
+  `DependencyTracker`, `TemporalManager`, `WaiterManager`, `ShardCounters`,
+  `jobStreamStore.ts`, `CompactJob` with lazy `_rawData` pass-through and direct
+  `MSGPACK_ENCODE` slab serialization), shared `src/domain/job/options.ts` validation,
+  `src/domain/types/errors.ts` (`BunqueueError`, `GroupMaxSizeExceededError`),
+  `src/domain/types/jobs/telemetry.ts`, `timeoutRule.ts`, `cancellation.ts`, and
+  `flowFailureRepair.ts`.
 - **`application/`:** thin `QueueManager` façade inheriting capability modules under
-  `queue-manager/`, stateless hot-path algorithms under `operations/` (`push*`, `pull*`,
-  `ack*`, `jobCancel.ts`, `completedRemoval.ts`, `jobMoveOperations.ts`, `jobClaim.ts`)
+  `queue-manager/` (including `groupAdmin.ts`), stateless hot-path algorithms under
+  `operations/` (`push*`, `pull*`, `ack*`, `checkpointResult.ts`, `groupMaintenance.ts`,
+  `jobCancel.ts`, `completedRemoval.ts`, `jobMoveOperations.ts`, `jobClaim.ts`)
   wired via `ContextFactory`, plus `dlqManager.ts`/`dlqRetry.ts`, `completedCleanup.ts`,
   `completedRetry.ts`, `emptyQueueCleanup.ts`, `clientOwnership.ts`/`clientTracking.ts`,
   `orphanRecovery.ts`, `flowChildFailure.ts`, `repeatJobs.ts`, `DependencyResultTracker`,
   and `QueueStatsAggregator`.
 - **`infrastructure/`:** `StorageAdapterRegistry` + `ServerStorageManager` selecting
   `SqliteStorage` (`persistence/sqlite/`) or `PostgresQueueStore` + `PostgresQueueManager`
-  (`persistence/postgres/`, `application/postgres-queue-manager/`), TCP/HTTP listeners
-  (`http*.ts`, `jobStreamSse*.ts`, `tlsReload.ts`, `shutdownCoordinator.ts`),
-  `CronScheduler`, `S3BackupManager`, `CloudAgent` (with `cloud/queueAdapter/` Strategy),
-  and `QueueCountsScheduler`.
+  (`persistence/postgres/` including `checkpointResult.ts`, `concurrencyWake.ts`,
+  `claimSelectionGroupBatch*.ts`, `groupBatchWake.ts`, `groupQueries.ts`,
+  `groupJobQueries.ts`, `groupMaintenance.ts`, `groupRepair.ts`;
+  `application/postgres-queue-manager/` including `groups.ts` and `limitViews.ts`),
+  TCP/HTTP listeners (`http*.ts`, `handlers/groupAdmin.ts`, `jobStreamSse*.ts`,
+  `tlsReload.ts`, `shutdownCoordinator.ts`), `CronScheduler`, `S3BackupManager`,
+  `CloudAgent` (with `cloud/queueAdapter/` Strategy), and `QueueCountsScheduler`.
 - **`client/`:** thin façades (`Queue`, `Worker`, `SandboxedWorker`, `QueueEvents`,
-  `FlowProducer`, `QueueGroup`, `Bunqueue`, `Workflow`/`Engine`, `Forwarder`, `TcpPool`)
-  with split `runtime/` and `types/` directories, unified `client/jobWait.ts`, and
-  dedicated TCP event/stream subscriptions.
+  `FlowProducer`, `QueueGroup`, `Bunqueue`, `ConcurrencyPool`, `Workflow`/`Engine`,
+  `Forwarder`, `TcpPool`) with split `runtime/` and `types/` directories,
+  `telemetry*.ts` (zero-dependency OpenTelemetry producer/consumer instrumentation),
+  `jobClone.ts`, `worker/{poolLease,checkpointHook,workerTtl}.ts`,
+  `sandboxed/runtime/ttl.ts`, unified `client/jobWait.ts`, and dedicated TCP
+  event/stream subscriptions.
 - **`shared/`:** `fnv1a`/`uuid`/`shardIndex`, `RWLock`/`AsyncLock` (`lockTimeoutMs`),
   `Semaphore`, `LRUMap`/`BoundedSet`/`BoundedMap`/`TtlMap`, `MinHeap`, `SkipList`,
   `Histogram`, `Logger`, `storageHealth.ts`, `webhookValidation`, `timers.ts`
@@ -300,7 +310,7 @@ never `await` inside a synchronous critical section):
   `mmap_size=256 MB`), double-buffered `WriteBuffer` (10 ms / 100 jobs, `PendingSegment`
   ID index), exponential retry (`100 ms -> 30 s`, 10 attempts), per-row conflict isolation,
   trigger-maintained `completed_job_counts`, `queue_event_counts`, resumable migrations
-  (`SCHEMA_VERSION = 39`), and startup recovery before listeners bind. See
+  (`SCHEMA_VERSION = 40`), and startup recovery before listeners bind. See
   [Persistence](./features/persistence.md) and [Data Model](./data-model.md#sqlite-schema).
 - **PostgreSQL 17-19 multi-broker:** selected by `ServerStorageManager` via
   `StorageAdapterRegistry`. PostgreSQL transactions own admission, `FOR UPDATE SKIP LOCKED`

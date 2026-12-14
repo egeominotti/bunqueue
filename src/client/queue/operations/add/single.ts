@@ -1,3 +1,4 @@
+import { rehydrateEmbeddedPushError, toPushError } from '../../../errors';
 import { getSharedManager } from '../../../manager';
 import { removeJobDeduplicationKey } from '../../../jobDeduplication';
 import type { TcpConnectionPool } from '../../../tcpPool';
@@ -36,48 +37,54 @@ export async function add<T>(
     const removeOnFail = normalizeKeepJobs(merged.removeOnFail);
     const repeat = merged.repeat ? buildRepeatOptions(merged.repeat) : undefined;
 
-    const job = await manager.push(context.name, {
-      name: jobName,
-      data: jobData,
-      priority: merged.group?.priority ?? merged.priority,
-      delay: merged.delay,
-      maxAttempts: merged.attempts,
-      backoff: merged.backoff,
-      ttl: merged.ttl,
-      timeout: merged.timeout,
-      uniqueKey: merged.deduplication?.id,
-      customId: merged.jobId,
-      dependsOn: merged.dependsOn?.map((id: string) => jobId(id)),
-      tags: merged.tags,
-      groupId: resolveGroupId(merged),
-      groupMaxSize: merged.group?.maxSize,
-      dedup: merged.deduplication
-        ? {
-            ttl: merged.deduplication.ttl,
-            extend: merged.deduplication.extend,
-            replace: merged.deduplication.replace,
-            keepLastIfActive: merged.deduplication.keepLastIfActive,
-          }
-        : undefined,
-      lifo: merged.lifo,
-      removeOnComplete,
-      removeOnFail,
-      stallTimeout: merged.stallTimeout,
-      durable: merged.durable,
-      repeat,
-      parentId: merged.parent ? jobId(merged.parent.id) : undefined,
-      stackTraceLimit: merged.stackTraceLimit,
-      keepLogs: merged.keepLogs,
-      sizeLimit: merged.sizeLimit,
-      failParentOnFailure: merged.failParentOnFailure,
-      removeDependencyOnFailure: merged.removeDependencyOnFailure,
-      continueParentOnFailure: merged.continueParentOnFailure,
-      ignoreDependencyOnFailure: merged.ignoreDependencyOnFailure,
-      timestamp: merged.timestamp,
-      debounceId: merged.debounce?.id,
-      debounceTtl: merged.debounce?.ttl,
-      weight: merged.weight,
-    });
+    let job;
+    try {
+      job = await manager.push(context.name, {
+        name: jobName,
+        data: jobData,
+        priority: merged.group?.priority ?? merged.priority,
+        delay: merged.delay,
+        maxAttempts: merged.attempts,
+        backoff: merged.backoff,
+        ttl: merged.ttl,
+        timeout: merged.timeout,
+        uniqueKey: merged.deduplication?.id,
+        customId: merged.jobId,
+        dependsOn: merged.dependsOn?.map((id: string) => jobId(id)),
+        tags: merged.tags,
+        groupId: resolveGroupId(merged),
+        groupMaxSize: merged.group?.maxSize,
+        dedup: merged.deduplication
+          ? {
+              ttl: merged.deduplication.ttl,
+              extend: merged.deduplication.extend,
+              replace: merged.deduplication.replace,
+              keepLastIfActive: merged.deduplication.keepLastIfActive,
+            }
+          : undefined,
+        lifo: merged.lifo,
+        removeOnComplete,
+        removeOnFail,
+        stallTimeout: merged.stallTimeout,
+        durable: merged.durable,
+        repeat,
+        parentId: merged.parent ? jobId(merged.parent.id) : undefined,
+        stackTraceLimit: merged.stackTraceLimit,
+        keepLogs: merged.keepLogs,
+        sizeLimit: merged.sizeLimit,
+        failParentOnFailure: merged.failParentOnFailure,
+        removeDependencyOnFailure: merged.removeDependencyOnFailure,
+        continueParentOnFailure: merged.continueParentOnFailure,
+        ignoreDependencyOnFailure: merged.ignoreDependencyOnFailure,
+        timestamp: merged.timestamp,
+        debounceId: merged.debounce?.id,
+        debounceTtl: merged.debounce?.ttl,
+        weight: merged.weight,
+        telemetry: merged.telemetry,
+      });
+    } catch (error) {
+      throw rehydrateEmbeddedPushError(error);
+    }
 
     return toPublicJob<T>({
       job,
@@ -126,7 +133,7 @@ export async function add<T>(
   const tcp = context.tcp as TcpConnectionPool;
   const response = await tcp.send(buildPushPayload(context.name, jobName, jobData, merged));
   if (!response.ok) {
-    throw new Error((response.error as string | undefined) ?? 'Failed to add job');
+    throw toPushError((response.error as string | undefined) ?? 'Failed to add job');
   }
 
   return createJobProxy(

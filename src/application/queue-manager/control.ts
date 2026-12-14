@@ -1,3 +1,4 @@
+import type { ObliterateOptions } from '../../domain/types/group';
 import type { JobId } from '../../domain/types/job';
 import { EventType } from '../../domain/types/queue';
 import { shardIndex } from '../../shared/hash';
@@ -37,6 +38,16 @@ export class QueueManagerControl extends QueueManagerQueries {
     });
   }
 
+  protected emitGroupPauseEvent(queue: string, groupId: string, paused: boolean): void {
+    this.eventsManager.broadcast({
+      eventType: paused ? EventType.GroupsPaused : EventType.GroupsResumed,
+      queue,
+      jobId: '' as JobId,
+      groupId,
+      timestamp: Date.now(),
+    });
+  }
+
   isPaused(queue: string): boolean {
     return queueControl.isQueuePaused(queue, this.contextFactory.getQueueControlContext());
   }
@@ -47,7 +58,14 @@ export class QueueManagerControl extends QueueManagerQueries {
     return count;
   }
 
-  obliterate(queue: string): void {
+  obliterate(queue: string, opts?: ObliterateOptions): void {
+    if (opts?.force === false) {
+      for (const location of this.jobIndex.values()) {
+        if (location.type === 'processing' && location.queueName === queue) {
+          throw new Error('Cannot obliterate queue with active jobs');
+        }
+      }
+    }
     const durableDeletion = this.storage?.deleteJobsForQueue(
       queue,
       this.dependencyReferencesAfterObliterate(queue),

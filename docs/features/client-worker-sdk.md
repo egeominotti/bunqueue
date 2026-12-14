@@ -1,6 +1,6 @@
 # Client SDK: Worker (& sandboxed)
 
-> **Category:** Client SDK · **Source:** `src/client/worker/worker.ts`, `src/client/worker/runtime/`, `src/client/worker/types/`, `src/client/worker/handlers/`, `src/client/worker/lazyAbort.ts`, `src/client/worker/processor.ts`, `src/client/worker/processorOutcome.ts`, `src/client/worker/outcomeRetry.ts`, `src/client/worker/processorResult.ts`, `src/client/worker/sandboxProcessor.ts`, `src/client/worker/batchExecution.ts`, `src/client/worker/ackBatcher.ts`, `src/client/worker/ackFrontier.ts`, `src/client/worker/workerPull.ts`, `src/client/worker/pullFailureLog.ts`, `src/client/worker/workerHeartbeat.ts`, `src/domain/job/timeoutRule.ts`, `src/client/queue-events/tcpSubscription.ts`, `src/client/sandboxed/worker.ts`, `src/client/sandboxed/runtime/`, `src/client/sandboxed/types/`, `src/client/sandboxed/wrapper.ts`, `src/client/sandboxed/queueOps.ts`
+> **Category:** Client SDK · **Source:** `src/client/concurrencyPool.ts`, `src/client/telemetry.ts`, `src/client/telemetryCore.ts`, `src/client/telemetryHelpers.ts`, `src/client/telemetryConsumer.ts`, `src/client/worker/worker.ts`, `src/client/worker/runtime/`, `src/client/worker/types/`, `src/client/worker/handlers/`, `src/client/worker/lazyAbort.ts`, `src/client/worker/poolLease.ts`, `src/client/worker/checkpointHook.ts`, `src/client/worker/workerTtl.ts`, `src/client/worker/processor.ts`, `src/client/worker/processorOutcome.ts`, `src/client/worker/outcomeRetry.ts`, `src/client/worker/processorResult.ts`, `src/client/worker/sandboxProcessor.ts`, `src/client/worker/batchExecution.ts`, `src/client/worker/ackBatcher.ts`, `src/client/worker/ackFrontier.ts`, `src/client/worker/workerPull.ts`, `src/client/worker/pullFailureLog.ts`, `src/client/worker/workerHeartbeat.ts`, `src/domain/job/timeoutRule.ts`, `src/client/queue-events/tcpSubscription.ts`, `src/client/sandboxed/worker.ts`, `src/client/sandboxed/runtime/`, `src/client/sandboxed/types/`, `src/client/sandboxed/wrapper.ts`, `src/client/sandboxed/queueOps.ts`
 
 ## Purpose
 
@@ -59,6 +59,8 @@ class Worker<T = unknown, R = unknown, N extends string = string> extends EventE
   isClosed(): boolean;
   get concurrency(): number;
   set concurrency(val: number); // < 1 or null -> 1, fractional rounds up, Infinity kept; NaN/non-number throws
+  get groupConcurrency(): number | undefined;
+  set groupConcurrency(value: number); // positive safe integer; updates group.concurrency live on pulls
   get closing(): Promise<void> | null;
   waitUntilReady(): Promise<void>; // TCP: Ping + stalled subscription readiness; embedded: no-op
   getHealth(): WorkerHealth;
@@ -101,6 +103,8 @@ class SandboxedWorker<T = unknown> extends EventEmitter {
   get closing(): Promise<void> | null;
   get concurrency(): number;
   set concurrency(value: number);
+  get groupConcurrency(): number | undefined;
+  set groupConcurrency(value: number); // positive safe integer; updates group.concurrency live and wakes pull loop
   getHealth(): PoolHealth | null;
   cancelJob(jobId: string, reason?: string): boolean;
   cancelAllJobs(reason?: string): void;
@@ -114,14 +118,15 @@ class SandboxedWorker<T = unknown> extends EventEmitter {
 ```
 
 - **TCP commands sent:** `PULL`, `PULLB`, `ACKB`, `ACK` (sandboxed/fallback), `FAIL`,
-  `MoveToWait`, `MoveToDelayed`, `MoveToWaitingChildren`, `RateLimitGroup`,
-  `JobHeartbeat`, `JobHeartbeatB`, `Heartbeat`, `RegisterWorker`, `UnregisterWorker`,
-  `Ping`, `ExtendLock`, `ExtendLocks`, `SubscribeEvents` (`eventTypes: ['stalled']`),
-  `GetJobCounts`, plus processor `Job` commands (`Progress`, `AddLog`, `StreamChunk`
-  fenced with active token, `GetState`, `GetResult`, `GetChildrenValues`,
-  `GetFailedChildrenValues`, `GetIgnoredChildrenFailures`, `RemoveChildDependency`,
-  `RemoveJobDeduplicationKey`, `RemoveUnprocessedChildren`, `Cancel`, `Update`, `Promote`,
-  `ChangeDelay`, `ChangePriority`, `ClearLogs`, `Discard`, `WaitJob`, `GetJob`).
+  `UpdateResult` (lease-fenced Observable checkpoint), `MoveToWait`, `MoveToDelayed`,
+  `MoveToWaitingChildren`, `RateLimitGroup`, `JobHeartbeat`, `JobHeartbeatB`, `Heartbeat`,
+  `RegisterWorker`, `UnregisterWorker`, `Ping`, `ExtendLock`, `ExtendLocks`,
+  `SubscribeEvents` (`eventTypes: ['stalled']`), `GetJobCounts`, plus processor `Job`
+  commands (`Progress`, `AddLog`, `StreamChunk` fenced with active token, `GetState`,
+  `GetResult`, `GetChildrenValues`, `GetFailedChildrenValues`,
+  `GetIgnoredChildrenFailures`, `RemoveChildDependency`, `RemoveJobDeduplicationKey`,
+  `RemoveUnprocessedChildren`, `Cancel`, `Update`, `Promote`, `ChangeDelay`,
+  `ChangePriority`, `ClearLogs`, `Discard`, `WaitJob`, `GetJob`).
   Child/dependency queries and `AddLog` validate `response.ok === true` so broker errors
   reject rather than fabricating empty results (`AddLog` treats `'Job not found'` as
   no-op).
@@ -168,6 +173,9 @@ when `useLocks: false`, `batchSize` under native `batch`) are skipped. All timer
 | `batchSize` | `10` | `> 0` (rounded up) or `Infinity`, clamped to `1000` (ignored under native `batch`). |
 | `minWaitMs` / `minWaiting` | `0` / `0` | Non-negative safe integers; composed with `AND` server-side; omitted on wire when `0`. |
 | `tags` | `undefined` | Up to 64 non-empty strings (`1..256` chars, no `\0`); deduplicated; server enforces `job.tags @> worker.tags` (ALL containment). |
+| `concurrencyPool` | `undefined` | Optional `ConcurrencyPool` instance shared across `Worker`, `SandboxedWorker`, and `Bunqueue` instances for pre-pull FIFO slot leasing (`TypeError` if not `instanceof ConcurrencyPool`). |
+| `ttl` | `undefined` | Optional worker-side execution TTL in ms: positive finite number (`<= MAX_JOB_DURATION_MS`) or `JobTtlMap` (`Record<string, number>`, defensively cloned into a frozen null-prototype map). Supported on `Worker` and `SandboxedWorker`. |
+| `telemetry` | `undefined` | Optional pluggable zero-dependency OpenTelemetry `Telemetry` adapter (`{ tracer, contextManager, meter? }`). Supported on `Worker`, `SandboxedWorker`, and `Bunqueue`. |
 | `SandboxedWorker` extras | `maxMemory=256` (`<=64` -> `smol`), `timeout=30000`, `autoRestart=true`, `maxRestarts=10`, `pollInterval=10`, `idleTimeout=0`, `idleRecycleMs=30000`, `autoStart=false`, `autoStartPollMs=5000`, `useLocks=true`, `skipLockRenewal=false`, `removeOnComplete`/`removeOnFail` | `processor` must be a non-empty string; `maxMemory` finite `> 0`; `maxRestarts` non-negative integer; `timeout`/`idleTimeout`/`idleRecycleMs` finite `> 0` or `0`/non-positive/`NaN`/`Infinity` to disable; `pollInterval`/`autoStartPollMs` finite `>= 1`. |
 
 ## Control Flow
@@ -203,9 +211,19 @@ when `useLocks: false`, `batchSize` under native `batch`) are skipped. All timer
   when blocked).
 - **Native batch mode (`batch: { size, minSize, timeout, groupAffinity }`):** passes a
   leading job whose `getBatch()` returns all leased members (`setAsFailed(err)` fails
-  selectively). `groupAffinity` keeps one group per batch; `minSize` waits until full or
-  `timeout`. Global rate limiters reject `minSize > limiter.max` and cap assembled batch
-  count/weight to `limiter.max`.
+  selectively). `groupAffinity` keeps one group per batch; when `minSize` is set with
+  `groupAffinity: true`, `PULLB` forwards `group.batch: { minSize, timeoutMs }` so the
+  broker skips below-threshold groups without head-of-line blocking while waiting for
+  `minSize` or `timeout`. Global rate limiters reject `minSize > limiter.max` and cap
+  assembled batch count/weight to `limiter.max`.
+- **Shared `ConcurrencyPool` (`src/client/concurrencyPool.ts`, `src/client/worker/poolLease.ts`):**
+  `new ConcurrencyPool({ max })` exposes `max` (dynamic getter/setter waking FIFO waiters
+  immediately on increase), `active`, `waiting`, `tryAcquire()`, and `acquire(signal?)`.
+  Bound `Worker`, `SandboxedWorker`, and `Bunqueue` instances acquire pool slots before
+  issuing pulls (1 native batch = 1 slot; manual `getNextJob()` bypasses the pool),
+  queue in strict FIFO order without barging, and release unused slots on empty/refused
+  pulls, pause, or close (`ConcurrencyPool.tla`: 145,552 generated / 12,861 distinct
+  states, 0 errors).
 - **Manual mode (`getNextJob` / `processJobManually`):** respects `block: true`, returns
   `undefined` once closing (re-queuing any late delivery), reuses the tracked lease token
   when omitted, and runs the configured job heartbeat while manual processors execute
@@ -213,12 +231,42 @@ when `useLocks: false`, `batchSize` under native `batch`) are skipped. All timer
 
 ### Processing, timeouts & outcomes
 
-- **Processor invocation (`processor.ts`):** builds `PublicJob`, emits `active`, and
-  invokes `processor(job, { signal })`. Structural `Observable` return values resolve to
-  their final emission and tear down exactly once. Any confirmed manual transition
+- **Processor invocation & Observable checkpointing (`processor.ts`, `processorResult.ts`, `checkpointHook.ts`):**
+  builds `PublicJob` (with `job.returnvalue` pre-hydrated from any prior checkpoint on
+  retry/recovery), emits `active`, and invokes `processor(job, { signal })`. Structural
+  `ObservableLike` return values synchronously update `job.returnvalue` (`onEmit`) and
+  persist each `next(val)` emission sequentially (`onNext`, drained up to `5_000 ms` on
+  complete, error, or abort before settlement): embedded calls
+  `QueueManager.checkpointResult()` (`jobs.checkpoint_result`), TCP sends lease-fenced
+  `UpdateResult`, `SandboxedWorker` invokes IPC RPC `checkpointResult`, and PostgreSQL
+  updates `bunqueue_jobs.result` plus an internal `'checkpoint'` HA journal event
+  (`ObservableCheckpoint.tla`: 200,473 generated / 54,206 distinct states, 0 errors).
+  On retry, processors read `job.returnvalue` to resume from the last durable checkpoint;
+  final completion clears `checkpointResult`. Any confirmed manual transition
   (`moveToCompleted`, `moveToFailed`, `retry`, `changeDelay`, `moveToWait`,
   `moveToDelayed`, `moveToWaitingChildren`) consumes the generation so automatic ACK/FAIL
   is skipped.
+- **Worker-side execution TTL (`WorkerOptions.ttl`, `workerTtl.ts`, `sandboxed/runtime/ttl.ts`):**
+  accepts a scalar ms limit or `JobTtlMap` (`Record<string, number>`) per job name. Armed
+  only when strictly shorter than broker `job.timeout` (or `SandboxedWorker` effective
+  timeout). On expiry (`Job <id> exceeded worker TTL of <ttlMs>ms`): `Worker` aborts
+  `ctx.signal` without setting `shouldAbandonOutcome` so Observable `unsubscribe()` runs,
+  pending checkpoints drain, and broker `FAIL` executes (allowing retries to resume from
+  `job.returnvalue`); `SandboxedWorker` first posts a cooperative `{ type: 'abort' }` IPC
+  message and arms a bounded grace window (`Math.min(Math.max(killGraceMs, 250), 2_000)`
+  ms) before hard termination (`onTimeout`) for non-cooperative CPU loops.
+- **Pluggable OpenTelemetry `Telemetry` (`telemetry.ts`, `telemetryCore.ts`, `telemetryHelpers.ts`, `telemetryConsumer.ts`):**
+  zero-dependency structural interfaces (`SpanKind`, `Telemetry`, `Tracer`, `Span`,
+  `ContextManager` supporting `getMetadataFromContext` / `getMetadata` and `fromMetadata`,
+  `Meter`, `Counter`, `Histogram`) compatible with `@opentelemetry/api` adapters.
+  Consumer spans (`process <queue>`, `SpanKind.CONSUMER`) extract parent trace context
+  from `job.opts.telemetry.metadata`, record `bunqueue.queue.name`, `bunqueue.job.id`,
+  `bunqueue.job.name`, `bunqueue.job.attempts_made` (and `bunqueue.worker.sandboxed` on
+  `SandboxedWorker`), record exceptions on real failures (ignoring control-flow errors
+  `DelayedError`/`RateLimitError`/`WaitingError`/`WaitingChildrenError`), and record
+  optional `meter` instruments (`bunqueue.jobs.completed`, `bunqueue.jobs.failed`,
+  `bunqueue.job.duration`). Every user hook is fault-isolated (`telemetryCore.ts`) so a
+  throwing telemetry adapter never fails job processing or masks processor errors.
 - **Auto-ACK & error isolation:** automatic ACK and `completed` emission run outside the
   processor `try/catch`, so ACK errors (`context: 'ack' | 'ack-stale'`) or throwing
   `completed` listeners (`context: 'completed-listener'`) never send `FAIL`.
@@ -284,17 +332,20 @@ when `useLocks: false`, `batchSize` under native `batch`) are skipped. All timer
 - **Bidirectional IPC RPC, cancellation, registration & controls (`wrapperTemplate.ts`, `rpcHandler.ts`, `registration.ts`, `control.ts`):**
   processors receive full BullMQ `Job` properties (`queueName`, `attemptsMade`, `opts`,
   `token`, `timestamp`, `delay`, `priority`, `parent`, `parentKey`, `stalledCounter`,
-  `processedOn`, `deduplicationId`, `repeatJobKey`, `stacktrace`) plus async RPC methods
-  (`updateProgress`, `stream` returning `JobStreamReceipt`, `updateData`, `extendLock`,
-  `getState`/`is*`, `getChildrenValues`/`getDependencies*`, `moveTo*`, `discard`,
+  `processedOn`, `deduplicationId`, `repeatJobKey`, `gid`, `stacktrace`, `returnvalue`)
+  plus async RPC methods (`updateProgress`, `checkpointResult`, `stream` returning
+  `JobStreamReceipt`, `updateData`, `extendLock`, `getState`/`is*`,
+  `getChildrenValues`/`getDependencies*`, `moveTo*`, `discard`,
   `changeDelay`/`changePriority`, `promote`, `remove`, `retry`, `clearLogs`, `toJSON`,
-  `asJSON`), cooperative `{ signal: AbortSignal }` as the 2nd processor argument, and
-  `ObservableLike` return resolution with abort auto-unsubscribe. `SandboxedRegistration`
-  sends `RegisterWorker`/`UnregisterWorker`/periodic `Heartbeat` and subscribes to
-  queue-scoped `stalled` events (unless `skipStalledCheck: true`). `SandboxedControl`
-  adds `pause`/`resume`/`isPaused`/`isClosed`/`closing`/`getHealth`/`cancelJob`/
-  `cancelAllJobs`/`isJobCancelled`, dynamic `concurrency`, `limiter`/`rateLimit`/
-  `isRateLimited`/`group`/`rateLimitGroup`, and `prefixKey`/`dataPath`/`embedded`.
+  `asJSON`, `asJSONSandbox`), cooperative `{ signal: AbortSignal }` as the 2nd processor
+  argument, and `ObservableLike` return resolution with incremental checkpointing and
+  abort auto-unsubscribe. `SandboxedRegistration` sends `RegisterWorker`/`UnregisterWorker`/
+  periodic `Heartbeat` and subscribes to queue-scoped `stalled` events (unless
+  `skipStalledCheck: true`). `SandboxedControl` adds `pause`/`resume`/`isPaused`/
+  `isClosed`/`closing`/`getHealth`/`cancelJob`/`cancelAllJobs`/`isJobCancelled`, dynamic
+  `concurrency` and `groupConcurrency`, `concurrencyPool`, `ttl`, `telemetry`,
+  `limiter`/`rateLimit`/`isRateLimited`/`group`/`rateLimitGroup`, and
+  `prefixKey`/`dataPath`/`embedded`.
   `sendHeartbeat` skips already-transitioned manual outcomes and ignores ambiguous stale
   replies only while `worker.outcomeInFlight`, `worker.manualOutcome`, or an in-flight
   manual transition RPC is active, so concurrent `ACK` or manual transition commits never

@@ -1,9 +1,11 @@
 import {
   normalizeKeepJobs,
+  sanitizeJobTelemetry,
   validateKeepJobs,
   type BackoffConfig,
   type Job,
   type JobInput,
+  type JobTelemetryOptions,
   type KeepJobsPolicy,
   type RepeatConfig,
 } from '../../domain/types/job';
@@ -16,6 +18,7 @@ export interface StoredJobOptions {
   manuallyParked?: boolean;
   weight?: number;
   processedBy?: string;
+  telemetry?: JobTelemetryOptions;
   removeOnComplete?: KeepJobsPolicy;
   removeOnFail?: KeepJobsPolicy;
   backoffConfig: BackoffConfig | null;
@@ -60,6 +63,7 @@ export function encodeJobOptions(job: Job): Uint8Array {
     ...(job.manuallyParked && { manuallyParked: true }),
     ...(job.weight !== undefined && job.weight > 1 && { weight: job.weight }),
     ...(job.processedBy !== undefined && { processedBy: job.processedBy }),
+    ...(job.telemetry !== undefined && { telemetry: job.telemetry }),
     ...(typeof job.removeOnComplete !== 'boolean' && { removeOnComplete: job.removeOnComplete }),
     ...(typeof job.removeOnFail !== 'boolean' && { removeOnFail: job.removeOnFail }),
     backoffConfig: job.backoffConfig,
@@ -89,6 +93,7 @@ export function decodeJobOptions(blob: Uint8Array | null, context: string): Stor
   if (!blob) return { ...DEFAULTS };
   try {
     const decoded = decodeMessagePack<Partial<StoredJobOptions>>(blob);
+    const telemetry = sanitizeJobTelemetry(decoded.telemetry);
     return {
       ...(typeof decoded.cronName === 'string' && { cronName: decoded.cronName }),
       ...(decoded.manuallyParked === true && { manuallyParked: true }),
@@ -97,6 +102,7 @@ export function decodeJobOptions(blob: Uint8Array | null, context: string): Stor
         decoded.weight > 1 && { weight: decoded.weight }),
       ...(typeof decoded.processedBy === 'string' &&
         decoded.processedBy.length > 0 && { processedBy: decoded.processedBy }),
+      ...(telemetry !== undefined && { telemetry }),
       ...(decoded.removeOnComplete !== undefined &&
         typeof decoded.removeOnComplete !== 'boolean' &&
         validateKeepJobs(decoded.removeOnComplete, 'removeOnComplete') === null && {

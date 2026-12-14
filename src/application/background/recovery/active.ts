@@ -17,16 +17,32 @@ export function restoreGroupPolicies(
   ctx: BackgroundContext,
   groupStates: ReturnType<NonNullable<BackgroundContext['storage']>['loadGroupState']>
 ): void {
+  const now = Date.now();
   for (const state of groupStates) {
     const shard = ctx.shards[shardIndex(state.queue)];
     if (state.rateLimit !== null && state.rateDuration !== null) {
       shard.setGroupRateLimit(state.queue, state.groupId, state.rateLimit, state.rateDuration);
     }
     if (state.concurrencyLimit !== null) {
-      shard.setGroupConcurrency(state.queue, state.groupId, state.concurrencyLimit);
+      if (state.concurrencyExpiresAt === null || state.concurrencyExpiresAt > now) {
+        shard.setGroupConcurrency(
+          state.queue,
+          state.groupId,
+          state.concurrencyLimit,
+          state.concurrencyExpiresAt
+        );
+      } else {
+        ctx.storage?.removeGroupConcurrency(state.queue, state.groupId);
+      }
     }
     if (state.paused) shard.pauseGroup(state.queue, state.groupId);
-    ctx.registerQueueName(state.queue);
+    if (
+      shard.getGroupRateLimit(state.queue, state.groupId) !== null ||
+      shard.getGroupConcurrency(state.queue, state.groupId, now) !== null ||
+      shard.isGroupPaused(state.queue, state.groupId)
+    ) {
+      ctx.registerQueueName(state.queue);
+    }
   }
 }
 

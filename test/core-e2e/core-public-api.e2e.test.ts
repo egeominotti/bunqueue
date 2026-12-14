@@ -1,5 +1,6 @@
 import { beforeAll, describe, expect, test } from 'bun:test';
 import { runBunqueueContract } from './contracts/bunqueue-contract';
+import { runConcurrencyPoolContract } from './contracts/concurrency-pool-contract';
 import { runFlowProducerContract } from './contracts/flow-producer-contract';
 import { runJobContract } from './contracts/job-contract';
 import { runQueueControlContract } from './contracts/queue-control-contract';
@@ -9,6 +10,7 @@ import { runQueueEventsContract } from './contracts/queue-events-contract';
 import { runQueueFlowContract } from './contracts/queue-flow-contract';
 import { runQueueForwardContract } from './contracts/queue-forward-contract';
 import { runQueueGroupContract } from './contracts/queue-group-contract';
+import { runQueueGroupsV7Contract } from './contracts/queue-groups-v7-contract';
 import { runQueueLimitsWorkerContract } from './contracts/queue-limits-worker-contract';
 import { runQueueQueryContract } from './contracts/queue-query-contract';
 import { runSandboxedWorkerContract } from './contracts/sandboxed-worker-contract';
@@ -32,12 +34,14 @@ const CONTRACTS = [
   runQueueQueryContract,
   runQueueControlContract,
   runQueueLimitsWorkerContract,
+  runQueueGroupsV7Contract,
   runQueueCronContract,
   runQueueDlqContract,
   runQueueFlowContract,
   runQueueForwardContract,
   runFlowProducerContract,
   runWorkerContract,
+  runConcurrencyPoolContract,
   runSandboxedWorkerContract,
   runJobContract,
   runQueueEventsContract,

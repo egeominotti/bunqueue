@@ -50,6 +50,7 @@ export async function runExportsAndErrorsContract(
     ['CommandError', client.CommandError],
     ['CommandTimeoutError', client.CommandTimeoutError],
     ['ConnectionClosedError', client.ConnectionClosedError],
+    ['GroupMaxSizeExceededError', client.GroupMaxSizeExceededError],
     ['SerializationError', client.SerializationError],
   ] as const;
   for (const [name, Ctor] of sdkErrors) {
@@ -140,6 +141,27 @@ export async function runExportsAndErrorsContract(
     ensure(mt.THIRTY_MINUTES === 30 && mt.ONE_HOUR === 60 && mt.ONE_WEEK === 10_080, 'MT mid');
     ensure(mt.TWO_WEEKS === 20_160 && mt.ONE_MONTH === 80_640, 'MT long');
   });
+  tracker.callKey('GroupStatus', () => {
+    const gs = client.GroupStatus;
+    ensure(
+      gs.Waiting === 'waiting' &&
+        gs.Limited === 'limited' &&
+        gs.Maxed === 'maxed' &&
+        gs.Paused === 'paused',
+      `GroupStatus mismatch: ${JSON.stringify(gs)}`
+    );
+  });
+  tracker.callKey('SpanKind', () => {
+    const sk = client.SpanKind;
+    ensure(
+      sk.INTERNAL === 0 &&
+        sk.SERVER === 1 &&
+        sk.CLIENT === 2 &&
+        sk.PRODUCER === 3 &&
+        sk.CONSUMER === 4,
+      `SpanKind mismatch: ${JSON.stringify(sk)}`
+    );
+  });
   tracker.callKey('QueuePro', () => ensure(client.QueuePro === client.Queue, 'QueuePro'));
   tracker.callKey('WorkerPro', () => ensure(client.WorkerPro === client.Worker, 'WorkerPro'));
   tracker.callKey('QueueEventsPro', () =>
@@ -205,7 +227,7 @@ export async function runExportsAndErrorsContract(
   );
   try {
     const created = await tracker.invoke('Job', 'create', () =>
-      client.Job.create(queue, 'static-one', { v: 1 })
+      client.Job.create(queue, 'static-one', { v: 1 }, { group: { id: 'static-grp' } })
     );
     ensure(created.data.v === 1 && created.id.length > 0, 'Job.create failed');
     const bulk = await tracker.invoke('Job', 'createBulk', () =>
@@ -224,6 +246,16 @@ export async function runExportsAndErrorsContract(
       client.Job.fromJSON<{ v: number }>(queue, created.asJSON(), created.id)
     );
     ensure(revived.id === created.id && revived.data.v === 1, 'Job.fromJSON mismatch');
+    const cloned = tracker.call('Job', 'fromJob', () => client.Job.fromJob(queue, created));
+    ensure(
+      cloned !== created &&
+        cloned.id === created.id &&
+        cloned.name === created.name &&
+        cloned.data.v === 1 &&
+        cloned.gid === 'static-grp' &&
+        cloned.queueName === queue.name,
+      'Job.fromJob mismatch'
+    );
     await tracker.invoke('Job', 'addJobLog', () =>
       client.Job.addJobLog(queue, created.id, 'static-log-line')
     );

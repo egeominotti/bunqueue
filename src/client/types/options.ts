@@ -1,3 +1,5 @@
+import type { TelemetryJobOptions } from '../telemetry';
+
 export interface ParentOpts {
   id: string;
   queue: string;
@@ -91,4 +93,6 @@ export interface JobOptions {
   weight?: number;
   /** Optional capability/routing tags attached to the job (e.g. `['gpu:h100', 'region:eu']`). */
   tags?: string[];
+  /** Optional OpenTelemetry trace context propagation options. */
+  telemetry?: TelemetryJobOptions;
 }

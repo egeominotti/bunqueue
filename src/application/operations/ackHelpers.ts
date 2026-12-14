@@ -161,6 +161,7 @@ export function finalizeBatchAck<T>(
   for (let i = 0; i < jobCount; i++) {
     const { id: jobId, job, result } = extractedJobs[i];
     setDlqRetryState(job, null);
+    delete job.checkpointResult;
 
     // Release customId so it can be reused
     if (job.customId && ctx.customIdMap) {

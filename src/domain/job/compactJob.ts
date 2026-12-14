@@ -7,6 +7,7 @@ import type {
   RepeatConfig,
 } from '../types/jobs/model';
 import type { KeepJobsPolicy } from '../types/jobs/retention';
+import type { JobTelemetryOptions } from '../types/jobs/telemetry';
 import { decodeNativeMessagePack } from '../../shared/msgpack/decode';
 import { RawMsgpackData } from '../../shared/msgpack/rawData';
 import {
@@ -97,6 +98,8 @@ export class CompactJob {
   declare manuallyParked?: boolean;
   declare dynamicChildStartedAt?: number;
   declare processedBy?: string;
+  declare checkpointResult?: unknown;
+  declare readonly telemetry?: JobTelemetryOptions;
 
   constructor(
     id: JobId,
@@ -260,6 +263,8 @@ function materializeJobInternal(job: Job, mutableEmptyArrays: boolean): Job {
     durable: job.durable,
     ...(job.manuallyParked !== undefined && { manuallyParked: job.manuallyParked }),
     ...(job.processedBy !== undefined && { processedBy: job.processedBy }),
+    ...(job.checkpointResult !== undefined && { checkpointResult: job.checkpointResult }),
+    ...(job.telemetry !== undefined && { telemetry: job.telemetry }),
     timeline: job.timeline,
   };
   return plain;

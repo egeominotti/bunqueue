@@ -17,6 +17,7 @@ import {
   routeQueueControlCommand,
   routeDlqCommand,
   routeRateLimitCommand,
+  routeGroupAdminCommand,
   routeConfigCommand,
   routeCronCommand,
   routeMonitoringCommand,
@@ -102,6 +103,9 @@ export async function handleCommand(cmd: Command, ctx: HandlerContext): Promise<
     if (result) return result;
 
     result = await routeRateLimitCommand(cmd, ctx, reqId);
+    if (result) return result;
+
+    result = await routeGroupAdminCommand(cmd, ctx, reqId);
     if (result) return result;
 
     result = await routeConfigCommand(cmd, ctx, reqId);

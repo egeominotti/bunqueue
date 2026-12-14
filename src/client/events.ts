@@ -25,6 +25,8 @@ export type {
   DrainedEvent,
   DuplicatedEvent,
   FailedEvent,
+  GroupsPausedEvent,
+  GroupsResumedEvent,
   ProgressEvent,
   QueueEventsOptions,
   RemovedEvent,

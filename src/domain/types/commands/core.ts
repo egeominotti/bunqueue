@@ -1,5 +1,5 @@
 import type { AtomicFlowJobInput } from '../flow';
-import type { BackoffConfig, JobInput, KeepJobsPolicy } from '../job';
+import type { BackoffConfig, JobInput, JobTelemetryOptions, KeepJobsPolicy } from '../job';
 import type { GroupPullOptions } from '../group';
 import type { BaseCommand } from './base';
 
@@ -56,6 +56,7 @@ export interface PushCommand extends BaseCommand {
   readonly debounceId?: string;
   readonly debounceTtl?: number;
   readonly weight?: number;
+  readonly telemetry?: JobTelemetryOptions;
   readonly timestamp?: number;
 }
 

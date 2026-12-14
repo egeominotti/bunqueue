@@ -29,6 +29,7 @@ import { queueLog } from '../../shared/logger';
 import { detachClientJob, type ClientJobOwner } from '../clientOwnership';
 import type { DependencyResultTracker } from '../dependencyResultTracker';
 import { retirePreviousDeliveryLock } from './jobClaim';
+import { recordWakeAt } from './pullFilter';
 import { recordPreviousProcessedBy, restorePreviousProcessedBy } from './pullFinalization';
 import { persistRelease } from './releasePersistence';
 
@@ -112,8 +113,7 @@ export function tryDequeueNextJob(
     const idleRunAt = shard.idleRunAt(queue, now);
     if (idleRunAt !== undefined && (idleRunAt === null || !tags)) {
       if (idleRunAt !== null && (minWaiting === 0 || priorityQueue.size >= minWaiting)) {
-        const wakeAt = minWaiting > 0 ? idleRunAt : idleRunAt + minWaitMs;
-        scan.nextRunAt = scan.nextRunAt === null ? wakeAt : Math.min(scan.nextRunAt, wakeAt);
+        recordWakeAt(scan, minWaiting > 0 ? idleRunAt : idleRunAt + minWaitMs);
       }
       return { status: 'stop' };
     }
@@ -166,14 +166,14 @@ export function tryDequeueNextJob(
     if (!grouped && (!isReady(job, now) || (minWaitMs > 0 && job.runAt > now - minWaitMs))) {
       const delayed = priorityQueue.pop();
       if (delayed) scan.parked.push(delayed);
-      const eligibleAt = job.runAt + minWaitMs;
-      scan.nextRunAt = scan.nextRunAt === null ? eligibleAt : Math.min(scan.nextRunAt, eligibleAt);
+      recordWakeAt(scan, job.runAt + minWaitMs);
       continue;
     }
 
     // Capacity is consumed only after an eligible job has been found. The slot is
     // held by this job id: the job's release frees exactly this slot.
-    if (!shard.tryAcquireConcurrency(queue, job.id)) {
+    if (!shard.tryAcquireConcurrency(queue, job.id, now)) {
+      recordWakeAt(scan, shard.getConcurrencyExpiresAt(queue, now));
       ctx.dashboardEmit?.('concurrency:rejected', { queue });
       return { status: 'stop' };
     }
@@ -181,13 +181,8 @@ export function tryDequeueNextJob(
     if (!shard.tryAcquireRateLimit(queue, jobWeight, now)) {
       shard.releaseConcurrency(queue, job.id);
       const retryMs = shard.getRateLimitRetryAfter(queue, jobWeight, now);
-      if (retryMs > 0) {
-        const retryAt = now + retryMs;
-        scan.nextRunAt = scan.nextRunAt === null ? retryAt : Math.min(scan.nextRunAt, retryAt);
-      } else if ((shard.getRateLimit(queue)?.max ?? 0) > 0) {
-        const retryAt = now + 1;
-        scan.nextRunAt = scan.nextRunAt === null ? retryAt : Math.min(scan.nextRunAt, retryAt);
-      }
+      if (retryMs > 0) recordWakeAt(scan, now + retryMs);
+      else if ((shard.getRateLimit(queue)?.max ?? 0) > 0) recordWakeAt(scan, now + 1);
       ctx.dashboardEmit?.('ratelimit:rejected', { queue });
       return { status: 'stop' };
     }

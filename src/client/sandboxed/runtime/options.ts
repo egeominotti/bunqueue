@@ -15,6 +15,8 @@ import { fileURLToPath } from 'node:url';
 import { assertDuration, describeValue } from '../../../shared/durations';
 import { validateKeepJobs } from '../../../domain/types/jobs/retention';
 import { ceilAtLeast, coerceNumericString, isFiniteNumber } from '../../tcp/numeric';
+import type { JobTtlMap } from '../../types';
+import { validateWorkerTtl } from '../../worker/workerTtl';
 import type { SandboxedIsolationMode, SandboxedWorkerOptions } from '../types';
 
 /** Resolved durations in ms; 0 means disabled where the option allows it. */
@@ -124,6 +126,10 @@ export function resolveMaxRestarts(raw: unknown): number {
   }
   const message = `${OWNER}: maxRestarts must be a non-negative finite integer (got ${describeValue(value)})`;
   throw typeof value === 'number' ? new RangeError(message) : new TypeError(message);
+}
+
+export function resolveTtl(raw: unknown): number | JobTtlMap | undefined {
+  return validateWorkerTtl(raw, OWNER);
 }
 
 export function resolveSandboxedDurations(

@@ -173,6 +173,7 @@ in `0..1`), `ttl`, `timeout`,
 `debounceId`, `debounceTtl`, `weight` (positive safe integer cost for weighted
 queue/group/worker rate limiters; default `1`, omitted on wire when `1`),
 `stackTraceLimit`, `keepLogs`, `sizeLimit`,
+`telemetry` (`{ metadata?: string (<= 16384 chars), omitContext?: boolean }`; also accepted on `PUSHB` `JobInput` and `PUSHF` `AtomicFlowJobInput`),
 `timestamp`, `failParentOnFailure`, `removeDependencyOnFailure`,
 `ignoreDependencyOnFailure`, `continueParentOnFailure`.
 
@@ -293,7 +294,7 @@ for normal commands. `eventTypes` (optional, 1 to 32 event type names of 1 to
 64 characters, e.g. `["stalled"]`) limits the stream to those types; without it
 (absent or `null`) the connection receives every type. An invalid value is
 refused and leaves the previous subscription in place. Names are not checked against the broker's own types, so a
-type the broker never emits just never arrives. A broker older than the filter
+type the broker never emits just never arrives (including `groups:paused` and `groups:resumed`, which carry `event.groupId` and are also forwarded on HTTP SSE `/events`, `/events/queues/:queue`, and WebSocket `/ws` with `groups:*`). A broker older than the filter
 ignores the field and sends every type, so a client must still check
 `event.eventType`. Matching lifecycle events are server-initiated frames:
 
@@ -328,6 +329,7 @@ subscription automatically so clients do not need to send `UnsubscribeJobStream`
 | `ExtendLock`       | `id`, `token?`, `duration`                                                           | `{}`                                                            |
 | `ExtendLocks`      | `ids: []`, `tokens: []`, `durations: []`                                             | `{count}` (top-level)                                           |
 | `Progress`         | `id`, `progress` (0..100 by client convention; not server-enforced), `message?`      | `{}` (job MUST be active)                                       |
+| `UpdateResult`     | `id`, `result`, `token?`                                                             | `{applied: bool}` (top-level; lease-fenced active checkpoint)   |
 | `AddLog`           | `id`, `message`, `level?` (default `info`)                                           | `{data: {added}}` (**wrapped**; read back via `GetLogs`)        |
 | `ClearLogs`        | `id`, `keepLogs?`                                                                    | `{}`                                                            |
 | `StreamChunk`      | `id`, `data`, `event?` (default `chunk`, not `done`), `token?`                       | `{data: {seq, event, timestamp}}` (active job; lease-fenced)    |
@@ -351,10 +353,13 @@ Semantics a client MUST implement:
   permanent error loop.
 - `group`, when present, is
   `{concurrency?: positiveSafeInteger, limit?: {max: positiveSafeInteger,
-duration: positiveSafeInteger}}`. Omission means unlimited group concurrency
+duration: positiveSafeInteger}, batch?: {minSize: positiveSafeInteger, timeoutMs: nonNegSafeInteger}}`. Omission means unlimited group concurrency
   and no per-group rate window. These are broker defaults for every group, not
   client-local gates; stored group-specific overrides apply only when the
-  corresponding default is present.
+  corresponding default is present. On `PULLB`, `group.batch` (when `affinity` is
+  omitted) enables broker-side non-blocking per-group batching: groups with fewer
+  than `minSize` ready jobs are skipped without blocking other ready groups until
+  they reach `minSize` or `timeoutMs` elapses since their oldest ready job.
 - `minWaitMs` and `minWaiting`, when present, are optional non-negative safe
   integers (`0..Number.MAX_SAFE_INTEGER`, default `0`) that compose in `AND`.
   Clients SHOULD omit both fields when `0` or unset so older brokers keep
@@ -438,18 +443,19 @@ duration: positiveSafeInteger}}`. Omission means unlimited group concurrency
 ### 6.4 Control
 
 `Pause`/`Resume`/`IsPaused` (`{paused}` top-level), `Drain` (`{count}`),
-`Clean` (`grace`, `limit`, `state` → `{ids, count}`), `Obliterate`, `Cancel` (by
-`id`), `Discard` (`id`, `token?`), `Promote`, `PromoteJobs` (`queue`, `count?` →
+`Clean` (`grace`, `limit`, `state` -> `{ids, count}`), `Obliterate` (`queue`, `force?: bool`, `count?: nonNegFinite`; `force: false` rejects while active jobs exist), `Cancel` (by
+`id`), `Discard` (`id`, `token?`), `Promote`, `PromoteJobs` (`queue`, `count?` ->
 `{count}`), `MoveToWait` (= "retry job"), `MoveToDelayed`,
-`MoveToWaitingChildren` (`id`, `token?` → `{data: {moved: true}}`),
+`MoveToWaitingChildren` (`id`, `token?` -> `{data: {moved: true}}`),
 `ChangePriority`, `ChangeDelay`, `Update` (job data), `UpdateParent` (`childId`,
-`parentId`), `RemoveDeduplicationKey` (`queue`, `deduplicationId` →
-`{data: {count}}`), `RemoveJobDeduplicationKey` (`id` → `{data: {removed}}`),
-`SetStallConfig` (`queue`, `config` → `{}`), `GetStallConfig` (`queue` →
-`{config}` top-level), `GetFailedChildrenValues` (`id` → `{values}` top-level),
-`GetIgnoredChildrenFailures` (`id` → `{values}` top-level),
-`RemoveChildDependency` (`id` → `{removed}` top-level),
-`RemoveUnprocessedChildren` (`id` → `{}`).
+`parentId`), `RemoveDeduplicationKey` (`queue`, `deduplicationId` ->
+`{data: {count}}`), `RemoveJobDeduplicationKey` (`id` -> `{data: {removed}}`),
+`SetStallConfig` (`queue`, `config` -> `{}`), `GetStallConfig` (`queue` ->
+`{config}` top-level), `GetFailedChildrenValues` (`id` -> `{values}` top-level),
+`GetIgnoredChildrenFailures` (`id` -> `{values}` top-level),
+`RemoveChildDependency` (`id` -> `{removed}` top-level),
+`RemoveUnprocessedChildren` (`id` -> `{}`). Note: `Queue.getVersion()` uses the
+`Hello` handshake (`{server, version}`) in TCP mode rather than a separate command.
 
 `MoveToWait`, `MoveToDelayed`, `MoveToWaitingChildren`, `ChangeDelay`, and
 `Discard` accept `token?: string`. When the target is active and has a broker
@@ -477,26 +483,39 @@ TypeScript client does (`src/client/jobRemoval.ts`).
 
 #### Job groups
 
-All group getters and controls require `queue` and a normalized `groupId`,
-except `GetGroupsJobsCount`, which needs only `queue` and accepts compatibility
-field `maxCount?`:
+Group getters, controls, discovery, metadata, deletion, and repair commands require `queue`
+(and a normalized `groupId` where noted):
 
-| Command                  | Additional request fields | Wrapped `data` response            |
-| ------------------------ | ------------------------- | ---------------------------------- |
-| `GetGroupJobsCount`      | -                         | `{count}`                          |
-| `GetGroupsJobsCount`     | `maxCount?`               | `{count}`                          |
-| `GetGroupActiveCount`    | -                         | `{count}`                          |
-| `SetGroupRateLimit`      | `max`, `duration`         | none                               |
-| `GetGroupRateLimit`      | -                         | `{limit: {max, duration} \| null}` |
-| `RemoveGroupRateLimit`   | -                         | `{removed: 0 \| 1}`                |
-| `GetGroupRateLimitTtl`   | `maxJobs?`                | `{ttl}`                            |
-| `SetGroupConcurrency`    | `concurrency`             | none                               |
-| `GetGroupConcurrency`    | -                         | `{concurrency: number \| null}`    |
-| `RemoveGroupConcurrency` | -                         | `{removed: 0 \| 1}`                |
-| `PauseGroup`             | -                         | `{changed: boolean}`               |
-| `ResumeGroup`            | -                         | `{changed: boolean}`               |
-| `IsGroupPaused`          | -                         | `{paused: boolean}`                |
-| `RateLimitGroup`         | `duration`                | none                               |
+| Command                        | Additional request fields                 | Response (`data` wrapped unless noted)                       |
+| ------------------------------ | ----------------------------------------- | ------------------------------------------------------------ |
+| `GetGroupJobsCount`            | `groupId`                                 | `{count}`                                                    |
+| `GetGroupsJobsCount`           | `maxCount?`                               | `{count}`                                                    |
+| `GetGroupActiveCount`          | `groupId`                                 | `{count}`                                                    |
+| `SetGroupRateLimit`            | `groupId`, `max`, `duration`              | none                                                         |
+| `GetGroupRateLimit`            | `groupId`                                 | `{limit: {max, duration} \| null}`                           |
+| `RemoveGroupRateLimit`         | `groupId`                                 | `{removed: 0 \| 1}`                                          |
+| `GetGroupRateLimitTtl`         | `groupId`, `maxJobs?`                     | `{ttl}`                                                      |
+| `SetGroupConcurrency`          | `groupId`, `concurrency`, `ttlSeconds?`   | none                                                         |
+| `GetGroupConcurrency`          | `groupId`                                 | `{concurrency: number \| null}`                              |
+| `RemoveGroupConcurrency`       | `groupId`                                 | `{removed: 0 \| 1}`                                          |
+| `PauseGroup`                   | `groupId`                                 | `{changed: boolean}` (emits `groups:paused` when `true`)     |
+| `ResumeGroup`                  | `groupId`                                 | `{changed: boolean}` (emits `groups:resumed` when `true`)    |
+| `IsGroupPaused`                | `groupId`                                 | `{paused: boolean}`                                          |
+| `RateLimitGroup`               | `groupId`, `duration`                     | none                                                         |
+| `GetGroups`                    | `start?`, `end?`                          | `{groups: {id, status}[]}`                                   |
+| `GetGroupsByStatus`            | `status`, `start?`, `end?`                | `{groups: {id, count}[]}`                                    |
+| `GetGroupsCount`               | -                                         | `{count}`                                                    |
+| `GetGroupsCountByStatus`       | -                                         | `{counts: {limited, maxed, paused, waiting}}`                |
+| `GetGroupStatus`               | `groupId`                                 | `{status: GroupStatus \| null}`                              |
+| `GetGroupJobs`                 | `groupId`, `start?`, `end?`               | `{jobs: []}` (**top-level**)                                 |
+| `GetCountsPerPriorityForGroup` | `groupId`, `priorities?: number[]`        | `{counts: Record<string, number>}`                           |
+| `DeleteGroup`                  | `groupId`                                 | none                                                         |
+| `DeleteGroups`                 | -                                         | none                                                         |
+| `GetGroupMeta`                 | `groupId`                                 | `{meta: {concurrency?, limit?}}`                             |
+| `RemoveGroupMeta`              | `groupId`                                 | `{removed: 0 \| 1}`                                          |
+| `RemoveOrphanedJobs`           | `count?`, `limit?`                        | `{removed: number}`                                          |
+| `RepairMaxedGroup`             | `groupId`, `concurrency?`                 | none                                                         |
+| `RepairStalledKey`             | -                                         | none                                                         |
 
 `max`, `duration`, and `concurrency` are positive safe integers. Group depth
 counts waiting, prioritized, and delayed grouped jobs, excluding active jobs.
@@ -562,7 +581,7 @@ entries.
   read). Non-finite or non-positive values degrade to the defaults (1s
   window, permanent) instead of failing the command. Older servers ignore
   both fields. `RateLimitClear` clears the limit.
-  `SetConcurrency`/`ClearConcurrency` use `limit`.
+  `SetConcurrency`/`ClearConcurrency` use `limit` (`SetConcurrency` also accepts optional `ttlSeconds`, a positive finite number).
   `GetQueueLimits` (`queue`, `maxJobs?`) → `{data: {limits}}`.
 - `ListWorkers` → `{data: {workers}}`; `Stats` → `{stats}`; legacy broker-wide
   `Metrics` → `{metrics}`. Queue-scoped
@@ -604,7 +623,8 @@ Top-level: `IsPaused → paused`, `CronGet → cron`, `CronList → crons`,
 `GetJobCounts → counts`, `GetCountsPerPriority → queue+counts`,
 `GetStallConfig`/`GetDlqConfig` → `config`,
 `GetFailedChildrenValues`/`GetIgnoredChildrenFailures → values`,
-`RemoveChildDependency → removed`.
+`RemoveChildDependency → removed`, `GetGroupJobs → jobs`,
+`UpdateResult → applied`.
 
 There is no general rule; the wrapping above is historical and normative.
 

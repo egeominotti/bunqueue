@@ -4,12 +4,12 @@
  */
 
 import { getSharedManager } from '../manager';
+import type { GroupPullOptions } from '../../domain/types/group';
 import type { Job as InternalJob } from '../../domain/types/job';
 import type { PullFilterOptions } from '../../domain/types/pullFilter';
 import { LOCK_TIMEOUT_MESSAGES, LockTimeoutError } from '../../shared/lockError';
 import { isTransientError, isTransientReply } from '../job-wait/types';
 import type { TcpConnection } from './types';
-import type { GroupWorkerOptions } from '../types';
 import { parseJobFromResponse } from './jobParser';
 
 /**
@@ -67,7 +67,7 @@ export interface PullConfig {
   readonly pollTimeout: number;
   /** Lock TTL in ms to request from the server on a lock-based pull. */
   readonly lockDuration?: number;
-  readonly group?: GroupWorkerOptions;
+  readonly group?: GroupPullOptions;
   readonly pullFilter?: PullFilterOptions;
 }
 

@@ -1,4 +1,5 @@
 import type { TransactionSQL } from 'bun';
+import type { ObliterateOptions } from '../../../domain/types/group';
 import { jobId } from '../../../domain/types/job';
 import { databaseNow, recordPostgresEvent, type PostgresContext } from './context';
 import {
@@ -80,7 +81,8 @@ export async function drainPostgresQueue(ctx: PostgresContext, queue: string): P
 
 export async function obliteratePostgresQueue(
   ctx: PostgresContext,
-  queue: string
+  queue: string,
+  opts?: ObliterateOptions
 ): Promise<number> {
   return await ctx.sql.begin(async (tx) => {
     await lockPostgresQueueLifecycleExclusive(tx, ctx, queue);
@@ -95,6 +97,17 @@ export async function obliteratePostgresQueue(
       WHERE namespace = ${ctx.config.namespace} AND queue = ${queue}
       FOR UPDATE
     `;
+    if (opts?.force === false) {
+      const [activeCheck] = await tx<{ has_active: boolean }[]>`
+        SELECT EXISTS (
+          SELECT 1 FROM bunqueue_jobs
+          WHERE namespace = ${ctx.config.namespace} AND queue = ${queue} AND state = 'active'
+        ) AS has_active
+      `;
+      if (activeCheck?.has_active) {
+        throw new Error('Cannot obliterate queue with active jobs');
+      }
+    }
     const candidates = await tx<{ id: string }[]>`
       SELECT id FROM (
         SELECT id FROM bunqueue_jobs

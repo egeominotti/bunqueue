@@ -5,9 +5,9 @@ import type { StallConfig } from '../../domain/types/stall';
 import type { DlqConfig } from '../../domain/types/dlq';
 import { processingShardIndex, shardIndex } from '../../shared/hash';
 import { withWriteLock } from '../../shared/lock';
-import { QueueManagerLimits } from './limits';
+import { QueueManagerGroupAdmin } from './groupAdmin';
 
-export class QueueManagerConfiguration extends QueueManagerLimits {
+export class QueueManagerConfiguration extends QueueManagerGroupAdmin {
   getDeduplicationJobId(queue: string, key: string): string | null {
     return this.shards[shardIndex(queue)].getUniqueKeyEntry(queue, key)?.jobId ?? null;
   }

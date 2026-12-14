@@ -1,5 +1,4 @@
 import type { Job as DomainJob } from '../../../domain/types/job';
-import { safeTimeout } from '../../../shared/timers';
 import type { Job } from '../../types';
 import { safeEmitWorkerEvent } from '../../worker/safeEmit';
 import type { IPCResponse, SandboxControlFlowKind, WorkerProcess } from '../types';
@@ -11,22 +10,21 @@ import {
   enqueueWorkerIpc,
   handleLegacyIpcFrame,
   initWorkerJobFields,
-  resolveEffectiveTimeout,
   type FailDetails,
 } from './dispatchHelpers';
 import { log } from './log';
 import { SandboxedPool } from './pool';
-import { executeSandboxRpc, settleSandboxControlFlow } from './rpcHandler';
+import {
+  applySandboxFailOutcome,
+  createSettlementContext,
+  dispatchSandboxRpc,
+  settleSandboxControlFlow,
+  type SettlementContext,
+} from './controlFlow';
+import { armSandboxJobTimers } from './ttl';
+import { startSandboxedSpan } from '../../telemetryHelpers';
 
 export type { FailDetails };
-
-interface SettlementContext {
-  readonly job: DomainJob;
-  readonly token: string | undefined;
-  readonly outcomeController: AbortController | null;
-  readonly outcomeSignal: AbortSignal | undefined;
-  readonly shouldAbandon: () => boolean;
-}
 
 export abstract class SandboxedDispatch<T = unknown> extends SandboxedPool<T> {
   protected dispatch(worker: WorkerProcess, job: DomainJob, token: string | null): void {
@@ -34,14 +32,10 @@ export abstract class SandboxedDispatch<T = unknown> extends SandboxedPool<T> {
     this.hasProcessedSinceDrain = true;
     const deliveryId = ++this.nextDeliveryId;
     initWorkerJobFields(worker, job, token, deliveryId);
-
-    const effectiveTimeout = resolveEffectiveTimeout(this.options.timeout, job);
-    if (effectiveTimeout !== null) {
-      worker.timeoutId = safeTimeout(() => {
-        void this.trackOutcome(this.handleTimeout(worker, job, effectiveTimeout));
-      }, effectiveTimeout);
-    }
-
+    worker.telemetrySpan = startSandboxedSpan(this.telemetry, this.queueKey, job);
+    armSandboxJobTimers(worker, job, deliveryId, this.options, (w, j, ms, customError) => {
+      void this.trackOutcome(this.handleTimeout(w, j, ms, customError));
+    });
     const jobIdStr = String(job.id);
     this.emitSafe(
       'active',
@@ -51,6 +45,8 @@ export abstract class SandboxedDispatch<T = unknown> extends SandboxedPool<T> {
     );
     if (this.isForceStopping() || worker.terminated || worker.currentJob !== job) {
       if (this.isForceStopping() && worker.currentJob === job) this.resetWorkerState(worker);
+      else if (worker.currentJob === job && !worker.settling)
+        worker.telemetrySpan?.finish('aborted');
       return;
     }
 
@@ -75,7 +71,11 @@ export abstract class SandboxedDispatch<T = unknown> extends SandboxedPool<T> {
     const currentJob = worker.currentJob;
     switch (message.type) {
       case 'result':
-        void this.trackOutcome(this.complete(worker, message.result));
+        void this.trackOutcome(
+          worker.ttlError
+            ? this.fail(worker, worker.ttlError)
+            : this.complete(worker, message.result)
+        );
         break;
       case 'error':
       case 'fail':
@@ -117,27 +117,22 @@ export abstract class SandboxedDispatch<T = unknown> extends SandboxedPool<T> {
   }
 
   private handleRpcMessage(worker: WorkerProcess, job: DomainJob, message: IPCResponse): void {
-    const rpcCtx = {
-      worker,
-      domainJob: job,
-      ops: this.ops,
-      outcomeController: this.outcomeAbort,
-      removeOnComplete: this.options.removeOnComplete,
-      removeOnFail: this.options.removeOnFail,
-      createEventJob: (j: DomainJob, t?: string) => this.createEventJob(j, t),
-      emitProgress: (j: DomainJob, p: unknown) =>
-        this.emitSafe('progress', 'progress-listener', String(j.id), this.createEventJob(j), p),
-    };
-    if (message.method === 'stream' || message.method === 'updateProgress') {
-      this.enqueueIpc(worker, job, () => executeSandboxRpc(rpcCtx, message));
-    } else {
-      const pending = (worker.pendingRpc ??= new Set());
-      const rpcPromise = executeSandboxRpc(rpcCtx, message).finally(() => {
-        pending.delete(rpcPromise);
-      });
-      pending.add(rpcPromise);
-      void this.trackOutcome(rpcPromise);
-    }
+    dispatchSandboxRpc({
+      rpcCtx: {
+        worker,
+        domainJob: job,
+        ops: this.ops,
+        outcomeController: this.outcomeAbort,
+        removeOnComplete: this.options.removeOnComplete,
+        removeOnFail: this.options.removeOnFail,
+        createEventJob: (j: DomainJob, t?: string) => this.createEventJob(j, t),
+        emitProgress: (j: DomainJob, p: unknown) =>
+          this.emitSafe('progress', 'progress-listener', String(j.id), this.createEventJob(j), p),
+      },
+      message,
+      enqueueIpc: (w, j, t, s) => this.enqueueIpc(w, j, t, s),
+      trackOutcome: (p) => this.trackOutcome(p),
+    });
   }
 
   protected complete(worker: WorkerProcess, result: unknown): Promise<void> {
@@ -177,27 +172,23 @@ export abstract class SandboxedDispatch<T = unknown> extends SandboxedPool<T> {
   protected fail(worker: WorkerProcess, error: string, details?: FailDetails): Promise<void> {
     return this.runSettlement(worker, true, 'Failed to mark job as failed', 'fail', async (ctx) => {
       if (this.applyManualOutcome(worker, ctx) || ctx.shouldAbandon()) return;
-      const applied = await this.ops.fail(ctx.job.id, error, ctx.token, {
-        shouldAbandon: ctx.shouldAbandon,
-        abortController: ctx.outcomeController ?? undefined,
-        removeOnFail: this.options.removeOnFail,
-        unrecoverable: details?.unrecoverable,
-        stack: details?.stack,
-      });
-      if (applied && !ctx.outcomeSignal?.aborted) this.emitJobFailed(ctx.job, error, details);
+      if (await applySandboxFailOutcome(this.ops, ctx, error, this.options.removeOnFail, details)) {
+        this.emitJobFailed(ctx.job, error, details, worker);
+      }
     });
   }
 
   protected async handleTimeout(
     worker: WorkerProcess,
     job: DomainJob,
-    timeoutMs: number
+    timeoutMs: number,
+    customErrorMessage?: string
   ): Promise<void> {
     if (worker.currentJob !== job || worker.settling) return;
     worker.ipcCancelled = true;
     worker.terminated = true;
     worker.worker.terminate(true);
-    const errorMessage = `Job timed out after ${timeoutMs}ms`;
+    const errorMessage = customErrorMessage ?? `Job timed out after ${timeoutMs}ms`;
     try {
       await this.runSettlement(
         worker,
@@ -206,12 +197,11 @@ export abstract class SandboxedDispatch<T = unknown> extends SandboxedPool<T> {
         'timeout-fail',
         async (ctx) => {
           if (ctx.shouldAbandon()) return;
-          const applied = await this.ops.fail(ctx.job.id, errorMessage, ctx.token, {
-            shouldAbandon: ctx.shouldAbandon,
-            abortController: ctx.outcomeController ?? undefined,
-            removeOnFail: this.options.removeOnFail,
-          });
-          if (applied && !ctx.outcomeSignal?.aborted) this.emitJobFailed(ctx.job, errorMessage);
+          if (
+            await applySandboxFailOutcome(this.ops, ctx, errorMessage, this.options.removeOnFail)
+          ) {
+            this.emitJobFailed(ctx.job, errorMessage, undefined, worker);
+          }
         }
       );
     } finally {
@@ -230,15 +220,7 @@ export abstract class SandboxedDispatch<T = unknown> extends SandboxedPool<T> {
     if (!job || worker.settling) return;
     worker.settling = true;
     this.settlingWorkers.add(worker);
-    const outcomeController = this.outcomeAbort;
-    const outcomeSignal = outcomeController?.signal;
-    const ctx: SettlementContext = {
-      job,
-      token: worker.currentToken ?? undefined,
-      outcomeController,
-      outcomeSignal,
-      shouldAbandon: () => worker.lockLost || Boolean(outcomeSignal?.aborted),
-    };
+    const ctx = createSettlementContext(worker, job, this.outcomeAbort);
     clearWorkerTimer(worker);
     try {
       const drain = drainWorkerIpc(worker, drainIpc);
@@ -246,7 +228,7 @@ export abstract class SandboxedDispatch<T = unknown> extends SandboxedPool<T> {
       worker.outcomeInFlight = true;
       await fn(ctx);
     } catch (error) {
-      if (!outcomeSignal?.aborted) this.reportOpError(errorMsg, context, String(job.id), error);
+      if (!ctx.outcomeSignal?.aborted) this.reportOpError(errorMsg, context, String(job.id), error);
     } finally {
       this.settlingWorkers.delete(worker);
       this.resetWorkerState(worker);
@@ -258,11 +240,12 @@ export abstract class SandboxedDispatch<T = unknown> extends SandboxedPool<T> {
     if (!manual) return false;
     if (ctx.outcomeSignal?.aborted) return true;
     if (manual.kind === 'completed') this.emitJobCompleted(worker, ctx.job, manual.value);
-    else if (manual.kind === 'failed') this.emitJobFailed(ctx.job, manual.error);
+    else if (manual.kind === 'failed') this.emitJobFailed(ctx.job, manual.error, undefined, worker);
     return true;
   }
 
   private emitJobCompleted(worker: WorkerProcess, job: DomainJob, result: unknown): void {
+    worker.telemetrySpan?.finish('completed');
     this.processedCount++;
     if (!worker.crashed && !worker.terminated) worker.consecutiveCrashes = 0;
     const eventJob = this.createEventJob(job);
@@ -270,9 +253,15 @@ export abstract class SandboxedDispatch<T = unknown> extends SandboxedPool<T> {
     this.emitSafe('completed', 'completed-listener', String(job.id), eventJob, result);
   }
 
-  protected emitJobFailed(job: DomainJob, error: string | Error, details?: FailDetails): void {
+  protected emitJobFailed(
+    job: DomainJob,
+    error: string | Error,
+    details?: FailDetails,
+    worker?: WorkerProcess
+  ): void {
     this.failedCount++;
     const err = error instanceof Error ? error : buildFailureError(error, details);
+    worker?.telemetrySpan?.finish('failed', err);
     const eventJob = this.createEventJob(job);
     (eventJob as { failedReason?: string }).failedReason = err.message;
     this.emitSafe('failed', 'failed-listener', String(job.id), eventJob, err);
@@ -288,8 +277,13 @@ export abstract class SandboxedDispatch<T = unknown> extends SandboxedPool<T> {
     this.safeEmitError(Object.assign(error, { context, jobId }));
   }
 
-  private enqueueIpc(worker: WorkerProcess, job: DomainJob, task: () => Promise<void>): void {
-    enqueueWorkerIpc(worker, job, this.outcomeAbort?.signal, task);
+  private enqueueIpc(
+    worker: WorkerProcess,
+    job: DomainJob,
+    task: () => Promise<void>,
+    onSkipped?: () => void
+  ): void {
+    enqueueWorkerIpc(worker, job, this.outcomeAbort?.signal, task, onSkipped);
   }
 
   protected abstract handleTimeoutRespawn(worker: WorkerProcess, timeoutMs: number): void;

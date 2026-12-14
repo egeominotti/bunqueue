@@ -16,6 +16,7 @@ import { TriggerManager } from './triggers';
 import { TtlChecker } from './ttl';
 import type { BunqueueMiddleware, BunqueueOptions } from './types';
 import { resolveBunqueueFeatures } from './validation';
+import { persistJobCheckpoint } from '../worker/checkpointHook';
 import { resolveProcessorResult } from '../worker/processorResult';
 
 /** Closing a Worker whose construction is being rolled back is best-effort. */
@@ -122,6 +123,7 @@ export abstract class BunqueueRuntime<T, R, N extends string = string> {
       defaultJobOptions: options.defaultJobOptions,
       autoBatch: options.autoBatch,
       prefixKey: options.prefixKey,
+      telemetry: options.telemetry,
     };
   }
 
@@ -132,6 +134,7 @@ export abstract class BunqueueRuntime<T, R, N extends string = string> {
       embedded: options.embedded,
       dataPath: options.dataPath,
       concurrency: options.concurrency,
+      concurrencyPool: options.concurrencyPool,
       autorun: options.autorun,
       heartbeatInterval: options.heartbeatInterval,
       lockRenewTime: options.lockRenewTime,
@@ -145,6 +148,7 @@ export abstract class BunqueueRuntime<T, R, N extends string = string> {
       removeOnFail: options.removeOnFail,
       settings: options.settings,
       prefixKey: options.prefixKey,
+      telemetry: options.telemetry,
     };
   }
 
@@ -207,10 +211,17 @@ export abstract class BunqueueRuntime<T, R, N extends string = string> {
   ): Promise<R> {
     if (abortController.signal.aborted) return Promise.reject(new Error('Job cancelled'));
     const publicJob = job as unknown as Job<T, R, N>;
+    const resolveOpts = {
+      onEmit: (val: R) => {
+        (job as { returnvalue?: unknown }).returnvalue = val;
+      },
+      onNext: (val: R) => persistJobCheckpoint(job, val),
+    };
     if (this.middlewares.length === 0) {
       return resolveProcessorResult(
         this.baseProcessor(job, { signal: abortController.signal }),
-        abortController.signal
+        abortController.signal,
+        resolveOpts
       );
     }
     let index = 0;
@@ -219,7 +230,8 @@ export abstract class BunqueueRuntime<T, R, N extends string = string> {
       if (index < this.middlewares.length) return this.middlewares[index++](publicJob, next);
       return resolveProcessorResult(
         this.baseProcessor(job, { signal: abortController.signal }),
-        abortController.signal
+        abortController.signal,
+        resolveOpts
       );
     };
     return next();

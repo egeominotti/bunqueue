@@ -59,33 +59,42 @@ function defaultSerialization<T>(
   id: string,
   name: string,
   getData: () => T,
+  getGid: () => string | undefined,
   queueName: string,
   timestamp: number
 ): Pick<Job<T>, 'toJSON' | 'asJSON'> {
   return {
-    toJSON: () => ({
-      id,
-      name,
-      data: getData(),
-      opts: {},
-      progress: 0,
-      delay: 0,
-      timestamp,
-      attemptsMade: 0,
-      stacktrace: null,
-      queueQualifiedName: `bull:${queueName}`,
-    }),
-    asJSON: () => ({
-      id,
-      name,
-      data: JSON.stringify(getData()),
-      opts: '{}',
-      progress: '0',
-      delay: '0',
-      timestamp: String(timestamp),
-      attemptsMade: '0',
-      stacktrace: null,
-    }),
+    toJSON: () => {
+      const gid = getGid();
+      return {
+        id,
+        name,
+        data: getData(),
+        opts: {},
+        progress: 0,
+        delay: 0,
+        timestamp,
+        attemptsMade: 0,
+        stacktrace: null,
+        queueQualifiedName: `bull:${queueName}`,
+        ...(gid !== undefined ? { gid } : {}),
+      };
+    },
+    asJSON: () => {
+      const gid = getGid();
+      return {
+        id,
+        name,
+        data: JSON.stringify(getData()),
+        opts: '{}',
+        progress: '0',
+        delay: '0',
+        timestamp: String(timestamp),
+        attemptsMade: '0',
+        stacktrace: null,
+        ...(gid !== undefined ? { gid } : {}),
+      };
+    },
   };
 }
 
@@ -157,9 +166,17 @@ export function createFlowJobObject<T, R = unknown, N extends string = string>(
       processedBy: undefined,
       deduplicationId: undefined,
       repeatJobKey: undefined,
+      gid: undefined,
       attemptsStarted: 0,
       ...coreMethods,
-      ...defaultSerialization(id, name, () => result.data, queueName, timestamp),
+      ...defaultSerialization(
+        id,
+        name,
+        () => result.data,
+        () => result.gid,
+        queueName,
+        timestamp
+      ),
       ...buildFlowJobMoveMethods(runtime),
     },
     Job.prototype

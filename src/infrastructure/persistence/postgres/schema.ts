@@ -4,7 +4,7 @@ import { POSTGRES_GROUP_SCHEMA } from './groupSchema';
 import { POSTGRES_JOB_STREAM_SCHEMA } from './jobStreamSchema';
 import { POSTGRES_METRIC_PENDING_SCHEMA } from './metricSchema';
 
-export const POSTGRES_SCHEMA_VERSION = 28;
+export const POSTGRES_SCHEMA_VERSION = 29;
 /** Minimum broker schema version compatible with this schema during expand-and-contract rolling upgrades. */
 export const POSTGRES_MIN_COMPATIBLE_SCHEMA_VERSION = POSTGRES_SCHEMA_VERSION;
 
@@ -226,6 +226,7 @@ CREATE TABLE IF NOT EXISTS bunqueue_queue_state (
   rate_expires_at BIGINT,
   rate_count BIGINT NOT NULL DEFAULT 0,
   concurrency_limit INTEGER,
+  concurrency_expires_at BIGINT,
   stall_config BYTEA,
   dlq_config BYTEA,
   group_sequence BIGINT NOT NULL DEFAULT 0,
@@ -234,6 +235,7 @@ CREATE TABLE IF NOT EXISTS bunqueue_queue_state (
 
 ALTER TABLE bunqueue_queue_state
   ADD COLUMN IF NOT EXISTS rate_expires_at BIGINT,
+  ADD COLUMN IF NOT EXISTS concurrency_expires_at BIGINT,
   ADD COLUMN IF NOT EXISTS group_sequence BIGINT NOT NULL DEFAULT 0,
   ALTER COLUMN rate_limit TYPE BIGINT USING rate_limit::bigint,
   ALTER COLUMN rate_count TYPE BIGINT USING rate_count::bigint;

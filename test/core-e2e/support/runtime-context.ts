@@ -1,7 +1,9 @@
 import type {
   Bunqueue,
+  ConcurrencyPool,
   FlowProducer,
   Forwarder,
+  GroupStatus,
   Queue,
   QueueEvents,
   QueueEventsProducer,
@@ -19,6 +21,8 @@ import type { Engine } from '../../../src/client/workflow';
 export interface ClientModule {
   Queue: typeof Queue;
   Worker: typeof Worker;
+  ConcurrencyPool: typeof ConcurrencyPool;
+  GroupStatus: typeof GroupStatus;
   FlowProducer: typeof FlowProducer;
   Bunqueue: typeof Bunqueue;
   QueueEvents: typeof QueueEvents;

@@ -1,16 +1,23 @@
 import { getGroupFifoOrder, setGroupFifoOrder } from '../job/groupFifoOrder';
+import type { GroupBatchPullOptions } from '../types/group';
 import { type Job, isExpired, isReady } from '../types/job';
 import { resolveJobWeight } from '../types/jobWeight';
 import { jobMatchesPullTags } from '../types/pullFilter';
+import { evaluateGroupLaneBatch } from './groupSchedulerBatch';
 import { IndexedPriorityQueue } from './priorityQueue';
 import {
+  attachGroupLane,
+  compactGroupState,
   compareGroupFifoEntries,
-  compareGroupWakeEntries,
+  countGroupJobPriorities,
+  createGroupQueueState,
+  detachGroupLane,
+  listGroupJobs,
+  listPendingGroupEntries,
   nextGroupCheckAt,
   orderedGroupClone,
   type GroupCandidate,
   type GroupEligibility,
-  type GroupLane,
   type GroupQueueState,
 } from './groupSchedulerOrder';
 import { delayedWakeAt, minWakeAt, peekPlainCandidate } from './groupSchedulerPeek';
@@ -47,7 +54,7 @@ export class GroupScheduler {
     }
     if (!state) {
       if (!job.groupId) return false;
-      state = this.createState();
+      state = createGroupQueueState();
       this.queues.set(queue, state);
       for (const current of primaryJobs()) {
         this.assignFifoOrder(current);
@@ -72,7 +79,7 @@ export class GroupScheduler {
     } else {
       const lane = state.lanes.get(placement.groupId);
       lane?.jobs.remove(job.id);
-      if (lane?.jobs.isEmpty) this.detachLane(state, placement.groupId, lane);
+      if (lane?.jobs.isEmpty) detachGroupLane(state, placement.groupId, lane);
     }
     state.placements.delete(job.id);
     state.jobs.delete(job.id);
@@ -100,12 +107,14 @@ export class GroupScheduler {
     eligibility: (groupId: string, cost?: number) => GroupEligibility,
     affinity?: string | null,
     minWaitMs = 0,
-    tags?: readonly string[]
+    tags?: readonly string[],
+    batch?: GroupBatchPullOptions
   ): GroupCandidate {
     const state = this.queues.get(queue);
     if (!state) return { job: null, nextRunAt: null };
     const cutoff = minWaitMs > 0 ? now - minWaitMs : now;
     const reqTags = tags && tags.length > 0 ? tags : undefined;
+    const activeBatch = affinity === undefined ? batch : undefined;
     while (true) {
       this.promoteDue(state, now);
 
@@ -147,8 +156,28 @@ export class GroupScheduler {
             continue;
           }
           const status = eligibility(groupId, resolveJobWeight(job));
-          if (status.eligible) return { job, nextRunAt };
-          nextRunAt = minWakeAt(nextRunAt, status.retryAt);
+          if (!status.eligible) {
+            nextRunAt = minWakeAt(nextRunAt, status.retryAt);
+            groupId = lane.next;
+            continue;
+          }
+          if (activeBatch && !isExpired(job, now)) {
+            const check = evaluateGroupLaneBatch(
+              state,
+              lane,
+              job,
+              now,
+              activeBatch,
+              minWaitMs,
+              reqTags
+            );
+            if (!check.ready) {
+              nextRunAt = minWakeAt(nextRunAt, check.nextRunAt);
+              groupId = lane.next;
+              continue;
+            }
+          }
+          return { job, nextRunAt };
         }
         groupId = lane.next;
       }
@@ -170,36 +199,32 @@ export class GroupScheduler {
     return this.queues.get(queue)?.groupedCount ?? 0;
   }
 
+  getPendingGroupEntries(queue: string): Array<{ id: string; count: number }> {
+    return listPendingGroupEntries(this.queues.get(queue));
+  }
+
+  getGroupJobs(queue: string, groupId: string, start = 0, end = -1): Job[] {
+    return listGroupJobs(this.queues.get(queue), groupId, start, end);
+  }
+
+  getCountsPerPriorityForGroup(
+    queue: string,
+    groupId: string,
+    priorities?: readonly number[]
+  ): Record<string, number> {
+    return countGroupJobPriorities(this.queues.get(queue), groupId, priorities);
+  }
+
   clearQueue(queue: string): void {
     this.queues.delete(queue);
   }
 
   compact(staleThreshold = 0.2): void {
-    for (const state of this.queues.values()) {
-      if (state.plain.needsCompaction(staleThreshold)) state.plain.compact();
-      if (state.delayed.needsCompaction(staleThreshold)) state.delayed.compact();
-      for (const lane of state.lanes.values()) {
-        if (lane.jobs.needsCompaction(staleThreshold)) lane.jobs.compact();
-      }
-    }
+    for (const state of this.queues.values()) compactGroupState(state, staleThreshold);
   }
 
   clear(): void {
     this.queues.clear();
-  }
-
-  private createState(): GroupQueueState {
-    return {
-      jobs: new Map(),
-      placements: new Map(),
-      plain: new IndexedPriorityQueue(),
-      delayed: new IndexedPriorityQueue(undefined, compareGroupWakeEntries, getGroupFifoOrder),
-      lanes: new Map(),
-      groupCounts: new Map(),
-      groupedCount: 0,
-      cursor: null,
-      rotationSize: 0,
-    };
   }
 
   private insertTracked(state: GroupQueueState, job: Job, now: number): void {
@@ -245,7 +270,7 @@ export class GroupScheduler {
     }
     lane.jobs.push(orderedGroupClone(job));
     state.placements.set(job.id, { kind: 'group', groupId: job.groupId });
-    if (!lane.inRotation) this.attachLane(state, job.groupId, lane);
+    if (!lane.inRotation) attachGroupLane(state, job.groupId, lane);
   }
 
   private demoteReady(state: GroupQueueState, job: Job): void {
@@ -255,44 +280,11 @@ export class GroupScheduler {
     } else if (placement?.kind === 'group') {
       const lane = state.lanes.get(placement.groupId);
       lane?.jobs.remove(job.id);
-      if (lane?.jobs.isEmpty) this.detachLane(state, placement.groupId, lane);
+      if (lane?.jobs.isEmpty) detachGroupLane(state, placement.groupId, lane);
     } else {
       return;
     }
     state.delayed.push(orderedGroupClone(job, nextGroupCheckAt(job)));
     state.placements.set(job.id, { kind: 'delayed' });
-  }
-
-  private attachLane(state: GroupQueueState, groupId: string, lane: GroupLane): void {
-    if (state.cursor === null) {
-      lane.previous = groupId;
-      lane.next = groupId;
-      state.cursor = groupId;
-    } else {
-      const cursor = state.lanes.get(state.cursor)!;
-      const tail = state.lanes.get(cursor.previous)!;
-      lane.previous = cursor.previous;
-      lane.next = state.cursor;
-      tail.next = groupId;
-      cursor.previous = groupId;
-    }
-    lane.inRotation = true;
-    state.rotationSize++;
-  }
-
-  private detachLane(state: GroupQueueState, groupId: string, lane: GroupLane): void {
-    if (!lane.inRotation) return;
-    if (state.rotationSize === 1) {
-      state.cursor = null;
-    } else {
-      const previous = state.lanes.get(lane.previous)!;
-      const next = state.lanes.get(lane.next)!;
-      previous.next = lane.next;
-      next.previous = lane.previous;
-      if (state.cursor === groupId) state.cursor = lane.next;
-    }
-    lane.inRotation = false;
-    state.rotationSize--;
-    if (lane.jobs.isEmpty && !state.groupCounts.has(groupId)) state.lanes.delete(groupId);
   }
 }

@@ -1,15 +1,10 @@
-import { calculateDelayedErrorDelay } from '../../../domain/job/state';
 import type { Job as DomainJob } from '../../../domain/types/job';
 import type { Job, KeepJobs } from '../../types';
 import { UnrecoverableError } from '../../errors';
 import type { QueueOps } from '../queueOps';
-import type {
-  IPCRequest,
-  IPCResponse,
-  SandboxControlFlowKind,
-  SandboxManualOutcome,
-  WorkerProcess,
-} from '../types';
+import type { IPCRequest, IPCResponse, SandboxManualOutcome, WorkerProcess } from '../types';
+
+export { settleSandboxControlFlow } from './controlFlow';
 
 export interface SandboxRpcContext {
   readonly worker: WorkerProcess;
@@ -73,6 +68,15 @@ async function invokeRpcMethod(
       await ops.updateProgress(domainJob.id, args[0]);
       if (isSameDelivery()) ctx.emitProgress(domainJob, args[0]);
       return undefined;
+    }
+    case 'checkpointResult': {
+      if (shouldAbandon() || !isSameDelivery()) return false;
+      const applied = await ops.checkpointResult(domainJob.id, args[0], activeToken);
+      if (applied && isSameDelivery()) {
+        if (args[0] === undefined) delete domainJob.checkpointResult;
+        else domainJob.checkpointResult = args[0];
+      }
+      return applied;
     }
     case 'stream': {
       const opts = args[1] as { event?: string } | undefined;
@@ -216,8 +220,25 @@ async function invokeRpcMethod(
       return eventJob.toJSON();
     case 'asJSON':
       return eventJob.asJSON();
+    case 'asJSONSandbox':
+      return eventJob.asJSONSandbox();
     default:
       throw new Error(`Unsupported sandbox RPC method: ${method}`);
+  }
+}
+
+/** Settle a skipped ordered RPC so the sandbox thread never deadlocks awaiting `rpc-result`. */
+export function replySkippedSandboxRpc(worker: WorkerProcess, message: IPCResponse): void {
+  const callId = message.callId;
+  if (typeof callId !== 'number' || worker.terminated) return;
+  const payload: Extract<IPCRequest, { type: 'rpc-result' }> =
+    message.method === 'checkpointResult'
+      ? { type: 'rpc-result', callId, ok: true, value: false }
+      : { type: 'rpc-result', callId, ok: false, error: 'Job delivery aborted or lock lost' };
+  try {
+    worker.worker.postMessage(payload);
+  } catch {
+    // Thread exited before skipped-RPC reply could be delivered.
   }
 }
 
@@ -254,40 +275,5 @@ export async function executeSandboxRpc(
   } catch (cause) {
     const err = cause instanceof Error ? cause : new Error(String(cause));
     reply({ type: 'rpc-result', callId, ok: false, error: err.message, errorName: err.name });
-  }
-}
-
-/** Route BullMQ control-flow errors thrown from a sandbox processor without calling FAIL. */
-export async function settleSandboxControlFlow(
-  ops: QueueOps,
-  worker: WorkerProcess,
-  job: DomainJob,
-  token: string | undefined,
-  kind: SandboxControlFlowKind,
-  abortController: AbortController | null
-): Promise<void> {
-  const signal = abortController?.signal;
-  const shouldAbandon = () => worker.lockLost || Boolean(signal?.aborted);
-  if (shouldAbandon() || worker.manualOutcome) return;
-  if (kind === 'delayed') {
-    const delay = calculateDelayedErrorDelay(job);
-    await ops.moveToDelayed(job.id, delay, token, {
-      shouldAbandon,
-      abortController: abortController ?? undefined,
-    });
-    return;
-  }
-  if (kind === 'rateLimit' || kind === 'waiting') {
-    await ops.moveToWait(job.id, token, {
-      shouldAbandon,
-      abortController: abortController ?? undefined,
-    });
-    return;
-  }
-  if (kind === 'waitingChildren') {
-    await ops.moveToWaitingChildren(job.id, token, {
-      shouldAbandon,
-      abortController: abortController ?? undefined,
-    });
   }
 }

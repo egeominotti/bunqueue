@@ -5,17 +5,18 @@
  * across Bun's splitting bundler and consumer re-bundlers.
  */
 
+import {
+  BunqueueError,
+  GROUP_MAX_SIZE_ERROR_BRAND,
+  GroupMaxSizeExceededError,
+} from '../domain/types/errors.js';
+
+export { BunqueueError, GROUP_MAX_SIZE_ERROR_BRAND, GroupMaxSizeExceededError };
+
 /** Shared cross-entry / cross-realm brand for UnrecoverableError detection. */
 export const UNRECOVERABLE_ERROR_BRAND = Symbol.for('bunqueue.unrecoverable');
 const LEGACY_UNRECOVERABLE_ERROR_BRAND = Symbol.for('bunqueue.UnrecoverableError');
-
-/** Base error class for bunqueue client and transport errors. */
-export class BunqueueError extends Error {
-  constructor(message?: string, options?: ErrorOptions) {
-    super(message, options);
-    this.name = 'BunqueueError';
-  }
-}
+const GROUP_MAX_SIZE_MESSAGE = /^Group [\s\S]+ has reached its maximum size of \d+$/;
 
 /** The TCP connection is closed or was lost mid-command. */
 export class ConnectionClosedError extends BunqueueError {
@@ -125,6 +126,33 @@ export function isUnrecoverableError(error: unknown): error is Error {
   const isErrorLike =
     error instanceof Error || Object.prototype.toString.call(error) === '[object Error]';
   return isErrorLike && (error as { name?: unknown }).name === 'UnrecoverableError';
+}
+
+/** Recognize a GroupMaxSizeExceededError across bundles and realms. */
+export function isGroupMaxSizeExceededError(error: unknown): error is GroupMaxSizeExceededError {
+  if (error instanceof GroupMaxSizeExceededError) return true;
+  if (typeof error !== 'object' || error === null) return false;
+  const branded = (error as Record<symbol, unknown>)[GROUP_MAX_SIZE_ERROR_BRAND];
+  if (branded !== undefined) return branded === true;
+  const isErrorLike =
+    error instanceof Error || Object.prototype.toString.call(error) === '[object Error]';
+  return isErrorLike && (error as { name?: unknown }).name === 'GroupMaxSizeExceededError';
+}
+
+/** Rehydrate a TCP push/flow error response into a typed client error when applicable. */
+export function toPushError(message: string): Error {
+  return GROUP_MAX_SIZE_MESSAGE.test(message)
+    ? new GroupMaxSizeExceededError(message)
+    : new Error(message);
+}
+
+/** Rehydrate an embedded manager push error across bundle boundaries. */
+export function rehydrateEmbeddedPushError(error: unknown): unknown {
+  if (error instanceof GroupMaxSizeExceededError) return error;
+  if (isGroupMaxSizeExceededError(error)) {
+    return new GroupMaxSizeExceededError(error.message);
+  }
+  return error;
 }
 
 /** Normalize any thrown value into an Error while preserving cross-realm Error name/message/stack. */

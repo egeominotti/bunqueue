@@ -13,7 +13,18 @@ import type { ClaimedPostgresJob, PostgresQueueState } from './types';
 import { lockPostgresBrokerSession } from './brokerSessions';
 import { runPostgresTransactionWithRetry } from './transactionRetry';
 import { hasClaimablePostgresGroup, hasMinReadyPostgresJobs } from './claimReadiness';
-import { ensurePostgresGroupStates, refreshPostgresGroupRateWindows } from './groupClaims';
+import {
+  countPostgresActiveJobs,
+  nextPostgresGroupConcurrencyExpiryMs,
+  refreshPostgresConcurrencyLimit,
+  refreshPostgresRateWindow,
+} from './concurrencyWake';
+import { nextPostgresGroupBatchWakeMs } from './groupBatchWake';
+import {
+  ensurePostgresGroupStates,
+  recordPostgresWorkerGroupConcurrency,
+  refreshPostgresGroupRateWindows,
+} from './groupClaims';
 
 interface QueueStateRow {
   queue: string;
@@ -24,6 +35,7 @@ interface QueueStateRow {
   rate_expires_at: number | string | bigint | null;
   rate_count: number | string | bigint;
   concurrency_limit: number | null;
+  concurrency_expires_at: number | string | bigint | null;
   stall_config: Uint8Array | null;
   dlq_config: Uint8Array | null;
   group_sequence: number | string | bigint;
@@ -44,6 +56,8 @@ function toQueueState(row: QueueStateRow): ClaimQueueState {
     rateExpiresAt: row.rate_expires_at === null ? null : Number(row.rate_expires_at),
     rateCount: Number(row.rate_count),
     concurrencyLimit: row.concurrency_limit,
+    concurrencyExpiresAt:
+      row.concurrency_expires_at === null ? null : Number(row.concurrency_expires_at),
     stallConfig: decodePostgresValue(row.stall_config, DEFAULT_STALL_CONFIG, 'stallConfig'),
     dlqConfig: decodePostgresValue(row.dlq_config, DEFAULT_DLQ_CONFIG, 'dlqConfig'),
     groupSequence: Number(row.group_sequence),
@@ -60,16 +74,16 @@ async function lockQueueState(
     exclusive
       ? await tx<QueueStateRow[]>`
           SELECT queue, paused, rate_limit, rate_duration_ms, rate_window_started_at,
-                 rate_expires_at, rate_count, concurrency_limit, stall_config, dlq_config,
-                 group_sequence
+                 rate_expires_at, rate_count, concurrency_limit, concurrency_expires_at,
+                 stall_config, dlq_config, group_sequence
           FROM bunqueue_queue_state
           WHERE namespace = ${ctx.config.namespace} AND queue = ${queue}
           FOR UPDATE
         `
       : await tx<QueueStateRow[]>`
           SELECT queue, paused, rate_limit, rate_duration_ms, rate_window_started_at,
-                 rate_expires_at, rate_count, concurrency_limit, stall_config, dlq_config,
-                 group_sequence
+                 rate_expires_at, rate_count, concurrency_limit, concurrency_expires_at,
+                 stall_config, dlq_config, group_sequence
           FROM bunqueue_queue_state
           WHERE namespace = ${ctx.config.namespace} AND queue = ${queue}
           FOR SHARE
@@ -86,56 +100,6 @@ async function lockQueueState(
   const [row] = rows;
   if (!row) throw new Error(`Missing PostgreSQL queue state for ${queue}`);
   return toQueueState(row);
-}
-
-async function refreshRateWindow(
-  tx: TransactionSQL,
-  ctx: PostgresContext,
-  state: ClaimQueueState,
-  now: number
-): Promise<ClaimQueueState> {
-  if (state.rateLimit === null) return state;
-  if (state.rateExpiresAt !== null && state.rateExpiresAt <= now) {
-    await tx`
-      UPDATE bunqueue_queue_state
-      SET rate_limit = NULL, rate_duration_ms = NULL, rate_window_started_at = NULL,
-          rate_expires_at = NULL, rate_count = 0
-      WHERE namespace = ${ctx.config.namespace} AND queue = ${state.queue}
-    `;
-    return {
-      ...state,
-      rateLimit: null,
-      rateDurationMs: null,
-      rateWindowStartedAt: null,
-      rateExpiresAt: null,
-      rateCount: 0,
-    };
-  }
-  const duration = state.rateDurationMs ?? 1000;
-  if (state.rateWindowStartedAt !== null && now < state.rateWindowStartedAt + duration) {
-    return state;
-  }
-  await tx`
-    UPDATE bunqueue_queue_state
-    SET rate_window_started_at = ${now}, rate_count = 0
-    WHERE namespace = ${ctx.config.namespace} AND queue = ${state.queue}
-  `;
-  return { ...state, rateWindowStartedAt: now, rateCount: 0 };
-}
-
-async function activeCount(
-  tx: TransactionSQL,
-  ctx: PostgresContext,
-  queue: string
-): Promise<number> {
-  const [row] = await tx<{ count: number | string | bigint }[]>`
-    SELECT COUNT(*)::bigint AS count
-    FROM bunqueue_jobs
-    WHERE namespace = ${ctx.config.namespace}
-      AND queue = ${queue}
-      AND state = 'active'
-  `;
-  return Number(row.count);
 }
 
 const MAX_EXCLUSIVE_QUEUE_HINTS = 4_096;
@@ -160,9 +124,19 @@ export async function claimPostgresJobs(
     groupOptions?: GroupPullOptions;
     pullFilter?: PullFilterOptions;
     processedBy?: string;
+    onWakeDelay?: (delayMs: number) => void;
   }
 ): Promise<ClaimedPostgresJob[]> {
-  const { queue, count, owner, leaseDurationMs, groupOptions, pullFilter, processedBy } = input;
+  const {
+    queue,
+    count,
+    owner,
+    leaseDurationMs,
+    groupOptions,
+    pullFilter,
+    processedBy,
+    onWakeDelay,
+  } = input;
   if (count <= 0) return [];
   const minWaitMs = pullFilter?.minWaitMs ?? 0;
   const minWaiting = pullFilter?.minWaiting ?? 0;
@@ -171,7 +145,11 @@ export async function claimPostgresJobs(
 
   const claimWithLock = async (
     exclusive: boolean
-  ): Promise<{ claimed: ClaimedPostgresJob[]; retryExclusive: boolean }> =>
+  ): Promise<{
+    claimed: ClaimedPostgresJob[];
+    retryExclusive: boolean;
+    wakeDelayMs: number | null;
+  }> =>
     await runPostgresTransactionWithRetry(ctx, async (tx) => {
       await lockPostgresBrokerSession(tx, ctx);
       const now = await databaseNow(tx);
@@ -181,30 +159,44 @@ export async function claimPostgresJobs(
         !exclusive &&
         (state.rateLimit !== null || state.concurrencyLimit !== null || minWaiting > 0)
       ) {
-        return { claimed: [], retryExclusive: true };
+        return { claimed: [], retryExclusive: true, wakeDelayMs: null };
       }
-      if (exclusive) state = await refreshRateWindow(tx, ctx, state, now);
-      if (state.paused) return { claimed: [], retryExclusive: false };
-      const active = state.concurrencyLimit === null ? 0 : await activeCount(tx, ctx, queue);
+      if (exclusive) {
+        state = await refreshPostgresRateWindow(tx, ctx, state, now);
+        state = await refreshPostgresConcurrencyLimit(tx, ctx, state, now);
+      }
+      if (state.paused) return { claimed: [], retryExclusive: false, wakeDelayMs: null };
+      const active =
+        state.concurrencyLimit === null ? 0 : await countPostgresActiveJobs(tx, ctx, queue);
       const concurrencyCapacity =
         state.concurrencyLimit === null ? count : Math.max(0, state.concurrencyLimit - active);
       const rateBudget =
         state.rateLimit === null ? null : Math.max(0, state.rateLimit - state.rateCount);
       if (rateBudget !== null && rateBudget <= 0) {
-        return { claimed: [], retryExclusive: false };
+        return { claimed: [], retryExclusive: false, wakeDelayMs: null };
       }
       const capacity =
         rateBudget === null
           ? Math.min(count, concurrencyCapacity)
           : Math.min(count, concurrencyCapacity, rateBudget);
-      if (capacity <= 0) return { claimed: [], retryExclusive: false };
+      if (capacity <= 0) {
+        const wakeDelayMs =
+          onWakeDelay &&
+          concurrencyCapacity <= 0 &&
+          state.concurrencyLimit !== null &&
+          state.concurrencyExpiresAt !== null &&
+          state.concurrencyExpiresAt > now
+            ? Math.max(1, state.concurrencyExpiresAt - now)
+            : null;
+        return { claimed: [], retryExclusive: false, wakeDelayMs };
+      }
 
       await repairResolvedPostgresDependencyConsumers(tx, ctx, queue, now);
       if (
         minWaiting > 0 &&
         !(await hasMinReadyPostgresJobs(tx, ctx, queue, now, minWaiting, pullTags))
       ) {
-        return { claimed: [], retryExclusive: false };
+        return { claimed: [], retryExclusive: false, wakeDelayMs: null };
       }
       const hasGroups = await hasClaimablePostgresGroup(
         tx,
@@ -214,7 +206,7 @@ export async function claimPostgresJobs(
         eligibleBefore,
         pullTags
       );
-      if (!exclusive && hasGroups) return { claimed: [], retryExclusive: true };
+      if (!exclusive && hasGroups) return { claimed: [], retryExclusive: true, wakeDelayMs: null };
       const hints = getExclusiveQueueHints(ctx);
       if (exclusive) {
         if (state.rateLimit === null && state.concurrencyLimit === null && !hasGroups) {
@@ -227,6 +219,7 @@ export async function claimPostgresJobs(
       if (hasGroups) {
         groupSequence = await ensurePostgresGroupStates(tx, ctx, queue, groupSequence);
         await refreshPostgresGroupRateWindows(tx, ctx, queue, groupOptions, now);
+        await recordPostgresWorkerGroupConcurrency(tx, ctx, queue, groupOptions);
       }
       const { claimed, claimedWeight } = await claimPostgresCandidates(tx, ctx, {
         queue,
@@ -256,14 +249,46 @@ export async function claimPostgresJobs(
           WHERE namespace = ${ctx.config.namespace} AND queue = ${queue}
         `;
       }
-      return { claimed, retryExclusive: false };
+      let wakeDelayMs =
+        claimed.length === 0 && onWakeDelay && hasGroups && groupOptions?.concurrency !== undefined
+          ? await nextPostgresGroupConcurrencyExpiryMs(
+              tx,
+              ctx,
+              queue,
+              now,
+              groupOptions.concurrency,
+              groupOptions.affinity
+            )
+          : null;
+      if (
+        claimed.length === 0 &&
+        onWakeDelay &&
+        groupOptions?.batch !== undefined &&
+        groupOptions.affinity === undefined
+      ) {
+        const batchWakeMs = await nextPostgresGroupBatchWakeMs(tx, ctx, {
+          queue,
+          now,
+          eligibleBefore,
+          minWaitMs,
+          hasGroups,
+          groupOptions,
+          tags: pullTags,
+        });
+        if (batchWakeMs !== null) {
+          wakeDelayMs = wakeDelayMs === null ? batchWakeMs : Math.min(wakeDelayMs, batchWakeMs);
+        }
+      }
+      return { claimed, retryExclusive: false, wakeDelayMs };
     });
 
   const hints = getExclusiveQueueHints(ctx);
   const startExclusive =
     minWaiting > 0 || typeof groupOptions?.affinity === 'string' || hints.has(queue);
   const firstAttempt = await claimWithLock(startExclusive);
-  if (!firstAttempt.retryExclusive) return firstAttempt.claimed;
-  hints.set(queue, true);
-  return (await claimWithLock(true)).claimed;
+  const finalAttempt = firstAttempt.retryExclusive
+    ? (hints.set(queue, true), await claimWithLock(true))
+    : firstAttempt;
+  if (finalAttempt.wakeDelayMs !== null) onWakeDelay?.(finalAttempt.wakeDelayMs);
+  return finalAttempt.claimed;
 }

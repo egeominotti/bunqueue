@@ -72,6 +72,7 @@ function makeQueueState(queue: string): PostgresQueueState {
     rateWindowStartedAt: null,
     rateCount: 0,
     concurrencyLimit: null,
+    concurrencyExpiresAt: null,
     stallConfig: { enabled: true, stallInterval: 30_000, maxStalls: 3, gracePeriod: 5_000 },
     dlqConfig: {
       autoRetry: false,

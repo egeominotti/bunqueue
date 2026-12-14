@@ -25,12 +25,16 @@ import '../require-bun';
 export { defineConfig } from '../config/types';
 export type { BunqueueConfig } from '../config/types';
 export { Backoffs } from './backoffs';
+export { GroupStatus } from '../domain/types/group';
+export type { ConcurrencyOptions, GroupMetaOptions } from '../domain/types/group';
 export { MetricsTime } from './types/metricsTime';
 export { Job } from './job';
 export type { JobQueueLike, JobQueueMethods } from './job';
 export { Queue } from './queue';
 export type { QueueEventMap } from './queue/types/events';
 export { Worker } from './worker';
+export { ConcurrencyPool } from './concurrencyPool';
+export type { ConcurrencyPoolOptions } from './concurrencyPool';
 export type { ManualJob, WorkerEventMap } from './worker/types';
 export { Bunqueue } from './bunqueue';
 export type {
@@ -66,6 +70,8 @@ export type {
   DrainedEvent,
   DuplicatedEvent,
   FailedEvent,
+  GroupsPausedEvent,
+  GroupsResumedEvent,
   ProgressEvent,
   QueueEventsOptions,
   QueueEventType,
@@ -85,6 +91,7 @@ export {
   CommandTimeoutError,
   ConnectionClosedError,
   DelayedError,
+  GroupMaxSizeExceededError,
   isUnrecoverableError,
   RateLimitError,
   SerializationError,
@@ -106,8 +113,10 @@ export type {
   GroupJobOptions,
   GroupWorkerOptions,
   BatchWorkerOptions,
+  JobTtlMap,
   JobJson,
   JobJsonRaw,
+  JobJsonSandbox,
   QueueOptions,
   WorkerOptions,
   Processor,
@@ -141,4 +150,24 @@ export type {
 } from './types';
 export type { FlowStep, FlowResult, FlowJob, JobNode, FlowProducerOptions, FlowOpts } from './flow';
 export type { RepeatOpts, JobTemplate, SchedulerInfo } from './queue/scheduler';
-export type { SandboxedIsolationMode, SandboxedWorkerOptions } from './sandboxedWorker';
+export { SpanKind } from './telemetry';
+export type {
+  Attributes,
+  AttributeValue,
+  ContextManager,
+  Counter,
+  Exception,
+  Histogram,
+  Meter,
+  Span,
+  SpanOptions,
+  Telemetry,
+  TelemetryJobOptions,
+  TimeInput,
+  Tracer,
+} from './telemetry';
+export type {
+  SandboxedIsolationMode,
+  SandboxedJob,
+  SandboxedWorkerOptions,
+} from './sandboxedWorker';

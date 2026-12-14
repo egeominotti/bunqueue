@@ -3,6 +3,7 @@
  * Handles job push logic for FlowProducer
  */
 
+import { rehydrateEmbeddedPushError, toPushError } from './errors';
 import { getSharedManager } from './manager';
 import type { TcpConnectionPool } from './tcpPool';
 import { jobId } from '../domain/types/job';
@@ -99,6 +100,7 @@ function managerOptions(opts: JobOptions) {
     groupId: groupId(opts),
     groupMaxSize: opts.group?.maxSize,
     weight: opts.weight,
+    telemetry: opts.telemetry,
   };
 }
 
@@ -132,6 +134,7 @@ function tcpOptions(opts: JobOptions) {
     ...(opts.weight !== undefined && opts.weight !== null && opts.weight !== 1
       ? { weight: opts.weight }
       : {}),
+    ...(opts.telemetry !== undefined ? { telemetry: opts.telemetry } : {}),
   };
 }
 
@@ -147,15 +150,19 @@ export async function pushJob(
 
   if (ctx.embedded) {
     const manager = getSharedManager();
-    const job = await manager.push(queueName, {
-      name: 'default',
-      data,
-      ...managerOptions(opts),
-      removeOnComplete,
-      removeOnFail,
-      dependsOn: dependsOn?.map((id) => jobId(id)),
-    });
-    return String(job.id);
+    try {
+      const job = await manager.push(queueName, {
+        name: 'default',
+        data,
+        ...managerOptions(opts),
+        removeOnComplete,
+        removeOnFail,
+        dependsOn: dependsOn?.map((id) => jobId(id)),
+      });
+      return String(job.id);
+    } catch (error) {
+      throw rehydrateEmbeddedPushError(error);
+    }
   }
 
   if (!ctx.tcp) throw new Error('TCP connection not initialized');
@@ -171,7 +178,7 @@ export async function pushJob(
   });
 
   if (!response.ok) {
-    throw new Error((response.error as string | undefined) ?? 'Failed to add job');
+    throw toPushError((response.error as string | undefined) ?? 'Failed to add job');
   }
   return response.id as string;
 }
@@ -195,16 +202,21 @@ export async function pushJobWithParent(
   if (ctx.embedded) {
     const manager = getSharedManager();
     const childJobIds = childIds.map((id) => jobId(id));
-    const job = await manager.push(queueName, {
-      name,
-      data,
-      ...managerOptions(opts),
-      removeOnComplete,
-      removeOnFail,
-      parentId: parentRef ? jobId(parentRef.id) : undefined,
-      dependsOn: childJobIds.length > 0 ? childJobIds : undefined,
-      childrenIds: childJobIds.length > 0 ? childJobIds : undefined,
-    });
+    let job;
+    try {
+      job = await manager.push(queueName, {
+        name,
+        data,
+        ...managerOptions(opts),
+        removeOnComplete,
+        removeOnFail,
+        parentId: parentRef ? jobId(parentRef.id) : undefined,
+        dependsOn: childJobIds.length > 0 ? childJobIds : undefined,
+        childrenIds: childJobIds.length > 0 ? childJobIds : undefined,
+      });
+    } catch (error) {
+      throw rehydrateEmbeddedPushError(error);
+    }
 
     if (childIds.length > 0) {
       for (const childIdStr of childIds) {
@@ -230,7 +242,7 @@ export async function pushJobWithParent(
   });
 
   if (!response.ok) {
-    throw new Error((response.error as string | undefined) ?? 'Failed to add job');
+    throw toPushError((response.error as string | undefined) ?? 'Failed to add job');
   }
 
   const parentJobId = response.id as string;

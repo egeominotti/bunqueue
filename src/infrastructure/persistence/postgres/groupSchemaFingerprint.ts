@@ -16,6 +16,8 @@ export async function hasCurrentPostgresGroupSchema(tx: TransactionSQL): Promise
         ('bunqueue_group_state', 'rate_effective_max', 'bigint', FALSE, 'none'),
         ('bunqueue_group_state', 'rate_effective_duration_ms', 'bigint', FALSE, 'none'),
         ('bunqueue_group_state', 'concurrency_limit', 'bigint', FALSE, 'none'),
+        ('bunqueue_group_state', 'concurrency_expires_at', 'bigint', FALSE, 'none'),
+        ('bunqueue_group_state', 'last_worker_concurrency', 'bigint', FALSE, 'none'),
         ('bunqueue_group_state', 'paused', 'boolean', TRUE, 'false'),
         ('bunqueue_group_state', 'manual_rate_limit_until', 'bigint', FALSE, 'none'),
         ('bunqueue_group_state', 'last_served', 'bigint', FALSE, 'none')

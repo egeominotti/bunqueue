@@ -25,6 +25,7 @@ import {
 } from '../handlers/dlq';
 import { handleDrain, handlePause, handleResume } from '../handlers/management';
 import type { HandlerContext } from '../types';
+import { handleGroupAdminCommand } from '../handlers/groupAdmin';
 import { handleGroupCommand, handleGroupsJobsCount } from '../handlers/groups';
 
 export function routeQueueControlCommand(
@@ -105,6 +106,32 @@ export function routeRateLimitCommand(
       return handleSetConcurrency(command, context, requestId);
     case 'ClearConcurrency':
       return handleClearConcurrency(command, context, requestId);
+    default:
+      return null;
+  }
+}
+
+export function routeGroupAdminCommand(
+  command: Command,
+  context: HandlerContext,
+  requestId?: string
+): Response | Promise<Response> | null {
+  switch (command.cmd) {
+    case 'GetGroups':
+    case 'GetGroupsByStatus':
+    case 'GetGroupsCount':
+    case 'GetGroupsCountByStatus':
+    case 'GetGroupStatus':
+    case 'GetGroupJobs':
+    case 'GetCountsPerPriorityForGroup':
+    case 'DeleteGroup':
+    case 'DeleteGroups':
+    case 'GetGroupMeta':
+    case 'RemoveGroupMeta':
+    case 'RemoveOrphanedJobs':
+    case 'RepairMaxedGroup':
+    case 'RepairStalledKey':
+      return handleGroupAdminCommand(command, context, requestId);
     default:
       return null;
   }

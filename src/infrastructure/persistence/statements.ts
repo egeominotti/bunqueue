@@ -76,13 +76,14 @@ export const SQL_STATEMENTS: Record<StatementName, string> = {
       -- Either form must overwrite an ORPHAN generation completely.
       started_at=excluded.started_at, completed_at=excluded.completed_at,
       progress=excluded.progress, progress_msg=excluded.progress_msg,
-      last_heartbeat=excluded.last_heartbeat, stacktrace=excluded.stacktrace
+      last_heartbeat=excluded.last_heartbeat, stacktrace=excluded.stacktrace,
+      checkpoint_result=NULL
   `,
 
   updateJobState: 'UPDATE jobs SET state = ?, started_at = ?, timeline = ? WHERE id = ?',
 
   completeJob:
-    'UPDATE jobs SET state = ?, completed_at = ?, progress = 100, timeline = ?, dlq_retry_state = NULL WHERE id = ?',
+    'UPDATE jobs SET state = ?, completed_at = ?, progress = 100, timeline = ?, dlq_retry_state = NULL, checkpoint_result = NULL WHERE id = ?',
 
   updateJobProgress:
     'UPDATE jobs SET progress = ?, progress_msg = ?, last_heartbeat = ? WHERE id = ?',
@@ -125,10 +126,10 @@ export const SQL_STATEMENTS: Record<StatementName, string> = {
 
   // Queue control-state persistence (#100): paused / rate-limit / concurrency.
   upsertQueueState:
-    'INSERT OR REPLACE INTO queue_state (name, paused, rate_limit, concurrency_limit, rate_limit_duration, rate_limit_expires_at, stall_enabled, stall_interval, max_stalls, stall_grace_period, dlq_config) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    'INSERT OR REPLACE INTO queue_state (name, paused, rate_limit, concurrency_limit, concurrency_expires_at, rate_limit_duration, rate_limit_expires_at, stall_enabled, stall_interval, max_stalls, stall_grace_period, dlq_config) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
 
   loadQueueState:
-    'SELECT name, paused, rate_limit, concurrency_limit, rate_limit_duration, rate_limit_expires_at, stall_enabled, stall_interval, max_stalls, stall_grace_period, dlq_config FROM queue_state',
+    'SELECT name, paused, rate_limit, concurrency_limit, concurrency_expires_at, rate_limit_duration, rate_limit_expires_at, stall_enabled, stall_interval, max_stalls, stall_grace_period, dlq_config FROM queue_state',
 
   deleteQueueState: 'DELETE FROM queue_state WHERE name = ?',
 };
@@ -186,6 +187,7 @@ export interface DbJob {
   stacktrace: Uint8Array | null; // MessagePack BLOB (#74)
   dlq_retry_state: Uint8Array | null;
   extended_options: Uint8Array | null;
+  checkpoint_result?: Uint8Array | null;
 }
 
 /** Database row type for cron jobs */
@@ -215,6 +217,7 @@ export interface DbQueueState {
   paused: number;
   rate_limit: number | null;
   concurrency_limit: number | null;
+  concurrency_expires_at: number | null;
   rate_limit_duration: number | null;
   rate_limit_expires_at: number | null;
   stall_enabled: number | null;

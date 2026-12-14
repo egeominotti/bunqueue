@@ -1,3 +1,5 @@
+import type { ConcurrencyPool } from '../concurrencyPool';
+import type { Telemetry } from '../telemetry';
 import type { ConnectionOptions } from './connection';
 import type { Job } from './job';
 import type { KeepJobs } from './options';
@@ -33,6 +35,9 @@ export interface BatchWorkerOptions {
   groupAffinity?: boolean;
 }
 
+/** Per-job-name execution TTL overrides in milliseconds (positive finite numbers). */
+export type JobTtlMap = Record<string, number>;
+
 export interface WorkerOptions {
   /** Optional worker display name (trimmed, 1..256 chars; defaults to the queue key). */
   name?: string;
@@ -67,6 +72,12 @@ export interface WorkerOptions {
   tags?: readonly string[];
   /** BullMQ-compatible advanced worker settings (e.g. custom `backoffStrategy`). */
   settings?: AdvancedWorkerOptions;
+  /** Optional shared concurrency pool coordinating pre-pull slot limits across workers. */
+  concurrencyPool?: ConcurrencyPool;
+  /** Optional worker-side per-job execution TTL in ms (scalar or per-job-name map). */
+  ttl?: number | JobTtlMap;
+  /** Optional pluggable OpenTelemetry-compatible telemetry adapter. */
+  telemetry?: Telemetry;
 }
 
 export interface StallConfig {

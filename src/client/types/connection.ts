@@ -1,3 +1,4 @@
+import type { Telemetry } from '../telemetry';
 import type { ClientTlsOptions } from '../tcp/types';
 import type { JobOptions } from './options';
 
@@ -37,4 +38,6 @@ export interface QueueOptions {
   dataPath?: string;
   autoBatch?: AutoBatchOptions;
   prefixKey?: string;
+  /** Optional pluggable OpenTelemetry-compatible telemetry adapter. */
+  telemetry?: Telemetry;
 }

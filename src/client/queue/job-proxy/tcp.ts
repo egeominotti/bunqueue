@@ -75,6 +75,7 @@ class TcpJobProxy<T, R = unknown, N extends string = string> extends Job<T, R, N
     this.opts = reflected.opts;
     this.deduplicationId = reflected.deduplicationId;
     this.repeatJobKey = reflected.repeatJobKey;
+    this.gid = reflected.gid;
   }
 
   override async updateProgress(progress: number | object, message?: string): Promise<void> {

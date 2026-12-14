@@ -60,9 +60,12 @@ memory/PostgreSQL. Listeners bind only after schema and event-stream startup suc
 - **`PostgresQueueStore` (`persistence/postgres/`):** explicit transaction scripts using
   `PostgresContext` + `TransactionSQL` (no generic ORM; SQL plans and locks stay visible):
   `admissionStore.ts`, `batchAdmission.ts`/`batchAdmissionSql.ts`, `serialAdmission.ts`,
-  `claims.ts`/`claimSelection.ts`/`claimSelectionTags.ts`/`claimReadiness.ts`/`claimBatch.ts`,
-  `groupClaims.ts`/`groups.ts`/`groupStateRetention.ts`, `completionOutcome.ts`/
-  `completionLifecycle.ts`/`completionQueries.ts`/`batchCompletion.ts`,
+  `claims.ts`/`claimSelection.ts`/`claimSelectionTags.ts`/`claimSelectionGroupBatch.ts`/
+  `claimSelectionGroupBatchTags.ts`/`claimReadiness.ts`/`claimBatch.ts`,
+  `groupClaims.ts`/`groups.ts`/`groupQueries.ts`/`groupJobQueries.ts`/`groupMaintenance.ts`/
+  `groupRepair.ts`/`groupBatchWake.ts`/`concurrencyWake.ts`/`groupStateRetention.ts`,
+  `checkpointResult.ts`, `completionOutcome.ts`/`completionLifecycle.ts`/
+  `completionQueries.ts`/`batchCompletion.ts`,
   `dependencyLocks.ts`/`dependencyPromotion.ts`/`dependencyDestruction.ts`,
   `destructiveMutations.ts`/`queueDestruction.ts`/`removeUnprocessedChildren.ts`,
   `flowFailurePropagation.ts`/`flowFailureRepair.ts`/`flowFailureMaintenance.ts`,
@@ -74,16 +77,17 @@ memory/PostgreSQL. Listeners bind only after schema and event-stream startup suc
 - **`PostgresQueueManager` (`application/postgres-queue-manager/`):** adapts the async
   durable store to the transport-facing `QueueManager` surface (`config.ts`, `state.ts`,
   `delivery.ts`, `terminalDelivery.ts`, `lease.ts`, `operations.ts`, `control.ts`,
-  `queries.ts`, `services.ts`, `operationGate.ts`, `snapshot.ts`, `snapshotViews.ts`,
-  `batchSnapshot.ts`, `directEvents.ts`, `projectionRefreshes.ts`, `jobRefreshes.ts`,
-  `queueRefreshes.ts`, `queueLoads.ts`, `waitCompletion.ts`). Stops base SQLite
+  `groups.ts`, `groupQueries.ts`, `limitViews.ts`, `queries.ts`, `services.ts`,
+  `operationGate.ts`, `snapshot.ts`, `snapshotViews.ts`, `batchSnapshot.ts`,
+  `directEvents.ts`, `projectionRefreshes.ts`, `jobRefreshes.ts`, `queueRefreshes.ts`,
+  `queueLoads.ts`, `waitCompletion.ts`). Stops base SQLite
   maintenance timers immediately; only PostgreSQL runtime maintenance runs.
 - **Server-only boundary:** TypeScript, Python, Go, and Rust clients use the unchanged TCP
   protocol without PostgreSQL drivers or credentials. Cloud snapshots use a dedicated
   `REPEATABLE READ READ ONLY` Strategy under `infrastructure/cloud/queueAdapter/` with
   zero fallback to broker-local caches for shared data.
 
-### Pooler fallback, startup retry & schema v28 compatibility
+### Pooler fallback, startup retry & schema v29 compatibility
 
 - **PgBouncer / proxy fallback (`connection.ts`):** `connectPostgresWithPoolerFallback()`
   sends `application_name`, `statement_timeout`, `lock_timeout`, and
@@ -99,8 +103,10 @@ memory/PostgreSQL. Listeners bind only after schema and event-stream startup suc
   duplicate broker (`PostgresBrokerIdentityInUseError`), or schema mismatch; aborts cleanly
   on `close()`.
 - **Schema initialization & fingerprinting (`schemaInitialization.ts`, `schemaCompatibility.ts`,
-  `schemaFingerprint.ts`):** `POSTGRES_SCHEMA_VERSION = 28`
-  (`POSTGRES_MIN_COMPATIBLE_SCHEMA_VERSION = 28`). Runs under cluster-wide advisory lock
+  `schemaFingerprint.ts`, `groupSchemaFingerprint.ts`):** `POSTGRES_SCHEMA_VERSION = 29`
+  (`POSTGRES_MIN_COMPATIBLE_SCHEMA_VERSION = 29`; v29 adds
+  `bunqueue_queue_state.concurrency_expires_at`, `bunqueue_group_state.concurrency_expires_at`,
+  and `bunqueue_group_state.last_worker_concurrency`). Runs under cluster-wide advisory lock
   `bunqueue:schema` with transaction-local `lock_timeout` floor `min(statementTimeoutMs, 5000)` ms
   and up to 5 contention retries (`40001`/`40P01`/`55P03`).
   - **Expand-and-contract:** `evaluatePostgresSchemaCompatibility()` checks all
@@ -115,7 +121,7 @@ memory/PostgreSQL. Listeners bind only after schema and event-stream startup suc
     deleting data), trigger transition tables, and PL/pgSQL bodies. Matching clusters skip
     DDL without locking live job tables; drifted current-version objects repair
     transactionally without `CASCADE`.
-  - Complete v28 table/index definitions live in [Data Model](../data-model.md#postgresql-17-19-schema).
+  - Complete v29 table/index definitions live in [Data Model](../data-model.md#postgresql-17-19-schema).
 
 ### Health, partition readiness, heartbeat recovery & operation gate
 
@@ -207,12 +213,22 @@ full-namespace scans under stale statistics.
    GIN index; grouped uses `BOOL_AND(tags_match) OVER (...)` strict FIFO prefix), and
    64-bit `BIGINT` `weight` budgets (`filterRowsByQueueRateBudget` / `SUM(weight) OVER (...)`,
    admitting an oversize head solo on an empty window).
-4. **Ordering & locking:** ungrouped jobs run first (priority DESC, LIFO partition, FIFO
-   `run_at ASC, id ASC` using sort-free `bunqueue_jobs_fifo_ready_idx` when no LIFO job is
-   ready, locking directly with `FOR UPDATE OF job SKIP LOCKED`). Grouped jobs select via
-   `capacities AS MATERIALIZED` + `CROSS JOIN LATERAL` on `bunqueue_jobs_group_ready_idx`
-   (ascending BullMQ Pro priority, `run_at`, `group_order`, `id`, round-robin `last_served`)
-   with outer `LIMIT` applied *after* `FOR UPDATE OF job SKIP LOCKED`.
+4. **Ordering, non-blocking group batching & locking:** ungrouped jobs run first
+   (priority DESC, LIFO partition, FIFO `run_at ASC, id ASC` using sort-free
+   `bunqueue_jobs_fifo_ready_idx` when no LIFO job is ready, locking directly with
+   `FOR UPDATE OF job SKIP LOCKED`). Grouped jobs select via `capacities AS MATERIALIZED`
+   + `CROSS JOIN LATERAL` on `bunqueue_jobs_group_ready_idx` (ascending intra-group
+   priority, `run_at`, `group_order`, `id`, round-robin `last_served`, recording
+   `last_worker_concurrency` for `getGroupStatus` `'maxed'` detection) with outer `LIMIT`
+   applied *after* `FOR UPDATE OF job SKIP LOCKED`. When `PULLB` supplies `group.batch`
+   (`minSize`, `timeoutMs`) without `affinity`, `claimSelectionGroupBatch.ts` /
+   `claimSelectionGroupBatchTags.ts` evaluate every eligible group's FIFO prefix, skip
+   below-threshold groups without head-of-line blocking, pick one winning group in
+   `last_served NULLS FIRST, group_id` order, and lock up to `capacity` rows exclusively
+   from that group; `groupBatchWake.ts` (`nextPostgresGroupBatchWakeMs`) and
+   `concurrencyWake.ts` (`nextPostgresGroupConcurrencyExpiryMs` + `pg_notify`) compute
+   DB-clock remaining-ms wake hints for below-threshold timeouts and temporary concurrency
+   expiries across HA peers.
 5. Stamps opaque `lease_token`, `lease_until`, `lease_duration_ms`, `lease_broker_id`,
    `lease_broker_session_id`, and `job.processedBy` inside `payload` (stateless
    `workerName` authoritative cross-broker; anonymous lockless claims never leak
@@ -221,12 +237,26 @@ full-namespace scans under stale statistics.
 
 ### Completion, failure, metrics, streams & fencing
 
-- **Fenced transitions:** `ACK`, `ACKB`, `FAIL`, `renewPostgresLeases`, `changeDelay`,
-  `updateProgress`, and active `Cancel`/`Discard` lock the job row and require the exact
-  live `lease_token`. `ACKB` (unique IDs) locks rows in ascending ID order, validates all
+- **Fenced transitions & incremental checkpoints:** `ACK`, `ACKB`, `FAIL`,
+  `renewPostgresLeases`, `changeDelay`, `updateProgress`, `checkpointPostgresResult`
+  (`checkpointResult.ts`), and active `Cancel`/`Discard` lock the job row and require the
+  exact live `lease_token`. `checkpointPostgresResult` updates `bunqueue_jobs.result`
+  (checked against `state = 'active'`, exact `lease_token`, and unexpired `lease_until`)
+  and appends an internal `'checkpoint'` journal event so peer HA brokers refresh their
+  snapshots without emitting spurious client events; `codec.ts` decodes non-completed
+  `result` into `job.checkpointResult` for retry resume and clears it on completion.
+  `ACKB` (unique IDs) locks rows in ascending ID order, validates all
   tokens before writing, and commits completions, parent promotions (`dependencyPromotion.ts`
   immutable lock plan), events, and metrics set-based (invalid token rolls back whole
   batch; repeat successors take a non-blocking shared `queue-lifecycle` try-lock).
+- **Group admin, maintenance, repair & HA pause events:** `groupQueries.ts`,
+  `groupJobQueries.ts`, `groupMaintenance.ts`, and `groupRepair.ts` implement
+  authoritative `GetGroups*`, `GetGroupStatus`, `GetGroupJobs`,
+  `GetCountsPerPriorityForGroup`, `GetGroupMeta`/`RemoveGroupMeta`,
+  `DeleteGroup`/`DeleteGroups`, `RemoveOrphanedJobs`, `RepairMaxedGroup`, and
+  `RepairStalledKey`. `groups.ts` appends `groups:paused` / `groups:resumed` journal
+  events (with `groupId`) on state changes so HA peers broadcast them to subscribers
+  without triggering full-queue snapshot invalidation (`events.ts`).
 - **Commit-deferred metrics (`metricSchema.ts`, `metricWrites.ts`):** open transactions
   stage deltas and minute-throttled `prune_before` cutoffs into transaction-private
   `bunqueue_metric_pending` *before* writing `bunqueue_events`. Inside `COMMIT`, the
@@ -396,7 +426,7 @@ BUNQUEUE_TEST_POSTGRES_URL=postgres://... bun run test:postgres:ten-broker # 10-
 ## Related Docs
 
 - [Executable PostgreSQL Multi-Broker Example](../../examples/postgres-multibroker/README.md)
-- [Data Model](../data-model.md) (full PostgreSQL v28 tables, columns, and indexes)
+- [Data Model](../data-model.md) (full PostgreSQL v29 tables, columns, and indexes)
 - [Persistence](./persistence.md), [Architecture](../architecture.md), [Test Isolation](../testing.md)
 - [Configuration & Entrypoint](./configuration.md), [TCP Server Handlers](./tcp-server-handlers.md),
   [Shared Timers & Durations](./shared-timers.md)

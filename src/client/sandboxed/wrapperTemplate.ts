@@ -10,6 +10,8 @@
  * - Isolated result postMessage (non-cloneable results fail unrecoverably)
  */
 
+import { WRAPPER_RESOLVE_CODE } from './wrapperResolveTemplate';
+
 export function buildWrapperCode(serializedPath: string): string {
   return `
 // Sandboxed Worker Wrapper
@@ -59,52 +61,7 @@ function abortError(signal) {
   const msg = typeof signal.reason === 'string' ? signal.reason : 'Job processing aborted';
   return new DOMException(msg, 'AbortError');
 }
-
-async function resolveValue(value, signal) {
-  if (signal.aborted) {
-    if (value && typeof value.catch === 'function') value.catch(() => undefined);
-    throw abortError(signal);
-  }
-  if (typeof value !== 'object' || value === null || typeof value.subscribe !== 'function') {
-    return await value;
-  }
-  return await new Promise((resolve, reject) => {
-    let settled = false;
-    let hasValue = false;
-    let lastValue;
-    let cleanup;
-    let cleaned = false;
-    const runCleanup = () => {
-      if (cleaned || !cleanup) return;
-      cleaned = true;
-      try { cleanup(); } catch {}
-    };
-    const finish = (cb) => {
-      if (settled) return;
-      settled = true;
-      signal.removeEventListener('abort', onAbort);
-      cb();
-      runCleanup();
-    };
-    const onAbort = () => finish(() => reject(abortError(signal)));
-    signal.addEventListener('abort', onAbort, { once: true });
-    try {
-      const sub = value.subscribe({
-        next(v) { hasValue = true; lastValue = v; },
-        error(e) { finish(() => reject(e)); },
-        complete() {
-          finish(() => hasValue ? resolve(lastValue) : reject(new Error('Processor Observable completed without a value')));
-        },
-      });
-      cleanup = typeof sub === 'function' ? sub : (sub && typeof sub.unsubscribe === 'function' ? () => sub.unsubscribe() : undefined);
-      if (settled) runCleanup();
-      else if (signal.aborted) onAbort();
-    } catch (err) {
-      finish(() => reject(err));
-    }
-  });
-}
-
+${WRAPPER_RESOLVE_CODE}
 function createSandboxJob(job, deliveryId, isFailed, markFailed) {
   const rpc = (method, args = [], softReject = false) => {
     if (isFailed()) return Promise.reject(new Error('Job already failed'));
@@ -153,6 +110,7 @@ function createSandboxJob(job, deliveryId, isFailed, markFailed) {
     processedOn: job.processedOn,
     deduplicationId: job.deduplicationId,
     repeatJobKey: job.repeatJobKey,
+    gid: job.gid,
     stacktrace: job.stacktrace ?? null,
     returnvalue: job.returnvalue,
     failedReason: job.failedReason,
@@ -204,13 +162,14 @@ function createSandboxJob(job, deliveryId, isFailed, markFailed) {
     removeUnprocessedChildren() { return rpc('removeUnprocessedChildren', []); },
     toJSON() { return rpc('toJSON', []); },
     asJSON() { return rpc('asJSON', []); },
+    asJSONSandbox() { return rpc('asJSONSandbox', []); },
     fail(error) {
       if (isFailed()) return;
       markFailed();
       self.postMessage({ type: 'fail', jobId: job.id, ...serializeErrorMeta(error) });
     },
   };
-  return sandboxJob;
+  return { sandboxJob, checkpoint: (v) => rpc('checkpointResult', [v], true) };
 }
 
 self.onmessage = async (event) => {
@@ -246,9 +205,19 @@ self.onmessage = async (event) => {
   let completed = false;
   try {
     const processor = await loaded;
-    const sandboxJob = createSandboxJob(job, msg.deliveryId, () => failed, () => { failed = true; });
+    const { sandboxJob, checkpoint } = createSandboxJob(
+      job,
+      msg.deliveryId,
+      () => failed,
+      () => { failed = true; }
+    );
     const raw = processor(sandboxJob, { signal: ac.signal });
-    result = await resolveValue(raw, ac.signal);
+    result = await resolveValue(
+      raw,
+      ac.signal,
+      (v) => { sandboxJob.returnvalue = v; },
+      checkpoint
+    );
     completed = !failed;
   } catch (err) {
     if (!failed) {

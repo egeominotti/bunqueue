@@ -125,6 +125,7 @@ export class SseHandler {
     if (event.progress !== undefined) eventData.progress = event.progress;
     if (event.prev) eventData.prev = event.prev;
     if (event.delay !== undefined) eventData.delay = event.delay;
+    if (event.groupId !== undefined) eventData.groupId = event.groupId;
 
     const data = safeJsonStringify(eventData);
     if (data === null) return;

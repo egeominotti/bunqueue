@@ -33,6 +33,8 @@ import {
   getParentResults as readParentResults,
   type RuntimeResult,
 } from './flowResults';
+import type { Telemetry } from './telemetry';
+import { traceFlowAdd } from './telemetryHelpers';
 
 // Re-export types for backwards compatibility
 export type {
@@ -47,30 +49,7 @@ export type {
 
 const FORCE_EMBEDDED = Bun.env.BUNQUEUE_EMBEDDED === '1';
 
-/**
- * FlowProducer creates job flows with automatic dependencies.
- *
- * @example
- * ```typescript
- * const flow = new FlowProducer();
- *
- * // Simple chain: A → B → C
- * const { jobIds } = await flow.addChain([
- *   { name: 'fetch', queueName: 'pipeline', data: { url: '...' } },
- *   { name: 'process', queueName: 'pipeline', data: {} },
- *   { name: 'store', queueName: 'pipeline', data: {} },
- * ]);
- *
- * // Parallel then merge
- * const result = await flow.addBulkThen(
- *   [
- *     { name: 'task1', queueName: 'parallel', data: { id: 1 } },
- *     { name: 'task2', queueName: 'parallel', data: { id: 2 } },
- *   ],
- *   { name: 'merge', queueName: 'final', data: {} }
- * );
- * ```
- */
+/** FlowProducer creates job flows with automatic dependencies (BullMQ v5 compatible). */
 export class FlowProducer extends EventEmitter {
   closing: Promise<void> | null = null;
   private readonly embedded: boolean;
@@ -79,6 +58,7 @@ export class FlowProducer extends EventEmitter {
   private readonly dataPath?: string;
   private readonly prefixKey: string;
   private readonly defaultJobOptions?: FlowProducerOptions['defaultJobOptions'];
+  private readonly telemetry?: Telemetry;
 
   constructor(opts: FlowProducerOptions = {}) {
     super();
@@ -86,6 +66,7 @@ export class FlowProducer extends EventEmitter {
     this.dataPath = opts.dataPath;
     this.prefixKey = opts.prefixKey ?? opts.prefix ?? '';
     this.defaultJobOptions = opts.defaultJobOptions;
+    this.telemetry = opts.telemetry;
     rejectLegacyConnectionOptions('FlowProducer', opts, this.embedded);
 
     if (this.embedded) {
@@ -96,49 +77,28 @@ export class FlowProducer extends EventEmitter {
       const connOpts = opts.connection ?? {};
       const poolSize = connOpts.poolSize ?? 4;
       const token = resolveToken(connOpts.token);
-
-      if (poolSize === 4 && !token) {
-        this.tcp = getSharedPool({
-          host: connOpts.host,
-          port: connOpts.port,
-          socketPath: connOpts.socketPath,
-          poolSize,
-          connectTimeout: connOpts.connectTimeout,
-          autoReconnect: connOpts.autoReconnect,
-          maxReconnectAttempts: connOpts.maxReconnectAttempts,
-          reconnectDelay: connOpts.reconnectDelay,
-          maxReconnectDelay: connOpts.maxReconnectDelay,
-          pingInterval: connOpts.pingInterval,
-          maxPingFailures: connOpts.maxPingFailures,
-          commandTimeout: connOpts.commandTimeout,
-          maxCommandTimeouts: connOpts.maxCommandTimeouts,
-          tls: connOpts.tls,
-          pipelining: connOpts.pipelining,
-          maxInFlight: connOpts.maxInFlight,
-        });
-        this.useSharedPool = true;
-      } else {
-        this.tcp = new TcpConnectionPool({
-          host: connOpts.host ?? 'localhost',
-          port: connOpts.port ?? 6789,
-          socketPath: connOpts.socketPath,
-          token,
-          poolSize,
-          connectTimeout: connOpts.connectTimeout,
-          autoReconnect: connOpts.autoReconnect,
-          maxReconnectAttempts: connOpts.maxReconnectAttempts,
-          reconnectDelay: connOpts.reconnectDelay,
-          maxReconnectDelay: connOpts.maxReconnectDelay,
-          pingInterval: connOpts.pingInterval,
-          maxPingFailures: connOpts.maxPingFailures,
-          commandTimeout: connOpts.commandTimeout,
-          maxCommandTimeouts: connOpts.maxCommandTimeouts,
-          tls: connOpts.tls,
-          pipelining: connOpts.pipelining,
-          maxInFlight: connOpts.maxInFlight,
-        });
-        this.useSharedPool = false;
-      }
+      const sharedPool = poolSize === 4 && !token;
+      const poolCfg = {
+        host: sharedPool ? connOpts.host : (connOpts.host ?? 'localhost'),
+        port: sharedPool ? connOpts.port : (connOpts.port ?? 6789),
+        socketPath: connOpts.socketPath,
+        ...(sharedPool ? {} : { token }),
+        poolSize,
+        connectTimeout: connOpts.connectTimeout,
+        autoReconnect: connOpts.autoReconnect,
+        maxReconnectAttempts: connOpts.maxReconnectAttempts,
+        reconnectDelay: connOpts.reconnectDelay,
+        maxReconnectDelay: connOpts.maxReconnectDelay,
+        pingInterval: connOpts.pingInterval,
+        maxPingFailures: connOpts.maxPingFailures,
+        commandTimeout: connOpts.commandTimeout,
+        maxCommandTimeouts: connOpts.maxCommandTimeouts,
+        tls: connOpts.tls,
+        pipelining: connOpts.pipelining,
+        maxInFlight: connOpts.maxInFlight,
+      };
+      this.tcp = sharedPool ? getSharedPool(poolCfg) : new TcpConnectionPool(poolCfg);
+      this.useSharedPool = sharedPool;
     }
   }
 
@@ -174,17 +134,43 @@ export class FlowProducer extends EventEmitter {
     flow: FlowJob<T, N>,
     opts?: FlowOpts
   ): Promise<JobNode<T, R, N>> {
-    const plan = planFlows([flow], opts, this.planDefaults);
-    const snapshots = await commitFlow(this.pushCtx, plan.batch);
-    return this.buildPlannedNode<T, R, N>(plan.roots[0], this.indexSnapshots(snapshots), snapshots);
+    const opName =
+      flow && typeof flow === 'object' ? `addFlow ${flow.queueName}.${flow.name}` : 'addFlow';
+    return traceFlowAdd(
+      this.telemetry,
+      opName,
+      [flow],
+      this.defaultJobOptions?.telemetry,
+      opts?.queuesOptions,
+      async (traced) => {
+        const plan = planFlows(traced, opts, this.planDefaults);
+        const snapshots = await commitFlow(this.pushCtx, plan.batch);
+        return this.buildPlannedNode<T, R, N>(
+          plan.roots[0],
+          this.indexSnapshots(snapshots),
+          snapshots
+        );
+      }
+    );
   }
   async addBulk<T = unknown, R = unknown, N extends string = string>(
     flows: FlowJob<T, N>[]
   ): Promise<JobNode<T, R, N>[]> {
-    const plan = planFlows(flows, undefined, this.planDefaults);
-    const snapshots = await commitFlow(this.pushCtx, plan.batch);
-    const snapshotsById = this.indexSnapshots(snapshots);
-    return plan.roots.map((root) => this.buildPlannedNode<T, R, N>(root, snapshotsById, snapshots));
+    return traceFlowAdd(
+      this.telemetry,
+      'addBulkFlows',
+      flows,
+      this.defaultJobOptions?.telemetry,
+      undefined,
+      async (traced) => {
+        const plan = planFlows(traced, undefined, this.planDefaults);
+        const snapshots = await commitFlow(this.pushCtx, plan.batch);
+        const snapshotsById = this.indexSnapshots(snapshots);
+        return plan.roots.map((root) =>
+          this.buildPlannedNode<T, R, N>(root, snapshotsById, snapshots)
+        );
+      }
+    );
   }
   async getFlow<T = unknown, R = unknown, N extends string = string>(
     opts: GetFlowOpts

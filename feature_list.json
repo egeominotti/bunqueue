@@ -530,9 +530,9 @@
       "name": "Keep Go SDK Worker PULLB socket open while draining in-flight deliveries during graceful Close()",
       "description": "Uncovered during zero-mock Wave 3C when replacing fakeBroker with a real broker: in sdk/go/worker.go:252,272-275, Worker.Close() calls w.Stop() before w.inFlight.Wait(), and Stop() unconditionally calls w.Connection.interrupt() which closes the PULLB TCP socket immediately. Because src/infrastructure/server/handlers/pull.ts:171 tracks pulled jobs on the PULLB clientId and src/application/clientTracking.ts:30-34 releases any active delivery with lock.renewalCount === 0 on socket close, calling Worker.Close() before the first heartbeat renewal completes causes the real broker to immediately requeue the draining job instead of keeping it leased. Reproduce first against a real broker, then keep the PULLB connection open (or finish drain before interrupting) during graceful Close().",
       "dependencies": [],
-      "status": "not-started",
-      "branch": null,
-      "evidence": "Verified 2026-12-14 at sdk/go/worker.go:252,272-275, src/infrastructure/server/handlers/pull.ts:171, src/infrastructure/server/tcp/connections.ts:149, and src/application/clientTracking.ts:30-34 during eliminate-all-mocks-real-tests.",
+      "status": "done",
+      "branch": "fix-zero-mock-exposed-bugs",
+      "evidence": "2026-12-14, landed on main in commit a08af2c58d4ecacb2afc153f20a0158479d4b1b4 (branch fix-zero-mock-exposed-bugs, gated tree b341ef0009655faf6c532db117335fcb882f81ff): kept Go Worker PULLB socket open while draining active leases (sdk/go/worker.go, worker_poll.go, worker_process.go), reproduced RED->GREEN in sdk/go/worker_close_drain_regression_test.go (go test -race PASS), TLA+/TLC GoWorkerCloseDrain.tla (522/230 states, 0 errors), bun run test:sandbox PASS (artifacts/test-sandbox/2026-12-14T15-29-04.994Z/summary.md), bun run test:sandbox:sdk PASS (artifacts/test-sandbox-sdk/2026-12-14T15-35-25.129Z/summary.md), ./init.sh GREEN, Pre-Commit & Pre-Push Skeptics PASS, CI run 49328231633 GREEN on attempt 2 (https://github.com/egeominotti/bunqueue/actions/runs/49328231633).",
       "issue": null
     },
     {
@@ -1540,9 +1540,9 @@
       "name": "Preserve clientJobs tracking across LockTimeoutError retries so TCP disconnect forceReleaseClientJobs fallback runs",
       "description": "Uncovered during zero-mock Wave 5A when replacing QueueManager.releaseClientJobs mock with real shard RWLock contention: in src/application/clientTracking.ts:45-50,124-130, when releaseClientJobs() throws LockTimeoutError on attempt 0, its finally block calls dropClient(clientId, ctx) and deletes ctx.clientJobs. Consequently, attempt 1 of releaseClientJobsWithRetry() in src/infrastructure/server/tcp/clientRelease.ts:10-17 sees !jobs and returns 0 without throwing, so the .catch(() => forceReleaseClientJobs(clientId)) fallback in src/infrastructure/server/tcp/connections.ts:149-157 is never reached (leaving locked jobs to wait for full stall timeout). Reproduce first with real shard lock contention, then preserve unreleased job IDs in clientJobs on LockTimeoutError until retry succeeds or forceReleaseClientJobs clears them.",
       "dependencies": [],
-      "status": "not-started",
-      "branch": null,
-      "evidence": "Verified 2026-12-14 at src/application/clientTracking.ts:45-50,124-130, src/infrastructure/server/tcp/clientRelease.ts:10-17, and src/infrastructure/server/tcp/connections.ts:149-157 during eliminate-all-mocks-real-tests.",
+      "status": "done",
+      "branch": "fix-zero-mock-exposed-bugs",
+      "evidence": "2026-12-14, landed on main in commit a08af2c58d4ecacb2afc153f20a0158479d4b1b4 (branch fix-zero-mock-exposed-bugs, gated tree b341ef0009655faf6c532db117335fcb882f81ff): added ReleaseClientJobsOptions.preserveOnError, skipped trailing retry sleep, and guarded forceReleaseClientJobs with isReleasable() (src/application/clientTracking.ts, lockManager.ts, queue-manager/locks.ts, src/infrastructure/server/tcp/clientRelease.ts), reproduced RED->GREEN in test/repro-tcp-client-release-retry-lock-timeout.test.ts (bun test PASS), TLA+/TLC TcpClientReleaseRetry.tla (246/120 states, 0 errors), bun run test:sandbox PASS (artifacts/test-sandbox/2026-12-14T15-29-04.994Z/summary.md), ./init.sh GREEN, Pre-Commit & Pre-Push Skeptics PASS, CI run 49328231633 GREEN on attempt 2 (https://github.com/egeominotti/bunqueue/actions/runs/49328231633).",
       "issue": null
     },
     {
@@ -1550,9 +1550,9 @@
       "name": "Fail closed on TLS transport EOF when rejectUnauthorized=false and avoid rejecting queued commands on socket close during Auth",
       "description": "Uncovered on Linux Docker during eliminate-all-mocks-real-tests when replacing ImmediateCloseTcpClient with a real TCP drop proxy: (1) in src/client/tcp/transport.ts:213-224, when tls.rejectUnauthorized is false (verifyTls=false), Linux BoringSSL firing handshake(socket, false, null) on an early TCP reset skips the verifyTls guard and resolves maybeResolveOpen() on a dead socket; (2) in src/client/tcp/runtime/connectivity.ts:133-146, established is set true before await this.authenticate(), so a socket close during Auth invokes handleClose() -> commands.rejectAll('Connection lost'), rejecting queued user commands instead of letting autoReconnect retry. Reproduce first on Linux with a real drop proxy, then gate handshake transport failure (!success && !authorizationError) independently of verifyTls and isolate auth-phase close from rejecting queued commands when autoReconnect is active.",
       "dependencies": [],
-      "status": "not-started",
-      "branch": null,
-      "evidence": "Verified 2026-12-14 on Linux Docker (artifacts/test-sandbox/2026-12-14T11-38-26.138Z/unit.log:3026-3038) at src/client/tcp/transport.ts:213-224 and src/client/tcp/runtime/connectivity.ts:133-146.",
+      "status": "done",
+      "branch": "fix-zero-mock-exposed-bugs",
+      "evidence": "2026-12-14, landed on main in commit a08af2c58d4ecacb2afc153f20a0158479d4b1b4 (branch fix-zero-mock-exposed-bugs, gated tree b341ef0009655faf6c532db117335fcb882f81ff): added isTlsTransportFailure() fail-closed handshake check and deferred established=true until after authenticate() with CommandQueue.rejectInFlight('Connection lost') (src/client/tcp/{tls,transport,commandQueue}.ts, runtime/connectivity.ts + portable sdk/typescript/dist), reproduced RED->GREEN in test/repro-tcp-client-tls-noverify-and-auth-close.test.ts (bun test PASS), TLA+/TLC TcpClientConnectAuthClose.tla (409/175 states, 0 errors), bun run test:sandbox PASS (artifacts/test-sandbox/2026-12-14T15-29-04.994Z/summary.md), bun run test:sandbox:sdk PASS (artifacts/test-sandbox-sdk/2026-12-14T15-35-25.129Z/summary.md), ./init.sh GREEN, Pre-Commit & Pre-Push Skeptics PASS, CI run 49328231633 GREEN on attempt 2 (https://github.com/egeominotti/bunqueue/actions/runs/49328231633).",
       "issue": null
     },
     {
@@ -1622,12 +1622,32 @@
       "issue": null
     },
     {
+      "id": "ts-sdk-skeptic-r1-heartbeat-active-jobs-ci-flake",
+      "name": "CI Official SDKs / TypeScript (bun) timing flake in sdk/typescript/tests/skeptic-r1-worker-heartbeat-close.test.ts",
+      "description": "Observed on 2026-12-14 in CI run 49328231633 attempt 1 (Official SDKs / TypeScript (bun), commit a08af2c5): sdk/typescript/tests/skeptic-r1-worker-heartbeat-close.test.ts:192 failed with expect(count).toBe(1) receiving 2 under CI runner load, and passed on rerun attempt 2 (ci-watch.sh exit 3). Reproduce under load and stabilize the timing synchronization without weakening the heartbeat active-jobs assertion.",
+      "dependencies": [],
+      "status": "not-started",
+      "branch": null,
+      "evidence": "Observed 2026-12-14 in CI run https://github.com/egeominotti/bunqueue/actions/runs/49328231633 attempt 1 (Official SDKs / TypeScript (bun) at sdk/typescript/tests/skeptic-r1-worker-heartbeat-close.test.ts:192: expect(count).toBe(1) received 2); passed on attempt 2 rerun (ci-watch.sh exit 3).",
+      "issue": null
+    },
+    {
       "id": "upgrade-restart-u2-ci-flake",
       "name": "CI Unit Tests 60s timeout flake in test/repro-upgrade-restart.test.ts (U2)",
       "description": "Reproduce first in a parallel Linux container stress loop (bun test --parallel=4): observed on 2026-12-02 in CI run 46983184453 attempt 1 (Unit Tests job) on docs-only commit 0623a627f10b9be6868dc42b412ba7d225baefd2. UPGRADE/RESTART > U2 in test/repro-upgrade-restart.test.ts hit the 60 s test timeout and passed on attempt 2 rerun. Investigate startup/restart polling or port contention under --parallel=4 without weakening upgrade-restart persistence assertions.",
       "dependencies": [],
       "status": "done",
       "evidence": "Resolved 2026-12-03 by ci-speedup-and-flake-elimination in commit a3d75c0dcbf75d0c68eaeb08f39f2054fdb7d888 (frozen tree 203f93743d6e9bcf1385e1e4a5f1e1fe412ea49f): migrated to shared test/support/sqlite-process-broker.ts (10_000..31_999 ports, HOST=127.0.0.1, HTTP_PORT=0, Hello handshake, 5-attempt bind-collision retry, stripped auth/PG/TLS env). Validated via bun run test:sandbox PASS (unit 12177/0/450; artifacts/test-sandbox/2026-12-03T15-18-25.642Z/summary.md) and CI run 47153205521 (attempt 2) on cd27ce04: GREEN (ci-watch.sh exit 3), https://github.com/egeominotti/bunqueue/actions/runs/47153205521.",
+      "issue": null
+    },
+    {
+      "id": "v7-native-full-parity",
+      "name": "Implement full native BullMQ v7 API feature parity (Groups, ConcurrencyPool, non-blocking group batching, Observable checkpointing, Worker TTL, OpenTelemetry Telemetry) without Pro naming or NestJS",
+      "description": "Implement 100% of the functional and API surface of BullMQ v7 natively on bunqueue's standard classes (Queue, Worker, Job, FlowProducer, QueueEvents, SandboxedWorker, Bunqueue) across Embedded, TCP, SQLite WAL v40, PostgreSQL HA v29, and portable bunqueue-client with zero new *Pro naming, zero NestJS, zero mocks, and TLA+/TLC verification on all new concurrent state machines.",
+      "dependencies": [],
+      "status": "in-progress",
+      "branch": "feat-v7-native-parity",
+      "evidence": "2026-12-14 implemented all 11 tasks (Blocks A-D) on branch feat-v7-native-parity (base a08af2c5, R2 gated tree a0bbd5875dabef52ca129ae64da0546be64e1a35; zero src/sdk/scripts/docs diff vs R1 gated tree 2073f7842431733851faf787db46a060a7c9c660) with zero *Pro naming, zero NestJS, zero new runtime deps, and zero mocks. TLA+/TLC formal verification (3 specs, 351,713 generated / 69,855 distinct states, 0 errors, 6/6 mutants caught): ConcurrencyPool.tla (145,552/12,861, 2/2 mutants), GroupBatchMinSize.tla (5,688/2,788, 2/2 mutants), ObservableCheckpoint.tla (200,473/54,206, depth 23, 2/2 mutants). Remediated all 3 Skeptic R1 test-only MEDIUM CI-flake findings + Minor #7 across 12 test files. All mandatory gates PASS on R2 tree a0bbd5875dabef52ca129ae64da0546be64e1a35 (plus identical src/sdk R1 tree 2073f7842431733851faf787db46a060a7c9c660): bun run typecheck (1,110 + 2,684 files, 0 errors), bun run format:check (2,880 files), bun run check:client-parity (567 shared modules, 153 client + 55 workflow exports, 0 diffs), sdk/typescript bun run check (186 formatted, 643 + 74 files 0 errors), bun run test:core-e2e (762/0, 2,279 expects), bun run test:model (12/0, 100,351 expects, 53.21s), full PostgreSQL 19.0 integration suite (860/0/1 across 203 files on 2073f784 + all 6 postgres-v7-* suites 23/0 256 expects on a0bbd587, schema v29), bun run test:sandbox on a0bbd587 (5.35 min, unit 13,167/0/672 peak 1.78 GiB / p95 1.14 GiB, tcp 553/0/0, embedded 349/0/0; artifacts/test-sandbox/2026-12-14T22-36-08.018Z/summary.md; identical src/ run on 769791fb had anomalies none in artifacts/test-sandbox/2026-12-14T21-41-02.638Z/summary.md), bun run test:sandbox:sdk on identical src/sdk tree 2073f784 (6.45 min, ts 1,251/0/0 across all 7 runtime cells missing=0 unexpected=0 errors=0, py 366/0/0, go 234/0/1, rust 213/0/1, anomalies none, survivors none, 26/26 CONFORMANT SQLite+PG; artifacts/test-sandbox-sdk/2026-12-14T21-53-44.164Z/summary.md), and Proxmox Debian 13 KVM VM on a0bbd587 (proxmox-gate.sh exit 0, vmid=240 destroyed+purged rc=0, unit 13,453/0/672, tcp 69/69 553/553, embedded 43/43 349/349, typecheck+format 0, tinyfs 9/0; artifacts/machines/20261214T223609Z/manifest.md). Pending Pre-Commit Code Skeptic R2 PASS and user commit/push authorization.",
       "issue": null
     },
     {
@@ -1838,9 +1858,9 @@
       "dependencies": [
         "eliminate-all-mocks-real-tests"
       ],
-      "status": "in-progress",
+      "status": "done",
       "branch": "fix-zero-mock-exposed-bugs",
-      "evidence": "2026-12-14 on branch fix-zero-mock-exposed-bugs (base b537e5d7, gated tree b341ef0009655faf6c532db117335fcb882f81ff): all 3 bugs reproduced RED->GREEN with zero mocks and verified with TLA+/TLC (GoWorkerCloseDrain 522/230 states 0 errors + 2/2 mutants caught; TcpClientReleaseRetry 246/120 states 0 errors + 1/1 mutant caught; TcpClientConnectAuthClose 409/175 states 0 errors + 1/1 mutant caught; total 1,177/525 states, 0 errors). Gates PASS on exact tree b341ef00: bun run typecheck (1,074 + 2,630, 0 errors), bun run format:check (2,826 files), bun run build:client + check:client-parity (544 modules, 701 artifacts, 0 diffs), sdk/typescript bun run check (185 fmt, 619 + 73 ts), go vet + go test -race PASS, bun run test:model PASS (12/12, 0 fail, 101,906 expects, 50.46s), bun run test:sandbox PASS (5.17 min, unit 12,896/0/649, tcp 553/0/0, embedded 349/0/0, anomalies none; artifacts/test-sandbox/2026-12-14T15-29-04.994Z/summary.md), bun run test:sandbox:sdk PASS (6.29 min, ts 1,246/0/0 [transient 3.06 GiB build-phase tsc peak at t=17s; p95 688.8 MiB < 741.4 MiB baseline, quiescent retained 1.7 MiB, 0 survivors], py 366/0/0, go 234/0/1, rust 213/0/1, 26/26 CONFORMANT SQLite + PG; artifacts/test-sandbox-sdk/2026-12-14T15-35-25.129Z/summary.md), Proxmox Debian 13 KVM VM proxmox-gate.sh PASS (exit 0, vmid 240 destroyed+purged rc=0, unit 13,182/0/649, tcp 553/0/0, embedded 349/0/0, tinyfs 9/0/0, typecheck + format 0; artifacts/machines/20261214T152905Z/manifest.md). Proceeding to ./init.sh and Pre-Commit Code Skeptic.",
+      "evidence": "2026-12-14, landed on main in commit a08af2c58d4ecacb2afc153f20a0158479d4b1b4 (base b537e5d7, branch fix-zero-mock-exposed-bugs, gated tree b341ef0009655faf6c532db117335fcb882f81ff): all 3 bugs reproduced RED->GREEN with zero mocks and verified with TLA+/TLC (GoWorkerCloseDrain 522/230 states 0 errors + 2/2 mutants caught; TcpClientReleaseRetry 246/120 states 0 errors + 1/1 mutant caught; TcpClientConnectAuthClose 409/175 states 0 errors + 1/1 mutant caught; total 1,177/525 states, 0 errors). Gates PASS on exact tree b341ef00: bun run typecheck (1,074 + 2,630, 0 errors), bun run format:check (2,826 files), bun run build:client + check:client-parity (544 modules, 701 artifacts, 0 diffs), sdk/typescript bun run check (185 fmt, 619 + 73 ts), go vet + go test -race PASS, bun run test:model PASS (12/12, 0 fail, 101,906 expects, 50.46s), bun run test:sandbox PASS (5.17 min, unit 12,896/0/649, tcp 553/0/0, embedded 349/0/0, anomalies none; artifacts/test-sandbox/2026-12-14T15-29-04.994Z/summary.md), bun run test:sandbox:sdk PASS (6.29 min, ts 1,246/0/0 [transient 3.06 GiB build-phase tsc peak at t=17s; p95 688.8 MiB < 741.4 MiB baseline, quiescent retained 1.7 MiB, 0 survivors], py 366/0/0, go 234/0/1, rust 213/0/1, 26/26 CONFORMANT SQLite + PG; artifacts/test-sandbox-sdk/2026-12-14T15-35-25.129Z/summary.md), Proxmox Debian 13 KVM VM proxmox-gate.sh PASS (exit 0, vmid 240 destroyed+purged rc=0, unit 13,182/0/649, tcp 553/0/0, embedded 349/0/0, tinyfs 9/0/0, typecheck + format 0; artifacts/machines/20261214T152905Z/manifest.md), ./init.sh GREEN, Pre-Commit & Pre-Push Skeptics PASS, CI run 49328231633 GREEN on attempt 2 (ci-watch.sh exit 3; attempt-1 TS SDK timing flake tracked as ts-sdk-skeptic-r1-heartbeat-active-jobs-ci-flake: https://github.com/egeominotti/bunqueue/actions/runs/49328231633).",
       "issue": null
     }
   ]

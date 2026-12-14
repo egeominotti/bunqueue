@@ -1,4 +1,12 @@
-import type { DlqConfig, DlqEntry, DlqFilter, DlqStats, Job, StallConfig } from '../../types';
+import type {
+  ConcurrencyOptions,
+  DlqConfig,
+  DlqEntry,
+  DlqFilter,
+  DlqStats,
+  Job,
+  StallConfig,
+} from '../../types';
 import * as dlqOps from '../dlq';
 import * as rateLimitOps from '../rateLimit';
 import * as stallOps from '../stall';
@@ -104,12 +112,12 @@ export class QueueConfiguration<
     return dlqOps.retryCompletedAsync(this.ctx, id);
   }
 
-  setGlobalConcurrency(concurrency: number) {
-    rateLimitOps.setGlobalConcurrency(this.ctx, concurrency);
+  setGlobalConcurrency(concurrency: number, opts?: ConcurrencyOptions) {
+    rateLimitOps.setGlobalConcurrency(this.ctx, concurrency, opts);
   }
 
-  setGlobalConcurrencyAsync(concurrency: number) {
-    return rateLimitOps.setGlobalConcurrencyAsync(this.ctx, concurrency);
+  setGlobalConcurrencyAsync(concurrency: number, opts?: ConcurrencyOptions) {
+    return rateLimitOps.setGlobalConcurrencyAsync(this.ctx, concurrency, opts);
   }
 
   removeGlobalConcurrency() {

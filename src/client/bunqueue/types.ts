@@ -2,6 +2,8 @@
  * Bunqueue Simple Mode — Type definitions
  */
 
+import type { ConcurrencyPool } from '../concurrencyPool';
+import type { Telemetry } from '../telemetry';
 import type {
   Job,
   JobOptions,
@@ -155,6 +157,8 @@ export interface BunqueueOptions<T = unknown, R = unknown, N extends string = st
   /** Optional worker display name forwarded to WorkerOptions.name. */
   workerName?: string;
   concurrency?: number;
+  /** Optional shared concurrency pool forwarded to the internal Worker. */
+  concurrencyPool?: ConcurrencyPool;
   connection?: ConnectionOptions;
   embedded?: boolean;
   dataPath?: string;
@@ -196,4 +200,6 @@ export interface BunqueueOptions<T = unknown, R = unknown, N extends string = st
    * both the internal Queue and Worker. See `QueueOptions.prefixKey`.
    */
   prefixKey?: string;
+  /** Optional pluggable OpenTelemetry-compatible telemetry adapter forwarded to Queue and Worker. */
+  telemetry?: Telemetry;
 }

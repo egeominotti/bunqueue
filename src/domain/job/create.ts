@@ -2,6 +2,7 @@ import type { Job, JobId, JobInput, RepeatConfig } from '../types/jobs/model';
 import { cronSource } from '../types/jobs/model';
 import { normalizeKeepJobs, type KeepJobsPolicy } from '../types/jobs/retention';
 import { assertJobWeight } from '../types/jobWeight';
+import { sanitizeJobTelemetry } from '../types/jobs/telemetry';
 import { CompactJob, materializeJob } from './compactJob';
 import { JOB_DEFAULTS, MAX_BACKOFF_DELAY } from './constants';
 import { jobRunDelay } from './options';
@@ -164,6 +165,10 @@ function applyNonDefaultOptions(job: CompactJob, input: JobInput): void {
   }
   if (input.weight !== undefined && input.weight !== null && input.weight > 1) {
     (job as { weight?: number }).weight = input.weight;
+  }
+  const telemetry = sanitizeJobTelemetry(input.telemetry);
+  if (telemetry !== undefined) {
+    (job as { telemetry?: typeof telemetry }).telemetry = telemetry;
   }
 }
 

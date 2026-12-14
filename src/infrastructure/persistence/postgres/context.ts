@@ -73,6 +73,7 @@ export interface RecordPostgresEventInput {
   readonly dlqEntry?: DlqEntry | null;
   readonly dlqRetryState?: DlqRetryState | null;
   readonly prunedJobIds?: readonly JobId[];
+  readonly groupId?: string;
   readonly deferMetrics?: boolean;
 }
 
@@ -92,6 +93,7 @@ export async function recordPostgresEvent(
     ...(input.prunedJobIds !== undefined && {
       prunedJobIds: input.prunedJobIds.map(String),
     }),
+    ...(input.groupId !== undefined && { groupId: input.groupId }),
   });
   const [row] = await tx<{ id: number | string | bigint }[]>`
     INSERT INTO bunqueue_events

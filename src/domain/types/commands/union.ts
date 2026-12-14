@@ -3,6 +3,7 @@ import type * as Cron from './cron';
 import type * as Dashboard from './dashboard';
 import type * as Dlq from './dlq';
 import type * as Extended from './extended';
+import type * as Groups from './groups';
 import type * as Limits from './limits';
 import type * as Management from './management';
 import type * as Monitoring from './monitoring';
@@ -31,6 +32,7 @@ export type Command =
   | Query.GetChildrenValuesCommand
   | Management.CancelCommand
   | Management.ProgressCommand
+  | Management.UpdateResultCommand
   | Management.UpdateCommand
   | Management.ChangePriorityCommand
   | Management.PromoteCommand
@@ -77,6 +79,20 @@ export type Command =
   | Limits.ResumeGroupCommand
   | Limits.IsGroupPausedCommand
   | Limits.RateLimitGroupCommand
+  | Groups.GetGroupsCommand
+  | Groups.GetGroupsByStatusCommand
+  | Groups.GetGroupsCountCommand
+  | Groups.GetGroupsCountByStatusCommand
+  | Groups.GetGroupStatusCommand
+  | Groups.GetGroupJobsCommand
+  | Groups.GetCountsPerPriorityForGroupCommand
+  | Groups.DeleteGroupCommand
+  | Groups.DeleteGroupsCommand
+  | Groups.GetGroupMetaCommand
+  | Groups.RemoveGroupMetaCommand
+  | Groups.RemoveOrphanedJobsCommand
+  | Groups.RepairMaxedGroupCommand
+  | Groups.RepairStalledKeyCommand
   | Cron.CronCommand
   | Cron.CronDeleteCommand
   | Cron.CronListCommand

@@ -6,6 +6,7 @@ import {
   selectTaggedGroupedCandidates,
   selectTaggedUngroupedCandidates,
 } from './claimSelectionTags';
+import { selectGroupedBatchCandidates } from './claimSelectionGroupBatch';
 
 async function selectUngroupedCandidates(
   tx: TransactionSQL,
@@ -87,6 +88,15 @@ async function selectGroupedCandidates(
   }
 ): Promise<PostgresJobRow[]> {
   const { queue, now, eligibleBefore, capacity, options } = input;
+  if (options?.batch && options.affinity === undefined) {
+    return await selectGroupedBatchCandidates(tx, ctx, {
+      queue,
+      now,
+      eligibleBefore,
+      capacity,
+      options,
+    });
+  }
   const concurrency = options?.concurrency ?? null;
   const rateMax = options?.limit?.max ?? null;
   const affinity = options?.affinity ?? null;
@@ -114,8 +124,15 @@ async function selectGroupedCandidates(
             CASE WHEN CAST(${concurrency} AS BIGINT) IS NULL THEN ${capacity}
               ELSE GREATEST(
                 0,
-                COALESCE(groups.concurrency_limit, CAST(${concurrency} AS BIGINT))
-                  - COALESCE(active.count, 0)
+                COALESCE(
+                  CASE
+                    WHEN groups.concurrency_expires_at IS NOT NULL
+                     AND groups.concurrency_expires_at <= ${now}
+                    THEN NULL
+                    ELSE groups.concurrency_limit
+                  END,
+                  CAST(${concurrency} AS BIGINT)
+                ) - COALESCE(active.count, 0)
               )
             END
           ) AS slot_available
@@ -218,6 +235,7 @@ export async function selectPostgresClaimCandidates(
   const { queue, now, eligibleBefore = now, capacity, options, includeGroups, tags } = input;
   const activeTags = tags && tags.length > 0 ? tags : undefined;
   const affinity = options && 'affinity' in options ? options.affinity : undefined;
+  const batchMode = options?.batch !== undefined && affinity === undefined;
   const ungrouped =
     typeof affinity === 'string'
       ? []
@@ -233,6 +251,7 @@ export async function selectPostgresClaimCandidates(
           )
         : await selectUngroupedCandidates(tx, ctx, queue, now, eligibleBefore, capacity);
   if (ungrouped.length >= capacity) return ungrouped;
+  if (batchMode && ungrouped.length > 0) return ungrouped;
   if (includeGroups === false || affinity === null) return ungrouped;
   const grouped = activeTags
     ? await selectTaggedGroupedCandidates(tx, ctx, {

@@ -1,8 +1,10 @@
 import { join } from 'node:path';
 import {
   Bunqueue,
+  ConcurrencyPool,
   FlowProducer,
   Forwarder,
+  GroupStatus,
   Queue,
   QueueEvents,
   QueueEventsProducer,
@@ -29,6 +31,8 @@ import { sleep } from './tracker';
 const IN_PROCESS_CLIENT: ClientModule = {
   Queue,
   Worker,
+  ConcurrencyPool,
+  GroupStatus,
   FlowProducer,
   Bunqueue,
   QueueEvents,

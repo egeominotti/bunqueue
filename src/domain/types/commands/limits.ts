@@ -36,6 +36,7 @@ export interface SetConcurrencyCommand extends BaseCommand {
   readonly cmd: 'SetConcurrency';
   readonly queue: string;
   readonly limit: number;
+  readonly ttlSeconds?: number;
 }
 export interface RateLimitClearCommand extends BaseCommand {
   readonly cmd: 'RateLimitClear';
@@ -89,6 +90,7 @@ export interface GetGroupRateLimitTtlCommand extends GroupCommand {
 export interface SetGroupConcurrencyCommand extends GroupCommand {
   readonly cmd: 'SetGroupConcurrency';
   readonly concurrency: number;
+  readonly ttlSeconds?: number;
 }
 export interface GetGroupConcurrencyCommand extends GroupCommand {
   readonly cmd: 'GetGroupConcurrency';

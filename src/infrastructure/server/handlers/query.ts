@@ -19,11 +19,17 @@ interface JobView extends Job {
   failedReason?: string;
 }
 
+function resolvedReturnValue(job: Job, result: unknown, state?: string): unknown {
+  if (result !== undefined) return result;
+  if (state === 'completed' || job.completedAt !== null) return undefined;
+  return job.checkpointResult;
+}
+
 function jobViewWithResult(job: Job, returnvalue: unknown, state?: string): JobView {
   return {
     ...materializeJob(job),
     ...(state === undefined ? {} : { state }),
-    returnvalue,
+    returnvalue: resolvedReturnValue(job, returnvalue, state),
     failedReason: lastFailedReason(job),
   };
 }

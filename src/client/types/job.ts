@@ -29,6 +29,7 @@ export interface JobJson<T = unknown, R = unknown, N extends string = string> {
   processedOn?: number;
   queueQualifiedName: string;
   parentKey?: string;
+  gid?: string;
 }
 
 export interface JobJsonRaw {
@@ -46,6 +47,24 @@ export interface JobJsonRaw {
   finishedOn?: string;
   processedOn?: string;
   parentKey?: string;
+  gid?: string;
+}
+
+export interface JobJsonSandbox<
+  T = unknown,
+  R = unknown,
+  N extends string = string,
+> extends JobJson<T, R, N> {
+  queueName: string;
+  prefix: string;
+  token?: string;
+  attemptsStarted: number;
+  stalledCounter: number;
+  priority: number;
+  parent?: { id: string; queueQualifiedName: string };
+  processedBy?: string;
+  deduplicationId?: string;
+  repeatJobKey?: string;
 }
 
 export interface ChangePriorityOpts {

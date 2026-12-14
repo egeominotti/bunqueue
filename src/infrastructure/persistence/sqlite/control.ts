@@ -10,6 +10,7 @@ export interface PersistedQueueState {
   paused: boolean;
   rateLimit: number | null;
   concurrencyLimit: number | null;
+  concurrencyExpiresAt: number | null;
   rateLimitDuration: number | null;
   rateLimitExpiresAt: number | null;
   stallConfig: StallConfig | null;
@@ -22,6 +23,7 @@ export interface PersistedGroupState {
   rateLimit: number | null;
   rateDuration: number | null;
   concurrencyLimit: number | null;
+  concurrencyExpiresAt: number | null;
   paused: boolean;
 }
 
@@ -105,6 +107,7 @@ export abstract class SqliteControl extends SqliteQueries {
       paused: boolean;
       rateLimit: number | null;
       concurrencyLimit: number | null;
+      concurrencyExpiresAt?: number | null;
       rateLimitDuration?: number | null;
       rateLimitExpiresAt?: number | null;
       stallConfig?: StallConfig | null;
@@ -119,6 +122,7 @@ export abstract class SqliteControl extends SqliteQueries {
           state.paused ? 1 : 0,
           state.rateLimit,
           state.concurrencyLimit,
+          state.concurrencyExpiresAt ?? null,
           state.rateLimitDuration ?? null,
           state.rateLimitExpiresAt ?? null,
           state.stallConfig === null || state.stallConfig === undefined
@@ -141,6 +145,7 @@ export abstract class SqliteControl extends SqliteQueries {
       paused: row.paused === 1,
       rateLimit: row.rate_limit,
       concurrencyLimit: row.concurrency_limit,
+      concurrencyExpiresAt: row.concurrency_expires_at ?? null,
       rateLimitDuration: row.rate_limit_duration ?? null,
       rateLimitExpiresAt: row.rate_limit_expires_at ?? null,
       stallConfig:
@@ -188,16 +193,22 @@ export abstract class SqliteControl extends SqliteQueries {
     });
   }
 
-  saveGroupConcurrency(queue: string, groupId: string, concurrency: number): void {
+  saveGroupConcurrency(
+    queue: string,
+    groupId: string,
+    concurrency: number,
+    expiresAt: number | null = null
+  ): void {
     this.safeWrite(() => {
       this.db
         .prepare(
-          `INSERT INTO group_state (queue, group_id, concurrency_limit)
-           VALUES (?, ?, ?)
+          `INSERT INTO group_state (queue, group_id, concurrency_limit, concurrency_expires_at)
+           VALUES (?, ?, ?, ?)
            ON CONFLICT(queue, group_id) DO UPDATE SET
-             concurrency_limit = excluded.concurrency_limit`
+             concurrency_limit = excluded.concurrency_limit,
+             concurrency_expires_at = excluded.concurrency_expires_at`
         )
-        .run(queue, groupId, concurrency);
+        .run(queue, groupId, concurrency, expiresAt);
     });
   }
 
@@ -206,7 +217,7 @@ export abstract class SqliteControl extends SqliteQueries {
       const transaction = this.db.transaction(() => {
         this.db
           .prepare(
-            `UPDATE group_state SET concurrency_limit = NULL
+            `UPDATE group_state SET concurrency_limit = NULL, concurrency_expires_at = NULL
              WHERE queue = ? AND group_id = ?`
           )
           .run(queue, groupId);
@@ -238,6 +249,7 @@ export abstract class SqliteControl extends SqliteQueries {
           rate_limit: number | null;
           rate_duration: number | null;
           concurrency_limit: number | null;
+          concurrency_expires_at: number | null;
           paused: number;
         },
         []
@@ -249,6 +261,7 @@ export abstract class SqliteControl extends SqliteQueries {
         rateLimit: row.rate_limit,
         rateDuration: row.rate_duration,
         concurrencyLimit: row.concurrency_limit,
+        concurrencyExpiresAt: row.concurrency_expires_at ?? null,
         paused: row.paused === 1,
       }));
   }

@@ -2,19 +2,24 @@ import {
   assertPositiveSafeInteger,
   type GroupPullOptions,
   type GroupRateLimitOverride,
+  type GroupStatus,
 } from '../types/group';
+import {
+  buildGroupStatusSnapshot,
+  classifyGroupStatusSnapshot,
+  clearGroupMapsForQueue,
+  collectGroupIdsByQueue,
+  collectQueueNamesFromGroupMaps,
+  hasLiveGroupControlState,
+  pruneExpiredGroupEntries,
+  resolveActiveWindow,
+  type GroupConcurrencyEntry,
+  type GroupLimitStatus,
+  type GroupStatusSnapshot,
+  type RateWindow,
+} from './groupLimiterStatus';
 
-interface RateWindow {
-  max: number;
-  duration: number;
-  startedAt: number;
-  count: number;
-}
-
-export interface GroupLimitStatus {
-  eligible: boolean;
-  retryAt: number | null;
-}
+export type { GroupLimitStatus } from './groupLimiterStatus';
 
 function key(queue: string, groupId: string): string {
   return `${queue}\0${groupId}`;
@@ -23,7 +28,8 @@ function key(queue: string, groupId: string): string {
 /** Stored group overrides and broker-authoritative runtime rate windows. */
 export class GroupLimiterManager {
   private readonly rateOverrides = new Map<string, GroupRateLimitOverride>();
-  private readonly concurrencyOverrides = new Map<string, number>();
+  private readonly concurrencyOverrides = new Map<string, GroupConcurrencyEntry>();
+  private readonly lastWorkerConcurrency = new Map<string, number>();
   private readonly windows = new Map<string, RateWindow>();
   private readonly manualRateLimits = new Map<string, number>();
   private readonly paused = new Set<string>();
@@ -37,6 +43,9 @@ export class GroupLimiterManager {
     cost = 1
   ): GroupLimitStatus {
     const groupKey = key(queue, groupId);
+    if (defaults?.concurrency !== undefined) {
+      this.lastWorkerConcurrency.set(groupKey, defaults.concurrency);
+    }
     if (this.paused.has(groupKey)) return { eligible: false, retryAt: null };
     const manualUntil = this.manualRateLimits.get(groupKey);
     if (manualUntil !== undefined) {
@@ -44,14 +53,21 @@ export class GroupLimiterManager {
       this.manualRateLimits.delete(groupKey);
     }
     if (defaults?.concurrency !== undefined) {
-      const concurrency = this.concurrencyOverrides.get(groupKey) ?? defaults.concurrency;
-      if (active >= concurrency) return { eligible: false, retryAt: null };
+      const override = this.activeConcurrencyOverride(groupKey, now);
+      const concurrency = override?.limit ?? defaults.concurrency;
+      if (active >= concurrency) {
+        const retryAt =
+          override && override.expiresAt !== null && active < defaults.concurrency
+            ? override.expiresAt
+            : null;
+        return { eligible: false, retryAt };
+      }
     }
 
     if (!defaults?.limit) return { eligible: true, retryAt: null };
     const limit = this.rateOverrides.get(groupKey) ?? defaults.limit;
     if (limit.max <= 0) return { eligible: false, retryAt: null };
-    const window = this.currentWindow(groupKey, limit.max, limit.duration, now);
+    const window = resolveActiveWindow(this.windows, groupKey, limit.max, limit.duration, now);
     const needed = cost > 1 ? cost : 1;
     const used = window?.count ?? 0;
     const fits = needed <= limit.max ? used + needed <= limit.max : used === 0;
@@ -75,7 +91,7 @@ export class GroupLimiterManager {
 
     const groupKey = key(queue, groupId);
     const limit = this.rateOverrides.get(groupKey) ?? defaults.limit;
-    let window = this.currentWindow(groupKey, limit.max, limit.duration, now);
+    let window = resolveActiveWindow(this.windows, groupKey, limit.max, limit.duration, now);
     if (!window) {
       window = { max: limit.max, duration: limit.duration, startedAt: now, count: 0 };
       this.windows.set(groupKey, window);
@@ -119,17 +135,42 @@ export class GroupLimiterManager {
     return window.startedAt + window.duration - now;
   }
 
-  setConcurrency(queue: string, groupId: string, concurrency: number): void {
+  setConcurrency(
+    queue: string,
+    groupId: string,
+    concurrency: number,
+    expiresAt: number | null = null
+  ): void {
     assertPositiveSafeInteger(concurrency, 'concurrency');
-    this.concurrencyOverrides.set(key(queue, groupId), concurrency);
+    if (expiresAt !== null && (!Number.isFinite(expiresAt) || expiresAt < 0)) {
+      throw new Error('concurrency expiresAt must be a finite timestamp');
+    }
+    this.concurrencyOverrides.set(key(queue, groupId), { limit: concurrency, expiresAt });
   }
 
-  getConcurrency(queue: string, groupId: string): number | null {
-    return this.concurrencyOverrides.get(key(queue, groupId)) ?? null;
+  getConcurrency(queue: string, groupId: string, now = Date.now()): number | null {
+    return this.activeConcurrencyOverride(key(queue, groupId), now)?.limit ?? null;
   }
 
-  removeConcurrency(queue: string, groupId: string): number {
-    return this.concurrencyOverrides.delete(key(queue, groupId)) ? 1 : 0;
+  getConcurrencyExpiresAt(queue: string, groupId: string, now = Date.now()): number | null {
+    return this.activeConcurrencyOverride(key(queue, groupId), now)?.expiresAt ?? null;
+  }
+
+  expireConcurrencyIfNeeded(queue: string, groupId: string, now = Date.now()): boolean {
+    const groupKey = key(queue, groupId);
+    const entry = this.concurrencyOverrides.get(groupKey);
+    if (entry && entry.expiresAt !== null && now >= entry.expiresAt) {
+      this.concurrencyOverrides.delete(groupKey);
+      return true;
+    }
+    return false;
+  }
+
+  removeConcurrency(queue: string, groupId: string, now = Date.now()): number {
+    const groupKey = key(queue, groupId);
+    const active = this.activeConcurrencyOverride(groupKey, now) !== undefined;
+    this.concurrencyOverrides.delete(groupKey);
+    return active ? 1 : 0;
   }
 
   pause(queue: string, groupId: string): boolean {
@@ -152,71 +193,105 @@ export class GroupLimiterManager {
     this.manualRateLimits.set(key(queue, groupId), now + duration);
   }
 
-  getQueueNames(): string[] {
-    const queues = new Set<string>();
-    for (const collection of [
-      this.rateOverrides,
-      this.concurrencyOverrides,
-      this.windows,
-      this.manualRateLimits,
-    ]) {
-      for (const groupKey of collection.keys())
-        queues.add(groupKey.slice(0, groupKey.indexOf('\0')));
-    }
-    for (const groupKey of this.paused) queues.add(groupKey.slice(0, groupKey.indexOf('\0')));
-    return Array.from(queues);
+  classifyStatus(
+    queue: string,
+    groupId: string,
+    activeCount: number,
+    now = Date.now()
+  ): GroupStatus {
+    return classifyGroupStatusSnapshot(this.snapshotFor(queue, groupId, activeCount, now));
+  }
+
+  hasAnyState(queue: string, groupId: string, now = Date.now()): boolean {
+    return hasLiveGroupControlState(this.snapshotFor(queue, groupId, 0, now));
+  }
+
+  clearGroup(queue: string, groupId: string): void {
+    const groupKey = key(queue, groupId);
+    this.rateOverrides.delete(groupKey);
+    this.concurrencyOverrides.delete(groupKey);
+    this.lastWorkerConcurrency.delete(groupKey);
+    this.windows.delete(groupKey);
+    this.manualRateLimits.delete(groupKey);
+    this.paused.delete(groupKey);
+  }
+
+  getGroupIdsForQueue(queue: string): string[] {
+    return collectGroupIdsByQueue(
+      queue,
+      [
+        this.rateOverrides,
+        this.concurrencyOverrides,
+        this.lastWorkerConcurrency,
+        this.windows,
+        this.manualRateLimits,
+      ],
+      this.paused
+    );
+  }
+
+  getQueueNames(now = Date.now()): string[] {
+    this.pruneExpiredWindows(now);
+    return collectQueueNamesFromGroupMaps(
+      [this.rateOverrides, this.concurrencyOverrides, this.windows, this.manualRateLimits],
+      this.paused
+    );
   }
 
   clearQueue(queue: string): void {
-    const prefix = `${queue}\0`;
-    for (const map of [
-      this.rateOverrides,
-      this.concurrencyOverrides,
-      this.windows,
-      this.manualRateLimits,
-    ]) {
-      for (const groupKey of map.keys()) {
-        if (groupKey.startsWith(prefix)) map.delete(groupKey);
-      }
-    }
-    for (const groupKey of this.paused) {
-      if (groupKey.startsWith(prefix)) this.paused.delete(groupKey);
-    }
+    clearGroupMapsForQueue(
+      queue,
+      [
+        this.rateOverrides,
+        this.concurrencyOverrides,
+        this.lastWorkerConcurrency,
+        this.windows,
+        this.manualRateLimits,
+      ],
+      this.paused
+    );
   }
 
   clear(): void {
     this.rateOverrides.clear();
     this.concurrencyOverrides.clear();
+    this.lastWorkerConcurrency.clear();
     this.windows.clear();
     this.manualRateLimits.clear();
     this.paused.clear();
   }
 
   pruneExpiredWindows(now = Date.now()): void {
-    for (const [groupKey, window] of this.windows) {
-      if (now >= window.startedAt + window.duration) this.windows.delete(groupKey);
-    }
-    for (const [groupKey, until] of this.manualRateLimits) {
-      if (now >= until) this.manualRateLimits.delete(groupKey);
-    }
+    pruneExpiredGroupEntries(this.windows, this.manualRateLimits, this.concurrencyOverrides, now);
   }
 
-  private currentWindow(
-    groupKey: string,
-    max: number,
-    duration: number,
+  private snapshotFor(
+    queue: string,
+    groupId: string,
+    activeCount: number,
     now: number
-  ): RateWindow | null {
-    const window = this.windows.get(groupKey);
-    if (!window) return null;
-    if (
-      now >= window.startedAt + window.duration ||
-      window.max !== max ||
-      window.duration !== duration
-    ) {
-      this.windows.delete(groupKey);
-      return null;
+  ): GroupStatusSnapshot {
+    const groupKey = key(queue, groupId);
+    return buildGroupStatusSnapshot(groupKey, activeCount, now, {
+      paused: this.paused,
+      manualRateLimits: this.manualRateLimits,
+      windows: this.windows,
+      rateOverrides: this.rateOverrides,
+      concurrencyOverride: this.activeConcurrencyOverride(groupKey, now),
+      lastWorkerConcurrency: this.lastWorkerConcurrency,
+    });
+  }
+
+  private activeConcurrencyOverride(
+    groupKey: string,
+    now: number
+  ): GroupConcurrencyEntry | undefined {
+    const entry = this.concurrencyOverrides.get(groupKey);
+    if (!entry) return undefined;
+    if (entry.expiresAt !== null && now >= entry.expiresAt) {
+      this.concurrencyOverrides.delete(groupKey);
+      return undefined;
     }
-    return window;
+    return entry;
   }
 }

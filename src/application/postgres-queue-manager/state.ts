@@ -11,16 +11,14 @@ import {
   applyPostgresEventMetrics,
   buildPostgresBroadcastEvent,
   postgresEventType,
+  tryBroadcastPostgresGroupEvent,
 } from './lifetimeMetrics';
 import { initializePostgresManagerState, shutdownPostgresManagerState } from './startup';
 import { PostgresQueueSnapshot } from './snapshot';
 import { PostgresStartupEventBuffer } from './startupEventBuffer';
 import { PostgresOperationGate, type PostgresOperationPriority } from './operationGate';
-import {
-  applyPostgresJobProjection,
-  applyPostgresPrunedEvent,
-  replacePostgresQueueSnapshot,
-} from './batchSnapshot';
+import { applyPostgresJobProjection, applyPostgresPrunedEvent } from './batchSnapshot';
+import { applyPostgresQueueRefresh } from './limitViews';
 import { PostgresProjectionRefreshes, type PostgresJobProjection } from './projectionRefreshes';
 import { PostgresQueueRefreshes } from './queueRefreshes';
 import { PostgresQueueLoads } from './queueLoads';
@@ -145,12 +143,7 @@ export abstract class PostgresQueueManagerState extends QueueManager {
     return this.operations.run(operation, priority, signal);
   }
 
-  /**
-   * Install one queue's read model, except the jobs that changed after its snapshot (issue
-   * #161): they keep their newer local state, which their own projections or reloads
-   * install. A read model older than one installed meanwhile is dropped, and reloaded when
-   * its load began after that one's (`PostgresQueueLoads.claim`).
-   */
+  /** Install a queue read model while preserving locally newer jobs (#161). */
   protected async refreshQueue(queue: string): Promise<void> {
     const fence = this.queueLoads.begin(queue);
     try {
@@ -162,21 +155,20 @@ export abstract class PostgresQueueManagerState extends QueueManager {
       const keep = (id: JobId) => fence.changedAfter(id, horizon);
       this.projectionRefreshes.supersedeQueue(queue, keep);
       this.directEvents.onQueueRefreshed(queue, keep);
-      if (exists) {
-        replacePostgresQueueSnapshot(
-          this.postgresSnapshot,
-          this.activeTokens,
-          queue,
-          rows,
-          state,
-          results,
-          keep,
-          (id) => this.detachClient(id),
-          completedCount
-        );
-      } else {
-        for (const id of this.postgresSnapshot.removeQueue(queue, keep)) this.forgetToken(id);
-      }
+      applyPostgresQueueRefresh({
+        snapshot: this.postgresSnapshot,
+        activeTokens: this.activeTokens,
+        store: this.postgresStore,
+        queue,
+        exists,
+        rows,
+        state,
+        results,
+        keep,
+        onDetachClient: (id) => this.detachClient(id),
+        onForgetToken: (id) => this.forgetToken(id),
+        completedCount,
+      });
     } finally {
       this.queueLoads.end(fence);
     }
@@ -218,12 +210,18 @@ export abstract class PostgresQueueManagerState extends QueueManager {
   private applyProjection(id: JobId, projection: PostgresJobProjection, queue: string): void {
     const queues = [queue, this.postgresSnapshot.get(id)?.job.queue, projection.row?.job.queue];
     this.queueLoads.projectionInstalled([...queues, projection.completion?.queue], id, projection);
-    applyPostgresJobProjection(this.postgresSnapshot, this.activeTokens, id, projection, (j) =>
-      this.detachClient(j)
+    applyPostgresJobProjection(
+      this.postgresSnapshot,
+      this.activeTokens,
+      id,
+      projection,
+      (j) => this.detachClient(j),
+      (j) => this.forgetToken(j)
     );
   }
 
   private onStoreEvent(event: PostgresDeliveredStoreEvent): void {
+    if (tryBroadcastPostgresGroupEvent((e) => this.eventsManager.broadcast(e), event)) return;
     const startupBuffer = this.snapshotEventBuffer;
     if (event.type === 'completions-pruned' || event.type === 'dlq-pruned') {
       applyPostgresPrunedEvent(

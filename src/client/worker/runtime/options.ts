@@ -1,5 +1,10 @@
 import type { ConnectionOptions, WorkerOptions } from '../../types';
-import { assertGroupPullOptions } from '../../../domain/types/group';
+import { assertConcurrencyPool } from '../../concurrencyPool';
+import {
+  assertGroupPullOptions,
+  assertPositiveSafeInteger,
+  type GroupPullOptions,
+} from '../../../domain/types/group';
 import { normalizeKeepJobs, validateKeepJobs } from '../../../domain/types/jobs/retention';
 import {
   assertPullFilterField,
@@ -13,6 +18,7 @@ import { coerceNumericString, isFiniteNumber } from '../../tcp/numeric';
 import { TcpConnectionPool } from '../../tcpPool';
 import { WORKER_CONSTANTS } from '../constants';
 import type { ExtendedWorkerOptions } from '../types';
+import { validateWorkerTtl } from '../workerTtl';
 
 type WorkerDurations = Pick<
   ExtendedWorkerOptions,
@@ -43,7 +49,7 @@ type WorkerDurations = Pick<
  *   is no timer, so any length up to the broker's `lockTtl` bound
  *   (`Number.MAX_SAFE_INTEGER`) is accepted.
  */
-function resolveDurations(options: WorkerOptions): WorkerDurations {
+function resolveDurations(options: WorkerOptions, hasConcurrencyPool: boolean): WorkerDurations {
   const pollTimeout = disabledUnlessPositive(options.pollTimeout, 0, (value) =>
     assertDuration(value, 'Worker: pollTimeout', { allowInfinity: true })
   );
@@ -59,7 +65,7 @@ function resolveDurations(options: WorkerOptions): WorkerDurations {
     ),
     pollTimeout: Math.min(pollTimeout, WORKER_CONSTANTS.MAX_POLL_TIMEOUT),
     drainDelay:
-      pollTimeout > 0
+      pollTimeout > 0 && !hasConcurrencyPool
         ? unusedNumber(drainDelay, 50)
         : assertDuration(drainDelay, 'Worker: drainDelay', { min: 1 }),
     // Read only by a lock-based pull (`if (config.useLocks)`), so the same truthiness.
@@ -132,12 +138,44 @@ export function resolveWorkerName(raw: unknown, owner = 'Worker'): string | unde
   return trimmed;
 }
 
+/** Clone group pull options so caller-owned objects are isolated from worker updates. */
+export function cloneGroupOptions<T extends GroupPullOptions>(group: T | undefined): T | undefined {
+  if (!group) return undefined;
+  return {
+    ...group,
+    ...(group.limit ? { limit: { ...group.limit } } : {}),
+    ...(group.batch ? { batch: { ...group.batch } } : {}),
+  };
+}
+
+/** Validate and produce an updated group options snapshot for `groupConcurrency`. */
+export function updateGroupConcurrency<T extends GroupPullOptions>(
+  current: T | undefined,
+  value: number
+): { next: T; previous: number } {
+  if (current?.concurrency === undefined) {
+    throw new Error('Cannot set groupConcurrency on a worker created without group.concurrency');
+  }
+  assertPositiveSafeInteger(value, 'groupConcurrency');
+  return {
+    previous: current.concurrency,
+    next: {
+      ...current,
+      ...(current.limit ? { limit: { ...current.limit } } : {}),
+      ...(current.batch ? { batch: { ...current.batch } } : {}),
+      concurrency: value,
+    },
+  };
+}
+
 export function resolveWorkerOptions(
   options: WorkerOptions,
   embedded: boolean
 ): ExtendedWorkerOptions {
   rejectLegacyConnectionOptions('Worker', options, embedded);
   const name = resolveWorkerName(options.name, 'Worker');
+  const concurrencyPool = assertConcurrencyPool(options.concurrencyPool, 'Worker');
+  const ttl = validateWorkerTtl(options.ttl, 'Worker');
   assertGroupPullOptions(options.group);
   const minWaitMs = assertPullFilterField(options.minWaitMs, 'minWaitMs', 'Worker: ');
   const minWaiting = assertPullFilterField(options.minWaiting, 'minWaiting', 'Worker: ');
@@ -174,7 +212,7 @@ export function resolveWorkerOptions(
     }
     settings = { backoffStrategy: options.settings.backoffStrategy };
   }
-  const durations = resolveDurations(options);
+  const durations = resolveDurations(options, concurrencyPool !== undefined);
   // It gates starts and sizes the TCP pool (min(concurrency, 8)).
   const concurrency = resolveWorkerConcurrency(options.concurrency ?? 1, 'Worker: concurrency');
   const batch = options.batch;
@@ -216,7 +254,7 @@ export function resolveWorkerOptions(
     removeOnComplete,
     removeOnFail,
     connection: options.connection,
-    group: options.group,
+    group: cloneGroupOptions(options.group),
     batch: batch
       ? {
           size: batch.size,
@@ -227,6 +265,9 @@ export function resolveWorkerOptions(
       : undefined,
     pullFilter,
     settings,
+    concurrencyPool,
+    ttl,
+    telemetry: options.telemetry,
   };
 }
 

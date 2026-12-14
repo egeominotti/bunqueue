@@ -1,8 +1,11 @@
+import type { ConcurrencyPool } from '../../concurrencyPool';
+import type { Telemetry } from '../../telemetry';
 import type {
   AdvancedWorkerOptions,
   BatchWorkerOptions,
   ConnectionOptions,
   GroupWorkerOptions,
+  JobTtlMap,
   KeepJobs,
 } from '../../types';
 import type { PullFilterOptions } from '../../../domain/types/pullFilter';
@@ -28,4 +31,7 @@ export interface ExtendedWorkerOptions {
   batch?: Required<BatchWorkerOptions>;
   pullFilter?: PullFilterOptions;
   settings?: AdvancedWorkerOptions;
+  concurrencyPool?: ConcurrencyPool;
+  ttl?: number | JobTtlMap;
+  telemetry?: Telemetry;
 }

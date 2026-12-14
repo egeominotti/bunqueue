@@ -48,7 +48,10 @@ export function sanitizeServerError(error: unknown): string {
     errorField(error, 'routine') !== '' ||
     errorField(error, 'where') !== '' ||
     /^(?:(?:Database|Postgres|SQLite|SQL).*Error|ConnectionError)$/i.test(name);
-  if (!driverOrCodeError && SAFE_BACKPRESSURE_MESSAGES.has(message)) {
+  if (
+    !driverOrCodeError &&
+    (SAFE_BACKPRESSURE_MESSAGES.has(message) || name === 'GroupMaxSizeExceededError')
+  ) {
     return message;
   }
   const infrastructureError =

@@ -1,7 +1,6 @@
 import { processingTimeoutDelay } from '../../../domain/job/timeoutRule';
 import { materializeJob, type Job as InternalJob } from '../../../domain/types/job';
 import { assertDuration } from '../../../shared/durations';
-import { safeTimeout } from '../../../shared/timers';
 import { resolvePublicJobPayload } from '../../jobHelpers';
 import { coerceNumericString } from '../../tcp/numeric';
 import { assertTcpOk } from '../../flowJobTypes';
@@ -10,6 +9,7 @@ import { parseJobFromResponse } from '../jobParser';
 import { PullFailureLog } from '../pullFailureLog';
 import { PullRefusedError } from '../workerPull';
 import { processJob } from '../processor';
+import { armDeliveryTimers } from '../workerTtl';
 import type { ManualJob } from '../types';
 import { WorkerControl } from './control';
 import type { WorkerDelivery } from './state';
@@ -174,39 +174,39 @@ export abstract class WorkerManual<
     this.startJobHeartbeat();
     const jobId = String(processingJob.id);
     const abortController = this.createAbortController(jobId);
-    let timedOut = false;
-    // Same rule as automatic processing: only a deadline the broker enforces.
-    const timeoutMs = processingTimeoutDelay(processingJob);
-    const timeout =
-      timeoutMs === null
-        ? null
-        : safeTimeout(() => {
-            timedOut = true;
-            abortController.abort(
-              new Error(`Job ${jobId} timed out after ${processingJob.timeout}ms`)
-            );
-          }, timeoutMs);
+    const timers = armDeliveryTimers({
+      job: processingJob,
+      timeoutMs: processingTimeoutDelay(processingJob),
+      workerTtl: this.opts.ttl,
+      controller: abortController,
+    });
 
     try {
-      await processJob(processingJob, {
-        name: this.queueKey,
-        processor: this.processor,
-        embedded: this.embedded,
-        tcp: this.tcp,
-        ackBatcher: this.ackBatcher,
-        emitter: this,
-        token: this.opts.useLocks ? delivery.token : undefined,
-        backoffStrategy: this.opts.settings?.backoffStrategy,
-        onAckQueued: () => this.queueAckCandidate(delivery),
-        onAckUnavailable: () => this.retireAckCandidate(delivery),
-        shouldAbandonOutcome: () =>
-          timedOut || this._forceClose || !this.isCurrentDelivery(delivery),
-        abortController,
-      });
+      try {
+        await processJob(processingJob, {
+          name: this.queueKey,
+          processor: this.processor,
+          embedded: this.embedded,
+          tcp: this.tcp,
+          ackBatcher: this.ackBatcher,
+          emitter: this,
+          token: this.opts.useLocks ? delivery.token : undefined,
+          backoffStrategy: this.opts.settings?.backoffStrategy,
+          onAckQueued: () => this.queueAckCandidate(delivery),
+          onAckUnavailable: () => this.retireAckCandidate(delivery),
+          shouldAbandonOutcome: () =>
+            timers.isTimedOut() || this._forceClose || !this.isCurrentDelivery(delivery),
+          getTtlError: timers.getTtlError,
+          onProcessorSettled: timers.clearTtl,
+          abortController,
+          telemetry: this.opts.telemetry,
+        });
+      } finally {
+        timers.clear();
+      }
       if (fetchNextCallback) return await fetchNextCallback();
     } finally {
       this.retireAckCandidate(delivery);
-      timeout?.clear();
       this.releaseAbortController(jobId, abortController);
       this.activeJobs--;
       this.finishDelivery(delivery);

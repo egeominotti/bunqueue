@@ -6,6 +6,23 @@ export function toFiniteNumber(value: unknown): number | undefined {
 
 const FORBIDDEN_CONFIG_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
+export function parseObliterateOptions(command: { force?: unknown; count?: unknown }): {
+  opts?: { force?: boolean; count?: number };
+  error?: string;
+} {
+  if (command.force !== undefined && typeof command.force !== 'boolean') {
+    return { error: 'force must be a boolean' };
+  }
+  if (
+    command.count !== undefined &&
+    (typeof command.count !== 'number' || !Number.isFinite(command.count) || command.count < 0)
+  ) {
+    return { error: 'count must be a non-negative finite number' };
+  }
+  if (command.force === undefined && command.count === undefined) return {};
+  return { opts: { force: command.force, count: command.count } };
+}
+
 export function sanitizeConfigNumbers<T extends Record<string, unknown>>(
   config: T,
   numericKeys: readonly string[]

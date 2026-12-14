@@ -1,29 +1,16 @@
 import { DEFAULT_DLQ_CONFIG, type DlqConfig } from '../../domain/types/dlq';
+import {
+  resolveConcurrencyTtlMs,
+  type ConcurrencyOptions,
+  type ObliterateOptions,
+} from '../../domain/types/group';
 import { DEFAULT_STALL_CONFIG, type StallConfig } from '../../domain/types/stall';
 import type { PostgresQueueState } from '../../infrastructure/persistence/postgres';
 import { normalizePostgresRateLimit } from '../../infrastructure/persistence/postgres/rateLimit';
+import { normalizePostgresDlqConfig } from './limitViews';
 import { PostgresQueueManagerMaintenance } from './maintenance';
 
 const PENDING_STATES = ['waiting', 'prioritized', 'delayed', 'waiting-children'] as const;
-
-function normalizeDlq(current: DlqConfig, patch: Record<string, unknown>): DlqConfig {
-  const next = { ...current };
-  if (typeof patch.autoRetry === 'boolean') next.autoRetry = patch.autoRetry;
-  if (Number.isFinite(patch.autoRetryInterval)) {
-    next.autoRetryInterval = Math.max(0, Math.floor(patch.autoRetryInterval as number));
-  }
-  if (Number.isFinite(patch.maxAutoRetries)) {
-    next.maxAutoRetries = Math.max(0, Math.floor(patch.maxAutoRetries as number));
-  }
-  if (patch.maxAge === null) next.maxAge = null;
-  else if (Number.isFinite(patch.maxAge)) {
-    next.maxAge = Math.max(0, Math.floor(patch.maxAge as number));
-  }
-  if (Number.isFinite(patch.maxEntries)) {
-    next.maxEntries = Math.max(1, Math.floor(patch.maxEntries as number));
-  }
-  return next;
-}
 
 /** Durable queue controls and policies shared by every PostgreSQL broker. */
 export class PostgresQueueManagerControl extends PostgresQueueManagerMaintenance {
@@ -49,39 +36,25 @@ export class PostgresQueueManagerControl extends PostgresQueueManagerMaintenance
   override async setGroupConcurrency(
     queue: string,
     groupId: string,
-    concurrency: number
+    concurrency: number,
+    opts?: ConcurrencyOptions
   ): Promise<void> {
+    const ttlMs = resolveConcurrencyTtlMs(opts);
     return await this.runPostgresOperation(async () => {
       await this.postgresReady;
-      await this.postgresStore.setGroupConcurrency(queue, groupId, concurrency);
+      await this.postgresStore.setGroupConcurrency(queue, groupId, concurrency, ttlMs);
+      this.postgresStore.scheduleQueueWake(queue, `pg-group:${queue}\0${groupId}`, ttlMs);
+      this.postgresStore.wakeQueue(queue);
     });
   }
 
   override async removeGroupConcurrency(queue: string, groupId: string): Promise<number> {
     return await this.runPostgresOperation(async () => {
       await this.postgresReady;
-      return await this.postgresStore.removeGroupConcurrency(queue, groupId);
-    });
-  }
-
-  override async pauseGroup(queue: string, groupId: string): Promise<boolean> {
-    return await this.runPostgresOperation(async () => {
-      await this.postgresReady;
-      return await this.postgresStore.setGroupPaused(queue, groupId, true);
-    });
-  }
-
-  override async resumeGroup(queue: string, groupId: string): Promise<boolean> {
-    return await this.runPostgresOperation(async () => {
-      await this.postgresReady;
-      return await this.postgresStore.setGroupPaused(queue, groupId, false);
-    });
-  }
-
-  override async rateLimitGroup(queue: string, groupId: string, duration: number): Promise<void> {
-    return await this.runPostgresOperation(async () => {
-      await this.postgresReady;
-      await this.postgresStore.rateLimitGroup(queue, groupId, duration);
+      this.postgresStore.cancelQueueWake(`pg-group:${queue}\0${groupId}`);
+      const removed = await this.postgresStore.removeGroupConcurrency(queue, groupId);
+      if (removed > 0) this.postgresStore.wakeQueue(queue);
+      return removed;
     });
   }
 
@@ -130,7 +103,10 @@ export class PostgresQueueManagerControl extends PostgresQueueManagerMaintenance
     });
   }
 
-  override obliterate(queue: string): void {
+  override obliterate(queue: string, opts?: ObliterateOptions): void {
+    if (opts?.force === false && this.postgresSnapshot.counts(queue).active > 0) {
+      throw new Error('Cannot obliterate queue with active jobs');
+    }
     this.operations.runSync(() => {
       for (const id of this.postgresSnapshot.ids?.(queue) ?? []) this.forgetToken(id);
       this.postgresSnapshot.removeStates(queue, [
@@ -141,7 +117,8 @@ export class PostgresQueueManagerControl extends PostgresQueueManagerMaintenance
       ]);
       this.enqueueWrite(async () => {
         try {
-          await this.postgresStore.obliterate(queue);
+          await this.postgresStore.obliterate(queue, opts);
+          this.postgresStore.cancelQueueWakes(queue);
         } finally {
           await this.refreshQueueAfterCommit(queue);
         }
@@ -149,10 +126,11 @@ export class PostgresQueueManagerControl extends PostgresQueueManagerMaintenance
     });
   }
 
-  async obliterateDurable(queue: string): Promise<void> {
+  async obliterateDurable(queue: string, opts?: ObliterateOptions): Promise<void> {
     return await this.runPostgresOperation(async () => {
       await this.postgresReady;
-      await this.postgresStore.obliterate(queue);
+      await this.postgresStore.obliterate(queue, opts);
+      this.postgresStore.cancelQueueWakes(queue);
       await this.refreshQueueAfterCommit(queue);
     });
   }
@@ -182,17 +160,28 @@ export class PostgresQueueManagerControl extends PostgresQueueManagerMaintenance
     });
   }
 
-  override setConcurrency(queue: string, limit: number): void {
+  override setConcurrency(queue: string, limit: number, opts?: ConcurrencyOptions): void {
+    const ttlMs = resolveConcurrencyTtlMs(opts);
     this.operations.runSync(() => {
-      this.setLocalQueueState(queue, { concurrencyLimit: limit });
-      this.enqueueWrite(() => this.postgresStore.setConcurrency(queue, limit));
+      const expiresAt = ttlMs === null ? null : Date.now() + ttlMs;
+      this.setLocalQueueState(queue, { concurrencyLimit: limit, concurrencyExpiresAt: expiresAt });
+      this.enqueueWrite(async () => {
+        await this.postgresStore.setConcurrency(queue, limit, ttlMs);
+        this.postgresStore.scheduleQueueWake(queue, `pg-global:${queue}`, ttlMs);
+        this.postgresStore.wakeQueue(queue);
+      });
     });
   }
 
   override clearConcurrency(queue: string): void {
     this.operations.runSync(() => {
-      this.setLocalQueueState(queue, { concurrencyLimit: null });
-      this.enqueueWrite(() => this.postgresStore.setConcurrency(queue, null));
+      this.postgresStore.cancelQueueWake(`pg-global:${queue}`);
+      this.setLocalQueueState(queue, { concurrencyLimit: null, concurrencyExpiresAt: null });
+      this.enqueueWrite(async () => {
+        this.postgresStore.cancelQueueWake(`pg-global:${queue}`);
+        await this.postgresStore.setConcurrency(queue, null, null);
+        this.postgresStore.wakeQueue(queue);
+      });
     });
   }
 
@@ -210,10 +199,17 @@ export class PostgresQueueManagerControl extends PostgresQueueManagerMaintenance
     });
   }
 
-  async setConcurrencyDurable(queue: string, limit: number | null): Promise<void> {
+  async setConcurrencyDurable(
+    queue: string,
+    limit: number | null,
+    opts?: ConcurrencyOptions
+  ): Promise<void> {
+    const ttlMs = limit === null ? null : resolveConcurrencyTtlMs(opts);
     return await this.runPostgresOperation(async () => {
       await this.postgresReady;
-      await this.postgresStore.setConcurrency(queue, limit);
+      await this.postgresStore.setConcurrency(queue, limit, ttlMs);
+      this.postgresStore.scheduleQueueWake(queue, `pg-global:${queue}`, ttlMs);
+      this.postgresStore.wakeQueue(queue);
       await this.refreshQueueAfterCommit(queue);
     });
   }
@@ -242,7 +238,7 @@ export class PostgresQueueManagerControl extends PostgresQueueManagerMaintenance
 
   override setDlqConfig(queue: string, patch: Record<string, unknown>): void {
     this.operations.runSync(() => {
-      const config = normalizeDlq(this.getDlqConfig(queue), patch);
+      const config = normalizePostgresDlqConfig(this.getDlqConfig(queue), patch);
       this.setLocalQueueState(queue, { dlqConfig: config });
       this.enqueueWrite(() => this.postgresStore.setDlqConfig(queue, config));
     });
@@ -256,7 +252,10 @@ export class PostgresQueueManagerControl extends PostgresQueueManagerMaintenance
     return await this.runPostgresOperation(async () => {
       await this.postgresReady;
       const state = await this.postgresStore.getQueueState(queue);
-      await this.postgresStore.setDlqConfig(queue, normalizeDlq(state.dlqConfig, patch));
+      await this.postgresStore.setDlqConfig(
+        queue,
+        normalizePostgresDlqConfig(state.dlqConfig, patch)
+      );
       await this.refreshQueueAfterCommit(queue);
     });
   }
@@ -274,6 +273,7 @@ export class PostgresQueueManagerControl extends PostgresQueueManagerMaintenance
       rateExpiresAt: null,
       rateCount: 0,
       concurrencyLimit: null,
+      concurrencyExpiresAt: null,
       stallConfig: DEFAULT_STALL_CONFIG,
       dlqConfig: DEFAULT_DLQ_CONFIG,
     };

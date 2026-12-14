@@ -31,6 +31,8 @@ export function postgresEventType(value: string): EventType | null {
     case EventType.Drained:
     case EventType.Paused:
     case EventType.Resumed:
+    case EventType.GroupsPaused:
+    case EventType.GroupsResumed:
     case EventType.Cleaned:
     case EventType.Custom:
       return value;
@@ -88,11 +90,16 @@ export function buildPostgresBroadcastEvent(event: PostgresStoreEvent, mapped: E
     mapped === EventType.Duplicated
       ? (event.job?.uniqueKey ?? event.job?.debounceId ?? undefined)
       : undefined;
+  const groupId =
+    mapped === EventType.GroupsPaused || mapped === EventType.GroupsResumed
+      ? (event.groupId ?? (typeof resultObj?.groupId === 'string' ? resultObj.groupId : undefined))
+      : undefined;
   return {
     eventType: mapped,
     queue: event.queue,
     jobId: event.jobId,
     timestamp: event.occurredAt,
+    ...(groupId !== undefined && { groupId }),
     ...(event.job?.name !== undefined && { name: event.job.name }),
     ...(Object.hasOwn(event, 'result') && { data: event.result }),
     ...(event.error !== undefined && { error: event.error }),
@@ -106,4 +113,15 @@ export function buildPostgresBroadcastEvent(event: PostgresStoreEvent, mapped: E
     ...(mapped === EventType.Custom &&
       typeof resultObj?.eventName === 'string' && { customEventName: resultObj.eventName }),
   };
+}
+
+export function tryBroadcastPostgresGroupEvent(
+  broadcast: (event: ReturnType<typeof buildPostgresBroadcastEvent>) => void,
+  event: PostgresStoreEvent
+): boolean {
+  if (event.type !== EventType.GroupsPaused && event.type !== EventType.GroupsResumed) {
+    return false;
+  }
+  broadcast(buildPostgresBroadcastEvent(event, event.type));
+  return true;
 }

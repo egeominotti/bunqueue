@@ -21,6 +21,8 @@ export type QueueEventType =
   | 'cleaned'
   | 'paused'
   | 'resumed'
+  | 'groups:paused'
+  | 'groups:resumed'
   | 'custom';
 
 export interface QueueEventsOptions {
@@ -115,4 +117,12 @@ export interface WaitingChildrenEvent {
 
 export interface DrainedEvent {
   id: string;
+}
+
+export interface GroupsPausedEvent {
+  groupId: string;
+}
+
+export interface GroupsResumedEvent {
+  groupId: string;
 }

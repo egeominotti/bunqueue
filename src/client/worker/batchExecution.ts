@@ -1,4 +1,7 @@
 import type { FlowJobData, Job, Processor } from '../types';
+import type { Telemetry } from '../telemetry';
+import { traceConsumerProcess } from '../telemetryHelpers';
+import { persistJobCheckpoint } from './checkpointHook';
 import { resolveProcessorResult } from './processorResult';
 
 /** ES2022 deferred helper (avoids Node 22+ Promise.withResolvers). */
@@ -57,7 +60,9 @@ export class BatchExecution<T, R, N extends string = string> {
 
   constructor(
     private readonly processor: Processor<T, R, N>,
-    private readonly size: number
+    private readonly size: number,
+    private readonly queueName?: string,
+    private readonly telemetry?: Telemetry
   ) {
     this.jobs = new Array(size);
     this.failures = new Array(size);
@@ -67,25 +72,53 @@ export class BatchExecution<T, R, N extends string = string> {
   handler(index: number): Processor<T, R, N> {
     return async (job, context) => {
       this.jobs[index] = job;
-      job.getBatch = () =>
-        this.jobs.filter(
-          (member): member is Job<T & FlowJobData, unknown, N> => member !== undefined
-        );
       job.setAsFailed = (error: Error) => {
         this.failures[index] = error;
       };
       this.signals[index] = context?.signal ?? new AbortController().signal;
-      if (++this.registered === this.size) this.ready.resolve(undefined);
+      if (++this.registered === this.size) {
+        const members = this.jobs.filter(
+          (member): member is Job<T & FlowJobData, unknown, N> => member !== undefined
+        );
+        for (const member of members) member.setBatch(members);
+        this.ready.resolve(undefined);
+      }
       await this.ready.promise;
 
       if (!this.outcome) {
         const leader = this.jobs[0] as Job<T & FlowJobData, unknown, N>;
+        const members = this.jobs.filter(
+          (member): member is Job<T & FlowJobData, unknown, N> => member !== undefined
+        );
         const signals = this.signals.slice();
         this.signals.length = 0;
         this.outcome = Promise.resolve().then(async () => {
           const { signal, cleanup } = combineAbortSignals(signals);
           try {
-            return await resolveProcessorResult(this.processor(leader, { signal }), signal);
+            return await traceConsumerProcess(
+              this.telemetry,
+              this.queueName ?? leader.queueName,
+              {
+                id: leader.id,
+                name: leader.name,
+                attemptsMade: leader.attemptsMade,
+                telemetryMetadata: leader.opts?.telemetry?.metadata,
+              },
+              () =>
+                resolveProcessorResult(this.processor(leader, { signal }), signal, {
+                  onEmit: (val) => {
+                    for (const member of members) {
+                      (member as { returnvalue?: unknown }).returnvalue = val;
+                    }
+                  },
+                  onNext: async (val) => {
+                    await Promise.allSettled(
+                      members.map((member) => persistJobCheckpoint(member, val))
+                    );
+                  },
+                }),
+              { extraAttrs: { 'bunqueue.batch.size': members.length } }
+            );
           } finally {
             cleanup();
           }

@@ -10,6 +10,7 @@ import {
   type PostgresPerQueueMetrics,
 } from './lifetimeMetrics';
 import type { PostgresOperationGate } from './operationGate';
+import { syncPostgresGlobalConcurrencyWake } from './limitViews';
 import type { PostgresProjectionRefreshes } from './projectionRefreshes';
 import type { PostgresQueueRefreshes } from './queueRefreshes';
 import type { PostgresQueueSnapshot } from './snapshot';
@@ -44,7 +45,10 @@ export async function initializePostgresManagerState(ctx: PostgresStartupContext
     if (!events && attempt === 0) continue;
     ctx.postgresSnapshot.hydrate(rows, completedCountsByQueue, results);
     ctx.cronScheduler.load([...crons]);
-    for (const state of states) ctx.postgresSnapshot.setQueueState(state);
+    for (const state of states) {
+      ctx.postgresSnapshot.setQueueState(state);
+      syncPostgresGlobalConcurrencyWake(ctx.postgresStore, state.queue, null, state);
+    }
     for (const event of events ?? []) {
       ctx.postgresSnapshot.apply(event);
       applyPostgresEventMetrics(ctx.metrics, ctx.perQueueMetrics, event, false);

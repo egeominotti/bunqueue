@@ -4,8 +4,12 @@
  */
 
 import { parseJitter, parseMaxDelay } from '../../domain/job/create';
-import type { BackoffConfig, Job as InternalJob } from '../../domain/types/job';
-import { jobId, normalizeLegacyJobPayload } from '../../domain/types/job';
+import type {
+  BackoffConfig,
+  Job as InternalJob,
+  JobTelemetryOptions,
+} from '../../domain/types/job';
+import { jobId, normalizeLegacyJobPayload, sanitizeJobTelemetry } from '../../domain/types/job';
 import { normalizeKeepJobs } from '../../domain/types/jobs/retention';
 
 /**
@@ -92,6 +96,15 @@ export function parseJobFromResponse(
   }
   if (typeof jobData.processedBy === 'string' && jobData.processedBy.length > 0) {
     (parsed as { processedBy?: string }).processedBy = jobData.processedBy;
+  }
+  if (Object.hasOwn(jobData, 'checkpointResult') && jobData.checkpointResult !== undefined) {
+    parsed.checkpointResult = jobData.checkpointResult;
+  } else if (Object.hasOwn(jobData, 'returnvalue') && jobData.returnvalue !== undefined) {
+    parsed.checkpointResult = jobData.returnvalue;
+  }
+  const telemetry = sanitizeJobTelemetry(jobData.telemetry);
+  if (telemetry !== undefined) {
+    (parsed as { telemetry?: JobTelemetryOptions }).telemetry = telemetry;
   }
   return parsed;
 }

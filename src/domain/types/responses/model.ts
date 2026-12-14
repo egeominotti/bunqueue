@@ -81,6 +81,10 @@ export interface BoolResponse extends BaseResponse {
   readonly ok: true;
   readonly value: boolean;
 }
+export interface AppliedResponse extends BaseResponse {
+  readonly ok: true;
+  readonly applied: boolean;
+}
 export interface CountResponse extends BaseResponse {
   readonly ok: true;
   readonly count: number;
@@ -166,6 +170,7 @@ export type Response =
   | QueuesResponse
   | ProgressResponse
   | BoolResponse
+  | AppliedResponse
   | CountResponse
   | StatsResponse
   | MetricsResponse
