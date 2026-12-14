@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.8] - 2026-12-14
+
+### Added
+
+- **Full-surface packed-tarball certification (`406` entries across `7` runtime cells, `0` mocks):** Certified the packed `bunqueue-client-*.tgz` npm artifact (with CJS re-bundle verification and TypeScript compiler-API discovery over `dist/index.d.ts`) at 100% coverage across `bun-embedded` (`347/347`), `bun-tcp` (`383/383`), `node-tcp` Node 22 (`383/383`), `node-tcp` Node 20 (`383/383`), `deno-tcp` Deno 2.9.6 (`383/383`), `postgres-tcp` PostgreSQL 19.0 (`383/383`), and Cloudflare Workers `workers-tcp` (`315/315` across `32/32` `workerd` routes), covering `BrokerAdmin`, `Connection`, `ConnectionPool`, TLS/mTLS, IPv6 `[::1]`, auth, `SIGTERM` restart recovery, lease fencing, and frame bounds.
+
+### Changed
+
+- **Hot-path optimizations across canonical client and portable `Connection` (`-22.1%` active CPU on Node 22, `-15.7%` on Deno 2.9.6):** Added a clean-JSON fast path guarding `stripProtoReviver` plus direct `hydrateJobFromJson` (`micro-job-fromjson` `+163.0%` Bun TCP, `+185.5%` Bun Embedded, `+200.5%` Node 22, `+145.2%` Deno 2.9.6), fused client payload validation and framing into single-pass `encodeFramedClientMessagePack` with inline `reqId` and upfront container/slab `MAX_FRAME_SIZE` guards, replaced per-RPC timer churn with an O(1) intrusive doubly-linked `CoalescedTimeoutPool` (at most one active timer per connection), added microtask `SocketCork`, write-queue fast path, and single-pass `serializeCommand` to portable `Connection` (`connection-pool-4-pipelined` `+13.3%` Bun TCP, `+23.8%` Node 22, `+52.3%` Deno 2.9.6; `micro-connection-msgpack` `+20.7%` Node 22, `+7.8%` Deno 2.9.6), unrolled `<= 8`-byte short-ASCII decode and 1-byte map-value reads in MessagePack, and converted embedded `createSimpleJob` to a prototype-backed `SimpleJob` class. Verified 5-cycle post-GC leak-proof across Bun, Node 22, and Deno 2.9.6 (`0.50%` to `2.16%` drift).
+
+### Fixed
+
+- **Unified error hierarchy and bundled `.name` mangling:** Consolidated `BunqueueError` and all `6` subclasses (`AuthError`, `CommandError`, `CommandTimeoutError`, `ConnectionClosedError`, `SerializationError`, `UnrecoverableError`) plus `isUnrecoverableError` and `UNRECOVERABLE_ERROR_BRAND` into one canonical hierarchy with explicit literal `.name` properties (`UnrecoverableError` now extends `BunqueueError` and `isUnrecoverableError()` rejects unbranded plain non-Error objects), eliminating bundled `BunqueueError2`/`AuthError2` name mangling and cross-entrypoint `instanceof` and brand mismatches (including `failWire.ts`).
+- **Client-side MessagePack payload bounds (`BigInt`, `Symbol`, depth `<= 256`, `64 MiB`):** Rejected `BigInt`, `Symbol`, cyclic graphs, nesting depth `> 256`, and frame payloads `> 64 MiB` with `SerializationError` before oversized slab allocation or socket writes.
+- **TCP auth reconnect loop, TLS handshake race, IPv6 brackets, pool ref-counting, and secret redaction:** Stopped `TcpClient` automatic reconnect loops on `AuthError` (keeping `state === 'disconnected'` for explicit reconnects), fenced TLS handshake `onClose()` races with `closedBeforeEstablished` and `released` guards (TLA+/TLC verified across `5,974` generated / `2,049` distinct states, `0` errors), aligned `CLIENT_MAX_WRITE_QUEUE_BYTES` to `64 MiB + 4` (`67,108,868`), stripped IPv6 `[::1]` host brackets, evicted closed clients in `getSharedTcpClient()` (added `releaseSharedTcpClient()`), prevented `TcpConnectionPool.release()` ref-count underflow, and redacted `token`, `tls.key`, and `tls.passphrase` behind non-enumerable getters and custom `toJSON`/`util.inspect`.
+- **Error propagation, Worker/Queue/Flow fixes, `Bunqueue` Simple Mode, and monotonic timers:** Propagated `{ ok: false }` and malformed broker replies across `Queue`, `Worker`, `Job`, heartbeat, and ACK paths (throwing `ConnectionClosedError` when TCP is unavailable), clamped `AckBatcher.batchSize` to resolved `opts.batchSize`, forwarded `opts.group` in `Worker.getNextJob()`, normalized `repeat.startDate`/`endDate` to epoch ms, validated `PUSHB` ID counts, scoped DLQ/stall caches per broker endpoint, guarded `flowPlan.ts` `queuesOptions` with `Object.hasOwn`, stopped retrying `UnrecoverableError` and control-flow errors in `Bunqueue`, failed expired TTL jobs with `UnrecoverableError`, preserved `null` batch results, drained `BatchAccumulator` on `close(false)` while rejecting on `close(true)`, and switched all 7 relative client timer sites from wall-clock `Date.now()` to monotonic `performance.now()`.
+
 ## [0.2.7] - 2026-12-12
 
 ### Added

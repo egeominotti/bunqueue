@@ -1,6 +1,6 @@
 # bunqueue
 
-> bunqueue (v2.9.31) is a free, MIT-licensed job queue and durable workflow engine for everyday background jobs, AI apps, LLM APIs, and GPU workers. Written in TypeScript for Bun, it runs in memory or on one-file SQLite WAL by default, scales to active-active multi-broker clusters on PostgreSQL 17-19, offers 4 official SDKs (TypeScript, Python, Go, Rust; C01-C26 conformant), and ships a native 79-tool MCP server with zero runtime dependencies.
+> bunqueue (v2.9.32) is a free, MIT-licensed job queue and durable workflow engine for everyday background jobs, AI apps, LLM APIs, and GPU workers. Written in TypeScript for Bun, it runs in memory or on one-file SQLite WAL by default, scales to active-active multi-broker clusters on PostgreSQL 17-19, offers 4 official SDKs (TypeScript, Python, Go, Rust; C01-C26 conformant), and ships a native 79-tool MCP server with zero runtime dependencies.
 
 Key facts:
 - AI & GPU primitives: 64-bit weighted TPM rate limiting (`weight`), stateless capability/GPU tag routing (`tags` with `@>` ALL containment and strict group FIFO), multi-tier overflow pull predicates (`minWaitMs`, `minWaiting`), and bounded worker-to-client incremental streaming (`job.stream()`, TCP `SubscribeJobStream`, HTTP SSE `GET /jobs/:id/stream` with `Last-Event-ID` replay and PostgreSQL v27 cross-broker fan-out).
@@ -123,6 +123,7 @@ Key facts:
 
 - [Changelog](https://bunqueue.dev/changelog/): Full release history (Markdown: https://bunqueue.dev/changelog.md)
 - [Blog Index](https://bunqueue.dev/blog/): Engineering articles and milestone release notes
+- [Blog: bunqueue v2.9.32](https://bunqueue.dev/blog/bunqueue-v2-9-32/): Packed-tarball `bunqueue-client` certification across 7 runtime cells (406 public entries, 0 mocks), unified `BunqueueError` hierarchy, canonical client hardening, single-pass framing and `CoalescedTimeoutPool` optimizations (-22.1% Node 22 / -15.7% Deno 2.9.6 active CPU), and 20-runner Wave-1/Wave-2 CI scheduling
 - [Blog: bunqueue v2.9.31](https://bunqueue.dev/blog/bunqueue-v2-9-31/): PostgreSQL operation-gate backpressure and shutdown wire error fix, memory and SQLite `KeepJobs` cleanup optimizations, SQLite schema `v39` `idx_flow_failures_child` index, inline `CompactJob.completedAt`, and 128-row `BatchInsertManager` chunks
 - [Blog: bunqueue v2.9.30](https://bunqueue.dev/blog/bunqueue-v2-9-30/): One-command `bunqueue update` self-updater with install-method auto-detection, HTTPS redirect guards, SHA-256 verification, and atomic rollback, upgraded `install.sh` / `install.ps1` terminal UX, and `bunqueue-client@0.2.7`
 - [Blog: bunqueue v2.9.29](https://bunqueue.dev/blog/bunqueue-v2-9-29/): Production-grade `SandboxedWorker` GA with OS child-process isolation (`isolation: 'process'`) and hard RSS watchdog, 100% BullMQ v5 parity (`lockRenewalFailed`, `KeepJobs`, custom `backoffStrategy`/`jitter`, runtime `class Job`, `keepLastIfActive`, dynamic active-parent children), zero-decode TCP `job.data` pass-through (`+68.8%` to `+83.3%` 2KB bulk ingest, `-48.6%` broker RSS), `+44.5%` SQLite WAL drain, `+25.4%` to `+36.0%` drain across all 4 SDKs, and the 8-Act Omega Certification Suite
