@@ -1,4 +1,5 @@
 import { AuthError } from '../../errors';
+import { cloneRejectionError } from '../commandQueue';
 import {
   createConnection,
   type ConnectionEvents,
@@ -45,8 +46,9 @@ export abstract class TcpClientConnectivity extends TcpClientState {
         if (isAuthFailure || !this.reconnect.canReconnect()) {
           this.commands.rejectAll(failure);
         }
-        for (const rejectWaiter of [...this.connectWaiters]) rejectWaiter(failure);
+        const waiters = [...this.connectWaiters];
         this.connectWaiters.clear();
+        for (const rejectWaiter of waiters) rejectWaiter(cloneRejectionError(failure));
         if (!isAuthFailure && this.reconnect.canReconnect()) {
           this.reconnect.scheduleReconnect(() => this.connect());
         }

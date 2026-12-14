@@ -17,6 +17,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { QueueManager } from '../src/application/queueManager';
 import { createTcpServer, type TcpServer } from '../src/infrastructure/server/tcp';
+import { isClientClosedError } from '../src/client/tcp/errors';
 import { Worker } from '../src/client/worker';
 import { RealTcpFaultProxy } from './support/real-tcp-fault-proxy';
 
@@ -117,6 +118,38 @@ describe('Worker.close() with a RegisterWorker in flight', () => {
 
     const failure = errors.find((error) => error.context === 'worker-register');
     expect(failure?.name).toBe('ClientClosedError');
+  });
+
+  test('closing the pool with both RegisterWorker and PULL in flight emits distinct unaliased errors', async () => {
+    const qm = new QueueManager();
+    const server = createTcpServer(qm, { port: 0, hostname: '127.0.0.1' });
+    const proxy = new RealTcpFaultProxy({
+      upstreamPort: server.server.port,
+      onRequest: (cmd) =>
+        cmd === 'RegisterWorker' || cmd === 'PULL' || cmd === 'PULLB' ? 'hold' : 'forward',
+    });
+    const rig: TestRig = { qm, server, proxy };
+    rigs.push(rig);
+
+    const worker = startWorker(rig);
+    const errors: ContextError[] = [];
+    worker.on('error', (error: ContextError) => errors.push(error));
+
+    await waitFor(
+      () =>
+        received(rig.proxy, 'RegisterWorker').length > 0 &&
+        received(rig.proxy, 'PULL').length + received(rig.proxy, 'PULLB').length > 0
+    );
+    (worker as unknown as { tcpPool: { close(): void } }).tcpPool.close();
+    await waitFor(() => errors.length >= 2);
+
+    const registerFailure = errors.find((error) => error.context === 'worker-register');
+    const pullFailure = errors.find((error) => error.context === 'pull');
+    expect(registerFailure?.name).toBe('ClientClosedError');
+    expect(pullFailure?.name).toBe('ClientClosedError');
+    expect(isClientClosedError(registerFailure)).toBe(true);
+    expect(isClientClosedError(pullFailure)).toBe(true);
+    expect(registerFailure).not.toBe(pullFailure);
   });
 
   test('a RegisterWorker that fails while the Worker runs still emits error', async () => {

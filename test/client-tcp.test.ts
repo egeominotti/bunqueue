@@ -7,7 +7,9 @@ import { describe, it, expect, beforeEach, afterEach } from 'bun:test';
 import { HealthTracker } from '../src/client/tcp/health';
 import { ReconnectManager } from '../src/client/tcp/reconnect';
 import { CommandQueue } from '../src/client/tcp/connection';
-import { TcpClient } from '../src/client/tcp/client';
+import { AuthError } from '../src/client/errors';
+import { ClientClosedError, TcpClient } from '../src/client/tcp/client';
+import { isClientClosedError } from '../src/client/tcp/errors';
 import { TcpConnectionPool, getSharedPool, closeAllSharedPools } from '../src/client/tcpPool';
 import { Queue, shutdownManager } from '../src/client';
 import { QueueManager } from '../src/application/queueManager';
@@ -674,6 +676,182 @@ describe('CommandQueue', () => {
       expect(rejections).toContain('queued:boom');
       expect(rejections).toContain('inflight:boom');
       expect(rejections).toContain('current:boom');
+    });
+
+    it('should reject each command with a distinct unaliased error instance', () => {
+      const errors: Array<Error & { context?: string }> = [];
+      const queued = makePendingCommand(queue.nextId(), 'q1');
+      queued.reject = (err) => {
+        errors.push(Object.assign(err, { context: 'queued' }));
+      };
+      const inflight = makePendingCommand(10, 'f1');
+      inflight.reject = (err) => {
+        errors.push(Object.assign(err, { context: 'worker-register' }));
+      };
+      const current = makePendingCommand(20, 'c1');
+      current.reject = (err) => {
+        errors.push(Object.assign(err, { context: 'pull' }));
+      };
+
+      queue.enqueue(queued);
+      queue.addInFlight(inflight);
+      queue.setCurrentCommand(current);
+      queue.rejectAll(new ClientClosedError());
+
+      expect(errors).toHaveLength(3);
+      expect(errors.map((e) => e.context)).toEqual(['queued', 'worker-register', 'pull']);
+      expect(
+        errors.every(
+          (e) =>
+            e instanceof ClientClosedError &&
+            e.name === 'ClientClosedError' &&
+            isClientClosedError(e)
+        )
+      ).toBe(true);
+      expect(new Set(errors).size).toBe(3);
+    });
+
+    it('should preserve caller source immutability, AggregateError, AuthError, SystemError metadata, and frozen/throwing subclasses', () => {
+      // 1. Caller-retained source must not alias command #1 or #2
+      const source = new AuthError('Authentication failed');
+      const authRejects: Array<Error & { context?: string }> = [];
+      const a1 = makePendingCommand(queue.nextId(), 'a1');
+      a1.reject = (err) => {
+        err.name = 'MutatedName';
+        authRejects.push(Object.assign(err, { context: 'c1' }));
+      };
+      const a2 = makePendingCommand(queue.nextId(), 'a2');
+      a2.reject = (err) => {
+        authRejects.push(Object.assign(err, { context: 'c2' }));
+      };
+      queue.addInFlight(a1);
+      queue.addInFlight(a2);
+      queue.rejectInFlight(source);
+      expect(authRejects).toHaveLength(2);
+      expect(source.name).toBe('AuthError');
+      expect(authRejects[0]).not.toBe(source);
+      expect(authRejects[1]).not.toBe(source);
+      expect(authRejects[0]).not.toBe(authRejects[1]);
+      expect(authRejects[1]).toBeInstanceOf(AuthError);
+      expect(authRejects[1].name).toBe('AuthError');
+
+      // 2. AggregateError must preserve .errors array and .message (never iterate string chars)
+      const aggSource = new AggregateError([new Error('e1'), new Error('e2')], 'happy-eyeballs');
+      const aggRejects: Error[] = [];
+      for (const reqId of ['g1', 'g2']) {
+        const cmd = makePendingCommand(queue.nextId(), reqId);
+        cmd.reject = (err) => aggRejects.push(err);
+        queue.enqueue(cmd);
+      }
+      queue.rejectAll(aggSource);
+      expect(aggRejects).toHaveLength(2);
+      for (const err of aggRejects) {
+        expect(err).toBeInstanceOf(AggregateError);
+        expect(err.message).toBe('happy-eyeballs');
+        expect((err as AggregateError).errors).toHaveLength(2);
+        expect(err).not.toBe(aggSource);
+      }
+
+      // 3. Cross-realm ClientClosedError brand + SystemError fields (.code, .errno, .syscall, .path) + .cause
+      const crossRealm = Object.assign(new Error('Client closed'), {
+        name: 'ClientClosedError',
+        [Symbol.for('bunqueue.ClientClosedError')]: true,
+      });
+      const crossRejects: Error[] = [];
+      const crCmd = makePendingCommand(queue.nextId(), 'cr1');
+      crCmd.reject = (err) => crossRejects.push(err);
+      queue.addInFlight(crCmd);
+      queue.rejectInFlight(crossRealm);
+      expect(crossRejects).toHaveLength(1);
+      expect(isClientClosedError(crossRejects[0])).toBe(true);
+      expect(crossRejects[0]).toBeInstanceOf(ClientClosedError);
+
+      const sysCause = new Error('root-cause');
+      const sysErr = Object.assign(new Error('ENOENT: missing caFile', { cause: sysCause }), {
+        code: 'ENOENT',
+        errno: -2,
+        syscall: 'open',
+        path: '/tmp/missing.pem',
+      });
+      const sysRejects: Array<Error & Record<string, unknown>> = [];
+      for (const reqId of ['s1', 's2']) {
+        const cmd = makePendingCommand(queue.nextId(), reqId);
+        cmd.reject = (err) => sysRejects.push(err as Error & Record<string, unknown>);
+        queue.enqueue(cmd);
+      }
+      queue.rejectAll(sysErr);
+      expect(sysRejects).toHaveLength(2);
+      for (const err of sysRejects) {
+        expect(err.code).toBe('ENOENT');
+        expect(err.errno).toBe(-2);
+        expect(err.syscall).toBe('open');
+        expect(err.path).toBe('/tmp/missing.pem');
+        expect((err as Error & { cause?: unknown }).cause).toBe(sysCause);
+      }
+
+      // 4. Frozen custom subclass & throwing factory must never abort loop or strand remaining commands
+      class FrozenError extends Error {
+        constructor(message?: string) {
+          super(message);
+          this.name = 'FrozenError';
+          Object.freeze(this);
+        }
+      }
+      const frozenRejects: Error[] = [];
+      for (const reqId of ['z1', 'z2']) {
+        const cmd = makePendingCommand(queue.nextId(), reqId);
+        cmd.reject = (err) => frozenRejects.push(err);
+        queue.enqueue(cmd);
+      }
+      queue.rejectAll(new FrozenError('frozen-boom'));
+      expect(frozenRejects).toHaveLength(2);
+      expect(frozenRejects[0]).not.toBe(frozenRejects[1]);
+      expect(frozenRejects.every((e) => e.message === 'frozen-boom')).toBe(true);
+
+      let calls = 0;
+      const factoryRejects: Error[] = [];
+      for (const reqId of ['f1', 'f2']) {
+        const cmd = makePendingCommand(queue.nextId(), reqId);
+        cmd.reject = (err) => factoryRejects.push(err);
+        queue.enqueue(cmd);
+      }
+      queue.rejectAll(() => {
+        if (++calls === 1) throw new Error('factory-threw');
+        return new Error('factory-ok');
+      });
+      expect(factoryRejects).toHaveLength(2);
+      expect(factoryRejects.map((e) => e.message)).toEqual(['factory-threw', 'factory-ok']);
+    });
+
+    it('should deliver distinct AuthError instances across connect(), connectWaiters, and queued send() on a real TCP server', async () => {
+      const qm = new QueueManager();
+      const server = createTcpServer(qm, {
+        port: 0,
+        hostname: '127.0.0.1',
+        authTokens: ['good-secret'],
+      });
+      const client = new TcpClient({
+        host: '127.0.0.1',
+        port: server.server.port,
+        token: 'bad-secret',
+        pingInterval: 0,
+        autoReconnect: false,
+      });
+      client.on('error', () => {});
+      try {
+        const pConnect1 = client.connect().catch((err: unknown) => err);
+        const pConnect2 = client.connect().catch((err: unknown) => err);
+        const pSend1 = client.send({ cmd: 'Ping' }).catch((err: unknown) => err);
+        const pSend2 = client.send({ cmd: 'Ping' }).catch((err: unknown) => err);
+        const [e1, e2, e3, e4] = await Promise.all([pConnect1, pConnect2, pSend1, pSend2]);
+        const all = [e1, e2, e3, e4];
+        expect(all.every((e) => e instanceof AuthError)).toBe(true);
+        expect(new Set(all).size).toBe(4);
+      } finally {
+        client.close();
+        server.stop();
+        qm.shutdown();
+      }
     });
   });
 });

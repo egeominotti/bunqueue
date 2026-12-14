@@ -1,4 +1,85 @@
+import { AuthError } from '../errors';
+import { ClientClosedError, isClientClosedError } from './errors';
 import type { PendingCommand } from './types';
+
+export type RejectionErrorSource = Error | (() => Error);
+
+const SYSTEM_ERROR_FIELDS = ['code', 'errno', 'syscall', 'path'] as const;
+
+function trySetErrorField(target: Error, key: string, value: unknown): void {
+  try {
+    (target as unknown as Record<string, unknown>)[key] = value;
+  } catch {
+    // Frozen or getter-only custom Error subclasses stay intact without aborting rejection loops.
+  }
+}
+
+/**
+ * Create a distinct native `Error` instance from `source` so sibling callers
+ * (e.g. concurrent `Worker` catch handlers attaching `.context`) never alias
+ * or clobber one another's error objects.
+ */
+export function cloneRejectionError(source: Error): Error {
+  const message = typeof source.message === 'string' ? source.message : '';
+  let clone: Error;
+  if (isClientClosedError(source)) {
+    clone = new ClientClosedError(message);
+  } else if (source instanceof AuthError) {
+    clone = new AuthError(message);
+  } else if (source instanceof AggregateError) {
+    let innerErrors: unknown[] = [];
+    try {
+      innerErrors = Array.isArray(source.errors) ? [...source.errors] : [];
+    } catch {
+      innerErrors = [];
+    }
+    clone = new AggregateError(innerErrors, message);
+  } else {
+    const Ctor = source.constructor as (new (msg?: string) => Error) | undefined;
+    if (typeof Ctor === 'function' && Ctor !== Error && Ctor.prototype instanceof Error) {
+      try {
+        clone = new Ctor(message);
+      } catch {
+        clone = new Error(message);
+      }
+    } else {
+      clone = new Error(message);
+    }
+  }
+  if (source.name && clone.name !== source.name) trySetErrorField(clone, 'name', source.name);
+  if (source.stack !== undefined) trySetErrorField(clone, 'stack', source.stack);
+  if ('cause' in source && source.cause !== undefined) {
+    trySetErrorField(clone, 'cause', source.cause);
+  }
+  const sourceFields = source as unknown as Record<string, unknown>;
+  for (const field of SYSTEM_ERROR_FIELDS) {
+    if (field in source && sourceFields[field] !== undefined) {
+      trySetErrorField(clone, field, sourceFields[field]);
+    }
+  }
+  return clone;
+}
+
+function toErrorFactory(source: RejectionErrorSource): () => Error {
+  if (typeof source === 'function') {
+    return () => {
+      try {
+        const produced = source();
+        return produced instanceof Error ? produced : new Error(String(produced));
+      } catch (factoryError) {
+        return factoryError instanceof Error ? factoryError : new Error(String(factoryError));
+      }
+    };
+  }
+  const fallbackMessage = typeof source.message === 'string' ? source.message : 'Command rejected';
+  return () => {
+    try {
+      return cloneRejectionError(source);
+    } catch {
+      return new Error(fallbackMessage);
+    }
+  };
+}
 
 /** Pending-command queue with reqId-based in-flight tracking. */
 export class CommandQueue {
@@ -93,24 +174,27 @@ export class CommandQueue {
     return true;
   }
 
-  rejectInFlight(error: Error): void {
+  rejectInFlight(error: RejectionErrorSource): void {
+    const nextError = toErrorFactory(error);
     const inFlight = [...this.inFlightByReqId.values()];
     this.inFlightByReqId.clear();
     for (const command of inFlight) {
       command.timeout.clear();
       command.promise?.catch(() => {});
-      command.reject(error);
+      command.reject(nextError());
     }
 
     if (this.currentCommand) {
       const current = this.currentCommand;
       this.currentCommand = null;
       current.timeout.clear();
-      current.reject(error);
+      current.promise?.catch(() => {});
+      current.reject(nextError());
     }
   }
 
-  rejectAll(error: Error): void {
+  rejectAll(error: RejectionErrorSource): void {
+    const nextError = toErrorFactory(error);
     const pending = [...this.pendingCommands.values()];
     this.pendingCommands.clear();
     this.pendingQueue = [];
@@ -118,9 +202,9 @@ export class CommandQueue {
     for (const command of pending) {
       command.timeout.clear();
       command.promise?.catch(() => {});
-      command.reject(error);
+      command.reject(nextError());
     }
-    this.rejectInFlight(error);
+    this.rejectInFlight(nextError);
   }
 
   clearCurrent(error?: Error): void {

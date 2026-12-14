@@ -206,8 +206,12 @@ for (const mode of MODES) {
       await q.add('a1', { label: 'a1' }, { group: { id: 'A' } });
       await q.add('a2', { label: 'a2' }, { group: { id: 'A' } });
       // Push Group B (4 jobs >= minSize: 4) AFTER Group A
-      const bJobs = await Promise.all(
-        ['b1', 'b2', 'b3', 'b4'].map((label) => q.add(label, { label }, { group: { id: 'B' } }))
+      const bJobs = await q.addBulk(
+        ['b1', 'b2', 'b3', 'b4'].map((label) => ({
+          name: label,
+          data: { label },
+          opts: { group: { id: 'B' } },
+        }))
       );
       const tRun = performance.now();
       worker.run();
@@ -236,11 +240,17 @@ for (const mode of MODES) {
 
       const observed: Array<{ labels: string[]; groups: Array<string | undefined> }> = [];
 
-      // Enqueue grouped jobs first, then ungrouped jobs (4 ungrouped + 4 Group B)
-      const groupedJobs = await Promise.all(
-        ['b1', 'b2', 'b3', 'b4'].map((label) => q.add(label, { label }, { group: { id: 'B' } }))
+      // Enqueue grouped jobs first, then ungrouped jobs (2 ungrouped + 4 Group B)
+      const groupedJobs = await q.addBulk(
+        ['b1', 'b2', 'b3', 'b4'].map((label) => ({
+          name: label,
+          data: { label },
+          opts: { group: { id: 'B' } },
+        }))
       );
-      const plainJobs = await Promise.all(['u1', 'u2'].map((label) => q.add(label, { label })));
+      const plainJobs = await q.addBulk(
+        ['u1', 'u2'].map((label) => ({ name: label, data: { label } }))
+      );
 
       const worker = harness.worker<{ label: string }, string[]>(
         q.name,
@@ -354,11 +364,19 @@ for (const mode of MODES) {
       await Promise.all([batchWorker.waitUntilReady(), otherWorker.waitUntilReady()]);
 
       const tA = performance.now();
-      const aJobs = await Promise.all(
-        ['a1', 'a2'].map((label) => qMain.add(label, { label }, { group: { id: 'A' } }))
+      const aJobs = await qMain.addBulk(
+        ['a1', 'a2'].map((label) => ({
+          name: label,
+          data: { label },
+          opts: { group: { id: 'A' } },
+        }))
       );
-      const bJobs = await Promise.all(
-        ['b1', 'b2', 'b3', 'b4'].map((label) => qMain.add(label, { label }, { group: { id: 'B' } }))
+      const bJobs = await qMain.addBulk(
+        ['b1', 'b2', 'b3', 'b4'].map((label) => ({
+          name: label,
+          data: { label },
+          opts: { group: { id: 'B' } },
+        }))
       );
       const tRun = performance.now();
       batchWorker.run();
@@ -440,10 +458,12 @@ for (const mode of MODES) {
       await q.add('a4', { label: 'a4' }, { group: { id: 'A' }, tags: ['gpu'] });
 
       // Group B has 4 'gpu' jobs (>= minSize: 4), capped to chunks of 2 by group.concurrency: 2
-      const bJobs = await Promise.all(
-        ['b1', 'b2', 'b3', 'b4'].map((label) =>
-          q.add(label, { label }, { group: { id: 'B' }, tags: ['gpu'] })
-        )
+      const bJobs = await q.addBulk(
+        ['b1', 'b2', 'b3', 'b4'].map((label) => ({
+          name: label,
+          data: { label },
+          opts: { group: { id: 'B' }, tags: ['gpu'] },
+        }))
       );
       const tRun = performance.now();
       worker.run();
@@ -474,13 +494,19 @@ for (const mode of MODES) {
       const q = harness.queue<{ label: string }>('v7-gbatch-lim-zero-q');
 
       const observed: Array<{ labels: string[]; groups: Array<string | undefined> }> = [];
-      const bJobs = await Promise.all(
-        ['b1', 'b2', 'b3', 'b4', 'b5', 'b6'].map((label) =>
-          q.add(label, { label }, { group: { id: 'B' } })
-        )
+      const bJobs = await q.addBulk(
+        ['b1', 'b2', 'b3', 'b4', 'b5', 'b6'].map((label) => ({
+          name: label,
+          data: { label },
+          opts: { group: { id: 'B' } },
+        }))
       );
-      const cJobs = await Promise.all(
-        ['c1', 'c2', 'c3', 'c4'].map((label) => q.add(label, { label }, { group: { id: 'C' } }))
+      const cJobs = await q.addBulk(
+        ['c1', 'c2', 'c3', 'c4'].map((label) => ({
+          name: label,
+          data: { label },
+          opts: { group: { id: 'C' } },
+        }))
       );
 
       const worker = harness.worker<{ label: string }, string[]>(
@@ -552,13 +578,19 @@ for (const mode of MODES) {
       await worker.waitUntilReady();
 
       const tA = performance.now();
-      const aJobs = await Promise.all(
-        ['a1', 'a2'].map((label) => q.add(label, { label }, { group: { id: 'A' } }))
+      const aJobs = await q.addBulk(
+        ['a1', 'a2'].map((label) => ({
+          name: label,
+          data: { label },
+          opts: { group: { id: 'A' } },
+        }))
       );
-      const bJobs = await Promise.all(
-        ['b1', 'b2', 'b3', 'b4', 'b5', 'b6'].map((label) =>
-          q.add(label, { label }, { group: { id: 'B' } })
-        )
+      const bJobs = await q.addBulk(
+        ['b1', 'b2', 'b3', 'b4', 'b5', 'b6'].map((label) => ({
+          name: label,
+          data: { label },
+          opts: { group: { id: 'B' } },
+        }))
       );
       const tRun = performance.now();
       worker.run();
@@ -593,8 +625,12 @@ for (const mode of MODES) {
       const observed: Array<{ labels: string[]; groups: Array<string | undefined> }> = [];
       const a1 = await q.add('a1', { label: 'a1' }, { group: { id: 'A' } });
       const a2 = await q.add('a2', { label: 'a2' }, { group: { id: 'A' } });
-      const bJobs = await Promise.all(
-        ['b1', 'b2', 'b3', 'b4'].map((label) => q.add(label, { label }, { group: { id: 'B' } }))
+      const bJobs = await q.addBulk(
+        ['b1', 'b2', 'b3', 'b4'].map((label) => ({
+          name: label,
+          data: { label },
+          opts: { group: { id: 'B' } },
+        }))
       );
 
       const worker = harness.worker<{ label: string }, string[]>(
@@ -665,11 +701,19 @@ for (const mode of MODES) {
       await worker.waitUntilReady();
 
       const tPush = performance.now();
-      const aJobs = await Promise.all(
-        ['a1', 'a2'].map((label) => q.add(label, { label }, { group: { id: 'A' } }))
+      const aJobs = await q.addBulk(
+        ['a1', 'a2'].map((label) => ({
+          name: label,
+          data: { label },
+          opts: { group: { id: 'A' } },
+        }))
       );
-      const bJobs = await Promise.all(
-        ['b1', 'b2', 'b3', 'b4'].map((label) => q.add(label, { label }, { group: { id: 'B' } }))
+      const bJobs = await q.addBulk(
+        ['b1', 'b2', 'b3', 'b4'].map((label) => ({
+          name: label,
+          data: { label },
+          opts: { group: { id: 'B' } },
+        }))
       );
       worker.run();
 
@@ -699,8 +743,12 @@ describe('Worker non-blocking per-group batching TCP concurrency >= 2 long-poll 
     const gateB = Promise.withResolvers<void>();
     const bStarted = Promise.withResolvers<void>();
 
-    const bJobs = await Promise.all(
-      ['b1', 'b2', 'b3', 'b4'].map((label) => q.add(label, { label }, { group: { id: 'B' } }))
+    const bJobs = await q.addBulk(
+      ['b1', 'b2', 'b3', 'b4'].map((label) => ({
+        name: label,
+        data: { label },
+        opts: { group: { id: 'B' } },
+      }))
     );
 
     const worker = harness.worker<{ label: string }, string[]>(
@@ -738,11 +786,19 @@ describe('Worker non-blocking per-group batching TCP concurrency >= 2 long-poll 
     worker.resume();
     await Bun.sleep(40);
 
-    const cJobs = await Promise.all(
-      ['c1', 'c2', 'c3', 'c4'].map((label) => q.add(label, { label }, { group: { id: 'C' } }))
+    const cJobs = await q.addBulk(
+      ['c1', 'c2', 'c3', 'c4'].map((label) => ({
+        name: label,
+        data: { label },
+        opts: { group: { id: 'C' } },
+      }))
     );
-    const dJobs = await Promise.all(
-      ['d1', 'd2', 'd3', 'd4'].map((label) => q.add(label, { label }, { group: { id: 'D' } }))
+    const dJobs = await q.addBulk(
+      ['d1', 'd2', 'd3', 'd4'].map((label) => ({
+        name: label,
+        data: { label },
+        opts: { group: { id: 'D' } },
+      }))
     );
 
     // Both Group C and Group D must complete without deadlocking on a stunted count=2 pull!

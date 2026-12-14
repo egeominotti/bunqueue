@@ -230,11 +230,15 @@ describe.skipIf(!postgresUrl)('PostgreSQL non-blocking per-group batching (Task 
     await worker.waitUntilReady();
 
     const tA = performance.now();
-    const aJobs = await Promise.all(
-      ['a1', 'a2'].map((label) => q.add(label, { label }, { group: { id: 'A' } }))
+    const aJobs = await q.addBulk(
+      ['a1', 'a2'].map((label) => ({ name: label, data: { label }, opts: { group: { id: 'A' } } }))
     );
-    const bJobs = await Promise.all(
-      ['b1', 'b2', 'b3', 'b4'].map((label) => q.add(label, { label }, { group: { id: 'B' } }))
+    const bJobs = await q.addBulk(
+      ['b1', 'b2', 'b3', 'b4'].map((label) => ({
+        name: label,
+        data: { label },
+        opts: { group: { id: 'B' } },
+      }))
     );
     const tRun = performance.now();
     worker.run();

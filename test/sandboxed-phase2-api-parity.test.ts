@@ -117,6 +117,7 @@ for (const mode of ['embedded', 'tcp'] as const) {
 
       const j1 = await queue.add('rpc', { v: 1 }, { priority: 7 });
       await waitForState(queue, j1.id, 'completed', 10_000);
+      await waitUntil(() => results.has(j1.id), 'j1 completed event', 5_000);
       const r1 = results.get(j1.id) as Record<string, unknown>;
       expect(r1.queueName).toBe(queue.name);
       expect(r1.hasToken).toBe(true);
@@ -136,6 +137,7 @@ for (const mode of ['embedded', 'tcp'] as const) {
       // Observable return resolves last emitted value
       const jObs = await queue.add('obs', { mode: 'observable' });
       await waitForState(queue, jObs.id, 'completed', 10_000);
+      await waitUntil(() => results.has(jObs.id), 'jObs completed event', 5_000);
       expect(results.get(jObs.id)).toEqual({ step: 2, final: true });
     }, 30_000);
 
@@ -185,6 +187,7 @@ for (const mode of ['embedded', 'tcp'] as const) {
       expect(worker.cancelJob(j1.id, 'user-stop')).toBe(true);
       expect(worker.isJobCancelled(j1.id)).toBe(true);
       await waitForState(queue, j1.id, 'failed', 10_000);
+      await waitUntil(() => failedReasons.length > 0, 'j1 failed event', 5_000);
       expect(cancelledEvents).toEqual([{ jobId: j1.id, reason: 'user-stop' }]);
       expect(failedReasons[0]).toContain('aborted:user-stop');
       await waitUntil(() => !worker!.isJobCancelled(j1.id), 'cancelled flag cleared', 5_000);
@@ -425,6 +428,7 @@ for (const mode of ['embedded', 'tcp'] as const) {
       // 1. Fire-and-forget unawaited RPCs must not crash/restart the worker thread
       const jFF = await queue.add('ff', { kind: 'fire-and-forget' });
       await waitForState(queue, jFF.id, 'completed', 10_000);
+      await waitUntil(() => completed.has(jFF.id), 'jFF completed event', 5_000);
       expect(completed.get(jFF.id)?.result).toBe('ff-ok');
       expect(worker.getStats().restarts).toBe(0);
 
@@ -435,6 +439,7 @@ for (const mode of ['embedded', 'tcp'] as const) {
         { attempts: 1, backoff: 80 }
       );
       await waitForState(queue, jBare.id, 'completed', 10_000);
+      await waitUntil(() => completed.has(jBare.id), 'jBare completed event', 5_000);
       expect(completed.get(jBare.id)?.result).toBe('bare-delayed-ok');
       expect(failed.has(jBare.id)).toBe(false);
 
@@ -451,18 +456,25 @@ for (const mode of ['embedded', 'tcp'] as const) {
         { attempts: 2, backoff: 30 }
       );
       await waitForState(queue, jEarly.id, 'completed', 10_000);
+      await waitUntil(
+        () => completed.has(jEarly.id) && failed.has(jEarly.id),
+        'jEarly failed and completed events',
+        5_000
+      );
       expect(failed.get(jEarly.id)?.message).toContain('sync-active-cancel');
       expect(completed.get(jEarly.id)?.result).toBe('missed-abort');
 
       // 4. Manual moveToCompleted + updateData emits 'completed' with mutated job.data
       const jMC = await queue.add('mc', { kind: 'manual-complete' });
       await waitForState(queue, jMC.id, 'completed', 10_000);
+      await waitUntil(() => completed.has(jMC.id), 'jMC completed event', 5_000);
       expect(completed.get(jMC.id)?.result).toEqual({ manual: true });
       expect((completed.get(jMC.id)?.data as { mutated?: boolean })?.mutated).toBe(true);
 
       // 5. Manual moveToFailed emits 'failed' without duplicate broker FAIL error
       const jMF = await queue.add('mf', { kind: 'manual-fail' }, { attempts: 1 });
       await waitForState(queue, jMF.id, 'failed', 10_000);
+      await waitUntil(() => failed.has(jMF.id), 'jMF failed event', 5_000);
       expect(failed.get(jMF.id)?.message).toBe('manual-boom');
 
       // 6. job.discard() is sync void and does not race ACK or crash the thread
