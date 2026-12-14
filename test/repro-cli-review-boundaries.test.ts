@@ -1,9 +1,59 @@
 import { expect, test } from 'bun:test';
+import { Database } from 'bun:sqlite';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { buildCommand } from '../src/cli/commandRouter';
 import { executeBackupCommand } from '../src/cli/commands/backup';
 import { parseGlobalOptions } from '../src/cli/globalOptions';
-import { S3BackupManager } from '../src/infrastructure/backup';
 import { runCliRaw } from './cli-invariants/runtimeHarness';
+import { startLocalS3Server } from './support/real-s3-server';
+
+async function withRealS3BackupEnv<T>(
+  keys: readonly string[],
+  run: (ctx: { s3: ReturnType<typeof startLocalS3Server>; targetDbPath: string }) => Promise<T>
+): Promise<T> {
+  const dir = mkdtempSync(join(tmpdir(), 'bunqueue-cli-review-s3-'));
+  const seedPath = join(dir, 'seed.db');
+  const seedDb = new Database(seedPath);
+  seedDb.run('CREATE TABLE review_marker (id INTEGER PRIMARY KEY)');
+  seedDb.close();
+  const dbBytes = new Uint8Array(readFileSync(seedPath));
+  rmSync(seedPath, { force: true });
+
+  const s3 = startLocalS3Server('cli-review-backups');
+  for (const key of keys) s3.putObject(key, dbBytes);
+
+  const targetDbPath = join(dir, 'target.db');
+  const envKeys = [
+    'BUNQUEUE_DATA_PATH',
+    'BUNQUEUE_STORAGE_DRIVER',
+    'S3_ENDPOINT',
+    'S3_BUCKET',
+    'S3_ACCESS_KEY_ID',
+    'S3_SECRET_ACCESS_KEY',
+    'S3_REGION',
+  ] as const;
+  const saved = Object.fromEntries(envKeys.map((k) => [k, process.env[k]]));
+  process.env.BUNQUEUE_DATA_PATH = targetDbPath;
+  process.env.BUNQUEUE_STORAGE_DRIVER = 'sqlite';
+  process.env.S3_ENDPOINT = s3.endpoint;
+  process.env.S3_BUCKET = s3.bucket;
+  process.env.S3_ACCESS_KEY_ID = 'test-access-key';
+  process.env.S3_SECRET_ACCESS_KEY = 'test-secret-key';
+  process.env.S3_REGION = 'us-east-1';
+
+  try {
+    return await run({ s3, targetDbPath });
+  } finally {
+    await s3.stop();
+    for (const k of envKeys) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+    }
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
 
 for (const [family, subcommand, target, expected] of [
   ['job', 'get', '--json', { cmd: 'GetJob', id: '--json' }],
@@ -24,13 +74,7 @@ for (const [family, subcommand, target, expected] of [
 }
 
 test('CLI: unsupported embedded short force flags cannot authorize restore', async () => {
-  const validate = S3BackupManager.prototype.validate;
-  const restore = S3BackupManager.prototype.restore;
-  const dataPath = process.env.BUNQUEUE_DATA_PATH;
-  S3BackupManager.prototype.validate = () => ({ valid: true, errors: [] });
-  S3BackupManager.prototype.restore = async (key: string) => ({ success: true, key, duration: 0 });
-  process.env.BUNQUEUE_DATA_PATH = '/tmp/audit-never-created.db';
-  try {
+  await withRealS3BackupEnv(['audit-fixture'], async ({ s3, targetDbPath }) => {
     for (const flag of ['-xf=false', '-xfalse', '-xftrue']) {
       let result;
       try {
@@ -40,12 +84,9 @@ test('CLI: unsupported embedded short force flags cannot authorize restore', asy
       }
       expect(result.success).toBe(false);
     }
-  } finally {
-    S3BackupManager.prototype.validate = validate;
-    S3BackupManager.prototype.restore = restore;
-    if (dataPath === undefined) delete process.env.BUNQUEUE_DATA_PATH;
-    else process.env.BUNQUEUE_DATA_PATH = dataPath;
-  }
+    expect(s3.requests).toEqual([]);
+    expect(existsSync(targetDbPath)).toBe(false);
+  });
 });
 
 for (const healthy of [true, false]) {
@@ -84,29 +125,15 @@ test('CLI: family-level markers protect parsed log text and literal terminators'
 });
 
 test('CLI: backup family markers preserve protected force and config tokens', async () => {
-  const validate = S3BackupManager.prototype.validate;
-  const restore = S3BackupManager.prototype.restore;
-  const dataPath = process.env.BUNQUEUE_DATA_PATH;
-  const restored: string[] = [];
-  S3BackupManager.prototype.validate = () => ({ valid: true, errors: [] });
-  S3BackupManager.prototype.restore = async (key: string) => {
-    restored.push(key);
-    return { success: true, key, duration: 0 };
-  };
-  process.env.BUNQUEUE_DATA_PATH = '/tmp/audit-never-created.db';
-  try {
+  await withRealS3BackupEnv(['--force', '--config'], async ({ s3, targetDbPath }) => {
     expect((await executeBackupCommand(['--', 'status'])).success).toBe(true);
     const result = await executeBackupCommand(['--', 'restore', '--force']);
     expect(result.success).toBe(false);
     const configKey = await executeBackupCommand(['--', 'restore', '--config']);
     expect(configKey.success).toBe(false);
-    expect(restored).toEqual([]);
-  } finally {
-    S3BackupManager.prototype.validate = validate;
-    S3BackupManager.prototype.restore = restore;
-    if (dataPath === undefined) delete process.env.BUNQUEUE_DATA_PATH;
-    else process.env.BUNQUEUE_DATA_PATH = dataPath;
-  }
+    expect(s3.requests).toEqual([]);
+    expect(existsSync(targetDbPath)).toBe(false);
+  });
 });
 
 test('CLI: healthcheck ignores invalid unused TCP flags and their diagnostics', async () => {

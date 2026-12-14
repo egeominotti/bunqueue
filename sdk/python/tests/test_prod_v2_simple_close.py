@@ -1,16 +1,29 @@
-"""RED->GREEN regressions for Simple Mode options, force close, and re-entrant close."""
+"""Real-broker RED->GREEN regressions for Simple Mode options, force close, and re-entrant close."""
 
 from __future__ import annotations
 
-import socket
+import os
+import sys
 import threading
 import time
-from typing import Any, Dict, List
+from typing import Any, Callable, Dict, List
 
-from worker_fakes import ScriptedConnection, job, make_worker, wait_until
+_SDK_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if _SDK_ROOT not in sys.path:
+    sys.path.insert(0, _SDK_ROOT)
 
-from bunqueue import Bunqueue, CancellationManager
-from bunqueue.simple.batch import BatchAccumulator
+from tests.real_tcp_proxy import RealTcpProxy, shared_server, unique_queue
+
+from bunqueue import Bunqueue, Queue
+
+
+def _wait_until(predicate: Callable[[], bool], timeout: float = 10.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.01)
+    return predicate()
 
 
 def _raises(exc_type: Any, fn: Any, match: str = "") -> None:
@@ -24,15 +37,18 @@ def _raises(exc_type: Any, fn: Any, match: str = "") -> None:
 
 
 def test_bunqueue_options_forwarding_unknown_kwargs_and_force_close() -> None:
+    srv = shared_server()
     _raises(
         TypeError,
-        lambda: Bunqueue("q", processor=lambda j: 1, autorun=False, unknown_option_xyz=True),
+        lambda: Bunqueue("q", port=srv.port, processor=lambda j: 1, autorun=False, unknown_option_xyz=True),
         "unexpected",
     )
 
     events: List[Dict[str, Any]] = []
     app = Bunqueue(
         "jobs",
+        host="127.0.0.1",
+        port=srv.port,
         processor=lambda j: "ok",
         autorun=False,
         prefix_key="ns:",
@@ -53,91 +69,84 @@ def test_bunqueue_options_forwarding_unknown_kwargs_and_force_close() -> None:
     finally:
         app.close()
 
-    # Bunqueue.close(force=True) against blackholed server closes promptly and sets is_closed()
-    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    srv.bind(("127.0.0.1", 0))
-    srv.listen(4)
-    port = srv.getsockname()[1]
-    peers: List[socket.socket] = []
+    # Bunqueue.close(force=True) against a blackholed TCP link closes promptly and sets is_closed()
     accepted = threading.Event()
-    threading.Thread(
-        target=lambda: (peers.append(srv.accept()[0]), accepted.set()), daemon=True
-    ).start()
-    app2 = Bunqueue(
-        "blackhole", host="127.0.0.1", port=port, poll_timeout_ms=30_000, processor=lambda j: "ok"
-    )
-    try:
-        assert accepted.wait(3)
-        time.sleep(0.05)
-        t0 = time.monotonic()
-        app2.close(force=True)
-        assert time.monotonic() - t0 < 1.0
-        assert app2.is_closed() is True
-        assert not app2.worker.connection.connected
-    finally:
-        for p in peers:
-            p.close()
-        srv.close()
+
+    def hold_all(_cmd: str, _payload: Dict[str, Any]) -> str:
+        accepted.set()
+        return "hold"
+
+    with RealTcpProxy(srv.port, on_request=hold_all) as proxy:
+        app2 = Bunqueue(
+            unique_queue("blackhole"),
+            host="127.0.0.1",
+            port=proxy.port,
+            poll_timeout_ms=30_000,
+            processor=lambda j: "ok",
+        )
+        try:
+            assert accepted.wait(5.0)
+            time.sleep(0.05)
+            t0 = time.monotonic()
+            app2.close(force=True)
+            assert time.monotonic() - t0 < 1.0
+            assert app2.is_closed() is True
+            assert not app2.worker.connection.connected
+        finally:
+            app2.close(force=True)
 
 
 def test_bunqueue_reentrant_close_from_processor_and_batch_does_not_deadlock() -> None:
-    q_closed: List[bool] = []
-
-    class FakeQ:
-        def close(self) -> None:
-            q_closed.append(True)
+    srv = shared_server()
 
     # 1) Re-entrant app.close() from normal processor
-    app = Bunqueue.__new__(Bunqueue)
-    app.name = "reent"
-    app._middlewares = []
-    app._retry_config = None
-    app._ttl_checker = None
-    app._cancellation = CancellationManager()
-    app._rate_gate = None
-    app._cb = None
-    app._ager = None
-    app._batch_acc = None
-    app._base_processor = lambda _j: (app.close(), "ok")[1]
-    app.queue = FakeQ()  # type: ignore[assignment]
-    conn = ScriptedConnection([job("j1")])
-    app.worker = make_worker(conn, app._process_job)
-    app.worker.start()
-    try:
-        assert wait_until(lambda: app.is_closed(), 3), "re-entrant Bunqueue.close() deadlocked"
-        assert wait_until(lambda: bool(q_closed), 2), "deferred queue.close() did not run"
-        assert len(conn.sent("ACK")) == 1
-    finally:
-        app.worker.close(timeout=2)
+    q1 = unique_queue("reent-proc")
+    with RealTcpProxy(srv.port) as proxy1:
+        app = Bunqueue(
+            q1,
+            host="127.0.0.1",
+            port=proxy1.port,
+            processor=lambda _j: (app.close(), "ok")[1],
+            concurrency=1,
+            poll_timeout_ms=100,
+            heartbeat_interval_s=0,
+            autorun=False,
+        )
+        try:
+            j1 = app.add("t", {})
+            app.worker.start()
+            assert _wait_until(lambda: app.is_closed(), 5.0), "re-entrant Bunqueue.close() deadlocked"
+            assert _wait_until(lambda: app.queue.connection._closed, 5.0), "deferred queue.close() did not run"
+            acks = [c for c in proxy1.commands if c.get("cmd") == "ACK" and str(c.get("id")) == j1.id]
+            assert len(acks) == 1, acks
+        finally:
+            app.close(force=True)
+            with Queue(q1, host="127.0.0.1", port=srv.port) as cleanup_q:
+                assert _wait_until(lambda: cleanup_q.get_state(j1.id) == "completed", 5.0)
+                cleanup_q.obliterate()
 
     # 2) Re-entrant app.close() from BatchAccumulator._run_batch thread
-    q_closed2: List[bool] = []
-
-    class FakeQ2:
-        def close(self) -> None:
-            q_closed2.append(True)
-
-    app2 = Bunqueue.__new__(Bunqueue)
-    app2.name = "reent-batch"
-    app2._middlewares = []
-    app2._retry_config = None
-    app2._ttl_checker = None
-    app2._cancellation = CancellationManager()
-    app2._rate_gate = None
-    app2._cb = None
-    app2._ager = None
-    app2._batch_acc = BatchAccumulator(
-        {"size": 1, "timeout": 5000, "processor": lambda js: (app2.close(), ["done"])[1]}
-    )
-    app2._base_processor = app2._batch_acc.build_processor()
-    app2.queue = FakeQ2()  # type: ignore[assignment]
-    conn2 = ScriptedConnection([job("b1")])
-    app2.worker = make_worker(conn2, app2._process_job)
-    app2.worker.start()
-    try:
-        assert wait_until(lambda: app2.is_closed(), 3), "re-entrant batch Bunqueue.close() deadlocked"
-        assert wait_until(lambda: bool(q_closed2), 2)
-        assert len(conn2.sent("ACK")) == 1
-    finally:
-        app2.worker.close(timeout=2)
+    q2 = unique_queue("reent-batch")
+    with RealTcpProxy(srv.port) as proxy2:
+        app2 = Bunqueue(
+            q2,
+            host="127.0.0.1",
+            port=proxy2.port,
+            batch={"size": 1, "timeout": 5000, "processor": lambda js: (app2.close(), ["done"])[1]},
+            concurrency=1,
+            poll_timeout_ms=100,
+            heartbeat_interval_s=0,
+            autorun=False,
+        )
+        try:
+            b1 = app2.add("t", {})
+            app2.worker.start()
+            assert _wait_until(lambda: app2.is_closed(), 5.0), "re-entrant batch Bunqueue.close() deadlocked"
+            assert _wait_until(lambda: app2.queue.connection._closed, 5.0)
+            acks2 = [c for c in proxy2.commands if c.get("cmd") == "ACK" and str(c.get("id")) == b1.id]
+            assert len(acks2) == 1, acks2
+        finally:
+            app2.close(force=True)
+            with Queue(q2, host="127.0.0.1", port=srv.port) as cleanup_q:
+                assert _wait_until(lambda: cleanup_q.get_state(b1.id) == "completed", 5.0)
+                cleanup_q.obliterate()

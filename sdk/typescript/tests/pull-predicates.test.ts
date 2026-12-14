@@ -5,9 +5,9 @@
 
 import { describe, expect, test } from 'bun:test';
 import { Bunqueue } from '../src/bunqueue/bunqueue.js';
-import type { Connection } from '../src/connection.js';
 import { Worker } from '../src/worker.js';
 import { buildPullCommand, type WorkerOptions } from '../src/worker-types.js';
+import { getSharedBrokerPort, startRealTcpProxy, uniqueQueue } from './real-tcp-proxy.js';
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const noop = async () => 'ok';
@@ -85,24 +85,24 @@ describe('legacy Worker pull predicates: validation & wire framing', () => {
   });
 
   test('live Worker pull loop sends predicates on PULLB when > 0 and omits when 0', async () => {
+    const brokerPort = await getSharedBrokerPort();
     const capture = async (opts: WorkerOptions) => {
-      const worker = make({ pollTimeoutMs: 0, heartbeatIntervalS: 0, ...opts });
-      const pulls: Array<Record<string, unknown>> = [];
-      (worker.connection as unknown as { call: Connection['call'] }).call = (async (
-        cmd: Record<string, unknown>
-      ) => {
-        if (cmd.cmd === 'PULLB') {
-          pulls.push(cmd);
-          return { ok: true, jobs: [], tokens: [] };
-        }
-        return { ok: true };
-      }) as Connection['call'];
+      const proxy = await startRealTcpProxy({ upstreamPort: brokerPort });
+      const worker = new Worker(uniqueQueue('pred-live'), noop, {
+        host: '127.0.0.1',
+        port: proxy.port,
+        autorun: false,
+        pollTimeoutMs: 0,
+        heartbeatIntervalS: 0,
+        ...opts,
+      });
       worker.run();
       try {
-        await waitFor(() => pulls.length >= 1);
-        return pulls[0];
+        await waitFor(() => proxy.commands.some((c) => c.cmd === 'PULLB'));
+        return proxy.commands.find((c) => c.cmd === 'PULLB')!.payload;
       } finally {
         await worker.close(true);
+        await proxy.close();
       }
     };
 

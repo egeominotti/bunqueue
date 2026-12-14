@@ -24,6 +24,8 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { DecisionModel, decisionConfigFromEnv } from '../../src/mcp/decisionModel';
+import { EmbeddedBackend } from '../../src/mcp/adapter';
+import { HttpHandlerRegistry } from '../../src/mcp/httpHandler';
 import { TOOL_POLICIES, TOOLSETS, TOOLSET_IDS } from '../../src/mcp/toolPolicy';
 import { setupTools } from '../../src/mcp/toolSetup';
 import { FIND_TOOLS_QUESTION } from '../../src/mcp/toolsets';
@@ -81,16 +83,22 @@ async function modelMode(): Promise<void> {
 /** The default tool list exactly as an MCP client receives it. */
 async function listTools(): Promise<ListedTool[]> {
   const server = new McpServer({ name: 'bunqueue-mcp', version: 'eval' });
-  const backend = new Proxy({}, { get: () => () => Promise.resolve({}) }) as never;
-  const handlers = { register() {}, unregister() {}, list: () => [], shutdown() {} } as never;
-  setupTools(server, backend, handlers, { env: {}, decision: null });
+  const backend = new EmbeddedBackend();
+  const handlers = new HttpHandlerRegistry();
   const client = new Client({ name: 'eval', version: '1.0.0' });
   const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
-  await server.connect(serverSide);
-  await client.connect(clientSide);
-  const { tools } = await client.listTools();
-  await client.close();
-  return tools as ListedTool[];
+  try {
+    setupTools(server, backend, handlers, { env: {}, decision: null });
+    await server.connect(serverSide);
+    await client.connect(clientSide);
+    const { tools } = await client.listTools();
+    return tools as ListedTool[];
+  } finally {
+    await client.close().catch(() => undefined);
+    await server.close().catch(() => undefined);
+    handlers.shutdown();
+    backend.shutdown();
+  }
 }
 
 const stem = (word: string) => word.replace(/ies$/, 'y').replace(/(ing|ed|es|s)$/, '');

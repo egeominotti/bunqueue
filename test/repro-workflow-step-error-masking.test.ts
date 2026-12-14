@@ -23,7 +23,12 @@
  * protect a write failure must still surface rather than be swallowed.
  */
 
+import { Database } from 'bun:sqlite';
 import { afterEach, describe, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { shutdownManager } from '../src/client/manager';
 import { Engine, Workflow } from '../src/client/workflow';
 import { WorkflowStore } from '../src/client/workflow/store';
 import { executeStepWithRetry } from '../src/client/workflow/runner';
@@ -52,10 +57,48 @@ const ctx = (exec: Execution): StepContext => ({
 });
 
 describe("a write failure never replaces the step's own error", () => {
+  const stores: WorkflowStore[] = [];
+  const lockDbs: Database[] = [];
+  const tempDirs: string[] = [];
+
+  afterEach(() => {
+    while (lockDbs.length > 0) {
+      const db = lockDbs.pop()!;
+      try {
+        db.run('ROLLBACK');
+      } catch {
+        // Already rolled back or no active transaction
+      }
+      db.close();
+    }
+    while (stores.length > 0) stores.pop()?.close();
+    while (tempDirs.length > 0) rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  });
+
+  function openTempStore(prefix: string): { store: WorkflowStore; dbPath: string } {
+    const dir = mkdtempSync(join(tmpdir(), `bq-wf-mask-${prefix}-`));
+    tempDirs.push(dir);
+    const dbPath = join(dir, 'wf.db');
+    const store = new WorkflowStore(dbPath);
+    store.getDatabase().run('PRAGMA busy_timeout = 0');
+    stores.push(store);
+    return { store, dbPath };
+  }
+
   test('a step that failed reports its failure, not the database that could not record it', async () => {
+    const { store, dbPath } = openTempStore('step-err');
+    const lockDb = new Database(dbPath);
+    lockDbs.push(lockDb);
+
+    const exec = runningExec('mask-1');
+    store.save(exec);
+
     const def: StepDefinition = {
       name: 'reserve',
       handler: async () => {
+        // Write 1 (START) already committed; hold a real SQLite write lock so Write 2
+        // (the failure record) hits a genuine SQLITE_BUSY error.
+        lockDb.run('BEGIN IMMEDIATE');
         throw new Error('warehouse rejected the reservation');
       },
       retry: 1,
@@ -63,19 +106,16 @@ describe("a write failure never replaces the step's own error", () => {
       compensate: async () => {},
     } as StepDefinition;
 
-    const exec = runningExec('mask-1');
-    let writes = 0;
-    const updateFn = () => {
-      writes++;
-      // Write 1 is the START record; write 2 is the failure record.
-      if (writes === 2) throw new Error('SQLITE_BUSY: database is locked');
-    };
-
     let surfaced = '';
     try {
-      await executeStepWithRetry(def, ctx(exec), exec, { emitter: null, updateFn });
+      await executeStepWithRetry(def, ctx(exec), exec, {
+        emitter: null,
+        updateFn: (e) => store.update(e),
+      });
     } catch (error) {
       surfaced = String((error as Error).message);
+    } finally {
+      lockDb.run('ROLLBACK');
     }
 
     expect(surfaced, "the database's problem replaced the warehouse's").toContain(
@@ -85,33 +125,49 @@ describe("a write failure never replaces the step's own error", () => {
     // reservation really was taken, so it stays eligible for reversal.
     expect(exec.steps.reserve?.status).toBe('failed');
     expect(exec.steps.reserve?.compensatable).toBe(true);
+    // Prove Write 2 genuinely failed at SQLite: disk still holds the START record.
+    expect(store.get(exec.id)?.steps.reserve?.status).toBe('running');
   });
 
   test('a write failure with no step error behind it still surfaces', async () => {
+    const { store, dbPath } = openTempStore('write-err');
+    const lockDb = new Database(dbPath);
+    lockDbs.push(lockDb);
+
+    const exec = runningExec('mask-2');
+    store.save(exec);
+
     const def: StepDefinition = {
       name: 'ok',
-      handler: async () => ({ done: true }),
+      handler: async () => {
+        lockDb.run('BEGIN IMMEDIATE');
+        return { done: true };
+      },
       retry: 1,
       timeout: 0,
     } as StepDefinition;
 
-    const exec = runningExec('mask-2');
-    let writes = 0;
-    const updateFn = () => {
-      writes++;
-      if (writes === 2) throw new Error('SQLITE_BUSY: database is locked');
-    };
-
-    let surfaced = '';
+    let caught: unknown;
     try {
-      await executeStepWithRetry(def, ctx(exec), exec, { emitter: null, updateFn });
+      await executeStepWithRetry(def, ctx(exec), exec, {
+        emitter: null,
+        updateFn: (e) => store.update(e),
+      });
     } catch (error) {
-      surfaced = String((error as Error).message);
+      caught = error;
+    } finally {
+      lockDb.run('ROLLBACK');
     }
-    expect(surfaced, 'a step that succeeded has no error to protect').toContain('SQLITE_BUSY');
+    expect(caught, 'a step that succeeded has no error to protect').toBeDefined();
+    expect((caught as { code?: string }).code).toBe('SQLITE_BUSY');
+    expect(String((caught as Error).message)).toContain('database is locked');
   });
 
   test('a healthy store reports the step error unchanged', async () => {
+    const { store } = openTempStore('healthy');
+    const exec = runningExec('mask-3');
+    store.save(exec);
+
     const def: StepDefinition = {
       name: 'plain',
       handler: async () => {
@@ -121,10 +177,12 @@ describe("a write failure never replaces the step's own error", () => {
       timeout: 0,
     } as StepDefinition;
 
-    const exec = runningExec('mask-3');
     let surfaced = '';
     try {
-      await executeStepWithRetry(def, ctx(exec), exec, { emitter: null, updateFn: () => {} });
+      await executeStepWithRetry(def, ctx(exec), exec, {
+        emitter: null,
+        updateFn: (e) => store.update(e),
+      });
     } catch (error) {
       surfaced = String((error as Error).message);
     }
@@ -134,11 +192,16 @@ describe("a write failure never replaces the step's own error", () => {
 
 describe("a sub-workflow's own failure survives a store that cannot record it", () => {
   let engine: Engine | undefined;
-  const realUpdate = WorkflowStore.prototype.update;
+  let tempDir: string | undefined;
+
   afterEach(async () => {
-    WorkflowStore.prototype.update = realUpdate;
     await engine?.close(true).catch(() => {});
     engine = undefined;
+    shutdownManager();
+    if (tempDir) {
+      rmSync(tempDir, { recursive: true, force: true });
+      tempDir = undefined;
+    }
   });
 
   test("the parent reports the child's failure, not the database's", async () => {
@@ -156,11 +219,39 @@ describe("a sub-workflow's own failure survives a store that cannot record it", 
     // still false, because a fix at a call site is not a fix of the behaviour. It turned
     // up by asking "where else is a write on a throwing path" rather than by re-reading
     // the diff.
-    engine = new Engine({ embedded: true });
+    shutdownManager();
+    tempDir = mkdtempSync(join(tmpdir(), 'bq-wf-sub-mask-'));
+    const dataPath = join(tempDir, 'wf.db');
+    const parentId = `mask-parent-${Bun.randomUUIDv7()}`;
+    let triggerArmed = false;
+
+    engine = new Engine({ embedded: true, dataPath });
     engine.register(
       new Workflow('mask-child').step(
         'boom',
         async () => {
+          // Wait until the parent has durably persisted its running `sub:mask-child` claim,
+          // then arm a real SQLite BEFORE UPDATE trigger that fails the parent's next
+          // `state = 'running'` write (which is `settleFailedChild`), while allowing the
+          // subsequent `state = 'failed'` / `compensating` writes to succeed.
+          for (let i = 0; i < 200; i++) {
+            if (engine?.getExecution(parentId)?.steps['sub:mask-child']?.status === 'running') {
+              break;
+            }
+            await Bun.sleep(5);
+          }
+          const db = (
+            engine as unknown as { sqliteStore: WorkflowStore }
+          ).sqliteStore.getDatabase();
+          db.run(`
+            CREATE TEMP TRIGGER _wf_fail_settle_failed_child
+            BEFORE UPDATE ON workflow_executions
+            WHEN NEW.id = '${parentId.replaceAll("'", "''")}' AND NEW.state = 'running'
+            BEGIN
+              SELECT RAISE(ABORT, 'SQLITE_BUSY: database is locked');
+            END;
+          `);
+          triggerArmed = true;
           throw new Error('CHILD CARD DECLINED');
         },
         { retry: 1 }
@@ -172,24 +263,7 @@ describe("a sub-workflow's own failure survives a store that cannot record it", 
         .subWorkflow('mask-child', () => ({}))
     );
 
-    // Fail exactly the write inside the catch: the first update after the parent's `sub:`
-    // record exists AND carries `failed`.
-    let armed = false;
-    WorkflowStore.prototype.update = function (this: WorkflowStore, exec: never) {
-      const steps = (exec as unknown as { steps?: Record<string, { status?: string }> }).steps;
-      if (armed && steps?.['sub:mask-child']?.status === 'failed') {
-        armed = false;
-        throw new Error('SQLITE_BUSY: database is locked');
-      }
-      return realUpdate.call(this, exec);
-    } as never;
-
-    const run = await engine.start('mask-parent', {});
-    for (let i = 0; i < 200; i++) {
-      if (engine.getExecution(run.id)?.steps['sub:mask-child']) break;
-      await Bun.sleep(10);
-    }
-    armed = true;
+    const run = await engine.start('mask-parent', {}, { executionId: parentId });
 
     for (let i = 0; i < 400; i++) {
       const state = engine.getExecution(run.id)?.state;
@@ -197,8 +271,10 @@ describe("a sub-workflow's own failure survives a store that cannot record it", 
       await Bun.sleep(20);
     }
 
+    expect(triggerArmed).toBe(true);
     const reason = engine.getExecution(run.id)?.failureReason ?? '(none)';
     expect(reason, "the store's problem replaced the child's").not.toContain('SQLITE_BUSY');
     expect(reason).toContain('mask-child');
+    expect(engine.getExecution(run.id)?.steps['sub:mask-child']?.status).toBe('failed');
   }, 60_000);
 });

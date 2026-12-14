@@ -1,10 +1,10 @@
 package bunqueue
 
 import (
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"pgregory.net/rapid"
@@ -188,39 +188,60 @@ func TestFlowPlannerChainProperty(t *testing.T) {
 }
 
 func TestFlowProducerUsesOneAtomicCommandProperty(t *testing.T) {
-	rapid.Check(t, func(t *rapid.T) {
-		serial := 0
-		source := drawFlowTree(t, 0, &serial)
-		reject := rapid.Bool().Draw(t, "reject")
-		calls := 0
-		producer := &FlowProducer{Connection: NewConnection(Options{})}
-		producer.call = func(command map[string]any) (map[string]any, error) {
-			calls++
-			if command["cmd"] != "PUSHF" {
-				t.Fatalf("non-atomic flow command: %#v", command)
-			}
-			if reject {
-				return nil, errors.New("atomic flow rejected")
-			}
-			rawJobs := make([]any, 0)
-			for _, planned := range command["jobs"].([]map[string]any) {
-				raw := map[string]any{"id": planned["id"], "queue": planned["queue"]}
-				for key, value := range asMap(planned["input"]) {
-					raw[key] = value
-				}
-				rawJobs = append(rawJobs, raw)
-			}
-			return map[string]any{"data": map[string]any{"jobs": rawJobs}}, nil
+	queuePrefix := uniqueName("flow-prop")
+	var rejectNext atomic.Bool
+	var calls atomic.Int64
+	proxy := startRealTCPProxy(t, shared.port, func(cmd string, _ map[string]any) proxyAction {
+		calls.Add(1)
+		if cmd != "PUSHF" {
+			return proxyAction{kind: proxyReply, reply: map[string]any{"ok": false, "error": "unexpected non-atomic command: " + cmd}}
 		}
+		if rejectNext.Load() {
+			return proxyAction{kind: proxyReply, reply: map[string]any{"ok": false, "error": "atomic flow rejected"}}
+		}
+		return proxyAction{kind: proxyForward}
+	}, nil)
+	producer := NewFlowProducer(Options{Port: proxy.port})
+	t.Cleanup(func() {
+		producer.Close()
+		for i := range 4 {
+			q := NewQueue(fmt.Sprintf("%s-%d", queuePrefix, i), Options{Port: shared.port})
+			_ = q.Obliterate()
+			q.Close()
+		}
+	})
+
+	iter := 0
+	var rewriteTree func(node *FlowJob, iterID int)
+	rewriteTree = func(node *FlowJob, iterID int) {
+		idx := strings.TrimPrefix(node.QueueName, "queue-")
+		node.QueueName = fmt.Sprintf("%s-%s", queuePrefix, idx)
+		if custom, ok := node.Opts["jobId"].(string); ok {
+			node.Opts["jobId"] = fmt.Sprintf("%s-i%d-%s", queuePrefix, iterID, custom)
+		}
+		for i := range node.Children {
+			rewriteTree(&node.Children[i], iterID)
+		}
+	}
+
+	rapid.Check(t, func(rt *rapid.T) {
+		iter++
+		serial := 0
+		source := drawFlowTree(rt, 0, &serial)
+		rewriteTree(&source, iter)
+		reject := rapid.Bool().Draw(rt, "reject")
+		rejectNext.Store(reject)
+		before := calls.Load()
+
 		node, err := producer.Add(source)
-		if calls != 1 {
-			t.Fatalf("flow used %d commands, want exactly one", calls)
+		if delta := calls.Load() - before; delta != 1 {
+			rt.Fatalf("flow used %d commands, want exactly one", delta)
 		}
 		if reject && err == nil {
-			t.Fatal("rejected atomic commit reported success")
+			rt.Fatal("rejected atomic commit reported success")
 		}
 		if !reject && (err != nil || node == nil || node.Job.Name() != source.Name) {
-			t.Fatalf("successful atomic commit failed: node=%#v err=%v", node, err)
+			rt.Fatalf("successful atomic commit failed: node=%#v err=%v", node, err)
 		}
 	})
 }

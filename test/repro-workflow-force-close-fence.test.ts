@@ -8,43 +8,37 @@
  */
 
 import { afterEach, describe, expect, test } from 'bun:test';
-import type { Queue } from '../src/client/queue/queue';
+import { shutdownManager } from '../src/client';
+import { Queue } from '../src/client/queue/queue';
 import { WorkflowEmitter } from '../src/client/workflow/emitter';
 import { WorkflowExecutor } from '../src/client/workflow/executor';
 import { WorkflowStore } from '../src/client/workflow/store';
 import type { Execution, StepJobData } from '../src/client/workflow/types';
 import { Workflow } from '../src/client/workflow/workflow';
 
-interface PublishedJob {
-  name: string;
-  data: Record<string, unknown>;
-}
-
 const stores: WorkflowStore[] = [];
+const queues: Queue[] = [];
 const executors: WorkflowExecutor[] = [];
 
 afterEach(() => {
   for (const executor of executors.splice(0)) executor.close(true);
+  for (const queue of queues.splice(0)) queue.close();
   for (const store of stores.splice(0)) store.close();
+  shutdownManager();
 });
 
 function harness(emitter: WorkflowEmitter | null = null): {
   executor: WorkflowExecutor;
   store: WorkflowStore;
-  published: PublishedJob[];
+  queue: Queue;
 } {
-  const published: PublishedJob[] = [];
-  const queue = {
-    async add(name: string, data: Record<string, unknown>) {
-      published.push({ name, data });
-      return { id: crypto.randomUUID() };
-    },
-  } as unknown as Queue;
+  const queue = new Queue(`wf-force-close-${crypto.randomUUID()}`, { embedded: true });
   const store = new WorkflowStore();
   const executor = new WorkflowExecutor(store, queue, emitter);
+  queues.push(queue);
   stores.push(store);
   executors.push(executor);
-  return { executor, store, published };
+  return { executor, store, queue };
 }
 
 function saveRunning(
@@ -118,24 +112,13 @@ describe('forced workflow executor close fence', () => {
   });
 
   test('a polling parent cannot advance or enqueue after its executor closes', async () => {
-    const { executor, store, published } = harness();
-    let childPublished = (): void => undefined;
-    const childPublication = new Promise<void>((resolve) => {
-      childPublished = resolve;
-    });
+    const { executor, store, queue } = harness();
     const child = new Workflow('force-close-child').step('child-step', () => ({ ok: true }), {
       retry: 1,
     });
     const parent = new Workflow('force-close-parent')
       .subWorkflow(child.name, () => ({}), { pollInterval: 5, timeout: 1_000 })
       .step('after-child', () => ({ reached: true }), { retry: 1 });
-    const queue = (executor as unknown as { queue: Queue }).queue;
-    const originalAdd = queue.add.bind(queue);
-    queue.add = (async (name, data, options) => {
-      const result = await originalAdd(name, data, options);
-      if ((data as unknown as StepJobData).executionId === 'child') childPublished();
-      return result;
-    }) as Queue['add'];
     executor.register(child);
     executor.register(parent);
     saveRunning(store, child, 'child', 0, {}, 'parent');
@@ -148,7 +131,17 @@ describe('forced workflow executor close fence', () => {
       workflowName: parent.name,
       nodeIndex: 0,
     });
-    await childPublication;
+    const deadline = Date.now() + 2_000;
+    while (
+      Date.now() < deadline &&
+      !queue.getWaiting().some((job) => (job.data as StepJobData).executionId === 'child')
+    ) {
+      await Bun.sleep(5);
+    }
+    expect(
+      queue.getWaiting().some((job) => (job.data as StepJobData).executionId === 'child')
+    ).toBe(true);
+
     executor.close(true);
     const completedChild = store.get('child');
     if (!completedChild) throw new Error('seeded child disappeared');
@@ -163,12 +156,12 @@ describe('forced workflow executor close fence', () => {
     expect(persisted?.currentNodeIndex).toBe(0);
     expect(persisted?.steps[`sub:${child.name}`]?.status).toBe('running');
     expect(
-      published.filter((job) => (job.data as unknown as StepJobData).executionId === 'parent')
+      queue.getWaiting().filter((job) => (job.data as StepJobData).executionId === 'parent')
     ).toHaveLength(0);
   });
 
   test('a node delivered after close cannot park at waitFor or arm publication', async () => {
-    const { executor, store, published } = harness();
+    const { executor, store, queue } = harness();
     const workflow = new Workflow('force-close-wait').waitFor('approval', { timeout: 60_000 });
     executor.register(workflow);
     saveRunning(store, workflow, 'waiting-parent', 0);
@@ -183,7 +176,9 @@ describe('forced workflow executor close fence', () => {
     const persisted = store.get('waiting-parent');
     expect(persisted?.state).toBe('running');
     expect(persisted?.steps['__waitFor:approval']).toBeUndefined();
-    expect(published).toHaveLength(0);
+    expect(queue.getWaiting()).toHaveLength(0);
+    const counts = await queue.getJobCounts();
+    expect(counts.waiting + counts.delayed).toBe(0);
   });
 
   test('a synchronous step event can close the executor before user code starts', async () => {

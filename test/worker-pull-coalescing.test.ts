@@ -1,56 +1,43 @@
 import { expect, test } from 'bun:test';
-import { decodeMessagePack as unpack, encodeMessagePack as pack } from '../src/shared/msgpack';
+import { QueueManager } from '../src/application/queueManager';
 import { Worker } from '../src/client/worker';
 import { closeAllSharedPools } from '../src/client/tcpPool';
-import { FrameParser } from '../src/infrastructure/server/protocol';
-
-interface SocketState {
-  readonly parser: FrameParser;
-}
+import { createTcpServer } from '../src/infrastructure/server/tcp';
+import { RealTcpFaultProxy } from './support/real-tcp-fault-proxy';
 
 test('coalesces a released worker wave into the next batch pull', async () => {
   const totalJobs = 128;
-  let nextJob = 0;
   let acknowledged = 0;
   let singlePulls = 0;
+  const pullbReqIds = new Set<string>();
   const batchPullSizes: number[] = [];
 
-  const server = Bun.listen<SocketState>({
-    hostname: '127.0.0.1',
-    port: 0,
-    socket: {
-      open(socket) {
-        socket.data = { parser: new FrameParser() };
-      },
-      data(socket, data) {
-        for (const frame of socket.data.parser.addData(new Uint8Array(data))) {
-          const command = unpack(frame) as Record<string, unknown>;
-          const name = String(command.cmd);
-          const response: Record<string, unknown> = { reqId: command.reqId, ok: true };
-          if (name === 'PULLB') {
-            const requested = Number(command.count ?? 1);
-            const count = Math.min(requested, totalJobs - nextJob);
-            const jobs = Array.from({ length: count }, () => ({
-              id: `coalesced-${++nextJob}`,
-              data: { index: nextJob },
-            }));
-            batchPullSizes.push(count);
-            response.jobs = jobs;
-            response.tokens = jobs.map((job) => `token-${job.id}`);
-          } else if (name === 'PULL') {
-            singlePulls++;
-            const hasJob = nextJob < totalJobs;
-            const job = hasJob ? { id: `coalesced-${++nextJob}`, data: { index: nextJob } } : null;
-            response.job = job;
-            response.token = job ? `token-${job.id}` : null;
-          } else if (name === 'ACKB') {
-            acknowledged += Array.isArray(command.ids) ? command.ids.length : 0;
-          }
-          socket.write(FrameParser.frame(pack(response)));
-        }
-      },
-      close() {},
-      error() {},
+  const qm = new QueueManager();
+  await qm.pushBatch(
+    'coalesced-pulls',
+    Array.from({ length: totalJobs }, (_, i) => ({ data: { index: i + 1 } }))
+  );
+  const server = createTcpServer(qm, { hostname: '127.0.0.1', port: 0 });
+  const proxy = new RealTcpFaultProxy({
+    upstreamPort: server.server.port,
+    onRequest: (cmd, payload) => {
+      if (cmd === 'PULL') {
+        singlePulls++;
+      } else if (cmd === 'PULLB' && typeof payload.reqId === 'string') {
+        pullbReqIds.add(payload.reqId);
+      } else if (cmd === 'ACKB') {
+        acknowledged += Array.isArray(payload.ids) ? payload.ids.length : 0;
+      } else if (cmd === 'ACK') {
+        acknowledged++;
+      }
+      return 'forward';
+    },
+    onResponse: (payload) => {
+      if (typeof payload.reqId === 'string' && pullbReqIds.has(payload.reqId)) {
+        pullbReqIds.delete(payload.reqId);
+        batchPullSizes.push(Array.isArray(payload.jobs) ? payload.jobs.length : 0);
+      }
+      return 'forward';
     },
   });
   const errors: Error[] = [];
@@ -61,7 +48,7 @@ test('coalesces a released worker wave into the next batch pull', async () => {
     batchSize: 64,
     connection: {
       host: '127.0.0.1',
-      port: server.port,
+      port: proxy.port,
       poolSize: 8,
       pingInterval: 0,
       commandTimeout: 5000,
@@ -72,16 +59,24 @@ test('coalesces a released worker wave into the next batch pull', async () => {
   try {
     worker.run();
     const deadline = Date.now() + 5000;
-    while (acknowledged < totalJobs && Date.now() < deadline) await Bun.sleep(5);
+    while (
+      (acknowledged < totalJobs || qm.getQueueJobCounts('coalesced-pulls').completed < totalJobs) &&
+      Date.now() < deadline
+    ) {
+      await Bun.sleep(5);
+    }
     expect(errors).toEqual([]);
     expect(acknowledged).toBe(totalJobs);
+    expect(qm.getQueueJobCounts('coalesced-pulls').completed).toBe(totalJobs);
     expect({ singlePulls, batchPullSizes: batchPullSizes.filter((size) => size > 0) }).toEqual({
       singlePulls: 0,
       batchPullSizes: [64, 64],
     });
   } finally {
     await worker.close(true);
-    server.stop(true);
+    proxy.stop();
+    server.stop();
+    qm.shutdown();
     closeAllSharedPools();
   }
 }, 10_000);

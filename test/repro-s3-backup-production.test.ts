@@ -1,67 +1,24 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import type { S3Client } from 'bun';
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createJob, jobId } from '../src/domain/types/job';
 import {
   cleanupOldBackups,
   listBackups,
   performBackup,
   restoreBackup,
 } from '../src/infrastructure/backup/s3BackupOperations';
-import { configFromEnv, type S3BackupConfig } from '../src/infrastructure/backup/s3BackupConfig';
+import { configFromEnv, type BackupMetadata } from '../src/infrastructure/backup/s3BackupConfig';
 import { SqliteStorage } from '../src/infrastructure/persistence/sqlite';
-
-class MemoryS3 {
-  readonly objects = new Map<string, Uint8Array>();
-  readonly writes: string[] = [];
-  failList = false;
-  failPayloadWrites = false;
-
-  file(key: string) {
-    return {
-      exists: async () => this.objects.has(key),
-      write: async (data: string | Uint8Array | ArrayBuffer) => {
-        if (this.failPayloadWrites && key.endsWith('.db')) {
-          throw new Error('simulated payload failure');
-        }
-        const bytes =
-          typeof data === 'string'
-            ? new TextEncoder().encode(data)
-            : data instanceof Uint8Array
-              ? data.slice()
-              : new Uint8Array(data);
-        this.objects.set(key, bytes);
-        this.writes.push(key);
-        return bytes.byteLength;
-      },
-      arrayBuffer: async () => {
-        const bytes = this.objects.get(key);
-        if (!bytes) throw new Error(`missing object: ${key}`);
-        return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-      },
-      json: async () => {
-        const bytes = this.objects.get(key);
-        if (!bytes) throw new Error(`missing object: ${key}`);
-        return JSON.parse(new TextDecoder().decode(bytes));
-      },
-    };
-  }
-
-  async list() {
-    if (this.failList) throw new Error('simulated list outage');
-    return { contents: [], isTruncated: false };
-  }
-
-  async delete(key: string) {
-    this.objects.delete(key);
-  }
-}
+import { startLocalS3Server, type LocalS3Server } from './support/real-s3-server';
 
 const tempDirs: string[] = [];
+const activeServers: LocalS3Server[] = [];
 
 afterEach(async () => {
+  await Promise.all(activeServers.splice(0).map((server) => server.stop()));
   await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
 });
 
@@ -71,39 +28,43 @@ async function makeTempDir(): Promise<string> {
   return dir;
 }
 
-function config(databasePath: string): S3BackupConfig {
-  return {
-    enabled: true,
-    accessKeyId: 'test',
-    secretAccessKey: 'test',
-    bucket: 'test',
-    region: 'us-east-1',
-    intervalMs: 60_000,
-    retention: 7,
-    prefix: 'backups/',
-    databasePath,
-  };
+function makeS3Server(): LocalS3Server {
+  const server = startLocalS3Server();
+  activeServers.push(server);
+  return server;
+}
+
+function accessDeniedResponse(message: string): Response {
+  return new Response(`<Error><Code>AccessDenied</Code><Message>${message}</Message></Error>`, {
+    status: 403,
+    headers: { 'Content-Type': 'application/xml' },
+  });
 }
 
 describe('S3 backup production regressions', () => {
   test('a persistence flush fails instead of snapshotting while writes remain buffered', async () => {
     const dir = await makeTempDir();
-    const storage = new SqliteStorage({ path: join(dir, 'buffered.db') });
-    const internals = storage as unknown as {
-      writeBuffer: { flush: () => number; readonly pendingCount: number };
-    };
-    const originalBuffer = internals.writeBuffer;
-    internals.writeBuffer = {
-      flush: () => 0,
-      get pendingCount() {
-        return 1;
-      },
-    };
+    const dbPath = join(dir, 'buffered.db');
+    const storage = new SqliteStorage({
+      path: dbPath,
+      writeBufferSize: 100,
+      writeBufferFlushMs: 60_000,
+    });
+    const external = new Database(dbPath);
+    let tableRenamed = false;
 
     try {
+      storage.insertJob(
+        createJob(jobId('buffered-job-1'), 'backup-test', { name: 'test', data: { ok: true } })
+      );
+      external.run('ALTER TABLE jobs RENAME TO jobs_offline');
+      tableRenamed = true;
       expect(() => storage.flushWriteBuffer()).toThrow('1 write remains buffered');
     } finally {
-      internals.writeBuffer = originalBuffer;
+      if (tableRenamed) {
+        external.run('ALTER TABLE jobs_offline RENAME TO jobs');
+      }
+      external.close();
       storage.close();
     }
   });
@@ -149,16 +110,13 @@ describe('S3 backup production regressions', () => {
       writer.run('INSERT INTO jobs VALUES (?, ?)', [id, `job-${id}`]);
     }
 
-    const s3 = new MemoryS3();
+    const s3Server = makeS3Server();
+    const client = s3Server.createClient();
     try {
-      const backup = await performBackup(config(sourcePath), s3 as unknown as S3Client);
+      const backup = await performBackup(s3Server.createConfig(sourcePath), client);
       expect(backup.success).toBe(true);
 
-      const restored = await restoreBackup(
-        backup.key!,
-        config(restorePath),
-        s3 as unknown as S3Client
-      );
+      const restored = await restoreBackup(backup.key!, s3Server.createConfig(restorePath), client);
       expect(restored.success).toBe(true);
 
       const restoredDb = new Database(restorePath);
@@ -185,8 +143,9 @@ describe('S3 backup production regressions', () => {
     source.run('INSERT INTO jobs VALUES (?, ?)', [1, 'from-backup']);
     source.close();
 
-    const s3 = new MemoryS3();
-    const backup = await performBackup(config(sourcePath), s3 as unknown as S3Client);
+    const s3Server = makeS3Server();
+    const client = s3Server.createClient();
+    const backup = await performBackup(s3Server.createConfig(sourcePath), client);
     expect(backup.success).toBe(true);
 
     const live = new Database(livePath);
@@ -204,7 +163,7 @@ describe('S3 backup production regressions', () => {
     await writeFile(`${livePath}-wal`, staleWal);
     await writeFile(`${livePath}-shm`, staleShm);
 
-    const restored = await restoreBackup(backup.key!, config(livePath), s3 as unknown as S3Client);
+    const restored = await restoreBackup(backup.key!, s3Server.createConfig(livePath), client);
     expect(restored.success).toBe(true);
 
     const restoredDb = new Database(livePath);
@@ -222,18 +181,18 @@ describe('S3 backup production regressions', () => {
     source.exec('CREATE TABLE jobs(id INTEGER PRIMARY KEY, value TEXT)');
     source.run('INSERT INTO jobs VALUES (?, ?)', [1, 'durable']);
     source.close();
-    const s3 = new MemoryS3();
+    const s3Server = makeS3Server();
+    const client = s3Server.createClient();
+    const cfg = s3Server.createConfig(sourcePath);
 
-    const results = await Promise.all([
-      performBackup(config(sourcePath), s3 as unknown as S3Client),
-      performBackup(config(sourcePath), s3 as unknown as S3Client),
-    ]);
+    const results = await Promise.all([performBackup(cfg, client), performBackup(cfg, client)]);
     expect(results.every(({ success }) => success)).toBe(true);
     expect(new Set(results.map(({ key }) => key)).size).toBe(2);
+    const writes = s3Server.requests.filter((r) => r.method === 'PUT').map((r) => r.key);
     for (const { key } of results) {
-      expect(s3.writes.indexOf(`${key}.meta.json`)).toBeLessThan(s3.writes.indexOf(key!));
-      expect(s3.objects.has(`${key}.meta.json`)).toBe(true);
-      expect(s3.objects.has(key!)).toBe(true);
+      expect(writes.indexOf(`${key}.meta.json`)).toBeLessThan(writes.indexOf(key!));
+      expect(s3Server.objects.has(`${key}.meta.json`)).toBe(true);
+      expect(s3Server.objects.has(key!)).toBe(true);
     }
     expect((await readdir(dir)).some((name) => name.includes('backup-snapshot'))).toBe(false);
   });
@@ -244,17 +203,24 @@ describe('S3 backup production regressions', () => {
     const source = new Database(sourcePath);
     source.exec('CREATE TABLE jobs(id INTEGER PRIMARY KEY)');
     source.close();
-    const s3 = new MemoryS3();
-    const backup = await performBackup(config(sourcePath), s3 as unknown as S3Client);
+    const s3Server = makeS3Server();
+    const client = s3Server.createClient();
+    const cfg = s3Server.createConfig(sourcePath);
+    const backup = await performBackup(cfg, client);
     expect(backup.success).toBe(true);
-    const before = new Map(s3.objects);
-    s3.failList = true;
-
-    await expect(listBackups(config(sourcePath), s3 as unknown as S3Client)).rejects.toThrow(
-      'Failed to list backups'
+    const before = new Map(
+      [...s3Server.objects.entries()].map(([key, obj]) => [key, new Uint8Array(obj.data)])
     );
-    await cleanupOldBackups(config(sourcePath), s3 as unknown as S3Client);
-    expect(s3.objects).toEqual(before);
+    s3Server.setInterceptor((ctx) =>
+      ctx.listType ? accessDeniedResponse('simulated list outage') : null
+    );
+
+    await expect(listBackups(cfg, client)).rejects.toThrow('Failed to list backups');
+    await cleanupOldBackups(cfg, client);
+    const after = new Map(
+      [...s3Server.objects.entries()].map(([key, obj]) => [key, new Uint8Array(obj.data)])
+    );
+    expect(after).toEqual(before);
   });
 
   test('a failed payload publication removes its already-published metadata', async () => {
@@ -263,12 +229,17 @@ describe('S3 backup production regressions', () => {
     const source = new Database(sourcePath);
     source.exec('CREATE TABLE jobs(id INTEGER PRIMARY KEY)');
     source.close();
-    const s3 = new MemoryS3();
-    s3.failPayloadWrites = true;
+    const s3Server = makeS3Server();
+    const client = s3Server.createClient();
+    s3Server.setInterceptor((ctx) =>
+      ctx.method === 'PUT' && ctx.key.endsWith('.db')
+        ? accessDeniedResponse('simulated payload failure')
+        : null
+    );
 
-    const backup = await performBackup(config(sourcePath), s3 as unknown as S3Client);
+    const backup = await performBackup(s3Server.createConfig(sourcePath), client);
     expect(backup.success).toBe(false);
-    expect(s3.objects.size).toBe(0);
+    expect(s3Server.objects.size).toBe(0);
     expect((await readdir(dir)).some((name) => name.includes('backup-snapshot'))).toBe(false);
   });
 
@@ -282,14 +253,15 @@ describe('S3 backup production regressions', () => {
     source.run('INSERT INTO jobs VALUES (?, ?)', [1, 'legacy']);
     source.close();
     const bytes = new Uint8Array(await Bun.file(sourcePath).arrayBuffer());
-    const s3 = new MemoryS3();
-    await s3.file('backups/legacy.db').write(bytes);
-    await s3.file('backups/orphan-current.db').write(Bun.gzipSync(bytes));
+    const s3Server = makeS3Server();
+    const client = s3Server.createClient();
+    await client.file('backups/legacy.db').write(bytes);
+    await client.file('backups/orphan-current.db').write(Bun.gzipSync(bytes));
 
     const legacy = await restoreBackup(
       'backups/legacy.db',
-      config(legacyTarget),
-      s3 as unknown as S3Client
+      s3Server.createConfig(legacyTarget),
+      client
     );
     expect(legacy.success).toBe(true);
     const restored = new Database(legacyTarget);
@@ -300,8 +272,8 @@ describe('S3 backup production regressions', () => {
 
     const rejected = await restoreBackup(
       'backups/orphan-current.db',
-      config(gzipTarget),
-      s3 as unknown as S3Client
+      s3Server.createConfig(gzipTarget),
+      client
     );
     expect(rejected.success).toBe(false);
     expect(rejected.error).toContain('metadata is missing');
@@ -317,8 +289,9 @@ describe('S3 backup production regressions', () => {
     source.exec('CREATE TABLE jobs(id INTEGER PRIMARY KEY, value TEXT)');
     source.run('INSERT INTO jobs VALUES (?, ?)', [1, 'backup']);
     source.close();
-    const s3 = new MemoryS3();
-    const backup = await performBackup(config(sourcePath), s3 as unknown as S3Client);
+    const s3Server = makeS3Server();
+    const client = s3Server.createClient();
+    const backup = await performBackup(s3Server.createConfig(sourcePath), client);
     expect(backup.success).toBe(true);
 
     const live = new Database(livePath);
@@ -340,11 +313,11 @@ describe('S3 backup production regressions', () => {
       shm: await readFile(`${livePath}-shm`),
     };
     const metadataKey = `${backup.key}.meta.json`;
-    const metadata = JSON.parse(new TextDecoder().decode(s3.objects.get(metadataKey)!));
+    const metadata = (await client.file(metadataKey).json()) as BackupMetadata;
     metadata.checksum = '0'.repeat(64);
-    await s3.file(metadataKey).write(JSON.stringify(metadata));
+    await client.file(metadataKey).write(JSON.stringify(metadata));
 
-    const failed = await restoreBackup(backup.key!, config(livePath), s3 as unknown as S3Client);
+    const failed = await restoreBackup(backup.key!, s3Server.createConfig(livePath), client);
     expect(failed.success).toBe(false);
     expect(await readFile(livePath)).toEqual(before.database);
     expect(await readFile(`${livePath}-wal`)).toEqual(before.wal);

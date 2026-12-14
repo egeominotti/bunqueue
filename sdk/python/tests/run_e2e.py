@@ -8,7 +8,7 @@ from __future__ import annotations
 import sys
 
 import harness
-from harness import Server
+from harness import Server, run_module
 
 # Importing registers the @test functions
 import e2e_query  # noqa: F401
@@ -69,13 +69,12 @@ import test_job_stream
 import test_job_stream_sub
 from e2e_auth import run_auth_tests
 from e2e_worker_refusals import CHECKS as REFUSAL_CHECKS, run_refusal_tests
-from worker_fakes import run_module
 
 
 def main() -> int:
     print(
         f"collected {len(harness.TESTS)} shared-server tests + 3 auth tests"
-        f" + {len(REFUSAL_CHECKS)} worker-refusal tests + broker-free worker/compat tests\n"
+        f" + {len(REFUSAL_CHECKS)} worker-refusal tests + real-broker worker/compat tests\n"
     )
     server = Server().start()
     try:
@@ -87,7 +86,7 @@ def main() -> int:
     failed += e2e_audit_fixes.run_standalone_audit_tests()
     failed += run_refusal_tests()
     total = len(harness.TESTS) + 3 + 3 + len(REFUSAL_CHECKS)  # +3 standalone audit checks
-    # Broker-free Worker error-path and 0.2.0-compatibility tests (also
+    # Real-broker Worker error-path and 0.2.0-compatibility tests (also
     # collected by pytest).
     for module in (
         test_worker_name_processed_by,

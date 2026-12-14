@@ -1,12 +1,10 @@
 package bunqueue
 
 import (
-	"net"
 	"slices"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
+	"time"
 	"unicode/utf16"
 )
 
@@ -146,15 +144,11 @@ func TestWorkerNameAccessorAndValidationRejectsBeforeTransport(t *testing.T) {
 	const wantErr = "bunqueue: worker name must be a non-empty string (max 256 chars)"
 	for _, raw := range invalidNames {
 		t.Run("rejects invalid before transport", func(t *testing.T) {
-			var frames atomic.Int64
-			broker := startFakeBroker(t, func(_ int64, _ map[string]any, _ net.Conn) (map[string]any, bool) {
-				frames.Add(1)
-				return map[string]any{"ok": true, "jobs": []any{}, "tokens": []any{}}, false
-			})
+			proxy := startRealTCPProxy(t, shared.port, nil, nil)
 
-			w := NewWorker("name-invalid", func(*Job) (any, error) { return nil, nil }, WorkerOptions{
+			w := NewWorker(uniqueName("name-invalid"), func(*Job) (any, error) { return nil, nil }, WorkerOptions{
 				Host:             "127.0.0.1",
-				Port:             broker.port,
+				Port:             proxy.port,
 				PollTimeoutMs:    -1,
 				Name:             raw,
 				DisableHeartbeat: true,
@@ -167,8 +161,8 @@ func TestWorkerNameAccessorAndValidationRejectsBeforeTransport(t *testing.T) {
 			if err := w.pollOnce(); err == nil || err.Error() != wantErr {
 				t.Fatalf("pollOnce() error = %v, want %q", err, wantErr)
 			}
-			if frames.Load() != 0 {
-				t.Fatalf("invalid worker name sent %d wire frames before rejecting, want 0", frames.Load())
+			if got := len(proxy.Commands()); got != 0 {
+				t.Fatalf("invalid worker name sent %d wire frames before rejecting, want 0", got)
 			}
 		})
 	}
@@ -177,45 +171,35 @@ func TestWorkerNameAccessorAndValidationRejectsBeforeTransport(t *testing.T) {
 func TestWorkerNameWireEncodingAndProcessedByDelivery(t *testing.T) {
 	captureCommands := func(t *testing.T, opts WorkerOptions) (regCmd, pullCmd map[string]any, worker *Worker) {
 		t.Helper()
-		var mu sync.Mutex
-		broker := startFakeBroker(t, func(_ int64, cmd map[string]any, _ net.Conn) (map[string]any, bool) {
-			switch asString(cmd["cmd"]) {
-			case "RegisterWorker":
-				mu.Lock()
-				if regCmd == nil {
-					regCmd = cmd
-				}
-				mu.Unlock()
-				return map[string]any{"ok": true, "data": map[string]any{"ok": true}}, false
-			case "PULLB":
-				mu.Lock()
-				if pullCmd == nil {
-					pullCmd = cmd
-				}
-				mu.Unlock()
-				return map[string]any{"ok": true, "jobs": []any{}, "tokens": []any{}}, false
-			default:
-				return map[string]any{"ok": true, "data": map[string]any{"ok": true}}, false
-			}
-		})
+		proxy := startRealTCPProxy(t, shared.port, nil, nil)
 
 		opts.Host = "127.0.0.1"
-		opts.Port = broker.port
+		opts.Port = proxy.port
 		opts.PollTimeoutMs = -1
 		opts.DisableHeartbeat = true
 
-		w := NewWorker("worker-name-wire", func(*Job) (any, error) { return nil, nil }, opts)
+		w := NewWorker(uniqueName("worker-name-wire"), func(*Job) (any, error) { return nil, nil }, opts)
 		t.Cleanup(w.Close)
 		if err := w.pollOnce(); err != nil {
 			t.Fatalf("pollOnce failed: %v", err)
 		}
-		mu.Lock()
-		defer mu.Unlock()
+		for _, cmd := range proxy.Commands() {
+			switch asString(cmd["cmd"]) {
+			case "RegisterWorker":
+				if regCmd == nil {
+					regCmd = cmd
+				}
+			case "PULLB":
+				if pullCmd == nil {
+					pullCmd = cmd
+				}
+			}
+		}
 		if pullCmd == nil {
-			t.Fatal("fake broker did not receive PULLB")
+			t.Fatal("proxy did not observe PULLB")
 		}
 		if regCmd == nil {
-			t.Fatal("fake broker did not receive RegisterWorker")
+			t.Fatal("proxy did not observe RegisterWorker")
 		}
 		return regCmd, pullCmd, w
 	}
@@ -262,51 +246,46 @@ func TestWorkerNameWireEncodingAndProcessedByDelivery(t *testing.T) {
 	})
 
 	t.Run("exposes processedBy from pulled job inside processor", func(t *testing.T) {
-		var pulledOnce atomic.Bool
-		acked := make(chan string, 1)
-		broker := startFakeBroker(t, func(_ int64, cmd map[string]any, _ net.Conn) (map[string]any, bool) {
-			switch asString(cmd["cmd"]) {
-			case "PULLB":
-				if pulledOnce.CompareAndSwap(false, true) {
-					return map[string]any{
-						"ok": true,
-						"jobs": []any{
-							map[string]any{
-								"id":          "job-1",
-								"name":        "send-email",
-								"data":        map[string]any{"to": "a@b.test"},
-								"processedBy": asString(cmd["workerName"]),
-							},
-						},
-						"tokens": []any{"tok-1"},
-					}, false
-				}
-				return map[string]any{"ok": true, "jobs": []any{}, "tokens": []any{}}, false
-			case "ACK":
-				acked <- asString(cmd["result"])
-				return map[string]any{"ok": true, "data": map[string]any{"applied": true}}, false
+		queue := testQueue(t, "worker-name-delivery")
+		job, err := queue.Add("send-email", map[string]any{"to": "a@b.test"}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seen := make(chan string, 1)
+		w := NewWorker(queue.Name, func(active *Job) (any, error) {
+			got := active.ProcessedBy()
+			select {
+			case seen <- got:
 			default:
-				return map[string]any{"ok": true, "data": map[string]any{"ok": true}}, false
 			}
-		})
-
-		w := NewWorker("worker-name-delivery", func(job *Job) (any, error) {
-			return job.ProcessedBy(), nil
+			return got, nil
 		}, WorkerOptions{
 			Host:             "127.0.0.1",
-			Port:             broker.port,
-			PollTimeoutMs:    -1,
+			Port:             shared.port,
+			PollTimeoutMs:    200,
 			Name:             "  email-worker-42  ",
 			DisableHeartbeat: true,
 		})
-		defer w.Close()
+		startWorker(t, w)
 
-		if err := w.pollOnce(); err != nil {
-			t.Fatalf("pollOnce failed: %v", err)
+		var got string
+		select {
+		case got = <-seen:
+		case <-time.After(10 * time.Second):
+			t.Fatal("worker did not process job within 10s")
 		}
-		got := <-acked
 		if got != "email-worker-42" {
 			t.Fatalf("processor saw job.ProcessedBy() = %q, want %q", got, "email-worker-42")
+		}
+		if !waitUntil(t, 10*time.Second, func() bool {
+			state, _ := queue.GetState(job.ID())
+			return state == "completed"
+		}) {
+			t.Fatal("job did not reach completed state")
+		}
+		res, err := queue.GetResult(job.ID())
+		if err != nil || asString(res) != "email-worker-42" {
+			t.Fatalf("persisted result = (%#v, %v), want %q", res, err, "email-worker-42")
 		}
 	})
 }

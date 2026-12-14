@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { PostgresQueueManager } from '../src/application/postgresQueueManager';
 import { QueueManager } from '../src/application/queueManager';
 import { Queue, SandboxedWorker, Worker, shutdownManager } from '../src/client';
 import { createHttpServer } from '../src/infrastructure/server/http';
@@ -435,30 +436,50 @@ describe('job streaming end-to-end (embedded, TCP, HTTP SSE, SandboxedWorker)', 
   });
 
   test('REPRO Skeptic #4/#7: HTTP SSE returns 503 on subscribe failure and 400 on malformed percent-encoding', async () => {
-    const qm = new QueueManager();
-    const origSubscribe = qm.subscribeJobStreamAsync.bind(qm);
-    qm.subscribeJobStreamAsync = async () => {
-      throw new Error('Storage unavailable');
-    };
-    const httpServer = createHttpServer(qm, { port: 0, hostname: '127.0.0.1' });
-    const baseUrl = `http://127.0.0.1:${httpServer.server.port}`;
-    try {
-      const degradedRes = await fetch(`${baseUrl}/jobs/some-job/stream`);
-      expect(degradedRes.status).toBe(503);
-      expect(await degradedRes.json()).toMatchObject({ ok: false });
+    const probe = Bun.listen({
+      hostname: '127.0.0.1',
+      port: 0,
+      socket: { data() {} },
+    });
+    const closedPort = probe.port;
+    probe.stop(true);
 
-      const badEncoding = await fetch(`${baseUrl}/jobs/%E0%A4%A/stream`);
+    const pgManager = new PostgresQueueManager({
+      postgres: {
+        url: `postgres://postgres:postgres@127.0.0.1:${closedPort}/bunqueue?sslmode=disable`,
+        namespace: `sse-subscribe-fail-${Date.now()}`,
+        brokerId: 'sse-subscribe-fail',
+        statementTimeoutMs: 1,
+        lockTimeoutMs: 100,
+        idleTransactionTimeoutMs: 100,
+      },
+    });
+    await pgManager.waitUntilReady().catch(() => undefined);
+
+    const degradedHttp = createHttpServer(pgManager, { port: 0, hostname: '127.0.0.1' });
+    const degradedBaseUrl = `http://127.0.0.1:${degradedHttp.server.port}`;
+    const healthyQm = new QueueManager();
+    const healthyHttp = createHttpServer(healthyQm, { port: 0, hostname: '127.0.0.1' });
+    const healthyBaseUrl = `http://127.0.0.1:${healthyHttp.server.port}`;
+
+    try {
+      const degradedRes = await fetch(`${degradedBaseUrl}/jobs/some-job/stream`);
+      expect(degradedRes.status).toBe(503);
+      expect(await degradedRes.json()).toMatchObject({ ok: false, error: 'Internal server error' });
+
+      const badEncoding = await fetch(`${degradedBaseUrl}/jobs/%E0%A4%A/stream`);
       expect(badEncoding.status).toBe(400);
 
-      // Verify slot was released and normal SSE works after recovery
-      qm.subscribeJobStreamAsync = origSubscribe;
-      const recovered = await fetch(`${baseUrl}/jobs/missing-job/stream`);
+      // Verify the SSE client slot was released on subscribe failure and normal SSE succeeds.
+      const recovered = await fetch(`${healthyBaseUrl}/jobs/missing-job/stream`);
       expect(recovered.status).toBe(200);
       const events = await readSseResponse(recovered);
       expect(events.at(-1)).toMatchObject({ event: 'done', data: { state: 'unknown' } });
     } finally {
-      httpServer.stop();
-      qm.shutdown();
+      degradedHttp.stop();
+      healthyHttp.stop();
+      await pgManager.shutdownPostgres().catch(() => undefined);
+      healthyQm.shutdown();
     }
   });
 });

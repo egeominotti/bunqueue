@@ -5,12 +5,12 @@
  * and "grandparent updated", or before "mid failed", still resolves the grandparent on
  * the next start. A middle node without a policy keeps the grandparent waiting.
  */
+import type { Database } from 'bun:sqlite';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { QueueManager } from '../src/application/queueManager';
-import type { Job } from '../src/domain/types/job';
 import { jobId, type JobId } from '../src/domain/types/job';
 
 type Policy =
@@ -60,27 +60,51 @@ function close(manager: QueueManager): void {
   manager.shutdown();
 }
 
-type FailStep = (parentId: JobId, childJob: Job, error: string | undefined) => Promise<unknown>;
-type DependencyOption = (childJob: Job, error: string | undefined) => Promise<void>;
+function sqliteDb(manager: QueueManager): Database {
+  return (manager as unknown as { storage: { db: Database } }).storage.db;
+}
+
+function escapeSql(value: string): string {
+  return value.replaceAll("'", "''");
+}
 
 /**
- * Simulate a broker that dies after `completedSteps` parent moves: the rest of the
- * in-memory propagation (a further parent move, or the middle node's dependency
- * option on the grandparent) never runs, so only the durable outbox can finish it.
+ * Simulate a broker crash right before `targetId` commits its durable propagation step
+ * using native SQLite BEFORE INSERT (dlq) and BEFORE UPDATE (jobs) triggers. Prior
+ * transactions (e.g. the leaf's DLQ + flow_failures outbox, and for step 1 the middle
+ * node's DLQ + flow_failures outbox) commit normally; `targetId`'s transaction rolls back,
+ * so only startup outbox replay can finish propagation on the next start.
  */
-function crashAfterSteps(manager: QueueManager, completedSteps: number): void {
-  const access = manager as unknown as {
-    failParentForChild: FailStep;
-    onChildDependencyOption: DependencyOption;
-  };
-  const original = access.failParentForChild.bind(manager);
-  let steps = 0;
-  access.failParentForChild = async (parentId, childJob, error) => {
-    if (steps++ >= completedSteps) return null;
-    return original(parentId, childJob, error);
-  };
-  // The leaf carries failParentOnFailure: only the middle node reaches this option.
-  access.onChildDependencyOption = async () => {};
+function installCrashTriggersForJob(manager: QueueManager, targetId: JobId): void {
+  const db = sqliteDb(manager);
+  const escapedId = escapeSql(String(targetId));
+  db.run(
+    `CREATE TEMP TRIGGER bq_test_crash_dlq_insert BEFORE INSERT ON dlq
+     WHEN NEW.job_id = '${escapedId}'
+     BEGIN
+       SELECT RAISE(ABORT, 'simulated crash before parent dlq commit');
+     END;`
+  );
+  db.run(
+    `CREATE TEMP TRIGGER bq_test_crash_jobs_update BEFORE UPDATE ON jobs
+     WHEN NEW.id = '${escapedId}'
+     BEGIN
+       SELECT RAISE(ABORT, 'simulated crash before parent state update');
+     END;`
+  );
+}
+
+/** Inspect the durable SQLite state on disk (the state that survives a broker crash). */
+function persistedState(manager: QueueManager, id: JobId): string | null {
+  const db = sqliteDb(manager);
+  const dlqRow = db
+    .query<{ job_id: string }, [string]>('SELECT job_id FROM dlq WHERE job_id = ? LIMIT 1')
+    .get(String(id));
+  if (dlqRow) return 'failed';
+  const jobRow = db
+    .query<{ state: string }, [string]>('SELECT state FROM jobs WHERE id = ?')
+    .get(String(id));
+  return jobRow?.state ?? null;
 }
 
 interface Chain {
@@ -112,11 +136,19 @@ async function pushChain(
   return { ids };
 }
 
-async function failLeaf(manager: QueueManager, leafId: JobId): Promise<void> {
+async function failLeafWithExpectedCrash(
+  manager: QueueManager,
+  leafId: JobId,
+  expectCrash: boolean
+): Promise<void> {
   const pulled = await manager.pull(QUEUE);
   expect(pulled?.id).toBe(leafId);
-  await manager.fail(leafId, 'boom');
-  expect(await manager.getJobState(leafId)).toBe('failed');
+  if (expectCrash) {
+    await expect(manager.fail(leafId, 'boom')).rejects.toThrow('simulated crash');
+  } else {
+    await manager.fail(leafId, 'boom');
+  }
+  expect(persistedState(manager, leafId)).toBe('failed');
 }
 
 async function expectGrandparent(
@@ -157,12 +189,12 @@ describe('a propagated flow policy survives a crash', () => {
         const label = `s${crash.steps}-${policy}`;
         const { ids } = await pushChain(crashed, label, [policy, 'failParentOnFailure']);
         const [grandparentId, midId, leafId] = ids;
-        crashAfterSteps(crashed, crash.steps);
-        await failLeaf(crashed, leafId);
-        expect(await crashed.getJobState(midId)).toBe(
+        installCrashTriggersForJob(crashed, crash.steps === 0 ? midId : grandparentId);
+        await failLeafWithExpectedCrash(crashed, leafId, true);
+        expect(persistedState(crashed, midId)).toBe(
           crash.steps === 0 ? 'waiting-children' : 'failed'
         );
-        expect(await crashed.getJobState(grandparentId)).toBe('waiting-children');
+        expect(persistedState(crashed, grandparentId)).toBe('waiting-children');
         close(crashed);
 
         const recovered = open(dataPath);
@@ -183,8 +215,12 @@ describe('a propagated flow policy survives a crash', () => {
         'failParentOnFailure',
       ]);
       const [grandparentId, midId, leafId] = ids;
-      crashAfterSteps(crashed, crash.steps);
-      await failLeaf(crashed, leafId);
+      installCrashTriggersForJob(crashed, crash.steps === 0 ? midId : grandparentId);
+      await failLeafWithExpectedCrash(crashed, leafId, crash.steps === 0);
+      expect(persistedState(crashed, midId)).toBe(
+        crash.steps === 0 ? 'waiting-children' : 'failed'
+      );
+      expect(persistedState(crashed, grandparentId)).toBe('waiting-children');
       close(crashed);
 
       const recovered = open(dataPath);
@@ -198,10 +234,10 @@ describe('a propagated flow policy survives a crash', () => {
     const crashed = open(dataPath);
     const fpof = 'failParentOnFailure' as const;
     const { ids } = await pushChain(crashed, 'deep', [fpof, fpof, fpof]);
-    crashAfterSteps(crashed, 0);
-    await failLeaf(crashed, ids[3]);
+    installCrashTriggersForJob(crashed, ids[2]);
+    await failLeafWithExpectedCrash(crashed, ids[3], true);
     for (const id of ids.slice(0, 3)) {
-      expect(await crashed.getJobState(id)).toBe('waiting-children');
+      expect(persistedState(crashed, id)).toBe('waiting-children');
     }
     close(crashed);
 

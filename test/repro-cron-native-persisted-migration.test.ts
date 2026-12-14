@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
+import { Database } from 'bun:sqlite';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -175,22 +176,22 @@ describe('persisted Croner schedule migration to Bun.cron', () => {
 
   test('closes SQLite when persisted cron loading fails', () => {
     const dataPath = seedLegacyCron(Date.now() + 86_400_000, false);
-    const load = spyOn(SqliteStorage.prototype, 'loadCronJobs').mockImplementation(() => {
-      throw new Error('simulated SQLite cron read failure');
-    });
-    const originalClose = SqliteStorage.prototype.close;
-    const close = spyOn(SqliteStorage.prototype, 'close').mockImplementation(function (
-      this: SqliteStorage
-    ) {
-      originalClose.call(this);
-      throw new Error('simulated cleanup failure');
-    });
+    // Keep all 17 cron_jobs columns intact so SqliteStorage statement preparation succeeds,
+    // while `SELECT * FROM cron_jobs` in loadCronJobs() fails inside SQLite on the virtual column.
+    const db = new Database(dataPath);
     try {
-      expect(() => new QueueManager({ dataPath })).toThrow('simulated SQLite cron read failure');
+      db.run(
+        `ALTER TABLE cron_jobs ADD COLUMN broken_read TEXT GENERATED ALWAYS AS (json('{bad')) VIRTUAL`
+      );
+    } finally {
+      db.close();
+    }
+    const close = spyOn(SqliteStorage.prototype, 'close');
+    try {
+      expect(() => new QueueManager({ dataPath })).toThrow(/malformed JSON/i);
       expect(close).toHaveBeenCalledTimes(1);
     } finally {
       close.mockRestore();
-      load.mockRestore();
     }
   });
 

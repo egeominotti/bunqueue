@@ -10,7 +10,7 @@
  * 6. SqliteTelemetryStore caches steady-state metric head (0 redundant readBucket/readNewest/
  *    trimBuckets on same-minute events) and remains exact across rollbacks, trims & clears
  */
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import type { Database } from 'bun:sqlite';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -194,34 +194,50 @@ describe('Level-2 profiling hot-path & hygiene fixes', () => {
   });
 
   test('3. single-job ack() with a result commits insertResult and completeJob inside one SQLite tx', async () => {
-    const qm = new QueueManager({ dataPath: tempDb() });
+    const dbPath = tempDb();
+    const qm = new QueueManager({ dataPath: dbPath });
     managers.push(qm);
     const storage = (qm as unknown as { storage: SqliteStorage }).storage;
-    const internals = storage as unknown as {
-      db: Database;
-      statements: Map<string, { run: (...args: unknown[]) => unknown }>;
-    };
+    const db = (storage as unknown as { db: Database }).db;
 
     const job = await qm.push('single-ack-tx', { data: { v: 1 }, durable: true });
     const pulled = await qm.pull('single-ack-tx', 0);
     expect(pulled?.id).toBe(job.id);
 
-    const seen: Record<string, boolean[]> = { insertResult: [], completeJob: [] };
-    for (const name of ['insertResult', 'completeJob']) {
-      const real = internals.statements.get(name)!;
-      internals.statements.set(name, {
-        run(...args: unknown[]) {
-          seen[name].push(internals.db.inTransaction);
-          return real.run(...args);
-        },
-      });
+    db.exec(`
+      CREATE TEMP TABLE ack_tx_trace (step TEXT NOT NULL);
+      CREATE TEMP TRIGGER ack_tx_result AFTER INSERT ON job_results
+      BEGIN INSERT INTO temp.ack_tx_trace VALUES ('insertResult'); END;
+      CREATE TEMP TRIGGER ack_tx_complete AFTER UPDATE ON jobs WHEN NEW.state = 'completed'
+      BEGIN INSERT INTO temp.ack_tx_trace VALUES ('completeJob'); END;
+    `);
+    const batchedSpy = spyOn(storage, 'commitCompletionWrites');
+    const storeResultSpy = spyOn(storage, 'storeResult');
+    const markCompletedSpy = spyOn(storage, 'markCompleted');
+
+    let batchedCalls = 0;
+    let storeResultCalls = 0;
+    let markCompletedCalls = 0;
+    try {
+      await qm.ack(job.id, { answer: 42 });
+      batchedCalls = batchedSpy.mock.calls.length;
+      storeResultCalls = storeResultSpy.mock.calls.length;
+      markCompletedCalls = markCompletedSpy.mock.calls.length;
+    } finally {
+      batchedSpy.mockRestore();
+      storeResultSpy.mockRestore();
+      markCompletedSpy.mockRestore();
     }
 
-    await qm.ack(job.id, { answer: 42 });
-
-    expect(seen.insertResult).toEqual([true]);
-    expect(seen.completeJob).toEqual([true]);
-    expect(internals.db.inTransaction).toBe(false);
+    const steps = db
+      .query<{ step: string }, []>('SELECT step FROM temp.ack_tx_trace')
+      .all()
+      .map((row) => row.step);
+    expect(steps).toEqual(['insertResult', 'completeJob']);
+    expect(batchedCalls).toBe(1);
+    expect(storeResultCalls).toBe(0);
+    expect(markCompletedCalls).toBe(0);
+    expect(db.inTransaction).toBe(false);
     expect(storage.getJobStateRaw(job.id)).toBe('completed');
     expect(storage.getResult(job.id)).toEqual({ answer: 42 });
   });

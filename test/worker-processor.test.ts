@@ -1,69 +1,155 @@
 /**
  * Worker Processor & AckBatcher Internals Tests
- * Unit tests for processJob() and AckBatcher class
+ * Tests for processJob() and AckBatcher against real QueueManager + createTcpServer + TcpConnectionPool.
  */
 
 import { describe, test, expect, afterEach } from 'bun:test';
 import { EventEmitter } from 'events';
+import { QueueManager } from '../src/application/queueManager';
+import { closeAllSharedPools } from '../src/client';
+import { TcpConnectionPool } from '../src/client/tcpPool';
 import { processJob, type ProcessorConfig } from '../src/client/worker/processor';
 import { AckBatcher, type AckBatcherConfig } from '../src/client/worker/ackBatcher';
-import { createJob, generateJobId, type Job as InternalJob } from '../src/domain/types/job';
+import type { Job as InternalJob } from '../src/domain/types/job';
 import { shutdownManager } from '../src/client/manager';
 import type { Job, Processor } from '../src/client/types';
-import type { TcpConnection } from '../src/client/worker/types';
+import { createTcpServer, type TcpServer } from '../src/infrastructure/server/tcp';
+import { RealTcpFaultProxy, type ProxyAction } from './support/real-tcp-fault-proxy';
 
 // ---------------------------------------------------------------------------
-// Helpers
+// Real TCP Broker Fixture Helpers
 // ---------------------------------------------------------------------------
 
-/** Create a minimal internal job for testing */
-function makeJob(
-  overrides: Partial<{ queue: string; name: string; data: unknown; priority: number }> = {}
-): InternalJob {
-  return createJob(generateJobId(), overrides.queue ?? 'test-q', {
+interface TcpFixture {
+  qm: QueueManager;
+  server: TcpServer;
+  proxy: RealTcpFaultProxy;
+  pool: TcpConnectionPool;
+  close(): void;
+}
+
+const fixtures: TcpFixture[] = [];
+const activeBatchers: AckBatcher[] = [];
+
+function startFixture(
+  onRequest?: (cmd: string, payload: Record<string, unknown>) => ProxyAction
+): TcpFixture {
+  const qm = new QueueManager();
+  const server = createTcpServer(qm, { hostname: '127.0.0.1', port: 0 });
+  const proxy = new RealTcpFaultProxy({
+    upstreamPort: server.server.port,
+    onRequest: onRequest ? (cmd, payload) => onRequest(cmd, payload) : undefined,
+  });
+  const pool = new TcpConnectionPool({
+    host: '127.0.0.1',
+    port: proxy.port,
+    poolSize: 1,
+    pingInterval: 0,
+    commandTimeout: 30_000,
+  });
+  const fixture: TcpFixture = {
+    qm,
+    server,
+    proxy,
+    pool,
+    close() {
+      pool.close();
+      proxy.stop();
+      server.stop();
+      qm.shutdown();
+    },
+  };
+  fixtures.push(fixture);
+  return fixture;
+}
+
+function trackBatcher(batcher: AckBatcher): AckBatcher {
+  activeBatchers.push(batcher);
+  return batcher;
+}
+
+async function pushAndPullJob(
+  qm: QueueManager,
+  overrides: Partial<{
+    queue: string;
+    name: string;
+    data: unknown;
+    priority: number;
+    maxAttempts: number;
+  }> = {}
+): Promise<InternalJob> {
+  const queue = overrides.queue ?? 'test-q';
+  await qm.push(queue, {
     name: overrides.name,
     data: overrides.data ?? { name: 'send', email: 'test@test.com' },
     priority: overrides.priority ?? 0,
+    maxAttempts: overrides.maxAttempts,
   });
+  const pulled = await qm.pull(queue, 0);
+  if (!pulled) throw new Error(`Failed to pull job from ${queue}`);
+  return pulled;
 }
 
-/** Mock TCP connection that records sent commands */
-function mockTcp(handler?: (cmd: Record<string, unknown>) => Promise<Record<string, unknown>>): {
-  tcp: TcpConnection;
-  sent: Record<string, unknown>[];
-} {
-  const sent: Record<string, unknown>[] = [];
-  const tcp: TcpConnection = {
-    send: async (cmd) => {
-      sent.push(cmd);
-      if (handler) return handler(cmd);
-      return { ok: true };
-    },
-  };
-  return { tcp, sent };
+async function pushAndPullWithLock(
+  qm: QueueManager,
+  overrides: Partial<{ queue: string; name: string; data: unknown }> = {}
+): Promise<{ job: InternalJob; token: string }> {
+  const queue = overrides.queue ?? 'test-q';
+  await qm.push(queue, {
+    name: overrides.name,
+    data: overrides.data ?? { name: 'send', email: 'test@test.com' },
+  });
+  const { job, token } = await qm.pullWithLock(queue, 'worker-1', 0);
+  if (!job || !token) throw new Error(`Failed to pull locked job from ${queue}`);
+  return { job, token };
 }
 
-/**
- * Build a ProcessorConfig in TCP mode with a mock connection.
- * This avoids needing real jobs in the QueueManager.
- */
+async function pushAndPullBatch(
+  qm: QueueManager,
+  queue: string,
+  count: number
+): Promise<InternalJob[]> {
+  const chunkSize = 1_000;
+  for (let offset = 0; offset < count; offset += chunkSize) {
+    const size = Math.min(chunkSize, count - offset);
+    const inputs = Array.from({ length: size }, (_, i) => ({
+      data: { i: offset + i },
+    }));
+    await qm.pushBatch(queue, inputs);
+  }
+  const pulled: InternalJob[] = [];
+  while (pulled.length < count) {
+    const batch = await qm.pullBatch(queue, Math.min(chunkSize, count - pulled.length), 0);
+    if (batch.length === 0) break;
+    pulled.push(...batch);
+  }
+  if (pulled.length !== count) {
+    throw new Error(`Expected ${count} pulled jobs, got ${pulled.length}`);
+  }
+  return pulled;
+}
+
 function makeConfig<T = unknown, R = unknown>(
+  fixture: TcpFixture,
   processor: Processor<T, R>,
   overrides: Partial<ProcessorConfig<T, R>> = {}
 ): ProcessorConfig<T, R> {
-  const { tcp } = mockTcp();
-  const ackBatcher = new AckBatcher({
-    batchSize: 10,
-    interval: 50,
-    embedded: false,
-  });
-  ackBatcher.setTcp(tcp);
+  const ackBatcher =
+    overrides.ackBatcher ??
+    trackBatcher(
+      new AckBatcher({
+        batchSize: 10,
+        interval: 20,
+        embedded: false,
+      })
+    );
+  ackBatcher.setTcp(overrides.tcp ?? fixture.pool);
 
   return {
     name: 'test-q',
     processor,
     embedded: false,
-    tcp,
+    tcp: fixture.pool,
     ackBatcher,
     emitter: new EventEmitter(),
     token: undefined,
@@ -71,37 +157,41 @@ function makeConfig<T = unknown, R = unknown>(
   };
 }
 
+afterEach(() => {
+  while (activeBatchers.length > 0) {
+    activeBatchers.pop()!.stop();
+  }
+  while (fixtures.length > 0) {
+    fixtures.pop()!.close();
+  }
+  closeAllSharedPools();
+  shutdownManager();
+});
+
 // ---------------------------------------------------------------------------
 // processJob tests
 // ---------------------------------------------------------------------------
 
 describe('processJob', () => {
-  afterEach(() => {
-    shutdownManager();
-  });
-
-  // ------------------------------------------------------------------
-  // Process single job
-  // ------------------------------------------------------------------
   test('should process a single job and emit completed', async () => {
+    const fixture = startFixture();
     const events: string[] = [];
     const emitter = new EventEmitter();
     emitter.on('active', () => events.push('active'));
     emitter.on('completed', () => events.push('completed'));
 
     const processor: Processor<unknown, string> = async () => 'done';
-    const config = makeConfig(processor, { emitter });
-    const job = makeJob();
+    const config = makeConfig(fixture, processor, { emitter });
+    const job = await pushAndPullJob(fixture.qm);
 
     await processJob(job, config);
 
     expect(events).toEqual(['active', 'completed']);
+    expect(await fixture.qm.getJobState(job.id)).toBe('completed');
   });
 
-  // ------------------------------------------------------------------
-  // Processor return value becomes job result
-  // ------------------------------------------------------------------
   test('should pass return value to completed event', async () => {
+    const fixture = startFixture();
     let capturedResult: unknown = undefined;
     const emitter = new EventEmitter();
     emitter.on('completed', (_job: Job, result: unknown) => {
@@ -109,14 +199,17 @@ describe('processJob', () => {
     });
 
     const processor: Processor<unknown, { ok: boolean }> = async () => ({ ok: true });
-    const config = makeConfig(processor, { emitter });
+    const config = makeConfig(fixture, processor, { emitter });
+    const job = await pushAndPullJob(fixture.qm);
 
-    await processJob(makeJob(), config);
+    await processJob(job, config);
 
     expect(capturedResult).toEqual({ ok: true });
+    expect(fixture.qm.getResult(job.id)).toEqual({ ok: true });
   });
 
   test('should set returnvalue on the public job object', async () => {
+    const fixture = startFixture();
     let capturedJob: Job | undefined;
     const emitter = new EventEmitter();
     emitter.on('completed', (job: Job) => {
@@ -124,26 +217,26 @@ describe('processJob', () => {
     });
 
     const processor: Processor<unknown, number> = async () => 42;
-    const config = makeConfig(processor, { emitter });
+    const config = makeConfig(fixture, processor, { emitter });
 
-    await processJob(makeJob(), config);
+    await processJob(await pushAndPullJob(fixture.qm), config);
 
     expect(capturedJob).toBeDefined();
     expect(capturedJob!.returnvalue).toBe(42);
   });
 
-  // ------------------------------------------------------------------
-  // Processor receives correct job object
-  // ------------------------------------------------------------------
   test('should pass a Job with correct id, queueName and data to the processor', async () => {
+    const fixture = startFixture();
     let receivedJob: Job | undefined;
 
     const processor: Processor<{ email: string }, void> = async (job) => {
       receivedJob = job as unknown as Job;
     };
 
-    const internal = makeJob({ data: { name: 'send', email: 'hello@world.com' } });
-    const config = makeConfig(processor);
+    const internal = await pushAndPullJob(fixture.qm, {
+      data: { name: 'send', email: 'hello@world.com' },
+    });
+    const config = makeConfig(fixture, processor);
 
     await processJob(internal, config);
 
@@ -155,16 +248,17 @@ describe('processJob', () => {
   });
 
   test('should use the authoritative job name without consuming data.name', async () => {
+    const fixture = startFixture();
     let receivedJob: Job | undefined;
     const processor: Processor<unknown, void> = async (job) => {
       receivedJob = job as unknown as Job;
     };
 
-    const internal = makeJob({
+    const internal = await pushAndPullJob(fixture.qm, {
       name: 'my-task',
       data: { name: 'user-visible-name', payload: 1 },
     });
-    const config = makeConfig(processor);
+    const config = makeConfig(fixture, processor);
 
     await processJob(internal, config);
 
@@ -173,23 +267,22 @@ describe('processJob', () => {
   });
 
   test('should default job name to "default" when data has no name', async () => {
+    const fixture = startFixture();
     let receivedJob: Job | undefined;
     const processor: Processor<unknown, void> = async (job) => {
       receivedJob = job as unknown as Job;
     };
 
-    const internal = makeJob({ data: { payload: 1 } });
-    const config = makeConfig(processor);
+    const internal = await pushAndPullJob(fixture.qm, { data: { payload: 1 } });
+    const config = makeConfig(fixture, processor);
 
     await processJob(internal, config);
 
     expect(receivedJob!.name).toBe('default');
   });
 
-  // ------------------------------------------------------------------
-  // Error handling in processor function
-  // ------------------------------------------------------------------
   test('should emit failed when processor throws an Error', async () => {
+    const fixture = startFixture();
     let failedErr: Error | undefined;
     let failedJob: Job | undefined;
     const emitter = new EventEmitter();
@@ -198,13 +291,12 @@ describe('processJob', () => {
       failedErr = err;
     });
 
-    const { tcp } = mockTcp();
     const processor: Processor<unknown, void> = async () => {
       throw new Error('boom');
     };
-    const config = makeConfig(processor, { emitter, tcp });
+    const config = makeConfig(fixture, processor, { emitter });
 
-    await processJob(makeJob(), config);
+    await processJob(await pushAndPullJob(fixture.qm, { maxAttempts: 1 }), config);
 
     expect(failedErr).toBeDefined();
     expect(failedErr!.message).toBe('boom');
@@ -212,100 +304,101 @@ describe('processJob', () => {
   });
 
   test('should set failedReason on the job when processor throws', async () => {
+    const fixture = startFixture();
     let failedJob: Job | undefined;
     const emitter = new EventEmitter();
     emitter.on('failed', (job: Job) => {
       failedJob = job;
     });
 
-    const { tcp } = mockTcp();
     const processor: Processor<unknown, void> = async () => {
       throw new Error('something went wrong');
     };
-    const config = makeConfig(processor, { emitter, tcp });
+    const config = makeConfig(fixture, processor, { emitter });
 
-    await processJob(makeJob(), config);
+    await processJob(await pushAndPullJob(fixture.qm, { maxAttempts: 1 }), config);
 
     expect(failedJob!.failedReason).toBe('something went wrong');
   });
 
   test('should handle non-Error thrown values by wrapping them', async () => {
+    const fixture = startFixture();
     let failedErr: Error | undefined;
     const emitter = new EventEmitter();
     emitter.on('failed', (_job: Job, err: Error) => {
       failedErr = err;
     });
 
-    const { tcp } = mockTcp();
     const processor: Processor<unknown, void> = async () => {
       throw 'string-error';
     };
-    const config = makeConfig(processor, { emitter, tcp });
+    const config = makeConfig(fixture, processor, { emitter });
 
-    await processJob(makeJob(), config);
+    await processJob(await pushAndPullJob(fixture.qm, { maxAttempts: 1 }), config);
 
     expect(failedErr).toBeInstanceOf(Error);
     expect(failedErr!.message).toBe('string-error');
   });
 
   test('should not emit completed when processor throws', async () => {
+    const fixture = startFixture();
     const events: string[] = [];
     const emitter = new EventEmitter();
     emitter.on('completed', () => events.push('completed'));
     emitter.on('failed', () => events.push('failed'));
 
-    const { tcp } = mockTcp();
     const processor: Processor<unknown, void> = async () => {
       throw new Error('fail');
     };
-    const config = makeConfig(processor, { emitter, tcp });
+    const config = makeConfig(fixture, processor, { emitter });
 
-    await processJob(makeJob(), config);
+    await processJob(await pushAndPullJob(fixture.qm, { maxAttempts: 1 }), config);
 
     expect(events).toEqual(['failed']);
     expect(events).not.toContain('completed');
   });
 
   test('should send FAIL command via TCP when processor throws', async () => {
-    const { tcp, sent } = mockTcp();
+    const fixture = startFixture();
     const emitter = new EventEmitter();
-    // suppress unhandled error
     emitter.on('failed', () => {});
 
     const processor: Processor<unknown, void> = async () => {
       throw new Error('kaboom');
     };
-    const config = makeConfig(processor, { emitter, tcp, embedded: false });
+    const config = makeConfig(fixture, processor, { emitter, embedded: false });
+    const job = await pushAndPullJob(fixture.qm, { maxAttempts: 1 });
 
-    await processJob(makeJob(), config);
+    await processJob(job, config);
 
-    const failCmd = sent.find((c) => c.cmd === 'FAIL');
+    const failCmd = fixture.proxy.commands.find((c) => c.cmd === 'FAIL')?.payload;
     expect(failCmd).toBeDefined();
     expect(failCmd!.error).toBe('kaboom');
+    expect(await fixture.qm.getJobState(job.id)).toBe('failed');
   });
 
   test('should include token in FAIL command when provided', async () => {
-    const { tcp, sent } = mockTcp();
+    const fixture = startFixture();
     const emitter = new EventEmitter();
     emitter.on('failed', () => {});
 
+    const { job, token } = await pushAndPullWithLock(fixture.qm);
     const processor: Processor<unknown, void> = async () => {
       throw new Error('err');
     };
-    const config = makeConfig(processor, { emitter, tcp, token: 'my-lock-token' });
+    const config = makeConfig(fixture, processor, { emitter, token });
 
-    await processJob(makeJob(), config);
+    await processJob(job, config);
 
-    const failCmd = sent.find((c) => c.cmd === 'FAIL');
+    const failCmd = fixture.proxy.commands.find((c) => c.cmd === 'FAIL')?.payload;
     expect(failCmd).toBeDefined();
-    expect(failCmd!.token).toBe('my-lock-token');
+    expect(failCmd!.token).toBe(token);
   });
 
-  test('should emit error event when FAIL command itself throws', async () => {
-    const { tcp } = mockTcp(async (cmd) => {
-      if (cmd.cmd === 'FAIL') throw new Error('tcp-down');
-      return { ok: true };
-    });
+  test('should emit error event when FAIL command itself fails', async () => {
+    const fixture = startFixture((cmd) =>
+      cmd === 'FAIL' ? { reply: { ok: false, error: 'tcp-down' } } : 'forward'
+    );
     const emitter = new EventEmitter();
     let errorEvent: Error | undefined;
     emitter.on('error', (err: Error) => {
@@ -316,64 +409,61 @@ describe('processJob', () => {
     const processor: Processor<unknown, void> = async () => {
       throw new Error('original');
     };
-    const config = makeConfig(processor, { emitter, tcp });
+    const config = makeConfig(fixture, processor, { emitter });
 
-    await processJob(makeJob(), config);
+    await processJob(await pushAndPullJob(fixture.qm), config);
 
     expect(errorEvent).toBeDefined();
     expect(errorEvent!.message).toBe('tcp-down');
   });
 
-  // ------------------------------------------------------------------
-  // Progress updates during processing
-  // ------------------------------------------------------------------
   test('should emit progress event when updateProgress is called', async () => {
+    const fixture = startFixture();
     let progressValue: number | undefined;
     const emitter = new EventEmitter();
     emitter.on('progress', (_job: Job, progress: number) => {
       progressValue = progress;
     });
 
-    const { tcp } = mockTcp();
     const processor: Processor<unknown, void> = async (job) => {
       await job.updateProgress(75);
     };
-    const config = makeConfig(processor, { emitter, tcp });
+    const config = makeConfig(fixture, processor, { emitter });
 
-    await processJob(makeJob(), config);
+    await processJob(await pushAndPullJob(fixture.qm), config);
 
     expect(progressValue).toBe(75);
   });
 
   test('should send Progress command via TCP when updateProgress is called', async () => {
-    const { tcp, sent } = mockTcp();
+    const fixture = startFixture();
 
     const processor: Processor<unknown, void> = async (job) => {
       await job.updateProgress(50, 'halfway');
     };
-    const config = makeConfig(processor, { tcp });
+    const config = makeConfig(fixture, processor);
 
-    await processJob(makeJob(), config);
+    await processJob(await pushAndPullJob(fixture.qm), config);
 
-    const progressCmd = sent.find((c) => c.cmd === 'Progress');
+    const progressCmd = fixture.proxy.commands.find((c) => c.cmd === 'Progress')?.payload;
     expect(progressCmd).toBeDefined();
     expect(progressCmd!.progress).toBe(50);
     expect(progressCmd!.message).toBe('halfway');
   });
 
   test('should emit progress event with the correct job reference', async () => {
+    const fixture = startFixture();
     let progressJob: Job | undefined;
     const emitter = new EventEmitter();
     emitter.on('progress', (job: Job) => {
       progressJob = job;
     });
 
-    const internal = makeJob();
-    const { tcp } = mockTcp();
+    const internal = await pushAndPullJob(fixture.qm);
     const processor: Processor<unknown, void> = async (job) => {
       await job.updateProgress(50);
     };
-    const config = makeConfig(processor, { emitter, tcp });
+    const config = makeConfig(fixture, processor, { emitter });
 
     await processJob(internal, config);
 
@@ -381,33 +471,28 @@ describe('processJob', () => {
     expect(progressJob!.id).toBe(String(internal.id));
   });
 
-  // ------------------------------------------------------------------
-  // Process with concurrency > 1 (parallel processJob calls)
-  // ------------------------------------------------------------------
   test('should allow concurrent processJob calls to run in parallel', async () => {
+    const fixture = startFixture();
     const order: number[] = [];
     const processor: Processor<{ idx: number }, number> = async (job) => {
       const idx = (job.data as { idx: number }).idx;
-      await Bun.sleep(idx === 0 ? 100 : 10); // first job is slower
+      await Bun.sleep(idx === 0 ? 100 : 10);
       order.push(idx);
       return idx;
     };
 
-    const config = makeConfig(processor);
-    const job0 = makeJob({ data: { name: 'task', idx: 0 } });
-    const job1 = makeJob({ data: { name: 'task', idx: 1 } });
+    const config = makeConfig(fixture, processor);
+    const job0 = await pushAndPullJob(fixture.qm, { data: { name: 'task', idx: 0 } });
+    const job1 = await pushAndPullJob(fixture.qm, { data: { name: 'task', idx: 1 } });
 
     await Promise.all([processJob(job0, config), processJob(job1, config)]);
 
-    // job1 should finish before job0 since it sleeps less
     expect(order[0]).toBe(1);
     expect(order[1]).toBe(0);
   });
 
-  // ------------------------------------------------------------------
-  // Emit active event immediately
-  // ------------------------------------------------------------------
   test('should emit active event before processor runs', async () => {
+    const fixture = startFixture();
     const events: string[] = [];
     const emitter = new EventEmitter();
     emitter.on('active', () => events.push('active'));
@@ -415,56 +500,44 @@ describe('processJob', () => {
     const processor: Processor<unknown, void> = async () => {
       events.push('processing');
     };
-    const config = makeConfig(processor, { emitter });
+    const config = makeConfig(fixture, processor, { emitter });
 
-    await processJob(makeJob(), config);
+    await processJob(await pushAndPullJob(fixture.qm), config);
 
     expect(events[0]).toBe('active');
     expect(events[1]).toBe('processing');
   });
 
-  // ------------------------------------------------------------------
-  // Token forwarding in ackBatcher (TCP mode)
-  // ------------------------------------------------------------------
   test('should queue ack with token via ackBatcher in TCP mode', async () => {
-    let sentTokens: string[] = [];
-    const { tcp } = mockTcp(async (cmd) => {
-      if (cmd.cmd === 'ACKB') {
-        sentTokens = cmd.tokens as string[];
-      }
-      return { ok: true };
-    });
-    const ackBatcher = new AckBatcher({
-      batchSize: 1,
-      interval: 50,
-      embedded: false,
-    });
-    ackBatcher.setTcp(tcp);
+    const fixture = startFixture();
+    const { job, token } = await pushAndPullWithLock(fixture.qm);
+    const ackBatcher = trackBatcher(
+      new AckBatcher({
+        batchSize: 1,
+        interval: 50,
+        embedded: false,
+      })
+    );
+    ackBatcher.setTcp(fixture.pool);
 
     const emitter = new EventEmitter();
     const processor: Processor<unknown, string> = async () => 'ok';
-    const config = makeConfig(processor, {
+    const config = makeConfig(fixture, processor, {
       emitter,
-      tcp,
       ackBatcher,
-      token: 'lock-token-abc',
+      token,
     });
 
-    await processJob(makeJob(), config);
+    await processJob(job, config);
 
-    // Wait for ackBatcher flush
-    await Bun.sleep(100);
-
-    expect(sentTokens.length).toBeGreaterThan(0);
-    expect(sentTokens[0]).toBe('lock-token-abc');
-
-    ackBatcher.stop();
+    const ackb = fixture.proxy.commands.find((c) => c.cmd === 'ACKB')?.payload;
+    expect(ackb).toBeDefined();
+    expect(ackb!.tokens).toEqual([token]);
+    expect(await fixture.qm.getJobState(job.id)).toBe('completed');
   });
 
-  // ------------------------------------------------------------------
-  // Synchronous processor
-  // ------------------------------------------------------------------
   test('should support synchronous processor functions', async () => {
+    const fixture = startFixture();
     let completed = false;
     const emitter = new EventEmitter();
     emitter.on('completed', () => {
@@ -472,46 +545,40 @@ describe('processJob', () => {
     });
 
     const processor: Processor<unknown, number> = () => 99;
-    const config = makeConfig(processor, { emitter });
+    const config = makeConfig(fixture, processor, { emitter });
 
-    await processJob(makeJob(), config);
+    await processJob(await pushAndPullJob(fixture.qm), config);
 
     expect(completed).toBe(true);
   });
 
-  // ------------------------------------------------------------------
-  // Log handler
-  // ------------------------------------------------------------------
   test('should send AddLog command via TCP when job.log is called', async () => {
-    const { tcp, sent } = mockTcp();
+    const fixture = startFixture();
 
     const processor: Processor<unknown, void> = async (job) => {
       await job.log('step 1 complete');
     };
-    const config = makeConfig(processor, { tcp });
+    const config = makeConfig(fixture, processor);
+    const job = await pushAndPullJob(fixture.qm);
 
-    await processJob(makeJob(), config);
+    await processJob(job, config);
 
-    const logCmd = sent.find((c) => c.cmd === 'AddLog');
+    const logCmd = fixture.proxy.commands.find((c) => c.cmd === 'AddLog')?.payload;
     expect(logCmd).toBeDefined();
     expect(logCmd!.message).toBe('step 1 complete');
+    expect(fixture.qm.getLogs(job.id).map((l) => l.message)).toEqual(['step 1 complete']);
   });
 
-  // ------------------------------------------------------------------
-  // Null/undefined data handling
-  // ------------------------------------------------------------------
   test('should handle job data without name field gracefully', async () => {
+    const fixture = startFixture();
     let receivedJob: Job | undefined;
     const processor: Processor<unknown, string> = async (job) => {
       receivedJob = job as unknown as Job;
       return 'ok';
     };
 
-    // Create job with data that has no 'name' field at all
-    const internal = createJob(generateJobId(), 'test-q', {
-      data: { foo: 'bar' },
-    });
-    const config = makeConfig(processor);
+    const internal = await pushAndPullJob(fixture.qm, { data: { foo: 'bar' } });
+    const config = makeConfig(fixture, processor);
 
     await processJob(internal, config);
 
@@ -525,178 +592,122 @@ describe('processJob', () => {
 // ---------------------------------------------------------------------------
 
 describe('AckBatcher', () => {
-  afterEach(() => {
-    shutdownManager();
-  });
-
-  // Helper to create a batcher for TCP mode with a mock tcp connection
-  function makeTcpBatcher(
-    opts: Partial<AckBatcherConfig> = {},
-    tcpSend?: (cmd: Record<string, unknown>) => Promise<Record<string, unknown>>
-  ): AckBatcher {
-    const batcher = new AckBatcher({
-      batchSize: opts.batchSize ?? 5,
-      interval: opts.interval ?? 50,
-      embedded: false, // TCP mode so we can control the mock
-      maxRetries: opts.maxRetries ?? 0,
-      retryDelayMs: opts.retryDelayMs ?? 10,
-    });
-    batcher.setTcp({
-      send: tcpSend ?? (async () => ({ ok: true })),
-    });
+  function makeTcpBatcher(fixture: TcpFixture, opts: Partial<AckBatcherConfig> = {}): AckBatcher {
+    const batcher = trackBatcher(
+      new AckBatcher({
+        batchSize: opts.batchSize ?? 5,
+        interval: opts.interval ?? 50,
+        embedded: false,
+        maxRetries: opts.maxRetries ?? 0,
+        retryDelayMs: opts.retryDelayMs ?? 10,
+      })
+    );
+    batcher.setTcp(fixture.pool);
     return batcher;
   }
 
-  // ------------------------------------------------------------------
-  // Batch ack accumulation
-  // ------------------------------------------------------------------
   test('should accumulate acks and flush them', async () => {
-    let batchIds: string[] = [];
-    const batcher = makeTcpBatcher({ batchSize: 3 }, async (cmd) => {
-      batchIds = cmd.ids as string[];
-      return { ok: true };
-    });
+    const fixture = startFixture();
+    const batcher = makeTcpBatcher(fixture, { batchSize: 3 });
+    const jobs = await pushAndPullBatch(fixture.qm, 'ack-q', 3);
+    const ids = jobs.map((j) => String(j.id));
 
-    // Queue 3 acks (reaches batch size -> immediate flush)
-    const p1 = batcher.queue('j1', 'r1');
-    const p2 = batcher.queue('j2', 'r2');
-    const p3 = batcher.queue('j3', 'r3');
+    await Promise.all([
+      batcher.queue(ids[0], 'r1'),
+      batcher.queue(ids[1], 'r2'),
+      batcher.queue(ids[2], 'r3'),
+    ]);
 
-    await Promise.all([p1, p2, p3]);
-
-    expect(batchIds).toEqual(['j1', 'j2', 'j3']);
-
-    batcher.stop();
+    const ackb = fixture.proxy.commands.find((c) => c.cmd === 'ACKB')?.payload;
+    expect(ackb?.ids).toEqual(ids);
+    for (const j of jobs) {
+      expect(await fixture.qm.getJobState(j.id)).toBe('completed');
+    }
   });
 
-  // ------------------------------------------------------------------
-  // Flush at batch size
-  // ------------------------------------------------------------------
   test('should flush immediately when batch size is reached', async () => {
-    let flushCount = 0;
-    const batcher = makeTcpBatcher({ batchSize: 2 }, async () => {
-      flushCount++;
-      return { ok: true };
-    });
+    const fixture = startFixture();
+    const batcher = makeTcpBatcher(fixture, { batchSize: 2 });
+    const jobs = await pushAndPullBatch(fixture.qm, 'ack-q', 2);
 
-    // Queue exactly batchSize items
-    const p1 = batcher.queue('a', 1);
-    const p2 = batcher.queue('b', 2);
+    await Promise.all([batcher.queue(String(jobs[0].id), 1), batcher.queue(String(jobs[1].id), 2)]);
 
-    await Promise.all([p1, p2]);
-
-    expect(flushCount).toBe(1);
-
-    batcher.stop();
+    const ackbCommands = fixture.proxy.commands.filter((c) => c.cmd === 'ACKB');
+    expect(ackbCommands.length).toBe(1);
   });
 
-  // ------------------------------------------------------------------
-  // Flush at interval
-  // ------------------------------------------------------------------
   test('should flush after interval even if batch size not reached', async () => {
-    let flushed = false;
-    const batcher = makeTcpBatcher({ batchSize: 100, interval: 30 }, async () => {
-      flushed = true;
-      return { ok: true };
-    });
+    const fixture = startFixture();
+    const batcher = makeTcpBatcher(fixture, { batchSize: 100, interval: 30 });
+    const [job] = await pushAndPullBatch(fixture.qm, 'ack-q', 1);
 
-    // Queue 1 ack (under batch size), wait for timer
-    const p = batcher.queue('x', 'result');
+    await batcher.queue(String(job.id), 'result');
 
-    await p; // this will resolve once the timer fires and flushes
-
-    expect(flushed).toBe(true);
-
-    batcher.stop();
+    expect(fixture.proxy.commands.some((c) => c.cmd === 'ACKB')).toBe(true);
+    expect(await fixture.qm.getJobState(job.id)).toBe('completed');
   });
 
-  // ------------------------------------------------------------------
-  // Mixed ack results in same batch
-  // ------------------------------------------------------------------
   test('should send all items in a single batch with their results', async () => {
-    let sentResults: unknown[] = [];
-    const batcher = makeTcpBatcher({ batchSize: 3 }, async (cmd) => {
-      sentResults = cmd.results as unknown[];
-      return { ok: true };
-    });
+    const fixture = startFixture();
+    const batcher = makeTcpBatcher(fixture, { batchSize: 3 });
+    const jobs = await pushAndPullBatch(fixture.qm, 'ack-q', 3);
 
-    const p1 = batcher.queue('j1', { status: 'ok' });
-    const p2 = batcher.queue('j2', null);
-    const p3 = batcher.queue('j3', 42);
+    await Promise.all([
+      batcher.queue(String(jobs[0].id), { status: 'ok' }),
+      batcher.queue(String(jobs[1].id), null),
+      batcher.queue(String(jobs[2].id), 42),
+    ]);
 
-    await Promise.all([p1, p2, p3]);
-
-    expect(sentResults).toEqual([{ status: 'ok' }, null, 42]);
-
-    batcher.stop();
+    const ackb = fixture.proxy.commands.find((c) => c.cmd === 'ACKB')?.payload;
+    expect(ackb?.results).toEqual([{ status: 'ok' }, null, 42]);
+    expect(fixture.qm.getResult(jobs[0].id)).toEqual({ status: 'ok' });
+    expect(fixture.qm.getResult(jobs[2].id)).toBe(42);
   });
 
-  // ------------------------------------------------------------------
-  // Tokens are forwarded
-  // ------------------------------------------------------------------
   test('should forward lock tokens in the batch', async () => {
-    let sentTokens: string[] = [];
-    const batcher = makeTcpBatcher({ batchSize: 2 }, async (cmd) => {
-      sentTokens = cmd.tokens as string[];
-      return { ok: true };
-    });
+    const fixture = startFixture();
+    const batcher = makeTcpBatcher(fixture, { batchSize: 2 });
+    const locked = await pushAndPullWithLock(fixture.qm, { queue: 'ack-tok-q' });
+    const unlocked = await pushAndPullJob(fixture.qm, { queue: 'ack-tok-q' });
 
-    const p1 = batcher.queue('j1', 'r1', 'tok-1');
-    const p2 = batcher.queue('j2', 'r2'); // no token
+    await Promise.all([
+      batcher.queue(String(locked.job.id), 'r1', locked.token),
+      batcher.queue(String(unlocked.id), 'r2'),
+    ]);
 
-    await Promise.all([p1, p2]);
-
-    expect(sentTokens).toEqual(['tok-1', '']);
-
-    batcher.stop();
+    const ackb = fixture.proxy.commands.find((c) => c.cmd === 'ACKB')?.payload;
+    expect(ackb?.tokens).toEqual([locked.token, '']);
   });
 
-  // ------------------------------------------------------------------
-  // Empty batch flush (no-op)
-  // ------------------------------------------------------------------
   test('should be a no-op when flushing with no pending acks', async () => {
-    let sendCalled = false;
-    const batcher = makeTcpBatcher({}, async () => {
-      sendCalled = true;
-      return { ok: true };
-    });
+    const fixture = startFixture();
+    const batcher = makeTcpBatcher(fixture);
 
     await batcher.flush();
 
-    expect(sendCalled).toBe(false);
-
-    batcher.stop();
+    expect(fixture.proxy.commands).toEqual([]);
   });
 
-  // ------------------------------------------------------------------
-  // hasPending
-  // ------------------------------------------------------------------
   test('hasPending should reflect queued items', async () => {
-    const batcher = makeTcpBatcher({ batchSize: 100, interval: 5000 }, async () => ({ ok: true }));
+    const fixture = startFixture();
+    const batcher = makeTcpBatcher(fixture, { batchSize: 100, interval: 5000 });
+    const [job] = await pushAndPullBatch(fixture.qm, 'ack-q', 1);
 
     expect(batcher.hasPending()).toBe(false);
 
-    // Queue one item (won't flush yet because batchSize is 100 and interval is 5s)
-    const p = batcher.queue('j1', 'r1');
-
+    const p = batcher.queue(String(job.id), 'r1');
     expect(batcher.hasPending()).toBe(true);
 
-    // Manually flush to resolve the promise
     await batcher.flush();
     await p;
 
     expect(batcher.hasPending()).toBe(false);
-
-    batcher.stop();
   });
 
-  // ------------------------------------------------------------------
-  // Stop/cleanup
-  // ------------------------------------------------------------------
   test('stop should clear pending acks and timer', async () => {
-    const batcher = makeTcpBatcher({ batchSize: 100, interval: 5000 }, async () => ({ ok: true }));
+    const fixture = startFixture();
+    const batcher = makeTcpBatcher(fixture, { batchSize: 100, interval: 5000 });
 
-    // Queue items without flushing (large batchSize/interval)
     const r1 = batcher.queue('j1', 'r1').catch((e: Error) => e);
     const r2 = batcher.queue('j2', 'r2').catch((e: Error) => e);
 
@@ -711,50 +722,48 @@ describe('AckBatcher', () => {
   });
 
   test('stop should reject in-flight retries', async () => {
-    let attempt = 0;
-    const batcher = makeTcpBatcher({ batchSize: 1, maxRetries: 5, retryDelayMs: 50 }, async () => {
-      attempt++;
-      if (attempt <= 5) throw new Error('fail');
-      return { ok: true };
-    });
+    const fixture = startFixture((cmd) =>
+      cmd === 'ACKB' ? { reply: { ok: false, error: 'transient fail' } } : 'forward'
+    );
+    const batcher = makeTcpBatcher(fixture, { batchSize: 1, maxRetries: 5, retryDelayMs: 50 });
+    const [job] = await pushAndPullBatch(fixture.qm, 'ack-q', 1);
 
-    const p = batcher.queue('j1', 'r1');
+    const p = batcher.queue(String(job.id), 'r1');
 
-    // Wait for first attempt to fail, then stop
-    await Bun.sleep(20);
+    await Bun.sleep(25);
     batcher.stop();
 
-    // The promise should reject because batcher was stopped during retries
-    await expect(p).rejects.toThrow();
+    await expect(p).rejects.toThrow('AckBatcher stopped');
   });
 
-  // ------------------------------------------------------------------
-  // Retry logic
-  // ------------------------------------------------------------------
   test('should retry on failure and succeed on later attempt', async () => {
     let attempts = 0;
-    const batcher = makeTcpBatcher({ batchSize: 1, maxRetries: 3, retryDelayMs: 10 }, async () => {
-      attempts++;
-      if (attempts < 3) throw new Error('transient');
-      return { ok: true };
+    const fixture = startFixture((cmd) => {
+      if (cmd === 'ACKB') {
+        attempts++;
+        if (attempts < 3) return { reply: { ok: false, error: 'transient' } };
+      }
+      return 'forward';
     });
+    const batcher = makeTcpBatcher(fixture, { batchSize: 1, maxRetries: 3, retryDelayMs: 10 });
+    const [job] = await pushAndPullBatch(fixture.qm, 'ack-q', 1);
 
-    await batcher.queue('j1', 'r1');
+    await batcher.queue(String(job.id), 'r1');
 
     expect(attempts).toBe(3);
-
-    batcher.stop();
+    expect(await fixture.qm.getJobState(job.id)).toBe('completed');
   });
 
   test('should reject all items in batch after exhausting retries', async () => {
-    const batcher = makeTcpBatcher({ batchSize: 2, maxRetries: 1, retryDelayMs: 10 }, async () => {
-      throw new Error('persistent');
-    });
+    const fixture = startFixture((cmd) =>
+      cmd === 'ACKB' ? { reply: { ok: false, error: 'persistent' } } : 'forward'
+    );
+    const batcher = makeTcpBatcher(fixture, { batchSize: 2, maxRetries: 1, retryDelayMs: 10 });
+    const jobs = await pushAndPullBatch(fixture.qm, 'ack-q', 2);
 
-    const p1 = batcher.queue('j1', 'r1');
-    const p2 = batcher.queue('j2', 'r2');
+    const p1 = batcher.queue(String(jobs[0].id), 'r1');
+    const p2 = batcher.queue(String(jobs[1].id), 'r2');
 
-    // Both should reject
     let err1: Error | undefined;
     let err2: Error | undefined;
     try {
@@ -772,253 +781,191 @@ describe('AckBatcher', () => {
     expect(err1!.message).toBe('persistent');
     expect(err2).toBeDefined();
     expect(err2!.message).toBe('persistent');
-
-    batcher.stop();
   });
 
-  // ------------------------------------------------------------------
-  // Batch ACKB response not ok
-  // ------------------------------------------------------------------
   test('should treat non-ok response as failure', async () => {
-    const batcher = makeTcpBatcher({ batchSize: 1, maxRetries: 0 }, async () => {
-      return { ok: false, error: 'server error' };
-    });
+    const fixture = startFixture((cmd) =>
+      cmd === 'ACKB' ? { reply: { ok: false, error: 'server error' } } : 'forward'
+    );
+    const batcher = makeTcpBatcher(fixture, { batchSize: 1, maxRetries: 0 });
+    const [job] = await pushAndPullBatch(fixture.qm, 'ack-q', 1);
 
-    let err: Error | undefined;
-    try {
-      await batcher.queue('j1', 'r1');
-    } catch (e) {
-      err = e as Error;
-    }
-
-    expect(err).toBeDefined();
-    expect(err!.message).toBe('server error');
-
-    batcher.stop();
+    await expect(batcher.queue(String(job.id), 'r1')).rejects.toThrow('server error');
   });
 
-  // ------------------------------------------------------------------
-  // Overflow protection (MAX_PENDING_ACKS)
-  // ------------------------------------------------------------------
   test('should apply backpressure (not drop) when buffer overflows', async () => {
-    // BUG H4: previously the batcher dropped the oldest ~10% of pending ACKs on
-    // overflow. The fix applies backpressure instead — at capacity it flushes
-    // pending ACKs (sending them) before accepting more, so none are discarded.
-    const sentIds = new Set<string>();
-    const batcher = new AckBatcher({
-      batchSize: 100_000,
-      interval: 60_000,
-      embedded: false,
-      maxRetries: 0,
+    const qm = new QueueManager();
+    const server = createTcpServer(qm, { hostname: '127.0.0.1', port: 0 });
+    const pool = new TcpConnectionPool({
+      host: '127.0.0.1',
+      port: server.server.port,
+      poolSize: 1,
+      pingInterval: 0,
+      commandTimeout: 30_000,
     });
-    batcher.setTcp({
-      send: async (cmd: Record<string, unknown>) => {
-        for (const id of (cmd.ids as string[]) ?? []) sentIds.add(id);
-        return { ok: true };
-      },
-    });
+    const batcher = trackBatcher(
+      new AckBatcher({
+        batchSize: 100_000,
+        interval: 60_000,
+        embedded: false,
+        maxRetries: 0,
+      })
+    );
+    batcher.setTcp(pool);
 
-    const rejected: string[] = [];
-    const promises: Array<Promise<unknown>> = [];
+    try {
+      await pool.connect();
+      const jobs = await pushAndPullBatch(qm, 'overflow-bp-q', 10_001);
+      const ids = jobs.map((j) => String(j.id));
 
-    // Queue MAX_PENDING_ACKS items (10000)
-    for (let i = 0; i < 10_000; i++) {
-      promises.push(
-        batcher.queue(`j${i}`, null).catch(() => {
-          rejected.push(`j${i}`);
-        })
-      );
+      const rejected: string[] = [];
+      const promises: Array<Promise<unknown>> = [];
+
+      for (let i = 0; i < 10_000; i++) {
+        promises.push(
+          batcher.queue(ids[i], null).catch(() => {
+            rejected.push(ids[i]);
+          })
+        );
+      }
+
+      // Queue one more to trigger overflow -> backpressure flush, no drop.
+      promises.push(batcher.queue(ids[10_000], null).catch(() => rejected.push(ids[10_000])));
+
+      for (let i = 0; i < 5; i++) {
+        await batcher.waitForInFlight();
+        await batcher.flush();
+      }
+      await Promise.allSettled(promises);
+
+      expect(rejected.length).toBe(0);
+      expect(qm.getStats().completed).toBe(10_001);
+      expect(await qm.getJobState(jobs[0].id)).toBe('completed');
+      expect(await qm.getJobState(jobs[10_000].id)).toBe('completed');
+    } finally {
+      batcher.stop();
+      pool.close();
+      server.stop();
+      qm.shutdown();
     }
+  }, 30_000);
 
-    // Queue one more to trigger overflow → backpressure flush, no drop.
-    promises.push(batcher.queue('overflow', null).catch(() => rejected.push('overflow')));
-
-    // Drain repeatedly: the backpressure path may leave a survivor in the
-    // buffer once it resumes after the in-flight flush completes.
-    for (let i = 0; i < 5; i++) {
-      await batcher.waitForInFlight();
-      await batcher.flush();
-    }
-    await Promise.allSettled(promises);
-
-    // No ack may be silently dropped/rejected by the overflow path.
-    expect(rejected.length).toBe(0);
-    // Every accepted ack eventually reached the sink.
-    expect(sentIds.size).toBe(10_001);
-    expect(sentIds.has('overflow')).toBe(true);
-    expect(sentIds.has('j0')).toBe(true);
-
-    batcher.stop();
-  });
-
-  // ------------------------------------------------------------------
-  // waitForInFlight
-  // ------------------------------------------------------------------
   test('waitForInFlight should resolve immediately when no flushes in progress', async () => {
-    const batcher = makeTcpBatcher();
+    const fixture = startFixture();
+    const batcher = makeTcpBatcher(fixture);
 
-    await batcher.waitForInFlight(); // should not hang
-
-    batcher.stop();
+    await batcher.waitForInFlight();
   });
 
   test('waitForInFlight should wait for pending flush to complete', async () => {
-    let resolveFlush: (() => void) | null = null;
-    const batcher = makeTcpBatcher({ batchSize: 1 }, async () => {
-      await new Promise<void>((r) => {
-        resolveFlush = r;
-      });
-      return { ok: true };
-    });
+    const fixture = startFixture((cmd) => (cmd === 'ACKB' ? { delayMs: 80 } : 'forward'));
+    await fixture.pool.connect();
+    const batcher = makeTcpBatcher(fixture, { batchSize: 1 });
+    const [job] = await pushAndPullBatch(fixture.qm, 'ack-q', 1);
 
-    void batcher.queue('j1', 'r1');
+    const ackPromise = batcher.queue(String(job.id), 'r1');
 
-    // Give time for flush to start
-    await Bun.sleep(10);
+    await Bun.sleep(15);
 
     let waited = false;
     const waitPromise = batcher.waitForInFlight().then(() => {
       waited = true;
     });
 
-    // Not yet resolved
-    await Bun.sleep(5);
+    await Bun.sleep(10);
     expect(waited).toBe(false);
 
-    // Resolve the flush
-    resolveFlush!();
-
-    await waitPromise;
+    await Promise.all([waitPromise, ackPromise]);
     expect(waited).toBe(true);
-
-    batcher.stop();
+    expect(await fixture.qm.getJobState(job.id)).toBe('completed');
   });
 
-  // ------------------------------------------------------------------
-  // Embedded mode with empty flush
-  // ------------------------------------------------------------------
   test('should work in embedded mode with empty flush', async () => {
-    const batcher = new AckBatcher({
-      batchSize: 10,
-      interval: 50,
-      embedded: true,
-    });
+    const batcher = trackBatcher(
+      new AckBatcher({
+        batchSize: 10,
+        interval: 50,
+        embedded: true,
+      })
+    );
 
-    // In embedded mode, flush calls manager.ackBatchWithResults directly.
-    // With an empty batch, it should be a no-op.
     await batcher.flush();
 
     expect(batcher.hasPending()).toBe(false);
-
-    batcher.stop();
   });
 
-  // ------------------------------------------------------------------
-  // Multiple flushes
-  // ------------------------------------------------------------------
   test('should handle multiple sequential batches', async () => {
-    const batches: string[][] = [];
-    const batcher = makeTcpBatcher({ batchSize: 2 }, async (cmd) => {
-      batches.push(cmd.ids as string[]);
-      return { ok: true };
-    });
+    const fixture = startFixture();
+    const batcher = makeTcpBatcher(fixture, { batchSize: 2 });
+    const jobs = await pushAndPullBatch(fixture.qm, 'ack-q', 4);
+    const ids = jobs.map((j) => String(j.id));
 
-    // First batch
-    const p1 = batcher.queue('a', 1);
-    const p2 = batcher.queue('b', 2);
-    await Promise.all([p1, p2]);
+    await Promise.all([batcher.queue(ids[0], 1), batcher.queue(ids[1], 2)]);
+    await Promise.all([batcher.queue(ids[2], 3), batcher.queue(ids[3], 4)]);
 
-    // Second batch
-    const p3 = batcher.queue('c', 3);
-    const p4 = batcher.queue('d', 4);
-    await Promise.all([p3, p4]);
-
+    const batches = fixture.proxy.commands
+      .filter((c) => c.cmd === 'ACKB')
+      .map((c) => c.payload.ids as string[]);
     expect(batches.length).toBe(2);
-    expect(batches[0]).toEqual(['a', 'b']);
-    expect(batches[1]).toEqual(['c', 'd']);
-
-    batcher.stop();
+    expect(batches[0]).toEqual([ids[0], ids[1]]);
+    expect(batches[1]).toEqual([ids[2], ids[3]]);
   });
 
-  // ------------------------------------------------------------------
-  // ACKB command format
-  // ------------------------------------------------------------------
   test('should send correct ACKB command format', async () => {
-    let capturedCmd: Record<string, unknown> | undefined;
-    const batcher = makeTcpBatcher({ batchSize: 2 }, async (cmd) => {
-      capturedCmd = cmd;
-      return { ok: true };
-    });
+    const fixture = startFixture();
+    const batcher = makeTcpBatcher(fixture, { batchSize: 2 });
+    const first = await pushAndPullWithLock(fixture.qm, { queue: 'ack-fmt-q' });
+    const second = await pushAndPullWithLock(fixture.qm, { queue: 'ack-fmt-q' });
 
-    const p1 = batcher.queue('id-1', { result: 'a' }, 'token-a');
-    const p2 = batcher.queue('id-2', { result: 'b' }, 'token-b');
-    await Promise.all([p1, p2]);
+    await Promise.all([
+      batcher.queue(String(first.job.id), { result: 'a' }, first.token),
+      batcher.queue(String(second.job.id), { result: 'b' }, second.token),
+    ]);
 
+    const capturedCmd = fixture.proxy.commands.find((c) => c.cmd === 'ACKB')?.payload;
     expect(capturedCmd).toBeDefined();
     expect(capturedCmd!.cmd).toBe('ACKB');
-    expect(capturedCmd!.ids).toEqual(['id-1', 'id-2']);
+    expect(capturedCmd!.ids).toEqual([String(first.job.id), String(second.job.id)]);
     expect(capturedCmd!.results).toEqual([{ result: 'a' }, { result: 'b' }]);
-    expect(capturedCmd!.tokens).toEqual(['token-a', 'token-b']);
-
-    batcher.stop();
+    expect(capturedCmd!.tokens).toEqual([first.token, second.token]);
   });
 
-  // ------------------------------------------------------------------
-  // Timer only set once for consecutive sub-batch queues
-  // ------------------------------------------------------------------
   test('should not create multiple timers for sub-batch queues', async () => {
-    let flushCount = 0;
-    const batcher = makeTcpBatcher({ batchSize: 10, interval: 30 }, async () => {
-      flushCount++;
-      return { ok: true };
-    });
+    const fixture = startFixture();
+    const batcher = makeTcpBatcher(fixture, { batchSize: 10, interval: 30 });
+    const jobs = await pushAndPullBatch(fixture.qm, 'ack-q', 3);
 
-    // Queue 3 items (all below batchSize), timer should be set once
-    const p1 = batcher.queue('a', 1);
-    const p2 = batcher.queue('b', 2);
-    const p3 = batcher.queue('c', 3);
+    await Promise.all([
+      batcher.queue(String(jobs[0].id), 1),
+      batcher.queue(String(jobs[1].id), 2),
+      batcher.queue(String(jobs[2].id), 3),
+    ]);
 
-    await Promise.all([p1, p2, p3]);
-
-    // Should have flushed exactly once (via timer)
-    expect(flushCount).toBe(1);
-
-    batcher.stop();
+    const ackbCount = fixture.proxy.commands.filter((c) => c.cmd === 'ACKB').length;
+    expect(ackbCount).toBe(1);
   });
 
-  // ------------------------------------------------------------------
-  // setTcp allows changing connection
-  // ------------------------------------------------------------------
   test('setTcp should update the TCP connection', async () => {
-    const batcher = new AckBatcher({
-      batchSize: 1,
-      interval: 50,
-      embedded: false,
-    });
+    const firstFixture = startFixture();
+    const secondFixture = startFixture();
+    const batcher = trackBatcher(
+      new AckBatcher({
+        batchSize: 1,
+        interval: 50,
+        embedded: false,
+      })
+    );
 
-    let firstCalled = false;
-    let secondCalled = false;
+    const [job1] = await pushAndPullBatch(firstFixture.qm, 'ack-q', 1);
+    batcher.setTcp(firstFixture.pool);
+    await batcher.queue(String(job1.id), 'r1');
+    expect(firstFixture.proxy.commands.some((c) => c.cmd === 'ACKB')).toBe(true);
+    expect(await firstFixture.qm.getJobState(job1.id)).toBe('completed');
 
-    batcher.setTcp({
-      send: async () => {
-        firstCalled = true;
-        return { ok: true };
-      },
-    });
-
-    await batcher.queue('j1', 'r1');
-    expect(firstCalled).toBe(true);
-
-    batcher.setTcp({
-      send: async () => {
-        secondCalled = true;
-        return { ok: true };
-      },
-    });
-
-    await batcher.queue('j2', 'r2');
-    expect(secondCalled).toBe(true);
-
-    batcher.stop();
+    const [job2] = await pushAndPullBatch(secondFixture.qm, 'ack-q', 1);
+    batcher.setTcp(secondFixture.pool);
+    await batcher.queue(String(job2.id), 'r2');
+    expect(secondFixture.proxy.commands.some((c) => c.cmd === 'ACKB')).toBe(true);
+    expect(await secondFixture.qm.getJobState(job2.id)).toBe('completed');
   });
 });

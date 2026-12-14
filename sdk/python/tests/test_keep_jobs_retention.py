@@ -1,4 +1,4 @@
-"""Unit tests for BullMQ KeepJobs retention policies (removeOnComplete / removeOnFail)."""
+"""Unit and real-broker tests for BullMQ KeepJobs retention policies (removeOnComplete / removeOnFail)."""
 
 from __future__ import annotations
 
@@ -9,30 +9,20 @@ import threading
 from typing import Any, Dict, List, Optional
 
 import pytest
-from worker_fakes import ScriptedConnection, job as make_job, make_worker, wait_until
 
-from bunqueue import Bunqueue, CommandError, Job, Queue, Worker
+from bunqueue import Bunqueue, Connection, Job, Queue, Worker
 from bunqueue.ack_outcome import AckItem, send_ack_batch
 from bunqueue.flow_plan import plan_flows
 from bunqueue.flow_plan_legacy import plan_bulk_then, plan_chain
 from bunqueue.options import build_cron_job_options, job_options
 from bunqueue.retention import has_active_keep_jobs, normalize_keep_jobs, validate_keep_jobs
+from tests.harness import wait_until
+from tests.real_tcp_proxy import RealTcpProxy, shared_server, unique_queue
 
 
-class RecordingConn:
-    def __init__(self, response: Optional[Dict[str, Any]] = None) -> None:
-        self.commands: List[Dict[str, Any]] = []
-        self._response = response or {"ok": True, "id": "job-1"}
-
-    def call(self, cmd: Dict[str, Any], timeout: Optional[float] = None) -> Dict[str, Any]:
-        del timeout
-        self.commands.append(cmd)
-        if cmd["cmd"] == "PUSHB":
-            return {"ok": True, "ids": [f"j-{i}" for i in range(len(cmd["jobs"]))]}
-        return dict(self._response)
-
-    def close(self) -> None:
-        return None
+def _sent(proxy: RealTcpProxy, cmd: str) -> List[Dict[str, Any]]:
+    with proxy._lock:
+        return [c for c in proxy.commands if c.get("cmd") == cmd]
 
 
 # ------------------------------------------------------------------ helpers
@@ -150,52 +140,64 @@ def test_validate_keep_jobs_rejects_invalid_values(bad: Any) -> None:
 
 
 def test_queue_add_and_add_bulk_serialize_keep_jobs_without_bool_coercion() -> None:
-    conn = RecordingConn()
-    q = Queue("orders", connection=conn)  # type: ignore[arg-type]
+    srv = shared_server()
+    qname = unique_queue("kj-serialize")
+    with RealTcpProxy(srv.port) as proxy:
+        q = Queue(qname, host="127.0.0.1", port=proxy.port)
+        try:
+            job = q.add(
+                "charge",
+                {"amount": 42},
+                remove_on_complete={"age": 3600, "count": 50, "limit": 250},
+                remove_on_fail=0,
+            )
+            with proxy._lock:
+                push = proxy.commands[0]
+            assert push["cmd"] == "PUSH"
+            assert push["removeOnComplete"] == {"age": 3600, "count": 50, "limit": 250}
+            assert push["removeOnFail"] == 0 and type(push["removeOnFail"]) is int
+            assert job.remove_on_complete == {"age": 3600, "count": 50, "limit": 250}
+            assert job.remove_on_fail == 0 and type(job.remove_on_fail) is int
 
-    job = q.add(
-        "charge",
-        {"amount": 42},
-        remove_on_complete={"age": 3600, "count": 50, "limit": 250},
-        remove_on_fail=0,
-    )
-    push = conn.commands[0]
-    assert push["cmd"] == "PUSH"
-    assert push["removeOnComplete"] == {"age": 3600, "count": 50, "limit": 250}
-    assert push["removeOnFail"] == 0 and type(push["removeOnFail"]) is int
-    assert job.remove_on_complete == {"age": 3600, "count": 50, "limit": 250}
-    assert job.remove_on_fail == 0 and type(job.remove_on_fail) is int
+            q.add("keep-all", {}, remove_on_complete=-1, remove_on_fail=5)
+            with proxy._lock:
+                push2 = proxy.commands[1]
+            assert push2["removeOnComplete"] is False
+            assert push2["removeOnFail"] == 5 and type(push2["removeOnFail"]) is int
 
-    q.add("keep-all", {}, remove_on_complete=-1, remove_on_fail=5)
-    push2 = conn.commands[1]
-    assert push2["removeOnComplete"] is False
-    assert push2["removeOnFail"] == 5 and type(push2["removeOnFail"]) is int
-
-    q.add_bulk(
-        [
-            {"name": "a", "data": 1, "remove_on_complete": 10, "remove_on_fail": True},
-            {"name": "b", "data": 2, "remove_on_complete": {"count": 0}, "remove_on_fail": -1},
-        ]
-    )
-    pushb = conn.commands[2]
-    assert pushb["cmd"] == "PUSHB"
-    assert pushb["jobs"][0]["removeOnComplete"] == 10
-    assert pushb["jobs"][0]["removeOnFail"] is True
-    assert pushb["jobs"][1]["removeOnComplete"] == {"count": 0}
-    assert pushb["jobs"][1]["removeOnFail"] is False
+            q.add_bulk(
+                [
+                    {"name": "a", "data": 1, "remove_on_complete": 10, "remove_on_fail": True},
+                    {"name": "b", "data": 2, "remove_on_complete": {"count": 0}, "remove_on_fail": -1},
+                ]
+            )
+            with proxy._lock:
+                pushb = proxy.commands[2]
+            assert pushb["cmd"] == "PUSHB"
+            assert pushb["jobs"][0]["removeOnComplete"] == 10
+            assert pushb["jobs"][0]["removeOnFail"] is True
+            assert pushb["jobs"][1]["removeOnComplete"] == {"count": 0}
+            assert pushb["jobs"][1]["removeOnFail"] is False
+        finally:
+            q.close()
 
 
 def test_queue_add_rejects_invalid_keep_jobs_before_network() -> None:
-    conn = RecordingConn()
-    q = Queue("orders", connection=conn)  # type: ignore[arg-type]
-
-    with pytest.raises(ValueError, match="remove_on_complete"):
-        q.add("bad", {}, remove_on_complete=-2)
-    with pytest.raises(ValueError, match="remove_on_fail"):
-        q.add("bad", {}, remove_on_fail={"limit": 0})
-    with pytest.raises(ValueError, match="remove_on_complete"):
-        q.add_bulk([{"name": "bad", "remove_on_complete": {"age": math.nan}}])
-    assert conn.commands == []
+    srv = shared_server()
+    qname = unique_queue("kj-reject")
+    with RealTcpProxy(srv.port) as proxy:
+        q = Queue(qname, host="127.0.0.1", port=proxy.port)
+        try:
+            with pytest.raises(ValueError, match="remove_on_complete"):
+                q.add("bad", {}, remove_on_complete=-2)
+            with pytest.raises(ValueError, match="remove_on_fail"):
+                q.add("bad", {}, remove_on_fail={"limit": 0})
+            with pytest.raises(ValueError, match="remove_on_complete"):
+                q.add_bulk([{"name": "bad", "remove_on_complete": {"age": math.nan}}])
+            with proxy._lock:
+                assert proxy.commands == []
+        finally:
+            q.close()
 
 
 def test_flow_planners_and_cron_scheduler_preserve_keep_jobs() -> None:
@@ -241,14 +243,24 @@ def test_flow_planners_and_cron_scheduler_preserve_keep_jobs() -> None:
     assert cron_opts == {"removeOnComplete": {"age": 60, "count": 10}, "removeOnFail": 0}
     assert type(cron_opts["removeOnFail"]) is int
 
-    conn = RecordingConn()
-    q = Queue("sched", connection=conn)  # type: ignore[arg-type]
-    q.upsert_job_scheduler(
-        "nightly",
-        {"every": 60_000},
-        {"name": "nightly", "data": {}, "opts": {"remove_on_complete": 5, "remove_on_fail": -1}},
-    )
-    assert conn.commands[0]["jobOptions"] == {"removeOnComplete": 5, "removeOnFail": False}
+    srv = shared_server()
+    sched_id = unique_queue("sched-kj")
+    with RealTcpProxy(srv.port) as proxy:
+        q = Queue(unique_queue("sched-q"), host="127.0.0.1", port=proxy.port)
+        try:
+            q.upsert_job_scheduler(
+                sched_id,
+                {"every": 60_000},
+                {"name": "nightly", "data": {}, "opts": {"remove_on_complete": 5, "remove_on_fail": -1}},
+            )
+            with proxy._lock:
+                assert proxy.commands[0]["jobOptions"] == {"removeOnComplete": 5, "removeOnFail": False}
+        finally:
+            try:
+                q.remove_job_scheduler(sched_id)
+            except Exception:  # noqa: BLE001
+                pass
+            q.close()
 
 
 def test_job_options_omits_none_retention() -> None:
@@ -287,20 +299,31 @@ def test_job_properties_preserve_keep_jobs_types_and_defaults() -> None:
 
 
 def test_worker_constructor_validates_and_normalizes_keep_jobs() -> None:
-    conn = ScriptedConnection([])
+    srv = shared_server()
     with pytest.raises(ValueError, match="remove_on_complete"):
-        make_worker(conn, lambda _j: None, remove_on_complete=-2)
+        Worker("q", lambda _j: None, host="127.0.0.1", port=srv.port, autorun=False, remove_on_complete=-2)
     with pytest.raises(ValueError, match="remove_on_fail"):
-        make_worker(conn, lambda _j: None, remove_on_fail={"limit": 0})
+        Worker("q", lambda _j: None, host="127.0.0.1", port=srv.port, autorun=False, remove_on_fail={"limit": 0})
     with pytest.raises(ValueError, match="remove_on_complete"):
-        make_worker(conn, lambda _j: None, remove_on_complete={"age": True})
+        Worker("q", lambda _j: None, host="127.0.0.1", port=srv.port, autorun=False, remove_on_complete={"age": True})
 
     caller_dict: Dict[str, Any] = {"age": 30, "count": 2, "extra": 1}
-    w = make_worker(conn, lambda _j: None, remove_on_complete=caller_dict, remove_on_fail=-1)
-    assert w.remove_on_complete == {"age": 30, "count": 2}
-    assert w.remove_on_fail is False
-    caller_dict["count"] = 999
-    assert w.remove_on_complete == {"age": 30, "count": 2}
+    w = Worker(
+        "q",
+        lambda _j: None,
+        host="127.0.0.1",
+        port=srv.port,
+        autorun=False,
+        remove_on_complete=caller_dict,
+        remove_on_fail=-1,
+    )
+    try:
+        assert w.remove_on_complete == {"age": 30, "count": 2}
+        assert w.remove_on_fail is False
+        caller_dict["count"] = 999
+        assert w.remove_on_complete == {"age": 30, "count": 2}
+    finally:
+        w.close()
 
 
 @pytest.mark.parametrize(
@@ -318,19 +341,34 @@ def test_worker_constructor_validates_and_normalizes_keep_jobs() -> None:
 def test_worker_single_ack_forwards_remove_on_complete(
     policy: Any, expected_wire: Any
 ) -> None:
-    conn = ScriptedConnection([make_job("j1")])
-    worker = make_worker(conn, lambda _j: "done", remove_on_complete=policy)
-    worker.start()
-    try:
-        assert wait_until(lambda: len(conn.sent("ACK")) == 1, 3.0)
-    finally:
-        worker.close(timeout=5)
-    ack = conn.sent("ACK")[0]
-    if expected_wire is None:
-        assert "removeOnComplete" not in ack
-    else:
-        assert ack["removeOnComplete"] == expected_wire
-        assert type(ack["removeOnComplete"]) is type(expected_wire)
+    srv = shared_server()
+    qname = unique_queue("kj-ack")
+    with RealTcpProxy(srv.port) as proxy:
+        q = Queue(qname, host="127.0.0.1", port=srv.port)
+        worker = Worker(
+            qname,
+            lambda _j: "done",
+            host="127.0.0.1",
+            port=proxy.port,
+            concurrency=1,
+            poll_timeout_ms=50,
+            heartbeat_interval_s=0,
+            remove_on_complete=policy,
+            autorun=False,
+        )
+        try:
+            q.add("j1", {"x": 1})
+            worker.start()
+            assert wait_until(lambda: len(_sent(proxy, "ACK")) == 1, timeout=5.0, interval=0.01)
+            ack = _sent(proxy, "ACK")[0]
+            if expected_wire is None:
+                assert "removeOnComplete" not in ack
+            else:
+                assert ack["removeOnComplete"] == expected_wire
+                assert type(ack["removeOnComplete"]) is type(expected_wire)
+        finally:
+            worker.close(timeout=5)
+            q.close()
 
 
 @pytest.mark.parametrize(
@@ -346,158 +384,242 @@ def test_worker_single_ack_forwards_remove_on_complete(
     ],
 )
 def test_worker_fail_forwards_remove_on_fail(policy: Any, expected_wire: Any) -> None:
-    conn = ScriptedConnection([make_job("j-fail")])
+    srv = shared_server()
+    qname = unique_queue("kj-fail")
 
     def boom(_j: Any) -> None:
         raise RuntimeError("boom")
 
-    worker = make_worker(conn, boom, remove_on_fail=policy)
-    worker.on("failed", lambda _j, _e: None)
-    worker.start()
-    try:
-        assert wait_until(lambda: len(conn.sent("FAIL")) == 1, 3.0)
-    finally:
-        worker.close(timeout=5)
-    fail = conn.sent("FAIL")[0]
-    if expected_wire is None:
-        assert "removeOnFail" not in fail
-    else:
-        assert fail["removeOnFail"] == expected_wire
-        assert type(fail["removeOnFail"]) is type(expected_wire)
+    with RealTcpProxy(srv.port) as proxy:
+        q = Queue(qname, host="127.0.0.1", port=srv.port)
+        worker = Worker(
+            qname,
+            boom,
+            host="127.0.0.1",
+            port=proxy.port,
+            concurrency=1,
+            poll_timeout_ms=50,
+            heartbeat_interval_s=0,
+            remove_on_fail=policy,
+            autorun=False,
+        )
+        worker.on("failed", lambda _j, _e: None)
+        try:
+            q.add("j-fail", {"x": 1}, attempts=1)
+            worker.start()
+            assert wait_until(lambda: len(_sent(proxy, "FAIL")) == 1, timeout=5.0, interval=0.01)
+            fail = _sent(proxy, "FAIL")[0]
+            if expected_wire is None:
+                assert "removeOnFail" not in fail
+            else:
+                assert fail["removeOnFail"] == expected_wire
+                assert type(fail["removeOnFail"]) is type(expected_wire)
+        finally:
+            worker.close(timeout=5)
+            q.close()
 
 
 def test_worker_ack_batch_forwards_remove_on_completes() -> None:
-    conn_active = ScriptedConnection([make_job("b1"), make_job("b2")])
-    w_active = Worker(
-        "q",
-        lambda j: f"res-{j.id}",
-        connection=conn_active,  # type: ignore[arg-type]
-        concurrency=2,
-        heartbeat_interval_s=0,
-        poll_timeout_ms=10,
-        autorun=False,
-        ack_batch={"enabled": True, "max_size": 2, "max_delay_ms": 50},
-        remove_on_complete={"count": 5, "limit": 50},
-    )
-    w_active.start()
-    try:
-        assert wait_until(lambda: sum(len(c["ids"]) for c in conn_active.sent("ACKB")) == 2, 3.0)
-    finally:
-        w_active.close(timeout=5)
-    ackb_cmds = conn_active.sent("ACKB")
-    assert sum(len(c["ids"]) for c in ackb_cmds) == 2
-    for cmd in ackb_cmds:
-        assert len(cmd["results"]) == len(cmd["ids"])
-        assert cmd["removeOnCompletes"] == [{"count": 5, "limit": 50}] * len(cmd["ids"])
+    srv = shared_server()
 
-    conn_zero = ScriptedConnection([make_job("z1")])
-    w_zero = Worker(
-        "q",
-        lambda _j: "ok",
-        connection=conn_zero,  # type: ignore[arg-type]
-        concurrency=1,
-        heartbeat_interval_s=0,
-        poll_timeout_ms=10,
-        autorun=False,
-        ack_batch={"enabled": True, "max_size": 1, "max_delay_ms": 10},
-        remove_on_complete=0,
-    )
-    w_zero.start()
-    try:
-        assert wait_until(lambda: len(conn_zero.sent("ACKB")) == 1, 3.0)
-    finally:
-        w_zero.close(timeout=5)
-    zcmd = conn_zero.sent("ACKB")[0]
-    assert zcmd["removeOnCompletes"] == [0]
-    assert type(zcmd["removeOnCompletes"][0]) is int
+    qname_active = unique_queue("kj-ackb-active")
+    with RealTcpProxy(srv.port) as proxy_active:
+        q_active = Queue(qname_active, host="127.0.0.1", port=srv.port)
+        w_active = Worker(
+            qname_active,
+            lambda j: f"res-{j.id}",
+            host="127.0.0.1",
+            port=proxy_active.port,
+            concurrency=2,
+            heartbeat_interval_s=0,
+            poll_timeout_ms=50,
+            autorun=False,
+            ack_batch={"enabled": True, "max_size": 2, "max_delay_ms": 50},
+            remove_on_complete={"count": 5, "limit": 50},
+        )
+        try:
+            q_active.add("b1", {"n": 1})
+            q_active.add("b2", {"n": 2})
+            w_active.start()
+            assert wait_until(
+                lambda: sum(len(c["ids"]) for c in _sent(proxy_active, "ACKB")) == 2,
+                timeout=5.0,
+                interval=0.01,
+            )
+            ackb_cmds = _sent(proxy_active, "ACKB")
+            assert sum(len(c["ids"]) for c in ackb_cmds) == 2
+            for cmd in ackb_cmds:
+                assert len(cmd["results"]) == len(cmd["ids"])
+                assert cmd["removeOnCompletes"] == [{"count": 5, "limit": 50}] * len(cmd["ids"])
+        finally:
+            w_active.close(timeout=5)
+            q_active.close()
 
-    conn_inactive = ScriptedConnection([make_job("i1")])
-    w_inactive = Worker(
-        "q",
-        lambda _j: "ok",
-        connection=conn_inactive,  # type: ignore[arg-type]
-        concurrency=1,
-        heartbeat_interval_s=0,
-        poll_timeout_ms=10,
-        autorun=False,
-        ack_batch={"enabled": True, "max_size": 1, "max_delay_ms": 10},
-        remove_on_complete=False,
-    )
-    w_inactive.start()
-    try:
-        assert wait_until(lambda: len(conn_inactive.sent("ACKB")) == 1, 3.0)
-    finally:
-        w_inactive.close(timeout=5)
-    assert "removeOnCompletes" not in conn_inactive.sent("ACKB")[0]
+    qname_zero = unique_queue("kj-ackb-zero")
+    with RealTcpProxy(srv.port) as proxy_zero:
+        q_zero = Queue(qname_zero, host="127.0.0.1", port=srv.port)
+        w_zero = Worker(
+            qname_zero,
+            lambda _j: "ok",
+            host="127.0.0.1",
+            port=proxy_zero.port,
+            concurrency=1,
+            heartbeat_interval_s=0,
+            poll_timeout_ms=50,
+            autorun=False,
+            ack_batch={"enabled": True, "max_size": 1, "max_delay_ms": 10},
+            remove_on_complete=0,
+        )
+        try:
+            q_zero.add("z1", {"n": 1})
+            w_zero.start()
+            assert wait_until(lambda: len(_sent(proxy_zero, "ACKB")) == 1, timeout=5.0, interval=0.01)
+            zcmd = _sent(proxy_zero, "ACKB")[0]
+            assert zcmd["removeOnCompletes"] == [0]
+            assert type(zcmd["removeOnCompletes"][0]) is int
+        finally:
+            w_zero.close(timeout=5)
+            q_zero.close()
+
+    qname_inactive = unique_queue("kj-ackb-inactive")
+    with RealTcpProxy(srv.port) as proxy_inactive:
+        q_inactive = Queue(qname_inactive, host="127.0.0.1", port=srv.port)
+        w_inactive = Worker(
+            qname_inactive,
+            lambda _j: "ok",
+            host="127.0.0.1",
+            port=proxy_inactive.port,
+            concurrency=1,
+            heartbeat_interval_s=0,
+            poll_timeout_ms=50,
+            autorun=False,
+            ack_batch={"enabled": True, "max_size": 1, "max_delay_ms": 10},
+            remove_on_complete=False,
+        )
+        try:
+            q_inactive.add("i1", {"n": 1})
+            w_inactive.start()
+            assert wait_until(lambda: len(_sent(proxy_inactive, "ACKB")) == 1, timeout=5.0, interval=0.01)
+            assert "removeOnCompletes" not in _sent(proxy_inactive, "ACKB")[0]
+        finally:
+            w_inactive.close(timeout=5)
+            q_inactive.close()
 
 
 def test_send_ack_batch_mixed_policies_and_per_item_fallback() -> None:
-    sent: List[Dict[str, Any]] = []
+    srv = shared_server()
+    qname = unique_queue("kj-fallback")
 
-    class FallbackConn:
-        def call(self, cmd: Dict[str, Any], timeout: Optional[float] = None) -> Dict[str, Any]:
-            del timeout
-            sent.append(cmd)
-            if cmd["cmd"] == "ACKB":
-                raise CommandError("batch rejected")
-            return {"ok": True}
+    def on_request(cmd: str, _payload: Dict[str, Any]) -> Any:
+        if cmd == "ACKB":
+            return ("reply", {"ok": False, "error": "batch rejected"})
+        return "forward"
 
-    settled: List[tuple[str, Optional[BaseException], bool]] = []
-    batch = [
-        AckItem("a", "t1", "r1", lambda e, ok: settled.append(("a", e, ok)), remove_on_complete=0),
-        AckItem("b", "t2", "r2", lambda e, ok: settled.append(("b", e, ok)), remove_on_complete=None),
-        AckItem(
-            "c",
-            "t3",
-            "r3",
-            lambda e, ok: settled.append(("c", e, ok)),
-            remove_on_complete={"age": 10},
-        ),
-    ]
-    send_ack_batch(
-        FallbackConn(),
-        batch,
-        threading.Event(),
-        lambda item, err, applied: item.on_settled(err, applied),
-    )
-    assert sent[0]["cmd"] == "ACKB"
-    assert sent[0]["removeOnCompletes"] == [0, None, {"age": 10}]
-    assert type(sent[0]["removeOnCompletes"][0]) is int
+    with RealTcpProxy(srv.port, on_request=on_request) as proxy:
+        q = Queue(qname, host="127.0.0.1", port=srv.port)
+        conn = Connection(host="127.0.0.1", port=proxy.port)
+        try:
+            ja = q.add("a", {"n": 1})
+            jb = q.add("b", {"n": 2})
+            jc = q.add("c", {"n": 3})
+            pulled = q.connection.call(
+                {
+                    "cmd": "PULLB",
+                    "queue": qname,
+                    "count": 3,
+                    "timeout": 1000,
+                    "owner": "w-fb",
+                    "lockTtl": 30000,
+                }
+            )
+            tok_by_id = {str(raw["id"]): str(tok) for raw, tok in zip(pulled["jobs"], pulled["tokens"])}
 
-    assert sent[1] == {"cmd": "ACK", "id": "a", "token": "t1", "result": "r1", "removeOnComplete": 0}
-    assert type(sent[1]["removeOnComplete"]) is int
-    assert sent[2] == {"cmd": "ACK", "id": "b", "token": "t2", "result": "r2"}
-    assert "removeOnComplete" not in sent[2]
-    assert sent[3] == {
-        "cmd": "ACK",
-        "id": "c",
-        "token": "t3",
-        "result": "r3",
-        "removeOnComplete": {"age": 10},
-    }
-    assert settled == [("a", None, True), ("b", None, True), ("c", None, True)]
+            settled: List[tuple[str, Optional[BaseException], bool]] = []
+            batch = [
+                AckItem(ja.id, tok_by_id[ja.id], "r1", lambda e, ok: settled.append(("a", e, ok)), remove_on_complete=0),
+                AckItem(jb.id, tok_by_id[jb.id], "r2", lambda e, ok: settled.append(("b", e, ok)), remove_on_complete=None),
+                AckItem(
+                    jc.id,
+                    tok_by_id[jc.id],
+                    "r3",
+                    lambda e, ok: settled.append(("c", e, ok)),
+                    remove_on_complete={"age": 10},
+                ),
+            ]
+            send_ack_batch(
+                conn,
+                batch,
+                threading.Event(),
+                lambda item, err, applied: item.on_settled(err, applied),
+            )
+            with proxy._lock:
+                sent = [{k: v for k, v in c.items() if k != "reqId"} for c in proxy.commands]
+            assert sent[0]["cmd"] == "ACKB"
+            assert sent[0]["removeOnCompletes"] == [0, None, {"age": 10}]
+            assert type(sent[0]["removeOnCompletes"][0]) is int
+
+            assert sent[1] == {"cmd": "ACK", "id": ja.id, "token": tok_by_id[ja.id], "result": "r1", "removeOnComplete": 0}
+            assert type(sent[1]["removeOnComplete"]) is int
+            assert sent[2] == {"cmd": "ACK", "id": jb.id, "token": tok_by_id[jb.id], "result": "r2"}
+            assert "removeOnComplete" not in sent[2]
+            assert sent[3] == {
+                "cmd": "ACK",
+                "id": jc.id,
+                "token": tok_by_id[jc.id],
+                "result": "r3",
+                "removeOnComplete": {"age": 10},
+            }
+            assert settled == [("a", None, True), ("b", None, True), ("c", None, True)]
+        finally:
+            conn.close()
+            q.close()
 
 
 def test_queue_manual_transitions_and_simple_mode_keep_jobs() -> None:
-    conn = RecordingConn({"ok": True})
-    q = Queue("manual", connection=conn)  # type: ignore[arg-type]
-    q.move_job_to_completed("j1", "res", token="tok", remove_on_complete={"count": 2})
-    q.move_job_to_failed("j2", "err", token="tok2", remove_on_fail=0)
-    assert conn.commands[0] == {
-        "cmd": "ACK",
-        "id": "j1",
-        "token": "tok",
-        "result": "res",
-        "removeOnComplete": {"count": 2},
-    }
-    assert conn.commands[1]["cmd"] == "FAIL"
-    assert conn.commands[1]["removeOnFail"] == 0 and type(conn.commands[1]["removeOnFail"]) is int
+    srv = shared_server()
+    qname = unique_queue("kj-manual")
+    with RealTcpProxy(srv.port) as proxy:
+        q = Queue(qname, host="127.0.0.1", port=proxy.port)
+        try:
+            j1 = q.add("j1", {"n": 1})
+            j2 = q.add("j2", {"n": 2}, attempts=1)
+            pulled = q.connection.call(
+                {
+                    "cmd": "PULLB",
+                    "queue": qname,
+                    "count": 2,
+                    "timeout": 1000,
+                    "owner": "w-man",
+                    "lockTtl": 30000,
+                }
+            )
+            tok_by_id = {str(raw["id"]): str(tok) for raw, tok in zip(pulled["jobs"], pulled["tokens"])}
+            with proxy._lock:
+                proxy.commands.clear()
+
+            q.move_job_to_completed(j1.id, "res", token=tok_by_id[j1.id], remove_on_complete={"count": 2})
+            q.move_job_to_failed(j2.id, "err", token=tok_by_id[j2.id], remove_on_fail=0)
+            with proxy._lock:
+                cmds = [{k: v for k, v in c.items() if k != "reqId"} for c in proxy.commands]
+            assert cmds[0] == {
+                "cmd": "ACK",
+                "id": j1.id,
+                "token": tok_by_id[j1.id],
+                "result": "res",
+                "removeOnComplete": {"count": 2},
+            }
+            assert cmds[1]["cmd"] == "FAIL"
+            assert cmds[1]["removeOnFail"] == 0 and type(cmds[1]["removeOnFail"]) is int
+        finally:
+            q.close()
 
     with pytest.raises(ValueError, match="remove_on_complete"):
-        Bunqueue("simple-bad", processor=lambda _j: None, autorun=False, removeOnComplete=-2)
+        Bunqueue("simple-bad", host="127.0.0.1", port=srv.port, processor=lambda _j: None, autorun=False, removeOnComplete=-2)
 
     app = Bunqueue(
-        "simple-ok",
+        unique_queue("simple-ok"),
+        host="127.0.0.1",
+        port=srv.port,
         processor=lambda _j: None,
         autorun=False,
         removeOnComplete={"age": 60, "count": 5},
@@ -513,9 +635,8 @@ def test_queue_manual_transitions_and_simple_mode_keep_jobs() -> None:
 # --------------------------------------------------------- conformance driver
 
 
-def test_conformance_driver_process_until_forwards_keep_jobs_and_counts_processed(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_conformance_driver_process_until_forwards_keep_jobs_and_counts_processed() -> None:
+    srv = shared_server()
     driver_path = os.path.abspath(
         os.path.join(os.path.dirname(__file__), "..", "..", "conformance", "drivers", "python.py")
     )
@@ -524,51 +645,40 @@ def test_conformance_driver_process_until_forwards_keep_jobs_and_counts_processe
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
 
-    captured_worker_kwargs: Dict[str, Any] = {}
+    q_ok = unique_queue("conf-keep-ok")
+    q_fail = unique_queue("conf-keep-fail")
+    with RealTcpProxy(srv.port) as proxy:
+        try:
+            mod.handle({"op": "connect", "host": "127.0.0.1", "port": proxy.port})
+            mod.handle({"op": "add", "queue": q_ok, "name": "a", "data": {"n": 1}})
+            mod.handle({"op": "add", "queue": q_ok, "name": "b", "data": {"n": 2}})
+            mod.process_until(
+                {
+                    "queue": q_ok,
+                    "behavior": "ok",
+                    "removeOnComplete": 0,
+                    "removeOnFail": {"age": 30, "count": 1},
+                    "until": {"processed": 2},
+                    "timeoutMs": 5000,
+                }
+            )
+            acks = _sent(proxy, "ACK")
+            assert len(acks) == 2
+            for ack in acks:
+                assert ack["removeOnComplete"] == 0 and type(ack["removeOnComplete"]) is int
 
-    class FakeQueue:
-        def get_job_counts(self) -> Dict[str, int]:
-            return {"completed": 0, "failed": 0}
-
-        def get_dlq(self) -> List[Any]:
-            return []
-
-    class FakeWorker:
-        def __init__(self, queue: str, processor: Any, **kwargs: Any) -> None:
-            del queue, processor
-            captured_worker_kwargs.update(kwargs)
-            self._listeners: Dict[str, List[Any]] = {}
-
-        def on(self, event: str, listener: Any) -> "FakeWorker":
-            self._listeners.setdefault(event, []).append(listener)
-            return self
-
-        def start(self) -> None:
-            def fire() -> None:
-                for fn in self._listeners.get("completed", []):
-                    fn(None, "ok")
-                for fn in self._listeners.get("failed", []):
-                    fn(None, RuntimeError("x"))
-
-            threading.Thread(target=fire, daemon=True).start()
-
-        def close(self, timeout: float = 10) -> bool:
-            del timeout
-            return True
-
-    monkeypatch.setattr(mod, "queue_for", lambda _name: FakeQueue())
-    monkeypatch.setattr(mod, "Worker", FakeWorker)
-
-    mod.process_until(
-        {
-            "queue": "q-keep",
-            "behavior": "ok",
-            "removeOnComplete": 0,
-            "removeOnFail": {"age": 30, "count": 1},
-            "until": {"processed": 2},
-            "timeoutMs": 3000,
-        }
-    )
-    assert captured_worker_kwargs["remove_on_complete"] == 0
-    assert type(captured_worker_kwargs["remove_on_complete"]) is int
-    assert captured_worker_kwargs["remove_on_fail"] == {"age": 30, "count": 1}
+            mod.handle({"op": "add", "queue": q_fail, "name": "f", "data": {"n": 3}, "opts": {"maxAttempts": 1}})
+            mod.process_until(
+                {
+                    "queue": q_fail,
+                    "behavior": "unrecoverable",
+                    "removeOnFail": {"age": 30, "count": 1},
+                    "until": {"processed": 1},
+                    "timeoutMs": 5000,
+                }
+            )
+            fails = _sent(proxy, "FAIL")
+            assert len(fails) == 1
+            assert fails[0]["removeOnFail"] == {"age": 30, "count": 1}
+        finally:
+            mod.close_queues()

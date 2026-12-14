@@ -1,10 +1,13 @@
 import { afterEach, describe, expect, test } from 'bun:test';
+import { QueueManager } from '../src/application/queueManager';
 import { FlowProducer, Queue, Worker, shutdownManager } from '../src/client';
 import { getSharedManager } from '../src/client/manager';
 import { pushJobWithParent, type PushContext } from '../src/client/flowPush';
-import { closeAllSharedPools, type TcpConnectionPool } from '../src/client/tcpPool';
+import { TcpConnectionPool, closeAllSharedPools } from '../src/client/tcpPool';
 import { planFlows } from '../src/client/flowPlan';
 import { jobId } from '../src/domain/types/job';
+import { createTcpServer } from '../src/infrastructure/server/tcp';
+import { RealTcpFaultProxy } from './support/real-tcp-fault-proxy';
 
 async function until(
   predicate: () => boolean | Promise<boolean>,
@@ -30,52 +33,41 @@ describe('FlowProducer production safety', () => {
     const producer = new FlowProducer({ embedded: true });
     queue.obliterate();
 
-    let childStarted = false;
-    let topologyWasCommitted = false;
+    const childChecks: boolean[] = [];
     const worker = new Worker(
       queueName,
       async (job) => {
         if ((job.data as { role: string }).role === 'child') {
           const parent = await getSharedManager().getJob(jobId('atomic-flow-parent'));
-          const child = await getSharedManager().getJob(jobId('atomic-flow-child'));
-          topologyWasCommitted =
-            parent?.childrenIds.map(String).includes('atomic-flow-child') === true &&
-            String(child?.parentId) === 'atomic-flow-parent';
-          childStarted = true;
+          const child = await getSharedManager().getJob(jobId(job.id));
+          childChecks.push(
+            parent?.childrenIds.map(String).includes(job.id) === true &&
+              String(child?.parentId) === 'atomic-flow-parent'
+          );
         }
         return null;
       },
-      { embedded: true }
+      { embedded: true, concurrency: 4 }
     );
 
-    const manager = getSharedManager();
-    const originalPush = manager.push;
-    manager.push = async (name, input) => {
-      if ((input.data as { role?: string }).role === 'parent') await Bun.sleep(250);
-      return originalPush.call(manager, name, input);
-    };
-
     try {
-      const adding = producer.add({
+      const adding = producer.add<{ role: string; index?: number }>({
         name: 'parent',
         queueName,
         data: { role: 'parent' },
         opts: { jobId: 'atomic-flow-parent' },
-        children: [
-          {
-            name: 'child',
-            queueName,
-            data: { role: 'child' },
-            opts: { jobId: 'atomic-flow-child' },
-          },
-        ],
+        children: Array.from({ length: 4 }, (_, i) => ({
+          name: `child-${i}`,
+          queueName,
+          data: { role: 'child', index: i },
+          opts: { jobId: `atomic-flow-child-${i}` },
+        })),
       });
 
-      await until(() => childStarted);
+      await until(() => childChecks.length === 4);
       await adding;
-      expect(topologyWasCommitted).toBe(true);
+      expect(childChecks).toEqual([true, true, true, true]);
     } finally {
-      manager.push = originalPush;
       await worker.close();
       await producer.close();
       await queue.close();
@@ -162,26 +154,41 @@ describe('FlowProducer production safety', () => {
   });
 
   test('TCP parent back-patching rejects an explicit server error', async () => {
-    const commands: Record<string, unknown>[] = [];
-    const tcp = {
-      async send(command: Record<string, unknown>) {
-        commands.push(command);
-        if (command.cmd === 'PUSH') return { ok: true, id: 'parent-id' };
-        return { ok: false, error: 'child vanished before linkage' };
-      },
-    } as unknown as TcpConnectionPool;
+    const qm = new QueueManager();
+    const server = createTcpServer(qm, { hostname: '127.0.0.1', port: 0 });
+    const proxy = new RealTcpFaultProxy({
+      upstreamPort: server.server.port,
+      onRequest: (cmd) =>
+        cmd === 'UpdateParent'
+          ? { reply: { ok: false, error: 'child vanished before linkage' } }
+          : 'forward',
+    });
+    const tcp = new TcpConnectionPool({
+      host: '127.0.0.1',
+      port: proxy.port,
+      poolSize: 1,
+      pingInterval: 0,
+    });
     const ctx: PushContext = { embedded: false, tcp };
 
-    await expect(
-      pushJobWithParent(ctx, {
-        queueName: 'parents',
-        data: {},
-        opts: {},
-        parentRef: null,
-        childIds: ['child-id'],
-      })
-    ).rejects.toThrow('child vanished before linkage');
-    expect(commands.map((command) => command.cmd)).toEqual(['PUSH', 'UpdateParent']);
+    try {
+      const child = await qm.push('children', { data: { role: 'child' } });
+      await expect(
+        pushJobWithParent(ctx, {
+          queueName: 'parents',
+          data: {},
+          opts: {},
+          parentRef: null,
+          childIds: [String(child.id)],
+        })
+      ).rejects.toThrow('child vanished before linkage');
+      expect(proxy.commands.map((command) => command.cmd)).toEqual(['PUSH', 'UpdateParent']);
+    } finally {
+      tcp.close();
+      proxy.stop();
+      server.stop();
+      qm.shutdown();
+    }
   });
 
   test('cross-queue dependency keys use each child queue', async () => {

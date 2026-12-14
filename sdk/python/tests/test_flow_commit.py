@@ -1,54 +1,65 @@
 """Focused contracts for atomic FlowProducer commit and snapshots."""
 
+from __future__ import annotations
+
+import uuid
+from typing import Any, Dict, List
+
 import pytest
 
+from bunqueue import Connection
 from bunqueue.flow_commit import commit_flow, validate_flow_snapshots
 from bunqueue.flow_plan_legacy import plan_chain
+from tests.real_tcp_proxy import RealTcpProxy, shared_server, unique_queue
+
+
+def _strip_req_id(cmd: Dict[str, Any]) -> Dict[str, Any]:
+    return {k: v for k, v in cmd.items() if k != "reqId"}
 
 
 def test_commit_sends_the_complete_plan_with_one_pushf_command() -> None:
+    srv = shared_server()
+    qname = unique_queue("flow-commit")
+    prefix = uuid.uuid4().hex[:8]
     index = 0
 
     def next_id() -> str:
         nonlocal index
-        value = f"commit-{index}"
+        value = f"commit-{prefix}-{index}"
         index += 1
         return value
 
     jobs = plan_chain(
         [
-            {"name": "first", "queueName": "queue"},
-            {"name": "second", "queueName": "queue"},
+            {"name": "first", "queueName": qname},
+            {"name": "second", "queueName": qname},
         ],
         next_id,
     ).jobs
 
-    class FakeConnection:
-        def __init__(self) -> None:
-            self.commands = []
-
-        def call(self, command):
-            self.commands.append(command)
-            return {
-                "ok": True,
-                "data": {
-                    "jobs": [
-                        {"id": job["id"], "queue": job["queue"]} for job in jobs
-                    ]
-                },
-            }
-
-    connection = FakeConnection()
-    assert len(commit_flow(connection, jobs)) == 2
-    assert connection.commands == [{"cmd": "PUSHF", "jobs": jobs}]
+    with RealTcpProxy(srv.port) as proxy:
+        conn = Connection(host="127.0.0.1", port=proxy.port)
+        try:
+            snapshots = commit_flow(conn, jobs)
+            assert len(snapshots) == 2
+            with proxy._lock:
+                cmds: List[Dict[str, Any]] = [_strip_req_id(c) for c in proxy.commands]
+            assert cmds == [{"cmd": "PUSHF", "jobs": jobs}]
+        finally:
+            conn.close()
 
 
 def test_commit_skips_transport_for_an_empty_plan() -> None:
-    class FailingConnection:
-        def call(self, command):
-            raise AssertionError(f"unexpected transport call: {command}")
-
-    assert commit_flow(FailingConnection(), []) == {}
+    srv = shared_server()
+    with RealTcpProxy(srv.port) as proxy:
+        conn = Connection(host="127.0.0.1", port=proxy.port)
+        try:
+            assert commit_flow(conn, []) == {}
+            assert not conn.connected
+            with proxy._lock:
+                assert proxy.commands == []
+        finally:
+            conn.close()
 
 
 def test_snapshot_validation_rejects_every_malformed_identity_set() -> None:
@@ -80,10 +91,19 @@ def test_snapshot_validation_rejects_every_malformed_identity_set() -> None:
 
 
 def test_commit_reports_a_missing_response_envelope() -> None:
-    class MissingDataConnection:
-        def call(self, command):
-            return {"ok": True}
+    srv = shared_server()
+    qname = unique_queue("flow-missing")
 
-    jobs = [{"id": "one", "queue": "queue", "input": {"data": {"name": "one"}}}]
-    with pytest.raises(ValueError, match="committed job snapshots are missing"):
-        commit_flow(MissingDataConnection(), jobs)
+    def on_request(cmd: str, _payload: Dict[str, Any]) -> Any:
+        if cmd == "PUSHF":
+            return ("reply", {"ok": True})
+        return "forward"
+
+    jobs = [{"id": f"one-{uuid.uuid4().hex[:8]}", "queue": qname, "input": {"data": {"name": "one"}}}]
+    with RealTcpProxy(srv.port, on_request=on_request) as proxy:
+        conn = Connection(host="127.0.0.1", port=proxy.port)
+        try:
+            with pytest.raises(ValueError, match="committed job snapshots are missing"):
+                commit_flow(conn, jobs)
+        finally:
+            conn.close()

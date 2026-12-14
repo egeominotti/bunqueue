@@ -16,43 +16,26 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Worker } from '../src/client';
-import { closeHarness, startHarness, waitUntil, type CoreE2eHarness } from './docs-guide-support';
+import { QueueManager } from '../src/application/queueManager';
+import { Queue, Worker, type WorkerOptions } from '../src/client';
+import { createTcpServer } from '../src/infrastructure/server/tcp';
+import { waitUntil } from './docs-guide-support';
+import { RealTcpFaultProxy } from './support/real-tcp-fault-proxy';
 
 /** Rejected by the broker's queue-name validation, accepted by the Worker. */
 const INVALID_QUEUE = 'bad queue!';
 const ROOT = join(import.meta.dir, '..');
 
-let harness: CoreE2eHarness | null = null;
+const cleanups: Array<() => Promise<void> | void> = [];
 
 afterEach(async () => {
-  await closeHarness(harness);
-  harness = null;
+  while (cleanups.length > 0) {
+    await cleanups.pop()?.();
+  }
 });
-
-type Send = (
-  command: Record<string, unknown>,
-  options?: { timeout?: number }
-) => Promise<Record<string, unknown>>;
 
 interface PullCount {
   count: number;
-}
-
-/** Count the PULL/PULLB commands of `worker`; `refuse(n)` may refuse the nth one. */
-function interceptPulls(worker: Worker, refuse?: (n: number) => string | null): PullCount {
-  const pool = (worker as unknown as { tcp: { send: Send } }).tcp;
-  const send = pool.send.bind(pool);
-  const pulls: PullCount = { count: 0 };
-  pool.send = async (command, options) => {
-    if (command.cmd === 'PULL' || command.cmd === 'PULLB') {
-      pulls.count++;
-      const message = refuse?.(pulls.count);
-      if (message) return { ok: false, error: message };
-    }
-    return send(command, options);
-  };
-  return pulls;
 }
 
 type PullError = Error & {
@@ -62,20 +45,63 @@ type PullError = Error & {
   queue?: string;
 };
 
-function tcpWorker(active: CoreE2eHarness, queue: string, processor = async () => 'done') {
-  const worker = new Worker(
-    queue,
-    processor,
-    active.workerOptions({ autorun: false, heartbeatInterval: 0, skipStalledCheck: true })
-  );
-  active.addCleanup(() => worker.close(true));
-  return worker;
+/** Start a real TCP broker behind a wire-level fault proxy that counts and optionally refuses PULL/PULLB. */
+function startProxiedBroker(refuse?: (pullNumber: number) => string | null) {
+  const manager = new QueueManager();
+  const server = createTcpServer(manager, { hostname: '127.0.0.1', port: 0 });
+  const pulls: PullCount = { count: 0 };
+  const proxy = new RealTcpFaultProxy({
+    upstreamPort: server.server.port,
+    onRequest: (cmd) => {
+      if (cmd === 'PULL' || cmd === 'PULLB') {
+        pulls.count++;
+        const message = refuse?.(pulls.count);
+        if (message) return { reply: { ok: false, error: message } };
+      }
+      return 'forward';
+    },
+  });
+  cleanups.push(() => {
+    proxy.stop();
+    server.stop();
+    manager.shutdown();
+  });
+
+  const queue = (prefix: string) => {
+    const q = new Queue(`${prefix}-${crypto.randomUUID()}`, {
+      embedded: false,
+      connection: { host: '127.0.0.1', port: server.server.port, poolSize: 1 },
+      autoBatch: { enabled: false },
+    });
+    cleanups.push(() => q.disconnect());
+    return q;
+  };
+
+  const worker = (
+    queueName: string,
+    extra: Partial<WorkerOptions> = {},
+    processor = async () => 'done',
+    port = proxy.port
+  ) => {
+    const w = new Worker(queueName, processor, {
+      embedded: false,
+      connection: { host: '127.0.0.1', port, poolSize: 1 },
+      autorun: false,
+      heartbeatInterval: 0,
+      skipStalledCheck: true,
+      ...extra,
+    });
+    cleanups.push(() => w.close(true));
+    return w;
+  };
+
+  return { serverPort: server.server.port, proxyPort: proxy.port, pulls, queue, worker };
 }
 
 describe('Worker pull refusals [tcp]', () => {
   test('a permanent refusal is an error with backoff, not an empty queue', async () => {
-    harness = await startHarness('worker-pull-refusal', 'tcp');
-    const worker = tcpWorker(harness, INVALID_QUEUE);
+    const broker = startProxiedBroker();
+    const worker = broker.worker(INVALID_QUEUE);
     const errors: PullError[] = [];
     const errorTimes: number[] = [];
     let drained = 0;
@@ -84,13 +110,12 @@ describe('Worker pull refusals [tcp]', () => {
       drained: number;
       errors: number;
     }>();
-    const pulls = interceptPulls(worker);
     worker.on('error', (error: PullError) => {
       if (error.context !== 'pull') return;
       errors.push(error);
       errorTimes.push(performance.now());
       if (errors.length === 3) {
-        const snapshot = { pulls: pulls.count, drained, errors: errors.length };
+        const snapshot = { pulls: broker.pulls.count, drained, errors: errors.length };
         void worker.close(true);
         threeRefusals.resolve(snapshot);
       }
@@ -121,38 +146,36 @@ describe('Worker pull refusals [tcp]', () => {
   });
 
   test('a transient refusal is re-polled and never crashes a Worker without an error listener', async () => {
-    harness = await startHarness('worker-pull-refusal', 'tcp');
-    const queue = harness.queue('transient');
-    const worker = tcpWorker(harness, queue.name);
+    const broker = startProxiedBroker((n) => (n <= 2 ? 'Rate limit exceeded' : null));
+    const queue = broker.queue('transient');
+    const worker = broker.worker(queue.name);
     let drained = 0;
     const seen: { drainedBeforeActive: number | null } = { drainedBeforeActive: null };
     let completed = 0;
     worker.on('drained', () => drained++);
     worker.on('active', () => (seen.drainedBeforeActive ??= drained));
     worker.on('completed', () => completed++);
-    const pulls = interceptPulls(worker, (n) => (n <= 2 ? 'Rate limit exceeded' : null));
 
     await queue.add('job', {});
     worker.run();
     await waitUntil(() => completed === 1, 'the job to complete after the refusals', 3_000);
 
     // Two refused pulls, then the one that leased the job (a later empty poll may follow).
-    expect(pulls.count).toBeGreaterThanOrEqual(3);
+    expect(broker.pulls.count).toBeGreaterThanOrEqual(3);
     // A refusal is not an empty queue: no `drained` while the job was waiting.
     expect(seen.drainedBeforeActive).toBe(0);
   });
 
   test('a transient refusal is not reported, even to an attached error listener', async () => {
-    harness = await startHarness('worker-pull-refusal', 'tcp');
-    const queue = harness.queue('transient-listened');
-    const worker = tcpWorker(harness, queue.name);
+    const broker = startProxiedBroker((n) => (n === 1 ? 'Rate limit exceeded' : null));
+    const queue = broker.queue('transient-listened');
+    const worker = broker.worker(queue.name);
     const errors: PullError[] = [];
     let completed = 0;
     worker.on('error', (error: PullError) => {
       if (error.context === 'pull') errors.push(error);
     });
     worker.on('completed', () => completed++);
-    interceptPulls(worker, (n) => (n === 1 ? 'Rate limit exceeded' : null));
 
     await queue.add('job', {});
     worker.run();
@@ -164,15 +187,16 @@ describe('Worker pull refusals [tcp]', () => {
   });
 
   test('a successful empty pull resets the backoff streak', async () => {
-    harness = await startHarness('worker-pull-refusal', 'tcp');
-    const queue = harness.queue('streak');
-    const worker = tcpWorker(harness, queue.name);
+    // Refuse the 1st and the 3rd pull; the 2nd succeeds with an empty queue.
+    const broker = startProxiedBroker((n) =>
+      n === 1 || n === 3 ? 'lockTtl must be at least 1' : null
+    );
+    const queue = broker.queue('streak');
+    const worker = broker.worker(queue.name);
     const errors: PullError[] = [];
     worker.on('error', (error: PullError) => {
       if (error.context === 'pull') errors.push(error);
     });
-    // Refuse the 1st and the 3rd pull; the 2nd succeeds with an empty queue.
-    interceptPulls(worker, (n) => (n === 1 || n === 3 ? 'lockTtl must be at least 1' : null));
 
     worker.run();
     await waitUntil(() => errors.length === 2, 'two refusals', 3_000);
@@ -181,29 +205,18 @@ describe('Worker pull refusals [tcp]', () => {
   });
 
   test('a refusal while a native batch waits for minSize backs off too', async () => {
-    harness = await startHarness('worker-pull-refusal', 'tcp');
-    const queue = harness.queue('batch-refill');
-    const worker = new Worker(
-      queue.name,
-      async () => 'done',
-      harness.workerOptions({
-        autorun: false,
-        heartbeatInterval: 0,
-        skipStalledCheck: true,
-        batch: { size: 4, minSize: 2 },
-      })
-    );
-    harness.addCleanup(() => worker.close(true));
+    // The first pull leases the only job; every refill while waiting for a second is refused.
+    const broker = startProxiedBroker((n) => (n === 1 ? null : 'lockTtl must be at least 1'));
+    const queue = broker.queue('batch-refill');
+    const worker = broker.worker(queue.name, { batch: { size: 4, minSize: 2 } });
     const errors: PullError[] = [];
     worker.on('error', (error: PullError) => {
       if (error.context === 'pull') errors.push(error);
     });
-    // The first pull leases the only job; every refill while waiting for a second is refused.
-    const pulls = interceptPulls(worker, (n) => (n === 1 ? null : 'lockTtl must be at least 1'));
 
     await queue.add('job', {});
     worker.run();
-    await waitUntil(() => pulls.count >= 2, 'the first refill', 2_000);
+    await waitUntil(() => broker.pulls.count >= 2, 'the first refill', 2_000);
     await Bun.sleep(300);
 
     // Backoff 100 ms then 200 ms: about 3 refused refills (the 10 ms refill timer
@@ -216,8 +229,8 @@ describe('Worker pull refusals [tcp]', () => {
   });
 
   test('getNextJob returns nothing on a refusal and reports a permanent one', async () => {
-    harness = await startHarness('worker-pull-refusal', 'tcp');
-    const refused = tcpWorker(harness, INVALID_QUEUE);
+    const broker = startProxiedBroker();
+    const refused = broker.worker(INVALID_QUEUE);
     const errors: PullError[] = [];
     refused.on('error', (error: PullError) => errors.push(error));
     expect(await refused.getNextJob()).toBeUndefined();
@@ -225,10 +238,21 @@ describe('Worker pull refusals [tcp]', () => {
     expect(errors[0].message).toContain('Queue name contains invalid characters');
     expect(errors[0].context).toBe('pull');
 
-    const queue = harness.queue('manual-transient');
+    const queue = broker.queue('manual-transient');
     await queue.add('job', {});
-    const limited = tcpWorker(harness, queue.name);
-    interceptPulls(limited, (n) => (n === 1 ? 'Rate limit exceeded' : null));
+    let limitedPulls = 0;
+    const limitedProxy = new RealTcpFaultProxy({
+      upstreamPort: broker.serverPort,
+      onRequest: (cmd) => {
+        if ((cmd === 'PULL' || cmd === 'PULLB') && ++limitedPulls === 1) {
+          return { reply: { ok: false, error: 'Rate limit exceeded' } };
+        }
+        return 'forward';
+      },
+    });
+    cleanups.push(() => limitedProxy.stop());
+
+    const limited = broker.worker(queue.name, {}, undefined, limitedProxy.port);
     expect(await limited.getNextJob()).toBeUndefined();
     expect(String((await limited.getNextJob())?.id)).not.toBe('undefined');
   });
@@ -240,46 +264,49 @@ describe('Worker pull refusals without an error listener', () => {
     try {
       const probe = join(dir, 'probe.ts');
       const src = (path: string) => JSON.stringify(join(ROOT, 'src', path));
+      const support = (path: string) => JSON.stringify(join(ROOT, 'test/support', path));
       writeFileSync(
         probe,
         `import { QueueManager } from ${src('application/queueManager')};
 import { createTcpServer } from ${src('infrastructure/server/tcp')};
 import { Worker } from ${src('client')};
+import { RealTcpFaultProxy } from ${support('real-tcp-fault-proxy')};
 
 let unhandled = 0;
 process.on('unhandledRejection', () => void unhandled++);
 const manager = new QueueManager();
 const server = createTcpServer(manager, { hostname: '127.0.0.1', port: 0 });
+let pulls = 0;
+let resolved = false;
+const pullTimes: number[] = [];
+const threePulls = Promise.withResolvers<undefined>();
+const proxy = new RealTcpFaultProxy({
+  upstreamPort: server.server.port,
+  onRequest: (cmd) => {
+    if (cmd === 'PULL' || cmd === 'PULLB') {
+      pulls++;
+      pullTimes.push(performance.now());
+    }
+    return 'forward';
+  },
+  onResponse: () => {
+    if (pulls === 3 && !resolved) {
+      resolved = true;
+      setTimeout(() => {
+        void worker.close(true);
+        threePulls.resolve(undefined);
+      }, 10);
+    }
+    return 'forward';
+  },
+});
 const worker = new Worker(${JSON.stringify(INVALID_QUEUE)}, async () => 1, {
   embedded: false,
-  connection: { host: '127.0.0.1', port: server.server.port, poolSize: 1 },
+  connection: { host: '127.0.0.1', port: proxy.port, poolSize: 1 },
   autorun: false,
   heartbeatInterval: 0,
   skipStalledCheck: true,
 });
-const pool = worker as unknown as { tcp: { send: (...args: unknown[]) => Promise<unknown> } };
-const send = pool.tcp.send.bind(pool.tcp);
-let pulls = 0;
-const pullTimes: number[] = [];
-const threePulls = Promise.withResolvers<undefined>();
-pool.tcp.send = (command: { cmd?: string }, ...rest: unknown[]) => {
-  if (command.cmd === 'PULL' || command.cmd === 'PULLB') {
-    pulls++;
-    pullTimes.push(performance.now());
-    const response = send(command, ...rest);
-    if (pulls === 3) {
-      const done = () => {
-        setTimeout(() => {
-          void worker.close(true);
-          threePulls.resolve(undefined);
-        }, 10);
-      };
-      void response.then(done, done);
-    }
-    return response;
-  }
-  return send(command, ...rest);
-};
 worker.run();
 let timer: ReturnType<typeof setTimeout> | undefined;
 const settled = await Promise.race([
@@ -298,6 +325,7 @@ console.log(
     gap2: pullTimes.length >= 3 ? pullTimes[2] - pullTimes[1] : 0,
   })
 );
+proxy.stop();
 server.stop();
 manager.shutdown();
 process.exit(0);

@@ -1,113 +1,142 @@
-"""RED->GREEN regressions for Skeptic R1 shutdown findings (#10 force escalation, #14 batch)."""
+"""Real-broker RED->GREEN regressions for Skeptic R1 shutdown findings (#10 force escalation, #14 batch)."""
 
 from __future__ import annotations
 
+import os
+import sys
 import threading
 import time
-from typing import Any, List
+from typing import Any, Callable, List
 
-from worker_fakes import ScriptedConnection, job, make_worker, wait_until
+_SDK_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if _SDK_ROOT not in sys.path:
+    sys.path.insert(0, _SDK_ROOT)
 
-from bunqueue import Bunqueue, CancellationManager, Job
-from bunqueue.simple.batch import BatchAccumulator
+from tests.real_tcp_proxy import RealTcpProxy, shared_server, unique_queue
+
+from bunqueue import Bunqueue, Queue, Worker
+
+
+def _wait_until(predicate: Callable[[], bool], timeout: float = 10.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.01)
+    return predicate()
 
 
 def test_mid_shutdown_escalation_to_force_close() -> None:
     """Finding #10: escalating to close(force=True) during graceful _shutdown takes effect immediately."""
+    srv = shared_server()
+    qname = unique_queue("skeptic-escalate")
     started, release = threading.Event(), threading.Event()
-    conn = ScriptedConnection([job("j1")])
 
     def stuck_proc(_j: Any) -> str:
         started.set()
-        release.wait(10)
+        release.wait(10.0)
         return "late"
 
-    w = make_worker(conn, stuck_proc)
-    w.start()
-    try:
-        assert started.wait(3)
-        # Enter graceful _shutdown() (force=False), time out while executor waits
-        assert w.close(timeout=0.05, force=False) is False
-        # Escalate mid-shutdown: must return quickly and skip UnregisterWorker
-        t0 = time.monotonic()
-        assert w.close(timeout=2.0, force=True) is True
-        elapsed = time.monotonic() - t0
-        assert elapsed < 0.8, f"mid-shutdown force escalation blocked for {elapsed:.2f}s"
-        assert w.is_closed()
-        assert conn.sent("UnregisterWorker") == [], "UnregisterWorker sent after force escalation"
-    finally:
-        release.set()
-        w.close(timeout=2, force=True)
+    with RealTcpProxy(srv.port) as proxy:
+        with Queue(qname, host="127.0.0.1", port=srv.port) as queue:
+            queue.add("t", {})
+            w = Worker(
+                qname,
+                stuck_proc,
+                host="127.0.0.1",
+                port=proxy.port,
+                concurrency=1,
+                poll_timeout_ms=100,
+                heartbeat_interval_s=0,
+                autorun=False,
+            )
+            w.start()
+            try:
+                assert started.wait(5.0)
+                # Enter graceful _shutdown() (force=False), time out while executor waits
+                assert w.close(timeout=0.05, force=False) is False
+                # Escalate mid-shutdown: must return quickly and skip UnregisterWorker
+                t0 = time.monotonic()
+                assert w.close(timeout=2.0, force=True) is True
+                elapsed = time.monotonic() - t0
+                assert elapsed < 0.8, f"mid-shutdown force escalation blocked for {elapsed:.2f}s"
+                assert w.is_closed()
+                unregs = [c for c in proxy.commands if c.get("cmd") == "UnregisterWorker"]
+                assert unregs == [], f"UnregisterWorker sent after force escalation: {unregs}"
+            finally:
+                release.set()
+                w.close(timeout=2.0, force=True)
+                queue.obliterate()
 
 
 def test_bunqueue_force_close_rejects_buffered_batch_without_flush_thread() -> None:
     """Finding #14: Bunqueue.close(force=True) rejects buffered BatchAccumulator items without flush."""
+    srv = shared_server()
+    q1 = unique_queue("batch-force")
     batch_calls: List[List[str]] = []
-    acc = BatchAccumulator(
-        {
+
+    app = Bunqueue(
+        q1,
+        host="127.0.0.1",
+        port=srv.port,
+        batch={
             "size": 5,
             "timeout": 60_000,
             "processor": lambda js: (batch_calls.append([j.id for j in js]), ["ok"] * len(js))[1],
-        }
+        },
+        concurrency=5,
+        poll_timeout_ms=100,
+        heartbeat_interval_s=0,
+        autorun=False,
     )
-    proc = acc.build_processor()
-    errs: List[BaseException] = []
-    entered = threading.Event()
+    try:
+        app.add("t", {"n": 1})
+        app.worker.start()
+        assert app._batch_acc is not None
+        assert _wait_until(lambda: len(app._batch_acc._buffer) == 1, 5.0)
 
-    def run_buffered() -> None:
-        entered.set()
-        try:
-            proc(Job(job("b1")))
-        except BaseException as exc:  # noqa: BLE001
-            errs.append(exc)
+        t0 = time.monotonic()
+        app.close(force=True)
+        assert time.monotonic() - t0 < 1.0
+        time.sleep(0.05)
+        assert app.is_closed()
+        assert app.queue.connection._closed
+        assert app._batch_acc._buffer == []
+        assert batch_calls == [], f"flush spawned on force close: {batch_calls}"
+    finally:
+        app.close(force=True)
+        with Queue(q1, host="127.0.0.1", port=srv.port) as cleanup_q:
+            cleanup_q.obliterate()
 
-    t = threading.Thread(target=run_buffered, daemon=True)
-    t.start()
-    assert entered.wait(2)
-    assert wait_until(lambda: len(acc._buffer) == 1, 2)
-
-    spawned_flush: List[bool] = []
-    orig_run_batch = acc._run_batch
-    acc._run_batch = lambda b: (spawned_flush.append(True), orig_run_batch(b))[1]  # type: ignore[method-assign]
-
-    app = Bunqueue.__new__(Bunqueue)
-    app.name = "batch-force"
-    app._middlewares = []
-    app._retry_config = None
-    app._ttl_checker = None
-    app._cancellation = CancellationManager()
-    app._rate_gate = None
-    app._cb = None
-    app._ager = None
-    app._batch_acc = acc
-    app._base_processor = proc
-
-    class FakeQ:
-        def close(self) -> None:
-            pass
-
-    app.queue = FakeQ()  # type: ignore[assignment]
-    app.worker = make_worker(ScriptedConnection([]), app._process_job)
-    app.close(force=True)
-    t.join(2)
-    assert not t.is_alive(), "buffered batch waiter hung after force close"
-    assert len(errs) == 1 and isinstance(errs[0], RuntimeError) and "closed" in str(errs[0]).lower(), errs
-    assert batch_calls == [] and spawned_flush == [], f"flush spawned on force close: {batch_calls}"
-
-    # Verify graceful destroy(force=False) still flushes buffered jobs
+    # Verify graceful close(force=False) still flushes buffered jobs and completes on broker
+    q2 = unique_queue("batch-graceful")
     graceful_calls: List[List[str]] = []
-    acc2 = BatchAccumulator(
-        {
+    completed: List[tuple] = []
+    app2 = Bunqueue(
+        q2,
+        host="127.0.0.1",
+        port=srv.port,
+        batch={
             "size": 5,
             "timeout": 60_000,
             "processor": lambda js: (graceful_calls.append([j.id for j in js]), ["done"] * len(js))[1],
-        }
+        },
+        concurrency=5,
+        poll_timeout_ms=100,
+        heartbeat_interval_s=0,
+        autorun=False,
     )
-    proc2 = acc2.build_processor()
-    out2: List[Any] = []
-    t2 = threading.Thread(target=lambda: out2.append(proc2(Job(job("g1")))), daemon=True)
-    t2.start()
-    assert wait_until(lambda: len(acc2._buffer) == 1, 2)
-    acc2.destroy(force=False)
-    t2.join(2)
-    assert out2 == ["done"] and graceful_calls == [["g1"]]
+    app2.on("completed", lambda j, r: completed.append((j.id, r)))
+    try:
+        g1 = app2.add("t", {"n": 1})
+        app2.worker.start()
+        assert app2._batch_acc is not None
+        assert _wait_until(lambda: len(app2._batch_acc._buffer) == 1, 5.0)
+        app2.close(force=False)
+        assert graceful_calls == [[g1.id]], graceful_calls
+        assert completed == [(g1.id, "done")], completed
+    finally:
+        app2.close(force=True)
+        with Queue(q2, host="127.0.0.1", port=srv.port) as cleanup_q:
+            assert _wait_until(lambda: cleanup_q.get_state(g1.id) == "completed", 5.0)
+            cleanup_q.obliterate()

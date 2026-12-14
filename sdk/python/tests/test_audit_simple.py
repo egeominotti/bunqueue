@@ -1,20 +1,34 @@
-"""Broker-free RED->GREEN regressions for Simple Mode subsystems."""
+"""Real-broker RED->GREEN regressions for Simple Mode subsystems."""
 
 from __future__ import annotations
 
+import os
+import sys
 import threading
 import time
-from typing import Any, Dict, List
+from typing import Any, Callable, Dict, List
 
-from bunqueue import Bunqueue, CancellationManager, DelayedError, UnrecoverableError
-from bunqueue.events import EventEmitter
+_SDK_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if _SDK_ROOT not in sys.path:
+    sys.path.insert(0, _SDK_ROOT)
+
+from tests.real_tcp_proxy import RealTcpProxy, shared_server, unique_queue
+
+from bunqueue import Bunqueue, CancellationManager, DelayedError, Queue, UnrecoverableError, Worker
 from bunqueue.simple.aging import PriorityAger
-from bunqueue.simple.app_api import BunqueueApi
 from bunqueue.simple.batch import BatchAccumulator
 from bunqueue.simple.cancellation import CancelSignal
 from bunqueue.simple.circuit_breaker import WorkerCircuitBreaker
 from bunqueue.simple.retry import execute_with_retry
-from bunqueue.simple.triggers import TriggerManager
+
+
+def _wait_until(predicate: Callable[[], bool], timeout: float = 10.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.01)
+    return predicate()
 
 
 def _raises(exc_type: Any, fn: Any, match: str = "") -> None:
@@ -28,52 +42,39 @@ def _raises(exc_type: Any, fn: Any, match: str = "") -> None:
 
 
 def test_simple_init_configures_subsystems_before_starting_worker() -> None:
-    import bunqueue.simple.app as app_mod
-
-    events: List[str] = []
-
-    class FakeQueue:
-        def __init__(self, name: str, **_kw: Any) -> None:
-            self.name = name
-
-        def set_dlq_config(self, _cfg: Dict[str, Any]) -> None:
-            events.append("dlq")
-
-        def close(self) -> None:
-            events.append("q_close")
-
-    class FakeWorker:
-        def __init__(self, _name: str, _proc: Any, **kw: Any) -> None:
-            events.append(f"worker_init:autorun={kw.get('autorun')}")
-
-        def start(self) -> None:
-            events.append("worker_start")
-
-        def on(self, *_a: Any) -> None:
-            pass
-
-        def close(self, **_kw: Any) -> bool:
-            events.append("w_close")
-            return True
-
-    real_queue, real_worker = app_mod.Queue, app_mod.Worker
-    app_mod.Queue, app_mod.Worker = FakeQueue, FakeWorker  # type: ignore[assignment,misc]
-    try:
+    srv = shared_server()
+    qname = unique_queue("simple-init-order")
+    with RealTcpProxy(srv.port) as proxy:
         app = Bunqueue(
-            "q",
+            qname,
+            host="127.0.0.1",
+            port=proxy.port,
             processor=lambda j: "ok",
             dlq={"maxAge": 1000},
             rate_limit={"max": 5, "duration": 1000},
             circuit_breaker={"threshold": 2},
+            poll_timeout_ms=100,
+            heartbeat_interval_s=0,
         )
-        assert events[0] == "worker_init:autorun=False"
-        assert events.index("dlq") < events.index("worker_start")
-        app.close()
-    finally:
-        app_mod.Queue, app_mod.Worker = real_queue, real_worker  # type: ignore[assignment,misc]
+        try:
+            app.worker.wait_until_ready(timeout=5.0)
+            assert _wait_until(
+                lambda: any(c.get("cmd") == "RegisterWorker" for c in proxy.commands), 5.0
+            )
+            cmds = [c.get("cmd") for c in proxy.commands]
+            assert "SetDlqConfig" in cmds and "RegisterWorker" in cmds, cmds
+            assert cmds.index("SetDlqConfig") < cmds.index("RegisterWorker"), cmds
+            assert app._rate_gate is not None
+            assert app._cb is not None
+        finally:
+            app.close(timeout=5.0)
+            with Queue(qname, host="127.0.0.1", port=srv.port) as cleanup_q:
+                cleanup_q.obliterate()
 
 
 def test_batch_accumulator_closed_prevents_late_timer_and_unblocks_waiters() -> None:
+    srv = shared_server()
+    qname = unique_queue("batch-acc-close")
     seen: List[List[str]] = []
     acc = BatchAccumulator(
         {
@@ -83,21 +84,24 @@ def test_batch_accumulator_closed_prevents_late_timer_and_unblocks_waiters() -> 
         }
     )
     proc = acc.build_processor()
-
-    class StubJob:
-        def __init__(self, jid: str) -> None:
-            self.id = jid
-
-    out: List[Any] = []
-    t1 = threading.Thread(target=lambda: out.append(proc(StubJob("j1"))), daemon=True)
-    t1.start()
-    time.sleep(0.05)
-    started = time.monotonic()
-    acc.destroy()
-    t1.join(3)
-    assert not t1.is_alive() and out == ["ok"]
-    assert proc(StubJob("j2")) == "ok"
-    assert acc._timer is None and time.monotonic() - started < 2.0
+    with Queue(qname, host="127.0.0.1", port=srv.port) as queue:
+        try:
+            j1 = queue.add("t", {"n": 1})
+            j2 = queue.add("t", {"n": 2})
+            out: List[Any] = []
+            t1 = threading.Thread(target=lambda: out.append(proc(j1)), daemon=True)
+            t1.start()
+            assert _wait_until(lambda: len(acc._buffer) == 1, 2.0)
+            started = time.monotonic()
+            acc.destroy()
+            t1.join(3)
+            assert not t1.is_alive() and out == ["ok"]
+            assert proc(j2) == "ok"
+            assert acc._timer is None and time.monotonic() - started < 2.0
+            assert seen == [[j1.id], [j2.id]]
+        finally:
+            acc.destroy(force=True)
+            queue.obliterate()
 
 
 def test_simple_retry_skips_unrecoverable_delayed_base_and_honors_cancel() -> None:
@@ -112,54 +116,54 @@ def test_simple_retry_skips_unrecoverable_delayed_base_and_honors_cancel() -> No
         assert calls["n"] == 1
 
     sig = CancelSignal()
-    threading.Timer(0.05, sig.abort).start()
+    timer = threading.Timer(0.05, sig.abort)
+    timer.daemon = True
+    timer.start()
     started = time.monotonic()
-    _raises(
-        RuntimeError,
-        lambda: execute_with_retry(
-            lambda: (_ for _ in ()).throw(RuntimeError("transient")),
-            {"max_attempts": 5, "delay": 30_000},
-            signal=sig,
-        ),
-        "cancelled",
-    )
-    assert time.monotonic() - started < 1.0
+    try:
+        _raises(
+            RuntimeError,
+            lambda: execute_with_retry(
+                lambda: (_ for _ in ()).throw(RuntimeError("transient")),
+                {"max_attempts": 5, "delay": 30_000},
+                signal=sig,
+            ),
+            "cancelled",
+        )
+        assert time.monotonic() - started < 1.0
+    finally:
+        timer.cancel()
 
 
 def test_circuit_breaker_pause_before_timer_destroyed_and_no_reentry() -> None:
+    srv = shared_server()
     ops: List[str] = []
+    w = Worker(unique_queue("cb-trace-1"), lambda _j: None, port=srv.port, autorun=False)
+    w.on("paused", lambda: ops.append("pause"))
+    w.on("resumed", lambda: ops.append("resume"))
+    cb = WorkerCircuitBreaker({"threshold": 1, "reset_timeout": -1}, w)
+    try:
+        cb.on_failure()
+        assert _wait_until(lambda: ops == ["pause", "resume"] and not w.is_paused(), 2.0), ops
+    finally:
+        cb.destroy()
+        w.close()
 
-    class TraceWorker:
-        paused = False
-
-        def pause(self) -> None:
-            self.paused = True
-            ops.append("pause")
-
-        def resume(self) -> None:
-            self.paused = False
-            ops.append("resume")
-
-        def is_paused(self) -> bool:
-            return self.paused
-
-    w = TraceWorker()
-    cb = WorkerCircuitBreaker({"threshold": 1, "reset_timeout": -1}, w)  # type: ignore[arg-type]
-    cb.on_failure()
-    time.sleep(0.05)
-    assert ops == ["pause", "resume"] and not w.paused
-
-    w2 = TraceWorker()
+    w2 = Worker(unique_queue("cb-trace-2"), lambda _j: None, port=srv.port, autorun=False)
     opened2: List[int] = []
     cb2 = WorkerCircuitBreaker(
-        {"threshold": 1, "reset_timeout": 60_000, "on_open": opened2.append}, w2  # type: ignore[arg-type]
+        {"threshold": 1, "reset_timeout": 60_000, "on_open": opened2.append}, w2
     )
-    cb2.on_failure()
-    cb2.on_failure()
-    assert len(opened2) == 1
-    cb2.destroy()
-    cb2._half_open()
-    assert cb2.current_state == "open" and w2.paused
+    try:
+        cb2.on_failure()
+        cb2.on_failure()
+        assert len(opened2) == 1
+        cb2.destroy()
+        cb2._half_open()
+        assert cb2.current_state == "open" and w2.is_paused()
+    finally:
+        cb2.destroy()
+        w2.close()
 
 
 def test_cancellation_replaces_timer_and_ignores_unregistered() -> None:
@@ -176,42 +180,33 @@ def test_cancellation_replaces_timer_and_ignores_unregistered() -> None:
 
 
 def test_aging_lock_prevents_timer_after_destroy() -> None:
-    class EmptyQueue:
-        def get_waiting(self, *_a: Any) -> List[Any]:
-            return []
-
-        def get_jobs(self, *_a: Any) -> List[Any]:
-            return []
-
-    ager = PriorityAger({"interval": 60_000}, EmptyQueue())  # type: ignore[arg-type]
-    ager._schedule()
-    first = ager._timer
-    assert first is not None
-    ager._schedule()
-    assert first.finished.is_set()
-    ager.destroy()
-    assert ager._timer is None
-    for _ in range(20):
-        ag = PriorityAger({"interval": 50}, EmptyQueue())  # type: ignore[arg-type]
-        barrier = threading.Barrier(2)
-        t1 = threading.Thread(target=lambda a=ag, b=barrier: (b.wait(), a._schedule()), daemon=True)
-        t2 = threading.Thread(target=lambda a=ag, b=barrier: (b.wait(), a.destroy()), daemon=True)
-        t1.start()
-        t2.start()
-        t1.join(2)
-        t2.join(2)
-        assert ag._timer is None
+    srv = shared_server()
+    with Queue(unique_queue("age-empty"), host="127.0.0.1", port=srv.port) as queue:
+        ager = PriorityAger({"interval": 60_000}, queue)
+        ager._schedule()
+        first = ager._timer
+        assert first is not None
+        ager._schedule()
+        assert first.finished.is_set()
+        ager.destroy()
+        assert ager._timer is None
+        for _ in range(20):
+            ag = PriorityAger({"interval": 50}, queue)
+            barrier = threading.Barrier(2)
+            t1 = threading.Thread(target=lambda a=ag, b=barrier: (b.wait(), a._schedule()), daemon=True)
+            t2 = threading.Thread(target=lambda a=ag, b=barrier: (b.wait(), a.destroy()), daemon=True)
+            t1.start()
+            t2.start()
+            t1.join(2)
+            t2.join(2)
+            assert ag._timer is None
 
 
 def test_simple_cron_forwards_all_repeat_kwargs() -> None:
-    calls: List[tuple] = []
-
-    class RecQueue:
-        def upsert_job_scheduler(self, sid: str, repeat: Dict[str, Any], tmpl: Dict[str, Any]) -> None:
-            calls.append((sid, repeat, tmpl))
-
-    api = BunqueueApi()
-    api.queue = RecQueue()  # type: ignore[assignment]
+    srv = shared_server()
+    qname = unique_queue("cron-fwd")
+    s1 = f"s1-{qname}"
+    s2 = f"s2-{qname}"
     kw = dict(
         limit=5,
         immediately=True,
@@ -219,25 +214,78 @@ def test_simple_cron_forwards_all_repeat_kwargs() -> None:
         skip_missed_on_restart=True,
         prevent_overlap=True,
     )
-    api.cron("s1", "0 * * * *", {"a": 1}, tz="UTC", **kw)
-    api.every("s2", 1000, {"b": 2}, timezone="Europe/Rome", **kw)
-    assert calls[0][1] == {"pattern": "0 * * * *", "tz": "UTC", **kw}
-    assert calls[1][1] == {"every": 1000, "tz": "Europe/Rome", **kw}
+    with RealTcpProxy(srv.port) as proxy:
+        app = Bunqueue(
+            qname,
+            host="127.0.0.1",
+            port=proxy.port,
+            processor=lambda _j: "ok",
+            autorun=False,
+        )
+        try:
+            app.cron(s1, "0 * * * *", {"a": 1}, tz="UTC", **kw)
+            app.every(s2, 1000, {"b": 2}, timezone="Europe/Rome", **kw)
+            cron_cmds = [c for c in proxy.commands if c.get("cmd") == "Cron"]
+            assert len(cron_cmds) == 2, cron_cmds
+            assert cron_cmds[0]["name"] == s1
+            assert cron_cmds[0]["schedule"] == "0 * * * *"
+            assert cron_cmds[0]["timezone"] == "UTC"
+            assert cron_cmds[0]["maxLimit"] == 5
+            assert cron_cmds[0]["immediately"] is True
+            assert cron_cmds[0]["skipIfNoWorker"] is True
+            assert cron_cmds[0]["skipMissedOnRestart"] is True
+            assert cron_cmds[0]["preventOverlap"] is True
+
+            assert cron_cmds[1]["name"] == s2
+            assert cron_cmds[1]["repeatEvery"] == 1000
+            assert cron_cmds[1]["timezone"] == "Europe/Rome"
+            assert cron_cmds[1]["maxLimit"] == 5
+            assert cron_cmds[1]["immediately"] is True
+            assert cron_cmds[1]["skipIfNoWorker"] is True
+            assert cron_cmds[1]["skipMissedOnRestart"] is True
+            assert cron_cmds[1]["preventOverlap"] is True
+        finally:
+            try:
+                app.remove_cron(s1)
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                app.remove_cron(s2)
+            except Exception:  # noqa: BLE001
+                pass
+            app.queue.obliterate()
+            app.close(timeout=2.0)
 
 
 def test_trigger_manager_emits_error_on_add_failure() -> None:
-    class BoomQueue:
-        def add(self, *_a: Any, **_kw: Any) -> None:
-            raise RuntimeError("trigger add failed")
+    srv = shared_server()
+    qname = unique_queue("trig-err")
 
-    worker = EventEmitter()
-    errors: List[BaseException] = []
-    worker.on("error", errors.append)
-    mgr = TriggerManager(BoomQueue(), worker)  # type: ignore[arg-type]
-    mgr.add({"on": "a", "create": "b", "data": lambda r, j: {}})
+    def on_request(cmd: str, payload: Dict[str, Any]) -> Any:
+        if cmd == "PUSH":
+            data = payload.get("data")
+            job_name = payload.get("name") or (data.get("name") if isinstance(data, dict) else None)
+            if job_name == "b":
+                return ("reply", {"ok": False, "error": "trigger add failed"})
+        return "forward"
 
-    class StubJob:
-        name = "a"
-
-    worker.emit("completed", StubJob(), {})
-    assert len(errors) == 1 and "trigger add failed" in str(errors[0])
+    with RealTcpProxy(srv.port, on_request=on_request) as proxy:
+        app = Bunqueue(
+            qname,
+            host="127.0.0.1",
+            port=proxy.port,
+            processor=lambda _j: "ok",
+            poll_timeout_ms=100,
+            heartbeat_interval_s=0,
+        )
+        errors: List[BaseException] = []
+        app.on("error", errors.append)
+        app.trigger({"on": "a", "create": "b", "data": lambda r, j: {}})
+        try:
+            app.add("a", {"v": 1})
+            assert _wait_until(lambda: len(errors) >= 1, 5.0), errors
+            assert "trigger add failed" in str(errors[0])
+        finally:
+            app.close(timeout=5.0)
+            with Queue(qname, host="127.0.0.1", port=srv.port) as cleanup_q:
+                cleanup_q.obliterate()

@@ -24,113 +24,88 @@
 
 import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
 import { QueueManager } from '../src/application/queueManager';
-import { tcpLog } from '../src/shared/logger';
+import { TcpClient } from '../src/client/tcp/client';
+import { createTcpServer } from '../src/infrastructure/server/tcp';
+import { releaseClientJobsWithRetry } from '../src/infrastructure/server/tcp/clientRelease';
+import { shardIndex } from '../src/shared/hash';
+import type { RWLock } from '../src/shared/lock';
+import { configureLockTimeoutMs, lockTimeoutMs } from '../src/shared/lockTimeout';
 
-// Mirror of src/infrastructure/server/tcp.ts close-handler retry helper.
-async function releaseClientJobsWithRetry(
-  queueManager: QueueManager,
-  clientId: string,
-  maxRetries = 3
-): Promise<number> {
-  let lastError: Error | undefined;
-  for (let attempt = 0; attempt < maxRetries; attempt++) {
-    try {
-      return await queueManager.releaseClientJobs(clientId);
-    } catch (err) {
-      lastError = err instanceof Error ? err : new Error(String(err));
-      await Bun.sleep(100 * Math.pow(2, attempt));
+interface LockCtxView {
+  shardLocks: RWLock[];
+  clientJobs: Map<string, Set<unknown>>;
+  jobLocks: Map<unknown, unknown>;
+  jobIndex: Map<
+    unknown,
+    { type: string; shardIdx: number; queueName: string } | { type: string; queueName: string }
+  >;
+  processingShards: Map<unknown, { lastHeartbeat: number | null; startedAt: number | null }>[];
+}
+
+function getLockCtx(qm: QueueManager): LockCtxView {
+  return (
+    qm as unknown as {
+      contextFactory: { getLockContext: () => LockCtxView };
     }
-  }
-  tcpLog.error('Failed to release client jobs after retries', {
-    clientId,
-    error: lastError?.message,
-  });
-  throw lastError ?? new Error('Failed to release client jobs after retries');
+  ).contextFactory.getLockContext();
 }
 
 describe('TCP orphan recovery', () => {
   let qm: QueueManager;
+  let savedLockTimeout: number;
 
   beforeEach(() => {
+    savedLockTimeout = lockTimeoutMs();
     qm = new QueueManager();
   });
 
   afterEach(() => {
+    configureLockTimeoutMs(savedLockTimeout);
     qm.shutdown();
   });
 
-  test('releaseClientJobs clears the clientJobs map even when lock-acquisition throws', async () => {
+  test('releaseClientJobs clears the clientJobs map even when lock-acquisition times out', async () => {
     const CLIENT = 'flapping-client';
     await qm.push('q', { data: { v: 1 } });
     const job = await qm.pull('q');
     expect(job).not.toBeNull();
     qm.registerClientJob(CLIENT, job!.id);
 
-    // Force every shard lock acquire to throw — simulates persistent contention.
-    type CtxFactory = {
-      contextFactory: {
-        getLockContext: () => {
-          shardLocks: { acquireWrite: (timeoutMs: number) => Promise<unknown> }[];
-          clientJobs: Map<string, Set<unknown>>;
-        };
-      };
-    };
-    const ctx = (qm as unknown as CtxFactory).contextFactory.getLockContext();
-    const originals: Array<(t: number) => Promise<unknown>> = [];
-    for (const lock of ctx.shardLocks) {
-      originals.push(lock.acquireWrite.bind(lock));
-      lock.acquireWrite = async () => {
-        throw new Error('lock timeout');
-      };
+    const ctx = getLockCtx(qm);
+    configureLockTimeoutMs(30);
+    // Legitimately hold the real shard write lock so releaseClientJobs hits a genuine LockTimeoutError.
+    const guard = await ctx.shardLocks[shardIndex('q')].acquireWrite();
+    try {
+      await expect(qm.releaseClientJobs(CLIENT)).rejects.toThrow(
+        'Write lock acquisition timed out'
+      );
+
+      // BUG FIX: clientJobs entry MUST be cleared even though the locked phase
+      // threw. Without try/finally, this Map grew unbounded on flapping clients.
+      expect(ctx.clientJobs.has(CLIENT)).toBe(false);
+    } finally {
+      guard.release();
     }
-
-    await expect(qm.releaseClientJobs(CLIENT)).rejects.toThrow('lock timeout');
-
-    // BUG FIX: clientJobs entry MUST be cleared even though the locked phase
-    // threw. Without try/finally, this Map grew unbounded on flapping clients.
-    expect(ctx.clientJobs.has(CLIENT)).toBe(false);
-
-    // Restore for clean teardown
-    ctx.shardLocks.forEach((lock, i) => {
-      lock.acquireWrite = originals[i];
-    });
   });
 
   test('forceReleaseClientJobs clears tracking, jobLocks, and expires heartbeat+startedAt for stall recovery', async () => {
     const CLIENT = 'dead-client';
     await qm.push('q', { data: { v: 1 } });
     await qm.push('q', { data: { v: 2 } });
-    const j1 = await qm.pull('q');
-    const j2 = await qm.pull('q');
-    qm.registerClientJob(CLIENT, j1!.id);
-    qm.registerClientJob(CLIENT, j2!.id);
+    const p1 = await qm.pullWithLock('q', 'owner-1', 0, 60_000);
+    const p2 = await qm.pullWithLock('q', 'owner-2', 0, 60_000);
+    expect(p1.job).not.toBeNull();
+    expect(p2.job).not.toBeNull();
+    const j1 = p1.job!;
+    const j2 = p2.job!;
+    qm.registerClientJob(CLIENT, j1.id);
+    qm.registerClientJob(CLIENT, j2.id);
 
-    type CtxFactory = {
-      contextFactory: {
-        getLockContext: () => {
-          clientJobs: Map<string, Set<unknown>>;
-          jobLocks: Map<unknown, unknown>;
-          jobIndex: Map<
-            unknown,
-            | { type: string; shardIdx: number; queueName: string }
-            | { type: string; queueName: string }
-          >;
-          processingShards: Map<
-            unknown,
-            { lastHeartbeat: number | null; startedAt: number | null }
-          >[];
-        };
-      };
-    };
-    const ctx = (qm as unknown as CtxFactory).contextFactory.getLockContext();
-
-    // Seed lock tokens for both jobs to verify they are dropped
-    ctx.jobLocks.set(j1!.id, { token: 'tok1', expiresAt: Date.now() + 60000 });
-    ctx.jobLocks.set(j2!.id, { token: 'tok2', expiresAt: Date.now() + 60000 });
+    const ctx = getLockCtx(qm);
 
     expect(ctx.clientJobs.get(CLIENT)?.size).toBe(2);
-    expect(ctx.jobLocks.has(j1!.id)).toBe(true);
-    expect(ctx.jobLocks.has(j2!.id)).toBe(true);
+    expect(ctx.jobLocks.has(j1.id)).toBe(true);
+    expect(ctx.jobLocks.has(j2.id)).toBe(true);
 
     const touched = qm.forceReleaseClientJobs(CLIENT);
 
@@ -139,12 +114,12 @@ describe('TCP orphan recovery', () => {
 
     // Lock tokens must be dropped — otherwise verifyLock could return true
     // for an orphaned job until the lock TTL expires.
-    expect(ctx.jobLocks.has(j1!.id)).toBe(false);
-    expect(ctx.jobLocks.has(j2!.id)).toBe(false);
+    expect(ctx.jobLocks.has(j1.id)).toBe(false);
+    expect(ctx.jobLocks.has(j2.id)).toBe(false);
 
     // Both jobs should have lastHeartbeat=0 AND startedAt=0 so the stall
     // detector's gracePeriod check passes on the next eligible tick.
-    for (const j of [j1!, j2!]) {
+    for (const j of [j1, j2]) {
       const loc = ctx.jobIndex.get(j.id);
       expect(loc).toBeDefined();
       if (loc && 'shardIdx' in loc && loc.type === 'processing') {
@@ -155,52 +130,78 @@ describe('TCP orphan recovery', () => {
     }
   });
 
-  test('end-to-end: close-handler fallback recovers from persistent release failure', async () => {
+  test('end-to-end: release retry failure and lock-free forceRelease recover under real shard contention', async () => {
     const CLIENT = 'flaky-tcp-client';
+    const FALLBACK_CLIENT = 'contended-fallback-client';
     await qm.push('q', { data: { v: 1 } });
-    const job = await qm.pull('q');
-    qm.registerClientJob(CLIENT, job!.id);
-    expect(qm.getStats().active).toBe(1);
+    await qm.push('q', { data: { v: 2 } });
+    const p1 = await qm.pullWithLock('q', 'owner-a', 0, 60_000);
+    const p2 = await qm.pullWithLock('q', 'owner-b', 0, 60_000);
+    const job1 = p1.job!;
+    const job2 = p2.job!;
+    qm.registerClientJob(CLIENT, job1.id);
+    qm.registerClientJob(FALLBACK_CLIENT, job2.id);
+    expect(qm.getStats().active).toBe(2);
 
-    // Force releaseClientJobs to throw deterministically
-    const original = qm.releaseClientJobs.bind(qm);
-    (qm as unknown as { releaseClientJobs: typeof qm.releaseClientJobs }).releaseClientJobs =
-      async () => {
-        throw new Error('persistent lock contention');
-      };
+    const ctx = getLockCtx(qm);
+    configureLockTimeoutMs(30);
+    const guard = await ctx.shardLocks[shardIndex('q')].acquireWrite();
+    try {
+      // Production retry helper hits genuine Write lock timeout on the contended shard lock.
+      let retriedFailed = false;
+      await releaseClientJobsWithRetry(qm, CLIENT, 1).catch(() => {
+        retriedFailed = true;
+        qm.forceReleaseClientJobs(CLIENT);
+      });
+      expect(retriedFailed).toBe(true);
+      expect(ctx.clientJobs.has(CLIENT)).toBe(false);
 
-    // Simulate tcp.ts close handler logic
-    await releaseClientJobsWithRetry(qm, CLIENT).catch(() => {
-      qm.forceReleaseClientJobs(CLIENT);
-    });
-
-    type CtxFactory = {
-      contextFactory: {
-        getLockContext: () => {
-          clientJobs: Map<string, Set<unknown>>;
-          jobIndex: Map<
-            unknown,
-            | { type: string; shardIdx: number; queueName: string }
-            | { type: string; queueName: string }
-          >;
-          processingShards: Map<unknown, { lastHeartbeat: number | null }>[];
-        };
-      };
-    };
-    const ctx = (qm as unknown as CtxFactory).contextFactory.getLockContext();
-
-    // Map leak prevented
-    expect(ctx.clientJobs.has(CLIENT)).toBe(false);
-
-    // Heartbeat expired → stall detector will recover on next tick
-    const loc = ctx.jobIndex.get(job!.id);
-    if (loc && 'shardIdx' in loc && loc.type === 'processing') {
-      const live = ctx.processingShards[loc.shardIdx].get(job!.id);
-      expect(live?.lastHeartbeat).toBe(0);
+      // Even while the shard write lock is still held, lock-free forceReleaseClientJobs
+      // runs immediately without blocking, drops tracking + lock tokens, and expires heartbeat.
+      const touched = qm.forceReleaseClientJobs(FALLBACK_CLIENT);
+      expect(touched).toBe(1);
+      expect(ctx.clientJobs.has(FALLBACK_CLIENT)).toBe(false);
+      expect(ctx.jobLocks.has(job2.id)).toBe(false);
+      const loc = ctx.jobIndex.get(job2.id);
+      expect(loc?.type).toBe('processing');
+      if (loc && 'shardIdx' in loc && loc.type === 'processing') {
+        const live = ctx.processingShards[loc.shardIdx].get(job2.id);
+        expect(live?.lastHeartbeat).toBe(0);
+        expect(live?.startedAt).toBe(0);
+      }
+    } finally {
+      guard.release();
     }
 
-    // Restore for clean shutdown
-    (qm as unknown as { releaseClientJobs: typeof qm.releaseClientJobs }).releaseClientJobs =
-      original;
+    // Real TCP server close handler under genuine shard lock contention never leaks clientJobs.
+    const tcpQueue = 'q-tcp-close';
+    await qm.push(tcpQueue, { data: { v: 3 } });
+    const server = createTcpServer(qm, { hostname: '127.0.0.1', port: 0 });
+    const client = new TcpClient({
+      host: '127.0.0.1',
+      port: server.server.port,
+      autoReconnect: false,
+      pingInterval: 0,
+    });
+    try {
+      await client.connect();
+      const pulled = await client.send({ cmd: 'PULL', queue: tcpQueue, owner: 'tcp-owner' });
+      expect(pulled.ok).toBe(true);
+      expect(ctx.clientJobs.size).toBe(1);
+
+      // Hold the real shard write lock before abrupt client close.
+      const closeGuard = await ctx.shardLocks[shardIndex(tcpQueue)].acquireWrite();
+      try {
+        client.close();
+        const deadline = Date.now() + 2_000;
+        while (ctx.clientJobs.size > 0 && Date.now() < deadline) await Bun.sleep(10);
+        expect(ctx.clientJobs.size).toBe(0);
+      } finally {
+        closeGuard.release();
+      }
+    } finally {
+      client.close();
+      server.stop();
+    }
   });
 });

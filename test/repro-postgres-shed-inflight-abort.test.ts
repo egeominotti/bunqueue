@@ -5,175 +5,232 @@
  * stalled in the SQL pool queue, on PostgreSQL locks inside BEGIN, or in transaction retry
  * backoff must abort and roll back cleanly with ZERO ghost rows when the client signal aborts.
  */
-import { afterAll, describe, expect, test } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
 import { SQL } from 'bun';
 import { jobId } from '../src/domain/types/job';
 import { PostgresQueueManager } from '../src/application/postgresQueueManager';
 import { postgresAdvisoryLockName } from '../src/infrastructure/persistence/postgres/advisoryLocks';
 import type { PostgresContext } from '../src/infrastructure/persistence/postgres/context';
+import { resolvePostgresRuntimeConfig } from '../src/infrastructure/persistence/postgres/runtimeConfig';
 import { runPostgresTransactionWithRetry } from '../src/infrastructure/persistence/postgres/transactionRetry';
 import { handlePush, handlePushBatch } from '../src/infrastructure/server/handlers/core';
 import type { HandlerContext } from '../src/infrastructure/server/types';
-import type { ResolvedPostgresStorageConfig } from '../src/infrastructure/persistence/postgres/types';
-import { cleanupPostgresNamespace, deferred } from './support/postgres-event-race';
+import {
+  cleanupPostgresNamespace,
+  deferred,
+  postgresManagerStore,
+} from './support/postgres-event-race';
+import { createPgError, wrapRealPgWithFaultProxy } from './support/real-pg-fault-proxy';
 
 const postgresUrl = Bun.env.BUNQUEUE_TEST_POSTGRES_URL;
-const namespaces: string[] = [];
 
-function pgLockTimeoutError(): Error & { sqlState: string; errno: string } {
-  const err = new Error('canceling statement due to lock timeout') as Error & {
-    sqlState: string;
-    errno: string;
-  };
-  err.sqlState = '55P03';
-  err.errno = '55P03';
-  return err;
-}
-
-function makeFakeContext(beginImpl: (fn: (tx: unknown) => Promise<unknown>) => Promise<unknown>) {
-  const ctx: PostgresContext = {
-    sql: { begin: beginImpl } as unknown as SQL,
-    config: {
-      url: 'postgres://unused',
-      namespace: 'repro-inflight-abort',
-      brokerId: 'broker-abort',
-      brokerSessionId: 'session-1',
+function makeRealContext(sql: SQL, namespace: string): PostgresContext {
+  return {
+    sql,
+    config: resolvePostgresRuntimeConfig({
+      url: postgresUrl!,
+      namespace,
+      brokerId: `broker-abort-${crypto.randomUUID().slice(0, 8)}`,
       poolSize: 2,
-      leaseDurationMs: 30_000,
-      pollIntervalMs: 100,
-      statementTimeoutMs: 30_000,
       lockTimeoutMs: 100,
-      idleTransactionTimeoutMs: 30_000,
-      maxConcurrentOperations: 16,
-      maxQueuedOperations: 128,
-      maxSnapshotJobs: 10_000,
-      maxSnapshotPayloadBytes: 64 * 1024 * 1024,
-      maxCompletedPayloadBytes: 16 * 1024 * 1024,
-      maxQueueEvents: 100,
-      maxMetricDataPoints: 60,
-      maxCompletedJobs: 1000,
-      maxJobResults: 1000,
-    } as ResolvedPostgresStorageConfig,
+    }),
   };
-  return ctx;
 }
 
 describe('runPostgresTransactionWithRetry AbortSignal cancellation', () => {
-  test('rejects pre-aborted signal without calling sql.begin', async () => {
+  test.skipIf(!postgresUrl)('rejects pre-aborted signal without calling sql.begin', async () => {
+    const namespace = `repro-pg-preabort-${Date.now()}-${crypto.randomUUID()}`;
+    const realSql = new SQL(postgresUrl!, { max: 2 });
     let beginCalls = 0;
-    const ctx = makeFakeContext(async (fn) => {
-      beginCalls++;
-      return await fn({});
-    });
-    const controller = new AbortController();
-    controller.abort();
-
-    await expect(
-      runPostgresTransactionWithRetry(ctx, async () => 'ghost', { signal: controller.signal })
-    ).rejects.toThrow(/aborted/i);
-    expect(beginCalls).toBe(0);
-  });
-
-  test('aborts after pool/begin stall before executing operation callback', async () => {
-    const enteredBegin = deferred<undefined>();
-    const releaseBegin = deferred<undefined>();
-    let opCalls = 0;
-    const ctx = makeFakeContext(async (fn) => {
-      enteredBegin.resolve(undefined);
-      await releaseBegin.promise;
-      return await fn({});
-    });
-    const controller = new AbortController();
-
-    const pending = runPostgresTransactionWithRetry(
-      ctx,
-      async () => {
-        opCalls++;
-        return 'ghost';
+    const { sql, queries } = wrapRealPgWithFaultProxy(realSql, {
+      onBegin: () => {
+        beginCalls++;
+        return 'forward';
       },
-      { signal: controller.signal }
-    );
-    await enteredBegin.promise;
-    controller.abort();
-    releaseBegin.resolve(undefined);
-
-    await expect(pending).rejects.toThrow(/aborted/i);
-    expect(opCalls).toBe(0);
-  });
-
-  test('aborts promptly during retry backoff without running a second attempt', async () => {
-    let attempts = 0;
-    const failedFirst = deferred<undefined>();
-    const ctx = makeFakeContext(async () => {
-      attempts++;
-      if (attempts === 1) {
-        failedFirst.resolve(undefined);
-        throw pgLockTimeoutError();
-      }
-      return 'ghost';
     });
-    const controller = new AbortController();
-
-    const pending = runPostgresTransactionWithRetry(ctx, async () => 'ghost', {
-      maxAttempts: 5,
-      signal: controller.signal,
-    });
-    await failedFirst.promise;
-    controller.abort();
-
-    await expect(pending).rejects.toThrow(/aborted/i);
-    expect(attempts).toBe(1);
-  });
-
-  test('pre-aborted PUSH and PUSHB short-circuit before dependency DB lookups', async () => {
+    const ctx = makeRealContext(sql, namespace);
     const controller = new AbortController();
     controller.abort();
-    let depLookupCalls = 0;
-    const ctx = {
-      connectionSignal: controller.signal,
-      queueManager: {
-        findMissingDependenciesDurable: async () => {
-          depLookupCalls++;
-          return [];
+
+    try {
+      await expect(
+        runPostgresTransactionWithRetry(ctx, async () => 'ghost', { signal: controller.signal })
+      ).rejects.toThrow(/aborted/i);
+      expect(beginCalls).toBe(0);
+      expect(queries.length).toBe(0);
+    } finally {
+      await realSql.close({ timeout: 5 });
+    }
+  });
+
+  test.skipIf(!postgresUrl)(
+    'aborts after pool/begin stall before executing operation callback',
+    async () => {
+      const namespace = `repro-pg-begin-stall-${Date.now()}-${crypto.randomUUID()}`;
+      const realSql = new SQL(postgresUrl!, { max: 2 });
+      const enteredBegin = deferred<undefined>();
+      const releaseBegin = deferred<undefined>();
+      let opCalls = 0;
+      const { sql } = wrapRealPgWithFaultProxy(realSql, {
+        onBegin: () => {
+          enteredBegin.resolve(undefined);
+          return { beforeWait: releaseBegin.promise };
         },
-      },
-    } as unknown as HandlerContext;
+      });
+      const ctx = makeRealContext(sql, namespace);
+      const controller = new AbortController();
 
-    const pushRes = await handlePush(
-      { cmd: 'PUSH', queue: 'q', data: { v: 1 }, dependsOn: ['dep-1'] },
-      ctx,
-      'r1'
-    );
-    const batchRes = await handlePushBatch(
-      { cmd: 'PUSHB', queue: 'q', jobs: [{ data: { v: 1 }, dependsOn: [jobId('dep-1')] }] },
-      ctx,
-      'r2'
-    );
-    expect(pushRes.ok).toBe(false);
-    expect(batchRes.ok).toBe(false);
-    expect(depLookupCalls).toBe(0);
-  });
+      try {
+        const pending = runPostgresTransactionWithRetry(
+          ctx,
+          async () => {
+            opCalls++;
+            return 'ghost';
+          },
+          { signal: controller.signal }
+        );
+        await enteredBegin.promise;
+        controller.abort();
+        releaseBegin.resolve(undefined);
+
+        await expect(pending).rejects.toThrow(/aborted/i);
+        expect(opCalls).toBe(0);
+      } finally {
+        releaseBegin.resolve(undefined);
+        await realSql.close({ timeout: 5 });
+      }
+    }
+  );
+
+  test.skipIf(!postgresUrl)(
+    'aborts promptly during retry backoff without running a second attempt',
+    async () => {
+      const namespace = `repro-pg-retry-abort-${Date.now()}-${crypto.randomUUID()}`;
+      const realSql = new SQL(postgresUrl!, { max: 2 });
+      let attempts = 0;
+      const failedFirst = deferred<undefined>();
+      const { sql } = wrapRealPgWithFaultProxy(realSql, {
+        onBegin: () => {
+          attempts++;
+          if (attempts === 1) {
+            failedFirst.resolve(undefined);
+            return {
+              throwError: createPgError(
+                'canceling statement due to lock timeout',
+                '55P03',
+                '55P03'
+              ),
+            };
+          }
+          return 'forward';
+        },
+      });
+      const ctx = makeRealContext(sql, namespace);
+      const controller = new AbortController();
+
+      try {
+        const pending = runPostgresTransactionWithRetry(ctx, async () => 'ghost', {
+          maxAttempts: 5,
+          signal: controller.signal,
+        });
+        await failedFirst.promise;
+        controller.abort();
+
+        await expect(pending).rejects.toThrow(/aborted/i);
+        expect(attempts).toBe(1);
+      } finally {
+        await realSql.close({ timeout: 5 });
+      }
+    }
+  );
+
+  test.skipIf(!postgresUrl)(
+    'pre-aborted PUSH and PUSHB short-circuit before dependency DB lookups',
+    async () => {
+      const namespace = `repro-pg-handler-abort-${Date.now()}-${crypto.randomUUID()}`;
+      const manager = new PostgresQueueManager({
+        postgres: {
+          url: postgresUrl!,
+          namespace,
+          brokerId: `handler-abort-${crypto.randomUUID().slice(0, 8)}`,
+          poolSize: 2,
+          pollIntervalMs: 60_000,
+        },
+      });
+      const store = postgresManagerStore(manager);
+      const origSql = store.context.sql;
+
+      try {
+        await manager.waitUntilReady();
+
+        const { sql: faultSql, queries } = wrapRealPgWithFaultProxy(origSql);
+        store.context.sql = faultSql;
+
+        const controller = new AbortController();
+        controller.abort();
+        const abortedCtx: HandlerContext = {
+          queueManager: manager,
+          authTokens: new Set(),
+          authenticated: true,
+          clientId: 'repro-abort-client',
+          connectionSignal: controller.signal,
+        };
+
+        const pushRes = await handlePush(
+          { cmd: 'PUSH', queue: 'q', data: { v: 1 }, dependsOn: ['dep-1'] },
+          abortedCtx,
+          'r1'
+        );
+        const batchRes = await handlePushBatch(
+          { cmd: 'PUSHB', queue: 'q', jobs: [{ data: { v: 1 }, dependsOn: [jobId('dep-1')] }] },
+          abortedCtx,
+          'r2'
+        );
+        expect(pushRes.ok).toBe(false);
+        expect(batchRes.ok).toBe(false);
+        const depLookupsAfterAbort = queries.filter(
+          (q) => q.includes('bunqueue_jobs') || q.includes('bunqueue_completions')
+        );
+        expect(depLookupsAfterAbort).toHaveLength(0);
+
+        // Contrast with an active signal: dependency lookup reaches real PostgreSQL.
+        const activeCtx: HandlerContext = {
+          queueManager: manager,
+          authTokens: new Set(),
+          authenticated: true,
+          clientId: 'repro-active-client',
+          connectionSignal: new AbortController().signal,
+        };
+        const activeRes = await handlePush(
+          { cmd: 'PUSH', queue: 'q', data: { v: 2 }, dependsOn: ['missing-dep-1'] },
+          activeCtx,
+          'r3'
+        );
+        expect(activeRes.ok).toBe(false);
+        const depLookupsActive = queries.filter(
+          (q) => q.includes('bunqueue_jobs') || q.includes('bunqueue_completions')
+        );
+        expect(depLookupsActive.length).toBeGreaterThan(0);
+      } finally {
+        store.context.sql = origSql;
+        await manager.shutdownPostgres();
+        await cleanupPostgresNamespace(postgresUrl!, namespace);
+      }
+    }
+  );
 });
 
-describe.if(Boolean(postgresUrl))(
-  'In-flight PostgreSQL PUSH / PUSHB / PUSHF abort cleanly with 0 ghost rows',
-  () => {
-    afterAll(async () => {
-      if (!postgresUrl) return;
-      for (const ns of namespaces) {
-        await cleanupPostgresNamespace(postgresUrl, ns);
-      }
-    });
-
-    test('non-saturated in-flight push, pushBatch, and pushFlow stalled on real PG locks roll back with 0 ghost rows on abort', async () => {
+describe('In-flight PostgreSQL PUSH / PUSHB / PUSHF abort cleanly with 0 ghost rows', () => {
+  test.skipIf(!postgresUrl)(
+    'non-saturated in-flight push, pushBatch, and pushFlow stalled on real PG locks roll back with 0 ghost rows on abort',
+    async () => {
       const namespace = `repro-pg-inflight-abort-${Date.now()}-${crypto.randomUUID()}`;
-      namespaces.push(namespace);
       const queue = 'inflight-abort-q';
       const manager = new PostgresQueueManager({
         postgres: {
           url: postgresUrl!,
           namespace,
-          brokerId: 'repro-inflight-broker',
+          brokerId: `repro-inflight-${crypto.randomUUID().slice(0, 8)}`,
           poolSize: 4,
           pollIntervalMs: 50,
           leaseDurationMs: 30_000,
@@ -284,7 +341,8 @@ describe.if(Boolean(postgresUrl))(
           blocker.close({ timeout: 5 }),
           inspector.close({ timeout: 5 }),
         ]);
+        await cleanupPostgresNamespace(postgresUrl!, namespace);
       }
-    });
-  }
-);
+    }
+  );
+});

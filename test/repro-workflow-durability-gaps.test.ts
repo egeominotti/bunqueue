@@ -1,18 +1,63 @@
 import { afterEach, describe, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { QueueManager } from '../src/application/queueManager';
+import { closeAllSharedPools, Queue } from '../src/client';
+import { shutdownManager } from '../src/client/manager';
 import { Engine, Workflow } from '../src/client/workflow';
-import { resetClock, setClock, simulatedClock } from '../src/client/workflow/clock';
-import { scheduleTimeoutCheck } from '../src/client/workflow/waitFor';
+import {
+  resetClock,
+  setClock,
+  simulatedClock,
+  type TimerHandle,
+} from '../src/client/workflow/clock';
+import { clearTimers, scheduleTimeoutCheck } from '../src/client/workflow/waitFor';
 import type { Execution } from '../src/client/workflow/types';
 import { workflowDefinitionHash } from '../src/client/workflow/workflowDefinition';
+import { createTcpServer } from '../src/infrastructure/server/tcp';
+import { RealTcpFaultProxy, type ProxyAction } from './support/real-tcp-fault-proxy';
 import { waitForWorkflowState } from './workflowTestUtils';
 
 let engine: Engine | undefined;
+const cleanups: Array<() => void | Promise<void>> = [];
 
 afterEach(async () => {
   resetClock();
   await engine?.close(true);
   engine = undefined;
+  while (cleanups.length > 0) await cleanups.pop()?.();
+  shutdownManager();
+  closeAllSharedPools();
 });
+
+function createTcpFaultHarness(
+  onRequest: (cmd: string, payload: Record<string, unknown>) => ProxyAction
+) {
+  const qm = new QueueManager();
+  const server = createTcpServer(qm, { hostname: '127.0.0.1', port: 0 });
+  const proxy = new RealTcpFaultProxy({
+    upstreamPort: server.server.port,
+    onRequest: (cmd, payload) => onRequest(cmd, payload),
+  });
+  const dir = mkdtempSync(join(tmpdir(), 'bq-wf-durability-'));
+  cleanups.push(() => {
+    proxy.stop();
+    server.stop();
+    qm.shutdown();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  return { qm, server, proxy, dataPath: join(dir, 'wf.db') };
+}
+
+async function waitUntil(predicate: () => boolean, timeoutMs = 3_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await Bun.sleep(5);
+  }
+  throw new Error(`waitUntil timed out after ${timeoutMs}ms`);
+}
 
 describe('workflow durability invariants', () => {
   test('recover completes rollback left between failure persistence and unwind', async () => {
@@ -57,40 +102,47 @@ describe('workflow durability invariants', () => {
     const workflow = new Workflow('atomic-start').step('only', () => ({ ok: true }), {
       retry: 1,
     });
-    engine = new Engine({ embedded: true });
+    const harness = createTcpFaultHarness((cmd) =>
+      cmd === 'PUSH' ? { reply: { ok: false, error: 'queue unavailable' } } : 'forward'
+    );
+    engine = new Engine({
+      embedded: false,
+      connection: { host: '127.0.0.1', port: harness.proxy.port },
+      dataPath: harness.dataPath,
+      queueName: `__wf:atomic-start:${Bun.randomUUIDv7()}`,
+    });
     engine.register(workflow);
-    const target = internals(engine);
-    const originalAdd = target.queue.add;
-    target.queue.add = async () => {
-      throw new Error('queue unavailable');
-    };
 
     await expect(engine.start(workflow.name, {})).rejects.toThrow('queue unavailable');
-    target.queue.add = originalAdd;
 
-    expect(target.store.list(workflow.name)).toEqual([]);
+    expect(engine.listExecutions(workflow.name)).toEqual([]);
   });
 
   test('a failed child enqueue leaves no orphaned child execution', async () => {
     const child = new Workflow('atomic-child').step('only', () => ({ ok: true }), { retry: 1 });
     const parent = new Workflow('atomic-parent').subWorkflow(child.name, () => ({}));
-    engine = new Engine({ embedded: true });
+    const harness = createTcpFaultHarness((cmd, payload) => {
+      if (cmd === 'PUSH') {
+        const data = payload.data as { workflowName?: string } | undefined;
+        if (data?.workflowName === child.name) {
+          return { reply: { ok: false, error: 'child queue unavailable' } };
+        }
+      }
+      return 'forward';
+    });
+    engine = new Engine({
+      embedded: false,
+      connection: { host: '127.0.0.1', port: harness.proxy.port },
+      dataPath: harness.dataPath,
+      queueName: `__wf:atomic-child:${Bun.randomUUIDv7()}`,
+    });
     engine.register(child);
     engine.register(parent);
 
-    const target = internals(engine);
-    const originalAdd = target.queue.add;
-    target.queue.add = async (...args) => {
-      const data = args[1] as { workflowName?: string } | undefined;
-      if (data?.workflowName === child.name) throw new Error('child queue unavailable');
-      return originalAdd.apply(target.queue, args);
-    };
-
     const run = await engine.start(parent.name, {});
     expect((await waitForWorkflowState(engine, run.id, 'failed', 5_000))?.state).toBe('failed');
-    target.queue.add = originalAdd;
 
-    expect(target.store.list(child.name)).toEqual([]);
+    expect(engine.listExecutions(child.name)).toEqual([]);
   }, 15_000);
 
   test('recovery adopts a child created before the parent claim was persisted', async () => {
@@ -218,20 +270,27 @@ describe('workflow durability invariants', () => {
         },
         { retry: 1 }
       );
-    engine = new Engine({ embedded: true });
+    let rejectPushError: string | null = null;
+    const harness = createTcpFaultHarness((cmd) =>
+      cmd === 'PUSH' && rejectPushError !== null
+        ? { reply: { ok: false, error: rejectPushError } }
+        : 'forward'
+    );
+    engine = new Engine({
+      embedded: false,
+      connection: { host: '127.0.0.1', port: harness.proxy.port },
+      dataPath: harness.dataPath,
+      queueName: `__wf:atomic-signal:${Bun.randomUUIDv7()}`,
+    });
     engine.register(workflow);
     const run = await engine.start(workflow.name, {});
     expect((await waitForWorkflowState(engine, run.id, 'waiting', 5_000))?.state).toBe('waiting');
 
-    const target = internals(engine);
-    const originalAdd = target.queue.add;
-    target.queue.add = async () => {
-      throw new Error('resume enqueue unavailable');
-    };
+    rejectPushError = 'resume enqueue unavailable';
     await expect(engine.signal(run.id, 'approval', { accepted: true })).rejects.toThrow(
       'resume enqueue unavailable'
     );
-    target.queue.add = originalAdd;
+    rejectPushError = null;
 
     expect(engine.getExecution(run.id)?.state).toBe('waiting');
     await engine.recover();
@@ -338,20 +397,33 @@ describe('workflow durability invariants', () => {
   });
 
   test('a timeout enqueue failure retains a retry timer', async () => {
+    let attempts = 0;
+    const harness = createTcpFaultHarness((cmd) => {
+      if (cmd === 'PUSH') {
+        attempts++;
+        if (attempts === 1) {
+          return { reply: { ok: false, error: 'temporary queue failure' } };
+        }
+      }
+      return 'forward';
+    });
+    const queue = new Queue(`__wf:timer-retry:${Bun.randomUUIDv7()}`, {
+      embedded: false,
+      connection: { host: '127.0.0.1', port: harness.proxy.port },
+      defaultJobOptions: { removeOnComplete: true, durable: true },
+    });
+    const timers = new Map<string, TimerHandle>();
+    cleanups.push(() => {
+      clearTimers(timers);
+      queue.close();
+    });
+
     const sim = simulatedClock(77);
     setClock(sim);
-    let attempts = 0;
-    const timers = new Map();
-    const queue = {
-      async add() {
-        attempts++;
-        if (attempts === 1) throw new Error('temporary queue failure');
-      },
-    };
 
     scheduleTimeoutCheck(
       {
-        queue: queue as never,
+        queue,
         timers,
         assertActive: () => undefined,
         isActive: () => true,
@@ -361,15 +433,20 @@ describe('workflow durability invariants', () => {
       0,
       5
     );
+    const initialTimer = timers.get('timer-retry');
+    expect(initialTimer).toBeDefined();
+
     sim.advance(5);
-    await Promise.resolve();
-    await Promise.resolve();
+    await waitUntil(() => timers.has('timer-retry') && timers.get('timer-retry') !== initialTimer);
 
     expect(timers.has('timer-retry')).toBe(true);
+    expect(attempts).toBe(1);
+
     sim.advance(5_000);
-    await Promise.resolve();
-    await Promise.resolve();
+    await waitUntil(() => !timers.has('timer-retry'));
+
     expect(attempts).toBe(2);
+    expect((await queue.getJobCounts()).waiting).toBe(1);
   });
 });
 
@@ -377,9 +454,6 @@ interface WorkflowInternals {
   store: {
     save(execution: Execution): void;
     list(workflowName?: string): Execution[];
-  };
-  queue: {
-    add: (...args: unknown[]) => Promise<unknown>;
   };
 }
 

@@ -5,10 +5,11 @@
 
 import { describe, expect, test } from 'bun:test';
 import { Bunqueue } from '../src/bunqueue/bunqueue.js';
-import type { Connection } from '../src/connection.js';
 import { Job } from '../src/job.js';
+import { Queue } from '../src/queue.js';
 import { Worker } from '../src/worker.js';
 import { buildPullCommand, buildRegisterCommand, type WorkerOptions } from '../src/worker-types.js';
+import { getSharedBrokerPort, startRealTcpProxy, uniqueQueue } from './real-tcp-proxy.js';
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const noop = async () => 'ok';
@@ -103,33 +104,48 @@ describe('legacy Worker name validation & wire framing', () => {
   });
 
   test('live Worker loop sends workerName on RegisterWorker and PULLB only when named', async () => {
-    const capture = async (opts: WorkerOptions) => {
-      const worker = make({ pollTimeoutMs: 0, heartbeatIntervalS: 0, ...opts });
-      const registers: Array<Record<string, unknown>> = [];
-      const pulls: Array<Record<string, unknown>> = [];
-      (worker.connection as unknown as { call: Connection['call'] }).call = (async (
-        cmd: Record<string, unknown>
-      ) => {
-        if (cmd.cmd === 'RegisterWorker') registers.push(cmd);
-        if (cmd.cmd === 'PULLB') {
-          pulls.push(cmd);
-          return { ok: true, jobs: [], tokens: [] };
-        }
-        return { ok: true };
-      }) as Connection['call'];
+    const brokerPort = await getSharedBrokerPort();
+    const capture = async (opts: WorkerOptions, verifyProcessedBy = false) => {
+      const proxy = await startRealTcpProxy({ upstreamPort: brokerPort });
+      const qName = uniqueQueue('worker-name');
+      const queue = new Queue(qName, { host: '127.0.0.1', port: brokerPort });
+      const worker = new Worker(qName, noop, {
+        host: '127.0.0.1',
+        port: proxy.port,
+        autorun: false,
+        pollTimeoutMs: 50,
+        heartbeatIntervalS: 0,
+        ...opts,
+      });
       worker.run();
       try {
-        await waitFor(() => registers.length >= 1 && pulls.length >= 1);
-        return { register: registers[0], pull: pulls[0], workerId: worker.workerId };
+        await worker.waitUntilReady();
+        let processedBy: string | undefined;
+        if (verifyProcessedBy) {
+          const added = await queue.add('check-processed-by', { ok: true });
+          await queue.waitForJob(added.id, 3000);
+          processedBy = (await queue.getJob(added.id))?.processedBy;
+        }
+        await waitFor(
+          () =>
+            proxy.commands.some((c) => c.cmd === 'RegisterWorker') &&
+            proxy.commands.some((c) => c.cmd === 'PULLB')
+        );
+        const register = proxy.commands.find((c) => c.cmd === 'RegisterWorker')!.payload;
+        const pull = proxy.commands.find((c) => c.cmd === 'PULLB')!.payload;
+        return { register, pull, workerId: worker.workerId, processedBy };
       } finally {
         await worker.close(true);
+        queue.close();
+        await proxy.close();
       }
     };
 
-    const named = await capture({ name: '  live-worker  ' });
+    const named = await capture({ name: '  live-worker  ' }, true);
     expect(named.register.name).toBe('live-worker');
     expect(named.pull.workerName).toBe('live-worker');
     expect(named.pull.owner).toBe(named.workerId);
+    expect(named.processedBy).toBe('live-worker');
 
     const unnamed = await capture({});
     expect(unnamed.register.name).toBe(unnamed.workerId);

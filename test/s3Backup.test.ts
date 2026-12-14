@@ -6,6 +6,7 @@
 import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { unlink } from 'fs/promises';
+import type { S3Client } from 'bun';
 import { validateConfig, DEFAULTS } from '../src/infrastructure/backup/s3BackupConfig';
 import type { S3BackupConfig, BackupMetadata } from '../src/infrastructure/backup/s3BackupConfig';
 import {
@@ -15,53 +16,7 @@ import {
   cleanupOldBackups,
 } from '../src/infrastructure/backup/s3BackupOperations';
 import { S3BackupManager } from '../src/infrastructure/backup/s3Backup';
-import type { S3Client } from 'bun';
-
-// --- Mock S3 Client ---
-
-function createMockS3Client() {
-  const storage = new Map<string, Uint8Array>();
-
-  const client = {
-    file(key: string) {
-      return {
-        async write(data: Uint8Array | string, _opts?: { type?: string }) {
-          storage.set(
-            key,
-            typeof data === 'string' ? new TextEncoder().encode(data) : new Uint8Array(data)
-          );
-        },
-        async exists() {
-          return storage.has(key);
-        },
-        async arrayBuffer() {
-          const d = storage.get(key);
-          if (!d) throw new Error(`Not found: ${key}`);
-          return d.buffer.slice(d.byteOffset, d.byteOffset + d.byteLength);
-        },
-        async json() {
-          const d = storage.get(key);
-          if (!d) throw new Error(`Not found: ${key}`);
-          return JSON.parse(new TextDecoder().decode(d));
-        },
-      };
-    },
-    async delete(key: string) {
-      storage.delete(key);
-    },
-    async list(opts: { prefix?: string; maxKeys?: number }) {
-      const contents: { key: string; size: number; lastModified: Date }[] = [];
-      for (const [k, v] of storage) {
-        if (opts.prefix && !k.startsWith(opts.prefix)) continue;
-        contents.push({ key: k, size: v.byteLength, lastModified: new Date() });
-      }
-      return { contents: opts.maxKeys ? contents.slice(0, opts.maxKeys) : contents };
-    },
-    _storage: storage,
-  };
-
-  return client as unknown as S3Client & { _storage: Map<string, Uint8Array> };
-}
+import { startLocalS3Server, type LocalS3Server } from './support/real-s3-server';
 
 // --- Helpers ---
 
@@ -74,7 +29,20 @@ function tmpPath(name: string): string {
   return p;
 }
 
-function cfg(overrides: Partial<S3BackupConfig> = {}): S3BackupConfig {
+async function cleanupTempFiles(): Promise<void> {
+  for (const f of tempFiles) {
+    for (const suffix of ['', '-wal', '-shm']) {
+      try {
+        await unlink(`${f}${suffix}`);
+      } catch {
+        /* ok */
+      }
+    }
+  }
+  tempFiles = [];
+}
+
+function baseCfg(overrides: Partial<S3BackupConfig> = {}): S3BackupConfig {
   return {
     enabled: true,
     accessKeyId: 'test-key',
@@ -93,38 +61,38 @@ function cfg(overrides: Partial<S3BackupConfig> = {}): S3BackupConfig {
 
 describe('S3 Backup Config', () => {
   test('validates correct config', () => {
-    const r = validateConfig(cfg());
+    const r = validateConfig(baseCfg());
     expect(r.valid).toBe(true);
     expect(r.errors).toHaveLength(0);
   });
 
   test('rejects missing accessKeyId', () => {
-    const r = validateConfig(cfg({ accessKeyId: '' }));
+    const r = validateConfig(baseCfg({ accessKeyId: '' }));
     expect(r.valid).toBe(false);
     expect(r.errors).toContain('S3_ACCESS_KEY_ID is required');
   });
 
   test('rejects missing secretAccessKey', () => {
-    const r = validateConfig(cfg({ secretAccessKey: '' }));
+    const r = validateConfig(baseCfg({ secretAccessKey: '' }));
     expect(r.valid).toBe(false);
     expect(r.errors).toContain('S3_SECRET_ACCESS_KEY is required');
   });
 
   test('rejects missing bucket', () => {
-    const r = validateConfig(cfg({ bucket: '' }));
+    const r = validateConfig(baseCfg({ bucket: '' }));
     expect(r.valid).toBe(false);
     expect(r.errors).toContain('S3_BUCKET is required');
   });
 
   test('rejects missing databasePath', () => {
-    const r = validateConfig(cfg({ databasePath: '' }));
+    const r = validateConfig(baseCfg({ databasePath: '' }));
     expect(r.valid).toBe(false);
     expect(r.errors).toContain('Database path is required');
   });
 
   test('reports all errors at once', () => {
     const r = validateConfig(
-      cfg({ accessKeyId: '', secretAccessKey: '', bucket: '', databasePath: '' })
+      baseCfg({ accessKeyId: '', secretAccessKey: '', bucket: '', databasePath: '' })
     );
     expect(r.valid).toBe(false);
     expect(r.errors).toHaveLength(4);
@@ -139,11 +107,13 @@ describe('S3 Backup Config', () => {
 });
 
 describe('performBackup', () => {
-  let client: ReturnType<typeof createMockS3Client>;
+  let s3Server: LocalS3Server;
+  let client: S3Client;
   let dbPath: string;
 
-  beforeEach(async () => {
-    client = createMockS3Client();
+  beforeEach(() => {
+    s3Server = startLocalS3Server();
+    client = s3Server.createClient();
     dbPath = tmpPath('backup');
     const db = new Database(dbPath);
     db.run('CREATE TABLE t (id INTEGER)');
@@ -151,18 +121,12 @@ describe('performBackup', () => {
   });
 
   afterEach(async () => {
-    for (const f of tempFiles) {
-      try {
-        await unlink(f);
-      } catch {
-        /* ok */
-      }
-    }
-    tempFiles = [];
+    await s3Server.stop();
+    await cleanupTempFiles();
   });
 
   test('creates backup successfully', async () => {
-    const result = await performBackup(cfg({ databasePath: dbPath }), client);
+    const result = await performBackup(s3Server.createConfig(dbPath), client);
     expect(result.success).toBe(true);
     expect(result.key).toMatch(/^backups\/bunqueue-.*\.db$/);
     expect(result.size).toBeGreaterThan(0);
@@ -170,13 +134,13 @@ describe('performBackup', () => {
   });
 
   test('uploads compressed data + metadata to S3', async () => {
-    await performBackup(cfg({ databasePath: dbPath }), client);
-    expect(client._storage.size).toBe(2);
+    await performBackup(s3Server.createConfig(dbPath), client);
+    expect(s3Server.objects.size).toBe(2);
 
-    const metaKey = [...client._storage.keys()].find((k) => k.endsWith('.meta.json'))!;
+    const metaKey = [...s3Server.objects.keys()].find((k) => k.endsWith('.meta.json'))!;
     expect(metaKey).toBeDefined();
 
-    const meta = (await (client.file(metaKey) as any).json()) as BackupMetadata;
+    const meta = (await client.file(metaKey).json()) as BackupMetadata;
     expect(meta.timestamp).toBeDefined();
     expect(meta.version).toBeDefined();
     expect(meta.size).toBeGreaterThan(0);
@@ -187,18 +151,23 @@ describe('performBackup', () => {
 
   // A missing database file: s3-backup-concurrent.test.ts.
   test('uses configured prefix', async () => {
-    const result = await performBackup(cfg({ databasePath: dbPath, prefix: 'custom/' }), client);
+    const result = await performBackup(
+      s3Server.createConfig(dbPath, { prefix: 'custom/' }),
+      client
+    );
     expect(result.success).toBe(true);
     expect(result.key).toMatch(/^custom\/bunqueue-/);
   });
 });
 
 describe('listBackups', () => {
-  let client: ReturnType<typeof createMockS3Client>;
+  let s3Server: LocalS3Server;
+  let client: S3Client;
   let dbPath: string;
 
-  beforeEach(async () => {
-    client = createMockS3Client();
+  beforeEach(() => {
+    s3Server = startLocalS3Server();
+    client = s3Server.createClient();
     dbPath = tmpPath('list');
     const db = new Database(dbPath);
     db.run('CREATE TABLE t (id INTEGER)');
@@ -206,22 +175,16 @@ describe('listBackups', () => {
   });
 
   afterEach(async () => {
-    for (const f of tempFiles) {
-      try {
-        await unlink(f);
-      } catch {
-        /* ok */
-      }
-    }
-    tempFiles = [];
+    await s3Server.stop();
+    await cleanupTempFiles();
   });
 
   test('returns empty array when no backups', async () => {
-    expect(await listBackups(cfg({ databasePath: dbPath }), client)).toHaveLength(0);
+    expect(await listBackups(s3Server.createConfig(dbPath), client)).toHaveLength(0);
   });
 
   test('lists backups and filters .meta.json', async () => {
-    const c = cfg({ databasePath: dbPath });
+    const c = s3Server.createConfig(dbPath);
     await performBackup(c, client);
     await Bun.sleep(5);
     await performBackup(c, client);
@@ -237,11 +200,13 @@ describe('listBackups', () => {
 });
 
 describe('restoreBackup', () => {
-  let client: ReturnType<typeof createMockS3Client>;
+  let s3Server: LocalS3Server;
+  let client: S3Client;
   let dbPath: string;
 
-  beforeEach(async () => {
-    client = createMockS3Client();
+  beforeEach(() => {
+    s3Server = startLocalS3Server();
+    client = s3Server.createClient();
     dbPath = tmpPath('restore-src');
     // Create a real SQLite database so restore validation passes
     const db = new Database(dbPath);
@@ -251,23 +216,17 @@ describe('restoreBackup', () => {
   });
 
   afterEach(async () => {
-    for (const f of tempFiles) {
-      try {
-        await unlink(f);
-      } catch {
-        /* ok */
-      }
-    }
-    tempFiles = [];
+    await s3Server.stop();
+    await cleanupTempFiles();
   });
 
   test('restores backup with correct content', async () => {
-    const c = cfg({ databasePath: dbPath });
+    const c = s3Server.createConfig(dbPath);
     const backup = await performBackup(c, client);
     expect(backup.success).toBe(true);
 
     const restorePath = tmpPath('restore-target');
-    const result = await restoreBackup(backup.key!, cfg({ databasePath: restorePath }), client);
+    const result = await restoreBackup(backup.key!, s3Server.createConfig(restorePath), client);
     expect(result.success).toBe(true);
     expect(result.size).toBeGreaterThan(0);
 
@@ -279,34 +238,36 @@ describe('restoreBackup', () => {
   });
 
   test('fails when backup not found', async () => {
-    const result = await restoreBackup('nonexistent.db', cfg({ databasePath: dbPath }), client);
+    const result = await restoreBackup('nonexistent.db', s3Server.createConfig(dbPath), client);
     expect(result.success).toBe(false);
     expect(result.error).toContain('Backup not found');
   });
 
   test('detects checksum mismatch', async () => {
-    const c = cfg({ databasePath: dbPath });
+    const c = s3Server.createConfig(dbPath);
     const backup = await performBackup(c, client);
 
     // Corrupt metadata checksum
     const metaKey = `${backup.key}.meta.json`;
-    const meta = (await (client.file(metaKey) as any).json()) as BackupMetadata;
+    const meta = (await client.file(metaKey).json()) as BackupMetadata;
     meta.checksum = 'aaaa'.repeat(16);
-    await (client.file(metaKey) as any).write(JSON.stringify(meta));
+    await client.file(metaKey).write(JSON.stringify(meta));
 
     const restorePath = tmpPath('restore-corrupt');
-    const result = await restoreBackup(backup.key!, cfg({ databasePath: restorePath }), client);
+    const result = await restoreBackup(backup.key!, s3Server.createConfig(restorePath), client);
     expect(result.success).toBe(false);
     expect(result.error).toContain('checksum mismatch');
   });
 });
 
 describe('cleanupOldBackups', () => {
-  let client: ReturnType<typeof createMockS3Client>;
+  let s3Server: LocalS3Server;
+  let client: S3Client;
   let dbPath: string;
 
-  beforeEach(async () => {
-    client = createMockS3Client();
+  beforeEach(() => {
+    s3Server = startLocalS3Server();
+    client = s3Server.createClient();
     dbPath = tmpPath('cleanup');
     const db = new Database(dbPath);
     db.run('CREATE TABLE t (id INTEGER)');
@@ -314,18 +275,12 @@ describe('cleanupOldBackups', () => {
   });
 
   afterEach(async () => {
-    for (const f of tempFiles) {
-      try {
-        await unlink(f);
-      } catch {
-        /* ok */
-      }
-    }
-    tempFiles = [];
+    await s3Server.stop();
+    await cleanupTempFiles();
   });
 
   test('keeps backups within retention limit', async () => {
-    const c = cfg({ databasePath: dbPath, retention: 5 });
+    const c = s3Server.createConfig(dbPath, { retention: 5 });
     await performBackup(c, client);
     await Bun.sleep(5);
     await performBackup(c, client);
@@ -338,14 +293,14 @@ describe('cleanupOldBackups', () => {
 
   // Deleting the oldest backups beyond retention: s3-backup-concurrent.test.ts.
   test('deletes metadata alongside backups', async () => {
-    const c = cfg({ databasePath: dbPath, retention: 1 });
+    const c = s3Server.createConfig(dbPath, { retention: 1 });
     await performBackup(c, client);
     await Bun.sleep(5);
     await performBackup(c, client);
 
-    expect(client._storage.size).toBe(4); // 2 .db + 2 .meta.json
+    expect(s3Server.objects.size).toBe(4); // 2 .db + 2 .meta.json
     await cleanupOldBackups(c, client);
-    expect(client._storage.size).toBe(2); // 1 .db + 1 .meta.json
+    expect(s3Server.objects.size).toBe(2); // 1 .db + 1 .meta.json
   });
 });
 

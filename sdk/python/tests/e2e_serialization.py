@@ -7,6 +7,7 @@ import struct
 import msgpack
 
 from harness import Server, test, unique_name
+from tests.real_tcp_proxy import RealTcpProxy
 
 from bunqueue import Connection, Queue, SerializationError
 from bunqueue.transport import encode_command
@@ -76,35 +77,23 @@ def serialization_preserves_supported_containers_and_shared_values(
 
 @test
 def serialization_rejection_precedes_pending_registration_and_write(
-    _server: Server,
+    server: Server,
 ) -> None:
-    class SinkSocket:
-        def __init__(self) -> None:
-            self.write_count = 0
-
-        def sendall(self, _frame: bytes) -> None:
-            self.write_count += 1
-
-        def shutdown(self, _how: int) -> None:
-            pass
-
-        def close(self) -> None:
-            pass
-
-    sink = SinkSocket()
-    connection = Connection(command_timeout=0.01)
-    connection._connected = True
-    connection._sock = sink
-    cyclic = []
-    cyclic.append(cyclic)
-    try:
+    with RealTcpProxy(server.port) as proxy:
+        connection = Connection(host="127.0.0.1", port=proxy.port, command_timeout=2.0)
+        cyclic: list = []
+        cyclic.append(cyclic)
         try:
-            connection._send({"cmd": "Ping", "payload": cyclic})
-        except SerializationError:
-            pass
-        else:
-            raise AssertionError("cyclic payload was accepted")
-        assert not connection._pending
-        assert sink.write_count == 0
-    finally:
-        connection.close()
+            connection.connect()
+            before = len(proxy.commands)
+            try:
+                connection.call({"cmd": "Ping", "payload": cyclic})
+            except SerializationError:
+                pass
+            else:
+                raise AssertionError("cyclic payload was accepted")
+            assert not connection._pending
+            assert len(proxy.commands) == before
+            assert connection.ping() is True
+        finally:
+            connection.close()

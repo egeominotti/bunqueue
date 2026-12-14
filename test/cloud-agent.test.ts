@@ -5,10 +5,14 @@
  */
 
 import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
+import { QueueManager } from '../src/application/queueManager';
 import { CircuitBreaker } from '../src/infrastructure/cloud/circuitBreaker';
 import { SnapshotBuffer } from '../src/infrastructure/cloud/buffer';
+import { CloudAgent } from '../src/infrastructure/cloud/cloudAgent';
 import { loadCloudConfig } from '../src/infrastructure/cloud/config';
+import { redactData } from '../src/infrastructure/cloud/redact';
 import type { CloudConfig, CloudSnapshot } from '../src/infrastructure/cloud/types';
+import { decodeMessagePack } from '../src/shared/msgpack';
 
 // ─── Config ───────────────────────────────────────────────────────
 
@@ -292,7 +296,7 @@ describe('SnapshotBuffer', () => {
   });
 });
 
-// ─── HTTP Sender with mock server ─────────────────────────────────
+// ─── HTTP Sender with local ingest server ─────────────────────────
 
 describe('HttpSender', () => {
   let server: ReturnType<typeof Bun.serve> | null = null;
@@ -458,37 +462,99 @@ describe('HttpSender', () => {
 // ─── CloudAgent redaction ─────────────────────────────────────────
 
 describe('CloudAgent redaction', () => {
-  test('redacts specified fields', async () => {
-    // Access the private method via prototype for testing
-    const { CloudAgent } = await import('../src/infrastructure/cloud/cloudAgent');
-
-    // Create a minimal mock to test redactData
-    const agent = Object.create(CloudAgent.prototype);
-    agent.config = { redactFields: ['email', 'password'] };
-
+  test('redactData redacts specified fields and preserves untouched fields', () => {
     const data = { email: 'test@test.com', password: 'secret', name: 'John' };
-    const redacted = agent.redactData(data) as Record<string, unknown>;
+    const redacted = redactData(data, ['email', 'password']) as Record<string, unknown>;
 
     expect(redacted.email).toBe('[REDACTED]');
     expect(redacted.password).toBe('[REDACTED]');
     expect(redacted.name).toBe('John');
   });
 
-  test('returns data unchanged when no redact fields', async () => {
-    const { CloudAgent } = await import('../src/infrastructure/cloud/cloudAgent');
-    const agent = Object.create(CloudAgent.prototype);
-    agent.config = { redactFields: [] };
-
+  test('redactData returns data unchanged when no redact fields are configured', () => {
     const data = { email: 'test@test.com' };
-    expect(agent.redactData(data)).toBe(data); // Same reference
+    expect(redactData(data, [])).toBe(data);
   });
 
-  test('handles null/undefined data', async () => {
-    const { CloudAgent } = await import('../src/infrastructure/cloud/cloudAgent');
-    const agent = Object.create(CloudAgent.prototype);
-    agent.config = { redactFields: ['email'] };
+  test('redactData handles null and undefined data safely', () => {
+    expect(redactData(null, ['email'])).toBeNull();
+    expect(redactData(undefined, ['email'])).toBeUndefined();
+  });
 
-    expect(agent.redactData(null)).toBeNull();
-    expect(agent.redactData(undefined)).toBeUndefined();
+  test('real CloudAgent redacts job data in snapshots and ingested payloads sent to local server', async () => {
+    const ingested: CloudSnapshot[] = [];
+    const ingestServer = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      fetch: async (req) => {
+        const raw = Buffer.from(await req.arrayBuffer());
+        const encoding = req.headers.get('content-encoding');
+        const buf = encoding === 'zstd' ? Buffer.from(await Bun.zstdDecompress(raw)) : raw;
+        ingested.push(decodeMessagePack<CloudSnapshot>(buf));
+        return new Response('ok', { status: 200 });
+      },
+    });
+    const qm = new QueueManager();
+    const baseConfig: CloudConfig = {
+      url: `http://127.0.0.1:${ingestServer.port}`,
+      apiKey: 'dk_test_123',
+      signingSecret: null,
+      instanceId: 'redact-test-inst',
+      instanceName: 'redact-test',
+      intervalMs: 15000,
+      includeJobData: true,
+      redactFields: ['email', 'password'],
+      eventFilter: [],
+      bufferSize: 10,
+      circuitBreakerThreshold: 5,
+      circuitBreakerResetMs: 60000,
+      useWebSocket: false,
+      useHttp: true,
+      remoteCommands: false,
+      dataPath: null,
+    };
+    const agent = new CloudAgent(qm, baseConfig);
+    const unredactedAgent = new CloudAgent(qm, { ...baseConfig, redactFields: [] });
+
+    try {
+      await qm.push('pii-queue', {
+        data: { email: 'test@test.com', password: 'secret', name: 'John' },
+      });
+
+      const directSnapshot = await agent.getSnapshot();
+      const directJob = directSnapshot.recentJobs.find((j) => j.queue === 'pii-queue');
+      expect(directJob?.data).toEqual({
+        email: '[REDACTED]',
+        password: '[REDACTED]',
+        name: 'John',
+      });
+
+      const unredactedSnapshot = await unredactedAgent.getSnapshot();
+      const unredactedJob = unredactedSnapshot.recentJobs.find((j) => j.queue === 'pii-queue');
+      expect(unredactedJob?.data).toEqual({
+        email: 'test@test.com',
+        password: 'secret',
+        name: 'John',
+      });
+
+      // Start the real agent so it pushes an HTTP snapshot to the local ingest server
+      agent.start();
+      const deadline = Date.now() + 2_000;
+      while (ingested.length === 0 && Date.now() < deadline) {
+        await Bun.sleep(10);
+      }
+      expect(ingested.length).toBeGreaterThanOrEqual(1);
+      const ingestedJob = ingested[0]!.recentJobs.find((j) => j.queue === 'pii-queue');
+      expect(ingestedJob?.data).toEqual({
+        email: '[REDACTED]',
+        password: '[REDACTED]',
+        name: 'John',
+      });
+    } finally {
+      await agent.stop();
+      await unredactedAgent.stop();
+      qm.shutdown();
+      ingestServer.stop(true);
+    }
   });
 });

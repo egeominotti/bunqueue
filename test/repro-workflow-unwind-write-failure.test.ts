@@ -30,10 +30,70 @@
  * an operator can act on, and the original write error still reaches the caller.
  */
 
-import { describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { runCompensation } from '../src/client/workflow/compensator';
+import { WorkflowEmitter } from '../src/client/workflow/emitter';
+import { WorkflowStore } from '../src/client/workflow/store';
 import { Workflow } from '../src/client/workflow';
 import type { Execution } from '../src/client/workflow/types';
+
+const stores: WorkflowStore[] = [];
+const tempDirs: string[] = [];
+
+afterEach(() => {
+  while (stores.length > 0) stores.pop()?.close();
+  while (tempDirs.length > 0) rmSync(tempDirs.pop()!, { recursive: true, force: true });
+});
+
+function createTempStore(prefix: string): WorkflowStore {
+  const dir = mkdtempSync(join(tmpdir(), `bq-wf-unwind-${prefix}-`));
+  tempDirs.push(dir);
+  const store = new WorkflowStore(join(dir, 'wf.db'));
+  stores.push(store);
+  return store;
+}
+
+/** Fail the Nth compensating-state UPDATE on workflow_executions inside SQLite. */
+function failNthCompensatingUpdate(
+  store: WorkflowStore,
+  targetWrite: number,
+  message = 'SQLITE_BUSY: database is locked'
+): void {
+  const db = store.getDatabase();
+  db.run('CREATE TEMP TABLE IF NOT EXISTS _wf_fault_writes (n INTEGER NOT NULL)');
+  db.run('DELETE FROM _wf_fault_writes');
+  db.run('INSERT INTO _wf_fault_writes (n) VALUES (0)');
+  db.run(`
+    CREATE TEMP TRIGGER _wf_fail_nth_update
+    BEFORE UPDATE ON workflow_executions
+    WHEN NEW.state = 'compensating' AND (SELECT n FROM _wf_fault_writes LIMIT 1) = ${targetWrite - 1}
+    BEGIN
+      SELECT RAISE(ABORT, '${message}');
+    END;
+  `);
+  db.run(`
+    CREATE TEMP TRIGGER _wf_count_update
+    AFTER UPDATE ON workflow_executions
+    WHEN NEW.state = 'compensating'
+    BEGIN
+      UPDATE _wf_fault_writes SET n = n + 1;
+    END;
+  `);
+}
+
+/** Fail every UPDATE on workflow_executions inside SQLite. */
+function failAllUpdates(store: WorkflowStore, message = 'SQLITE_BUSY: database is locked'): void {
+  store.getDatabase().run(`
+    CREATE TEMP TRIGGER _wf_fail_all_updates
+    BEFORE UPDATE ON workflow_executions
+    BEGIN
+      SELECT RAISE(ABORT, '${message}');
+    END;
+  `);
+}
 
 /** A run that failed with three reversible steps behind it, ready to be unwound. */
 function failedRun(name: string): Execution {
@@ -63,16 +123,11 @@ describe('a failing store write mid-unwind leaves the run actionable', () => {
       .step('c', async () => ({}), { retry: 1, compensate: async () => void refunds.push('c') });
 
     const exec = failedRun('wf-write');
-    let writes = 0;
-    const store = {
-      update() {
-        writes++;
-        // Write 1 is the `compensating` transition, write 2 records `c`. The third,
-        // which would record `b`, is the one the database refuses.
-        if (writes === 3) throw new Error('SQLITE_BUSY: database is locked');
-      },
-      get: () => exec,
-    } as never;
+    const store = createTempStore('wf-write');
+    store.save(exec);
+    // Write 1 is the `compensating` transition, write 2 records `c`. The third,
+    // which would record `b`, is the one the database refuses.
+    failNthCompensatingUpdate(store, 3);
 
     let threw: unknown;
     try {
@@ -89,6 +144,7 @@ describe('a failing store write mid-unwind leaves the run actionable', () => {
     ).not.toBe('compensating');
     expect(exec.state).toBe('compensation-stuck');
     expect(exec.rollbackStatus).toBe('stuck');
+    expect(store.get(exec.id)?.state).toBe('compensation-stuck');
   });
 
   test('it stops at the first unpersisted outcome instead of running more reversals', async () => {
@@ -99,14 +155,9 @@ describe('a failing store write mid-unwind leaves the run actionable', () => {
       .step('c', async () => ({}), { retry: 1, compensate: async () => void refunds.push('c') });
 
     const exec = failedRun('wf-stop');
-    let writes = 0;
-    const store = {
-      update() {
-        writes++;
-        if (writes === 3) throw new Error('SQLITE_BUSY: database is locked');
-      },
-      get: () => exec,
-    } as never;
+    const store = createTempStore('wf-stop');
+    store.save(exec);
+    failNthCompensatingUpdate(store, 3);
 
     await runCompensation(exec, wf, store, null, new Map([['wf-stop', wf]])).catch(() => {});
 
@@ -125,13 +176,15 @@ describe('a failing store write mid-unwind leaves the run actionable', () => {
       .step('c', async () => ({}), { retry: 1, compensate: async () => void refunds.push('c') });
 
     const exec = failedRun('wf-ok');
-    const store = { update() {}, get: () => exec } as never;
+    const store = createTempStore('wf-ok');
+    store.save(exec);
 
     await runCompensation(exec, wf, store, null, new Map([['wf-ok', wf]]));
 
     expect(refunds).toEqual(['c', 'b', 'a']);
     expect(exec.state).toBe('failed');
     expect(exec.rollbackStatus).toBe('completed');
+    expect(store.get(exec.id)?.rollbackStatus).toBe('completed');
   });
 });
 
@@ -152,14 +205,9 @@ describe('the compensating transition write is guarded too', () => {
       .step('b', async () => ({}), { retry: 1, compensate: async () => void refunds.push('b') });
 
     const exec = failedRun('wf-first');
-    let writes = 0;
-    const store = {
-      update() {
-        writes++;
-        if (writes === 1) throw new Error('SQLITE_BUSY: database is locked');
-      },
-      get: () => exec,
-    } as never;
+    const store = createTempStore('wf-first');
+    store.save(exec);
+    failNthCompensatingUpdate(store, 1);
 
     let threw: unknown;
     try {
@@ -176,6 +224,7 @@ describe('the compensating transition write is guarded too', () => {
       'the run must be parked so resumeCompensation and abandonCompensation are available'
     ).toBe('compensation-stuck');
     expect(exec.rollbackStatus).toBe('stuck');
+    expect(store.get(exec.id)?.state).toBe('compensation-stuck');
   });
 });
 
@@ -193,12 +242,12 @@ describe('a pass that could not record its own transition decides nothing', () =
     // decide anything when it could not write its own first byte, and the event would
     // send an operator after the wrong cause.
     const events: string[] = [];
-    const emitter = {
-      emitWorkflow: () => {},
-      emitStep: (type: string, _id: string, _wf: string, step: string) => {
-        events.push(`${type}:${step}`);
-      },
-    } as never;
+    const emitter = new WorkflowEmitter();
+    emitter.onAny((event) => {
+      if ('stepName' in event) {
+        events.push(`${event.type}:${event.stepName}`);
+      }
+    });
 
     // `gone` is not declared by this workflow, so it is the vanished case.
     const wf = new Workflow('wf-quiet').step('kept', async () => ({}), {
@@ -219,12 +268,9 @@ describe('a pass that could not record its own transition decides nothing', () =
       createdAt: 0,
       updatedAt: 0,
     };
-    const store = {
-      update() {
-        throw new Error('SQLITE_BUSY: database is locked');
-      },
-      get: () => exec,
-    } as never;
+    const store = createTempStore('wf-quiet');
+    store.save(exec);
+    failAllUpdates(store);
 
     let threw: unknown;
     try {

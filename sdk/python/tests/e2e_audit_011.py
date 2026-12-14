@@ -5,42 +5,37 @@ from __future__ import annotations
 import time
 
 from harness import Server, test, unique_name, wait_until
+from tests.real_tcp_proxy import RealTcpProxy
 
 from bunqueue import Connection, FlowProducer, Queue, Worker
 from bunqueue.errors import BunqueueError, CommandError, CommandTimeoutError, SerializationError
 
 
 @test
-def test_outgoing_frame_rejects_protocol_oversize(_server: Server) -> None:
+def test_outgoing_frame_rejects_protocol_oversize(server: Server) -> None:
     """An oversized command must fail before it is registered or written."""
     import bunqueue.transport as transport_module
 
-    class SinkSocket:
-        def sendall(self, _frame: bytes) -> None:
-            pass
-
-        def shutdown(self, _how: int) -> None:
-            pass
-
-        def close(self) -> None:
-            pass
-
     original_limit = transport_module.MAX_FRAME_SIZE
-    transport_module.MAX_FRAME_SIZE = 32
-    conn = Connection(command_timeout=0.01)
-    conn._connected = True
-    conn._sock = SinkSocket()  # type: ignore[assignment]
-    try:
-        raised = False
+    with RealTcpProxy(server.port) as proxy:
+        conn = Connection(host="127.0.0.1", port=proxy.port, command_timeout=2.0)
         try:
-            conn._send({"cmd": "Ping", "blob": "x" * 128})
-        except SerializationError:
-            raised = True
-        assert raised, "oversized frame must raise SerializationError before write"
-        assert not conn._pending, "rejected frame must not leak a pending future"
-    finally:
-        transport_module.MAX_FRAME_SIZE = original_limit
-        conn.close()
+            conn.connect()
+            before_cmds = len(proxy.commands)
+            transport_module.MAX_FRAME_SIZE = 32
+            raised = False
+            try:
+                conn.call({"cmd": "Ping", "blob": "x" * 128})
+            except SerializationError:
+                raised = True
+            assert raised, "oversized frame must raise SerializationError before write"
+            assert not conn._pending, "rejected frame must not leak a pending future"
+            assert len(proxy.commands) == before_cmds, "oversized frame reached the wire"
+            transport_module.MAX_FRAME_SIZE = original_limit
+            assert conn.ping() is True
+        finally:
+            transport_module.MAX_FRAME_SIZE = original_limit
+            conn.close()
 
 
 @test

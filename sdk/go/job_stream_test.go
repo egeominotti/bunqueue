@@ -1,37 +1,36 @@
 package bunqueue
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
 	"math"
-	"net"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 )
 
-func writeFakeFrame(conn net.Conn, payload map[string]any) error {
-	encoded, err := encodeFrame(payload)
-	if err != nil {
-		return err
+func encodePayloadsToStreamBytes(t *testing.T, payloads ...map[string]any) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	for _, payload := range payloads {
+		encoded, err := encodeFrame(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var hdr [4]byte
+		binary.BigEndian.PutUint32(hdr[:], uint32(len(encoded)))
+		buf.Write(hdr[:])
+		buf.Write(encoded)
 	}
-	frame := make([]byte, 4+len(encoded))
-	binary.BigEndian.PutUint32(frame[:4], uint32(len(encoded)))
-	copy(frame[4:], encoded)
-	_, err = conn.Write(frame)
-	return err
+	return buf.Bytes()
 }
 
 func TestJobStreamValidationZeroIO(t *testing.T) {
-	var frames atomic.Int64
-	broker := startFakeBroker(t, func(_ int64, _ map[string]any, _ net.Conn) (map[string]any, bool) {
-		frames.Add(1)
-		return map[string]any{"ok": true, "data": map[string]any{}}, false
-	})
-	conn := NewConnection(Options{Host: "127.0.0.1", Port: broker.port})
+	proxy := startRealTCPProxy(t, shared.port, nil, nil)
+	conn := NewConnection(Options{Host: "127.0.0.1", Port: proxy.port})
 	defer conn.Close()
 	job := newJob(map[string]any{"id": "job-1"}, conn, "tok-1")
 
@@ -151,71 +150,29 @@ func TestJobStreamValidationZeroIO(t *testing.T) {
 		}
 	})
 
-	if got := frames.Load(); got != 0 {
+	if got := len(proxy.Commands()); got != 0 {
 		t.Fatalf("validation failures sent %d wire frames, want 0", got)
 	}
 }
 
 func TestJobStreamAndGetJobStreamWireProtocol(t *testing.T) {
-	var mu sync.Mutex
-	var cmds []map[string]any
-	var seq atomic.Int64
+	direct := testQueue(t, "stream-wire")
+	j1ID, tok1 := pullActiveLease(t, direct, "j-tok")
+	j2ID, _ := pullActiveLease(t, direct, "j-notok")
+	emptyID, _ := pullActiveLease(t, direct, "empty-job")
 
-	broker := startFakeBroker(t, func(_ int64, cmd map[string]any, _ net.Conn) (map[string]any, bool) {
-		mu.Lock()
-		cmds = append(cmds, cmd)
-		mu.Unlock()
-		switch asString(cmd["cmd"]) {
-		case "StreamChunk":
-			s := seq.Add(1)
-			return map[string]any{
-				"ok": true,
-				"data": map[string]any{
-					"seq":       s,
-					"event":     asString(cmd["event"]),
-					"timestamp": int64(1700000000000) + s,
-				},
-			}, false
-		case "GetJobStream":
-			if asString(cmd["id"]) == "empty-job" {
-				return map[string]any{
-					"ok": true,
-					"data": map[string]any{
-						"chunks":    []any{},
-						"closed":    false,
-						"state":     "active",
-						"truncated": false,
-					},
-				}, false
-			}
-			return map[string]any{
-				"ok": true,
-				"data": map[string]any{
-					"chunks": []any{
-						map[string]any{"seq": 2, "event": "token", "data": "world", "timestamp": float64(1700000000002)},
-					},
-					"closed":    true,
-					"state":     "completed",
-					"result":    "Hello world",
-					"truncated": true,
-				},
-			}, false
-		default:
-			return map[string]any{"ok": true}, false
-		}
-	})
-
-	queue := NewQueue("stream-wire", Options{Host: "127.0.0.1", Port: broker.port})
+	proxy := startRealTCPProxy(t, shared.port, nil, nil)
+	queue := NewQueue(direct.Name, Options{Host: "127.0.0.1", Port: proxy.port})
 	defer queue.Close()
 
 	// Job with token: default event, explicit trimmed event, nil payload, boundary payloads (including < > &)
-	jobWithTok := newJob(map[string]any{"id": "j-tok"}, queue.Connection, "lease-abc")
+	jobWithTok := newJob(map[string]any{"id": j1ID}, queue.Connection, tok1)
 	r1, err := jobWithTok.Stream("hello")
 	if err != nil {
 		t.Fatalf("Stream default failed: %v", err)
 	}
-	if r1.Seq != 1 || r1.Event != "chunk" || r1.Timestamp != 1700000000001 {
-		t.Fatalf("r1 = %+v, want seq=1 event=chunk ts=1700000000001", r1)
+	if r1.Seq != 1 || r1.Event != "chunk" || r1.Timestamp <= 0 {
+		t.Fatalf("r1 = %+v, want seq=1 event=chunk ts>0", r1)
 	}
 
 	r2, err := jobWithTok.Stream(nil, "  token  ")
@@ -233,13 +190,20 @@ func TestJobStreamAndGetJobStreamWireProtocol(t *testing.T) {
 	}
 
 	// Job without token must omit "token" key on wire.
-	jobNoTok := newJob(map[string]any{"id": "j-notok"}, queue.Connection, "")
+	jobNoTok := newJob(map[string]any{"id": j2ID}, queue.Connection, "")
 	if _, err := jobNoTok.Stream(map[string]any{"n": 1}); err != nil {
 		t.Fatalf("Stream without token failed: %v", err)
 	}
 
+	// Complete j1 via direct connection so GetJobStream sees real completed closure metadata.
+	if _, err := direct.Connection.Call(map[string]any{
+		"cmd": "ACK", "id": j1ID, "token": tok1, "result": "Hello world",
+	}); err != nil {
+		t.Fatalf("ACK j1 failed: %v", err)
+	}
+
 	// GetJobStream default (omits limit) and with AfterSeq + Limit
-	emptySnap, err := queue.GetJobStream("empty-job")
+	emptySnap, err := queue.GetJobStream(emptyID)
 	if err != nil {
 		t.Fatalf("GetJobStream empty failed: %v", err)
 	}
@@ -247,19 +211,18 @@ func TestJobStreamAndGetJobStreamWireProtocol(t *testing.T) {
 		t.Fatalf("emptySnap = %+v, want non-nil empty Chunks, Closed=false, State=active", emptySnap)
 	}
 
-	snap, err := queue.GetJobStream("j-tok", GetJobStreamOptions{AfterSeq: 1, Limit: 25})
+	snap, err := queue.GetJobStream(j1ID, GetJobStreamOptions{AfterSeq: 1, Limit: 25})
 	if err != nil {
 		t.Fatalf("GetJobStream replay failed: %v", err)
 	}
-	if !snap.Closed || snap.State != "completed" || snap.Result != "Hello world" || !snap.Truncated {
+	if !snap.Closed || snap.State != "completed" || snap.Result != "Hello world" {
 		t.Fatalf("snap = %+v", snap)
 	}
-	if len(snap.Chunks) != 1 || snap.Chunks[0].Seq != 2 || snap.Chunks[0].Event != "token" || snap.Chunks[0].Data != "world" || snap.Chunks[0].Timestamp != 1700000000002 {
+	if len(snap.Chunks) != 2 || snap.Chunks[0].Seq != 2 || snap.Chunks[0].Event != "token" || snap.Chunks[0].Data != nil || snap.Chunks[1].Seq != 3 || snap.Chunks[1].Data != exactHTML {
 		t.Fatalf("snap.Chunks = %+v", snap.Chunks)
 	}
 
-	mu.Lock()
-	defer mu.Unlock()
+	cmds := proxy.Commands()
 	if len(cmds) != 6 {
 		t.Fatalf("captured %d commands, want 6", len(cmds))
 	}
@@ -267,7 +230,7 @@ func TestJobStreamAndGetJobStreamWireProtocol(t *testing.T) {
 	if _, hasData := cmds[1]["data"]; !hasData || cmds[1]["data"] != nil {
 		t.Fatalf("cmds[1] must preserve explicit nil data, got %#v", cmds[1])
 	}
-	if asString(cmds[1]["token"]) != "lease-abc" || asString(cmds[1]["event"]) != "token" {
+	if asString(cmds[1]["token"]) != tok1 || asString(cmds[1]["event"]) != "token" {
 		t.Fatalf("cmds[1] token/event mismatch: %#v", cmds[1])
 	}
 	// Check empty token omitted
@@ -288,75 +251,82 @@ func TestJobStreamAndGetJobStreamWireProtocol(t *testing.T) {
 
 func TestQueueStreamJobWireMonotonicAuthCancelAndErrors(t *testing.T) {
 	t.Run("monotonic dedup, early frames before ACK, auth, and best-effort UnsubscribeJobStream", func(t *testing.T) {
+		authSrv := newTestServer(map[string]string{"AUTH_TOKENS": "secret-tok"})
+		if err := authSrv.start(); err != nil {
+			t.Fatalf("auth server start failed: %v", err)
+		}
+		defer authSrv.stop()
+
 		var mu sync.Mutex
 		var sawAuth, sawSub, sawUnsub bool
 		var subAfterSeq int
 
-		broker := startFakeBroker(t, func(_ int64, cmd map[string]any, conn net.Conn) (map[string]any, bool) {
-			switch asString(cmd["cmd"]) {
+		proxy := startRealTCPProxy(t, authSrv.port, func(cmd string, req map[string]any) proxyAction {
+			switch cmd {
 			case "Auth":
 				mu.Lock()
-				sawAuth = asString(cmd["token"]) == "secret-tok"
+				sawAuth = asString(req["token"]) == "secret-tok"
 				mu.Unlock()
-				return map[string]any{"ok": true}, false
+				return proxyAction{kind: proxyForward}
 			case "SubscribeJobStream":
 				mu.Lock()
 				sawSub = true
-				subAfterSeq = asInt(cmd["afterSeq"])
+				subAfterSeq = asInt(req["afterSeq"])
 				mu.Unlock()
-				// Send an early chunk frame BEFORE the SubscribeJobStream ACK!
-				_ = writeFakeFrame(conn, map[string]any{
-					"type":  "stream",
-					"jobId": "job-42",
-					"chunk": map[string]any{"seq": 2, "event": "token", "data": "two", "timestamp": int64(200)},
-				})
-				// Send the ACK
-				_ = writeFakeFrame(conn, map[string]any{
-					"ok":    true,
-					"reqId": cmd["reqId"],
-					"data":  map[string]any{"subscribed": true, "id": "job-42", "closed": false},
-				})
-				// Send noise: unrelated event, wrong jobId, duplicate seq=2, out-of-order seq=1, valid seq=3, then streamEnd
-				_ = writeFakeFrame(conn, map[string]any{"type": "event", "eventType": "progress"})
-				_ = writeFakeFrame(conn, map[string]any{
-					"type":  "stream",
-					"jobId": "other-job",
-					"chunk": map[string]any{"seq": 99, "event": "token", "data": "wrong", "timestamp": int64(999)},
-				})
-				_ = writeFakeFrame(conn, map[string]any{
-					"type":  "stream",
-					"jobId": "job-42",
-					"chunk": map[string]any{"seq": 2, "event": "token", "data": "dup", "timestamp": int64(201)},
-				})
-				_ = writeFakeFrame(conn, map[string]any{
-					"type":  "stream",
-					"jobId": "job-42",
-					"chunk": map[string]any{"seq": 1, "event": "token", "data": "old", "timestamp": int64(100)},
-				})
-				_ = writeFakeFrame(conn, map[string]any{
-					"type":  "stream",
-					"jobId": "job-42",
-					"chunk": map[string]any{"seq": 3, "event": "token", "data": "three", "timestamp": int64(300)},
-				})
-				_ = writeFakeFrame(conn, map[string]any{
-					"type":      "streamEnd",
-					"jobId":     "job-42",
-					"state":     "completed",
-					"result":    "done-val",
-					"truncated": true,
-				})
-				return nil, false
+				// Wire-protocol injection: early chunk BEFORE ACK, unrelated event, wrong jobId,
+				// duplicate seq=2, out-of-order seq=1, valid seq=3, then streamEnd.
+				raw := encodePayloadsToStreamBytes(t,
+					map[string]any{
+						"type":  "stream",
+						"jobId": "job-42",
+						"chunk": map[string]any{"seq": 2, "event": "token", "data": "two", "timestamp": int64(200)},
+					},
+					map[string]any{
+						"ok":    true,
+						"reqId": req["reqId"],
+						"data":  map[string]any{"subscribed": true, "id": "job-42", "closed": false},
+					},
+					map[string]any{"type": "event", "eventType": "progress"},
+					map[string]any{
+						"type":  "stream",
+						"jobId": "other-job",
+						"chunk": map[string]any{"seq": 99, "event": "token", "data": "wrong", "timestamp": int64(999)},
+					},
+					map[string]any{
+						"type":  "stream",
+						"jobId": "job-42",
+						"chunk": map[string]any{"seq": 2, "event": "token", "data": "dup", "timestamp": int64(201)},
+					},
+					map[string]any{
+						"type":  "stream",
+						"jobId": "job-42",
+						"chunk": map[string]any{"seq": 1, "event": "token", "data": "old", "timestamp": int64(100)},
+					},
+					map[string]any{
+						"type":  "stream",
+						"jobId": "job-42",
+						"chunk": map[string]any{"seq": 3, "event": "token", "data": "three", "timestamp": int64(300)},
+					},
+					map[string]any{
+						"type":      "streamEnd",
+						"jobId":     "job-42",
+						"state":     "completed",
+						"result":    "done-val",
+						"truncated": true,
+					},
+				)
+				return proxyAction{kind: proxyRawBytes, rawBytes: raw}
 			case "UnsubscribeJobStream":
 				mu.Lock()
-				sawUnsub = asString(cmd["id"]) == "job-42"
+				sawUnsub = asString(req["id"]) == "job-42"
 				mu.Unlock()
-				return map[string]any{"ok": true}, false
+				return proxyAction{kind: proxyForward}
 			default:
-				return map[string]any{"ok": true}, false
+				return proxyAction{kind: proxyForward}
 			}
-		})
+		}, nil)
 
-		queue := NewQueue("stream-sub", Options{Host: "127.0.0.1", Port: broker.port, Token: "secret-tok"})
+		queue := NewQueue(uniqueName("stream-sub"), Options{Host: "127.0.0.1", Port: proxy.port, Token: "secret-tok"})
 		defer queue.Close()
 
 		eventsCh, errCh := queue.StreamJob(context.Background(), "job-42", StreamJobOptions{AfterSeq: 1})
@@ -388,37 +358,29 @@ func TestQueueStreamJobWireMonotonicAuthCancelAndErrors(t *testing.T) {
 	})
 
 	t.Run("context cancel unblocks live read, sends UnsubscribeJobStream, and closes socket", func(t *testing.T) {
+		direct := testQueue(t, "stream-cancel")
+		jobID, tok := pullActiveLease(t, direct, "job-live")
+		activeJob := newJob(map[string]any{"id": jobID}, direct.Connection, tok)
+		if _, err := activeJob.Stream("first", "token"); err != nil {
+			t.Fatal(err)
+		}
+
 		unsubCh := make(chan string, 1)
-		broker := startFakeBroker(t, func(_ int64, cmd map[string]any, conn net.Conn) (map[string]any, bool) {
-			switch asString(cmd["cmd"]) {
-			case "SubscribeJobStream":
-				_ = writeFakeFrame(conn, map[string]any{
-					"ok":    true,
-					"reqId": cmd["reqId"],
-					"data":  map[string]any{"subscribed": true, "id": "job-live", "closed": false},
-				})
-				_ = writeFakeFrame(conn, map[string]any{
-					"type":  "stream",
-					"jobId": "job-live",
-					"chunk": map[string]any{"seq": 1, "event": "token", "data": "first", "timestamp": int64(10)},
-				})
-				return nil, false
-			case "UnsubscribeJobStream":
+		proxy := startRealTCPProxy(t, shared.port, func(cmd string, req map[string]any) proxyAction {
+			if cmd == "UnsubscribeJobStream" {
 				select {
-				case unsubCh <- asString(cmd["id"]):
+				case unsubCh <- asString(req["id"]):
 				default:
 				}
-				return map[string]any{"ok": true}, false
-			default:
-				return map[string]any{"ok": true}, false
 			}
-		})
+			return proxyAction{kind: proxyForward}
+		}, nil)
 
-		queue := NewQueue("stream-cancel", Options{Host: "127.0.0.1", Port: broker.port})
+		queue := NewQueue(direct.Name, Options{Host: "127.0.0.1", Port: proxy.port})
 		defer queue.Close()
 
 		ctx, cancel := context.WithCancel(context.Background())
-		eventsCh, errCh := queue.StreamJob(ctx, "job-live")
+		eventsCh, errCh := queue.StreamJob(ctx, jobID)
 		first, ok := <-eventsCh
 		if !ok || first.Type != "chunk" || first.Seq != 1 || first.Data != "first" {
 			t.Fatalf("first event = (%+v, %v)", first, ok)
@@ -433,8 +395,8 @@ func TestQueueStreamJobWireMonotonicAuthCancelAndErrors(t *testing.T) {
 		}
 		select {
 		case gotID := <-unsubCh:
-			if gotID != "job-live" {
-				t.Fatalf("UnsubscribeJobStream id = %q, want job-live", gotID)
+			if gotID != jobID {
+				t.Fatalf("UnsubscribeJobStream id = %q, want %q", gotID, jobID)
 			}
 		case <-time.After(2 * time.Second):
 			t.Fatal("broker did not receive UnsubscribeJobStream on context cancel")
@@ -442,39 +404,31 @@ func TestQueueStreamJobWireMonotonicAuthCancelAndErrors(t *testing.T) {
 	})
 
 	t.Run("context cancel during full event channel backpressure exits without deadlock", func(t *testing.T) {
+		direct := testQueue(t, "stream-backpressure")
+		jobID, tok := pullActiveLease(t, direct, "job-burst")
+		activeJob := newJob(map[string]any{"id": jobID}, direct.Connection, tok)
+		for i := 1; i <= 64; i++ {
+			if _, err := activeJob.Stream(i, "token"); err != nil {
+				t.Fatal(err)
+			}
+		}
+
 		unsubCh := make(chan string, 1)
-		broker := startFakeBroker(t, func(_ int64, cmd map[string]any, conn net.Conn) (map[string]any, bool) {
-			switch asString(cmd["cmd"]) {
-			case "SubscribeJobStream":
-				_ = writeFakeFrame(conn, map[string]any{
-					"ok":    true,
-					"reqId": cmd["reqId"],
-					"data":  map[string]any{"subscribed": true, "id": "job-burst", "closed": false},
-				})
-				for i := 1; i <= 64; i++ {
-					_ = writeFakeFrame(conn, map[string]any{
-						"type":  "stream",
-						"jobId": "job-burst",
-						"chunk": map[string]any{"seq": i, "event": "token", "data": i, "timestamp": int64(i)},
-					})
-				}
-				return nil, false
-			case "UnsubscribeJobStream":
+		proxy := startRealTCPProxy(t, shared.port, func(cmd string, req map[string]any) proxyAction {
+			if cmd == "UnsubscribeJobStream" {
 				select {
-				case unsubCh <- asString(cmd["id"]):
+				case unsubCh <- asString(req["id"]):
 				default:
 				}
-				return map[string]any{"ok": true}, false
-			default:
-				return map[string]any{"ok": true}, false
 			}
-		})
+			return proxyAction{kind: proxyForward}
+		}, nil)
 
-		queue := NewQueue("stream-backpressure", Options{Host: "127.0.0.1", Port: broker.port})
+		queue := NewQueue(direct.Name, Options{Host: "127.0.0.1", Port: proxy.port})
 		defer queue.Close()
 
 		ctx, cancel := context.WithCancel(context.Background())
-		eventsCh, errCh := queue.StreamJob(ctx, "job-burst")
+		eventsCh, errCh := queue.StreamJob(ctx, jobID)
 		ev, ok := <-eventsCh
 		if !ok || ev.Seq != 1 {
 			t.Fatalf("first burst event = (%+v, %v), want seq=1", ev, ok)
@@ -491,8 +445,8 @@ func TestQueueStreamJobWireMonotonicAuthCancelAndErrors(t *testing.T) {
 		}
 		select {
 		case gotID := <-unsubCh:
-			if gotID != "job-burst" {
-				t.Fatalf("UnsubscribeJobStream id = %q, want job-burst", gotID)
+			if gotID != jobID {
+				t.Fatalf("UnsubscribeJobStream id = %q, want %q", gotID, jobID)
 			}
 		case <-time.After(2 * time.Second):
 			t.Fatal("broker did not receive UnsubscribeJobStream under backpressure cancel")
@@ -500,23 +454,29 @@ func TestQueueStreamJobWireMonotonicAuthCancelAndErrors(t *testing.T) {
 	})
 
 	t.Run("broker error on SubscribeJobStream and mid-stream EOF surface typed errors", func(t *testing.T) {
-		broker := startFakeBroker(t, func(_ int64, cmd map[string]any, conn net.Conn) (map[string]any, bool) {
-			if asString(cmd["cmd"]) == "SubscribeJobStream" {
-				if asString(cmd["id"]) == "reject-me" {
-					return map[string]any{"ok": false, "error": "Too many active job stream subscriptions"}, false
-				}
-				_ = writeFakeFrame(conn, map[string]any{
-					"ok":    true,
-					"reqId": cmd["reqId"],
-					"data":  map[string]any{"subscribed": true, "id": asString(cmd["id"]), "closed": false},
-				})
-				// Close connection before streamEnd
-				return nil, true
+		direct := testQueue(t, "stream-err")
+		eofID, tok := pullActiveLease(t, direct, "eof-job")
+		activeJob := newJob(map[string]any{"id": eofID}, direct.Connection, tok)
+
+		subAckSeen := make(chan struct{})
+		var subAckOnce sync.Once
+		proxy := startRealTCPProxy(t, shared.port, func(cmd string, req map[string]any) proxyAction {
+			if cmd == "SubscribeJobStream" && asString(req["id"]) == "reject-me" {
+				return proxyAction{kind: proxyReply, reply: map[string]any{"ok": false, "error": "Too many active job stream subscriptions"}}
 			}
-			return map[string]any{"ok": true}, false
+			return proxyAction{kind: proxyForward}
+		}, func(resp map[string]any) proxyAction {
+			if asString(resp["reqId"]) == streamSubReqID && asBool(resp["ok"]) {
+				subAckOnce.Do(func() { close(subAckSeen) })
+				return proxyAction{kind: proxyForward}
+			}
+			if asString(resp["type"]) == "stream" && toIDString(resp["jobId"]) == eofID {
+				return proxyAction{kind: proxyDrop}
+			}
+			return proxyAction{kind: proxyForward}
 		})
 
-		queue := NewQueue("stream-err", Options{Host: "127.0.0.1", Port: broker.port})
+		queue := NewQueue(direct.Name, Options{Host: "127.0.0.1", Port: proxy.port})
 		defer queue.Close()
 
 		ev1, err1 := queue.StreamJob(context.Background(), "reject-me")
@@ -528,7 +488,11 @@ func TestQueueStreamJobWireMonotonicAuthCancelAndErrors(t *testing.T) {
 			t.Fatalf("rejected subscribe err = %T(%v), want *CommandError", err, err)
 		}
 
-		ev2, err2 := queue.StreamJob(context.Background(), "eof-job")
+		ev2, err2 := queue.StreamJob(context.Background(), eofID)
+		awaitClosed(t, subAckSeen, 3*time.Second, "SubscribeJobStream ACK")
+		if _, err := activeJob.Stream("trigger-eof", "token"); err != nil {
+			t.Fatal(err)
+		}
 		for range ev2 {
 			t.Fatal("unexpected event on EOF")
 		}

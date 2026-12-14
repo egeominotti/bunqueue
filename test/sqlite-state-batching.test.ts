@@ -204,7 +204,8 @@ describe('SQLite lifecycle state batching', () => {
     const directory = mkdtempSync(join(tmpdir(), 'bunqueue-state-routing-test-'));
     directories.push(directory);
     const manager = new QueueManager({ dataPath: join(directory, 'queue.db') });
-    const storage = (manager as unknown as { storage: BatchStorage }).storage;
+    const storage = (manager as unknown as { storage: BatchStorage & { db: Database } }).storage;
+    const db = storage.db;
     const originalActiveBatch = storage.markActiveBatch?.bind(storage);
     const originalCompletedBatch = storage.markCompletedBatch?.bind(storage);
     const originalActive = storage.markActive.bind(storage);
@@ -213,17 +214,42 @@ describe('SQLite lifecycle state batching', () => {
     let completedBatchCalls = 0;
     let activeScalarCalls = 0;
     let completedScalarCalls = 0;
+    let injectBatchFault = true;
 
     try {
       expect(originalActiveBatch).toBeFunction();
       expect(originalCompletedBatch).toBeFunction();
-      storage.markActiveBatch = () => {
+      storage.markActiveBatch = (updates) => {
         activeBatchCalls++;
-        throw new Error('force active scalar fallback');
+        if (injectBatchFault) {
+          db.run(`CREATE TEMP TRIGGER fail_active_batch
+            BEFORE UPDATE ON jobs
+            WHEN NEW.state = 'active'
+            BEGIN
+              SELECT RAISE(ABORT, 'force active scalar fallback');
+            END`);
+        }
+        try {
+          originalActiveBatch!(updates);
+        } finally {
+          db.run('DROP TRIGGER IF EXISTS temp.fail_active_batch');
+        }
       };
-      storage.markCompletedBatch = () => {
+      storage.markCompletedBatch = (updates) => {
         completedBatchCalls++;
-        throw new Error('force completed scalar fallback');
+        if (injectBatchFault) {
+          db.run(`CREATE TEMP TRIGGER fail_completed_batch
+            BEFORE UPDATE ON jobs
+            WHEN NEW.state = 'completed'
+            BEGIN
+              SELECT RAISE(ABORT, 'force completed scalar fallback');
+            END`);
+        }
+        try {
+          originalCompletedBatch!(updates);
+        } finally {
+          db.run('DROP TRIGGER IF EXISTS temp.fail_completed_batch');
+        }
       };
       storage.markActive = (...args) => {
         activeScalarCalls++;
@@ -252,14 +278,7 @@ describe('SQLite lifecycle state batching', () => {
       completedBatchCalls = 0;
       activeScalarCalls = 0;
       completedScalarCalls = 0;
-      storage.markActiveBatch = (updates) => {
-        activeBatchCalls++;
-        originalActiveBatch!(updates);
-      };
-      storage.markCompletedBatch = (updates) => {
-        completedBatchCalls++;
-        originalCompletedBatch!(updates);
-      };
+      injectBatchFault = false;
 
       const directIds = await manager.pushBatch(
         'direct-routing',

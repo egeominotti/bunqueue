@@ -1,7 +1,6 @@
 mod support;
 
 use std::collections::HashMap;
-use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -11,9 +10,8 @@ use bunqueue_client::{
     BulkEntry, ChainStep, ConnectionOptions, Error, FlowJob, FlowProducer, JobOptions, Queue,
     SchedulerRepeat, SchedulerTemplate, Value, Worker, WorkerOptions,
 };
-use rmpv::decode::read_value;
-use rmpv::encode::write_value;
 use support::Server;
+use support::proxy::RealTcpProxy;
 
 const MAX_SAFE_INT: u64 = 9_007_199_254_740_991;
 
@@ -25,24 +23,6 @@ fn unique(prefix: &str) -> String {
     format!("rust-weight-{prefix}-{nanos}")
 }
 
-fn read_frame(stream: &mut std::net::TcpStream) -> Value {
-    let mut header = [0_u8; 4];
-    stream.read_exact(&mut header).expect("read request header");
-    let length = u32::from_be_bytes(header) as usize;
-    let mut body = vec![0_u8; length];
-    stream.read_exact(&mut body).expect("read request body");
-    read_value(&mut body.as_slice()).expect("decode request msgpack")
-}
-
-fn write_frame(stream: &mut std::net::TcpStream, value: &Value) {
-    let mut body = Vec::new();
-    write_value(&mut body, value).expect("encode response msgpack");
-    let header = (body.len() as u32).to_be_bytes();
-    stream.write_all(&header).expect("write response header");
-    stream.write_all(&body).expect("write response body");
-    let _ = stream.flush();
-}
-
 fn field<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
     value.as_map().and_then(|entries| {
         entries
@@ -50,13 +30,6 @@ fn field<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
             .find(|(candidate, _)| candidate.as_str() == Some(key))
             .map(|(_, entry)| entry)
     })
-}
-
-fn req_id(value: &Value) -> String {
-    field(value, "reqId")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned()
 }
 
 fn assert_weight_error<T>(result: bunqueue_client::Result<T>, context: &str) {
@@ -160,50 +133,15 @@ fn rejects_invalid_weight_before_connecting() {
 
 #[test]
 fn wire_omits_default_or_unit_weight_and_sends_weights_above_one() {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind wire mock");
-    let port = listener.local_addr().expect("mock addr").port();
-
-    let server_handle = thread::spawn(move || {
-        let (mut stream, _) = listener.accept().expect("accept client");
-        let mut captured = Vec::new();
-        for index in 0..5 {
-            let req = read_frame(&mut stream);
-            let id = req_id(&req);
-            let cmd = field(&req, "cmd")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned();
-            captured.push(req);
-            let response = if cmd == "PUSHB" {
-                Value::Map(vec![
-                    (Value::from("ok"), Value::from(true)),
-                    (Value::from("reqId"), Value::from(id)),
-                    (
-                        Value::from("ids"),
-                        Value::Array(vec![
-                            Value::from("bulk-1"),
-                            Value::from("bulk-2"),
-                            Value::from("bulk-3"),
-                        ]),
-                    ),
-                ])
-            } else {
-                Value::Map(vec![
-                    (Value::from("ok"), Value::from(true)),
-                    (Value::from("reqId"), Value::from(id)),
-                    (Value::from("id"), Value::from(format!("job-{index}"))),
-                ])
-            };
-            write_frame(&mut stream, &response);
-        }
-        captured
-    });
+    let server = Server::start();
+    let proxy = RealTcpProxy::start(server.port, None, None);
+    let qname = unique("weight-wire");
 
     let queue = Queue::new(
-        "weight-wire",
+        qname.clone(),
         ConnectionOptions {
             host: "127.0.0.1".into(),
-            port,
+            port: proxy.port,
             ..Default::default()
         },
     );
@@ -247,7 +185,8 @@ fn wire_omits_default_or_unit_weight_and_sends_weights_above_one() {
             },
         ])
         .expect("push bulk");
-    assert_eq!(bulk_ids, vec!["bulk-1", "bulk-2", "bulk-3"]);
+    assert_eq!(bulk_ids.len(), 3);
+    assert!(bulk_ids.iter().all(|id| !id.is_empty()));
     queue.close();
 
     assert_eq!(j_default.weight(), None);
@@ -255,7 +194,7 @@ fn wire_omits_default_or_unit_weight_and_sends_weights_above_one() {
     assert_eq!(j_weighted.weight(), Some(500));
     assert_eq!(j_max.weight(), Some(MAX_SAFE_INT));
 
-    let frames = server_handle.join().expect("join wire mock");
+    let frames = proxy.recorded_commands();
     assert_eq!(frames.len(), 5);
     assert_eq!(
         field(&frames[0], "weight"),
@@ -297,6 +236,17 @@ fn wire_omits_default_or_unit_weight_and_sends_weights_above_one() {
         Some(2_500),
         "PUSHB entry with weight=2500 must include weight"
     );
+
+    let cleanup = Queue::new(
+        qname,
+        ConnectionOptions {
+            host: "127.0.0.1".into(),
+            port: server.port,
+            ..Default::default()
+        },
+    );
+    cleanup.obliterate().expect("cleanup wire queue");
+    cleanup.close();
 }
 
 #[test]

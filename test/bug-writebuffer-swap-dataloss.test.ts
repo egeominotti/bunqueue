@@ -1,90 +1,108 @@
 /**
  * WriteBuffer Data Loss Bug Tests
  *
- * Bug: The double-buffer swap design in flush() creates data loss scenarios:
+ * Verifies WriteBuffer swap/error-recovery and shutdown reporting against real
+ * BatchInsertManager and real bun:sqlite persistence with genuine SQLite errors:
  *
- * 1. stopGracefully() timeout: When flush takes longer than timeout, jobs
- *    are silently lost. resolve(-1) is called but no callback reports which
- *    jobs were lost. The buffer is marked stopped, jobs are gone forever.
- *
- * 2. stop() with persistent errors: When flush() throws during stop(),
- *    the error is caught and swallowed (line 294). Jobs remain in buffers
- *    but buffer is marked stopped. No callback reports the lost jobs.
- *
- * 3. Double-buffer swap window: Between buffer swap (line 182-183) and
- *    successful write (line 188), if the process exits, jobs in flushBuffer
- *    are lost. While crash data loss is expected for buffered mode, the
- *    swap design makes error recovery harder than necessary.
- *
- * These tests FAIL before the fix, PASS after.
+ * 1. stop() with persistent errors reports all unpersisted jobs via onCriticalError.
+ * 2. Flush error recovery preserves failed jobs ahead of newly added jobs in order.
+ * 3. Exhausting max retries reports ALL buffered jobs, including those added mid-retry.
+ * 4. stopGracefully() reports exact lost jobs via onCriticalError when flush fails.
  */
 
-import { describe, test, expect } from 'bun:test';
+import { afterEach, describe, expect, test } from 'bun:test';
+import { Database } from 'bun:sqlite';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createJob, jobId, type Job } from '../src/domain/types/job';
 import {
-  WriteBuffer,
   BatchInsertManager,
-  type WriteBufferErrorCallback,
+  WriteBuffer,
   type CriticalErrorCallback,
+  type WriteBufferErrorCallback,
 } from '../src/infrastructure/persistence/sqliteBatch';
-import type { Job, JobId } from '../src/domain/types/job';
+import { migrateSqliteDatabase } from '../src/infrastructure/persistence/sqliteMigration';
 
-/** Helper to create a mock job */
-// Legacy-shaped mock (null progress/heartbeat, lock fields, no name): not a valid Job.
-function createMockJob(id: number): Job {
-  return {
-    // Foreign value: a bigint id, not the branded string JobId.
-    id: BigInt(id) as unknown as JobId,
-    queue: 'test-queue',
-    data: { test: id },
-    priority: 0,
-    createdAt: Date.now(),
-    runAt: Date.now(),
-    attempts: 0,
-    maxAttempts: 3,
-    backoff: 1000,
-    ttl: null,
-    timeout: null,
-    uniqueKey: null,
-    customId: null,
-    dependsOn: [],
-    parentId: null,
-    childrenIds: [],
-    tags: [],
-    lifo: false,
-    groupId: null,
-    removeOnComplete: false,
-    removeOnFail: false,
-    stallTimeout: null,
-    startedAt: null,
-    completedAt: null,
-    failedReason: null,
-    progress: null,
-    lastHeartbeat: null,
-    lockToken: null,
-    lockExpiresAt: null,
-  } as unknown as Job;
+const DISK_FULL_VOL = 'bq_swap_full_vol';
+const DISK_FULL_TRIGGER = 'bq_swap_disk_full_jobs_insert';
+
+function createTestJob(id: number): Job {
+  return createJob(jobId(`swap-job-${id}`), 'test-queue', { data: { test: id } });
+}
+
+function installJobsInsertDiskFullTrigger(db: Database): void {
+  removeJobsInsertDiskFullTrigger(db);
+  db.run(`ATTACH DATABASE ':memory:' AS ${DISK_FULL_VOL}`);
+  db.run(`CREATE TABLE ${DISK_FULL_VOL}.fill (blob BLOB)`);
+  db.run(`PRAGMA ${DISK_FULL_VOL}.max_page_count = 2`);
+  db.run(
+    `CREATE TEMP TRIGGER ${DISK_FULL_TRIGGER} BEFORE INSERT ON jobs
+     BEGIN
+       INSERT INTO ${DISK_FULL_VOL}.fill VALUES (zeroblob(200000));
+     END;`
+  );
+}
+
+function removeJobsInsertDiskFullTrigger(db: Database): void {
+  db.run(`DROP TRIGGER IF EXISTS temp.${DISK_FULL_TRIGGER}`);
+  try {
+    db.run(`DETACH DATABASE ${DISK_FULL_VOL}`);
+  } catch {
+    // Volume was not attached.
+  }
+}
+
+function listPersistedJobIds(db: Database): string[] {
+  return db
+    .query<{ id: string }, []>('SELECT id FROM jobs ORDER BY rowid ASC')
+    .all()
+    .map((row) => row.id);
 }
 
 describe('WriteBuffer Data Loss Bugs', () => {
+  const dirs: string[] = [];
+  const dbs: Database[] = [];
+  const buffers: WriteBuffer[] = [];
+
+  function openRealBatchEnv(): { db: Database; batchManager: BatchInsertManager } {
+    const dir = mkdtempSync(join(tmpdir(), 'bq-wb-swap-'));
+    dirs.push(dir);
+    const dbPath = join(dir, 'queue.db');
+    const db = new Database(dbPath, { create: true });
+    migrateSqliteDatabase(db, dbPath);
+    dbs.push(db);
+    return { db, batchManager: new BatchInsertManager(db) };
+  }
+
+  function trackBuffer(buffer: WriteBuffer): WriteBuffer {
+    buffers.push(buffer);
+    return buffer;
+  }
+
+  afterEach(() => {
+    while (buffers.length > 0) buffers.pop()?.stop();
+    while (dbs.length > 0) {
+      const db = dbs.pop()!;
+      try {
+        removeJobsInsertDiskFullTrigger(db);
+      } catch {
+        // Ignore cleanup errors on already-closed handles.
+      }
+      db.close(true);
+    }
+    while (dirs.length > 0) rmSync(dirs.pop()!, { recursive: true, force: true });
+  });
+
   // BUG 1 (stopGracefully() silently loses jobs when the flush fails) is checked,
   // with the exact lost ids, by the BUG 5 test at the end of this file.
 
   /**
-   * BUG 2: stop() silently drops jobs when flush fails.
-   *
-   * When stop() is called and flush() throws, the catch block at line 294
-   * swallows the error. The jobs remain in the internal buffer but the
-   * buffer is marked as stopped, so they can never be flushed.
-   *
-   * Expected behavior: When stop() can't flush jobs, they should be
-   * reported via onCriticalError callback.
+   * BUG 2: stop() should report lost jobs via onCriticalError when flush persistently fails.
    */
   test('stop() should report lost jobs when flush persistently fails', () => {
-    const mockBatchManager = {
-      insertJobsBatch: () => {
-        throw new Error('Simulated persistent DB error');
-      },
-    } as unknown as BatchInsertManager;
+    const { db, batchManager } = openRealBatchEnv();
+    installJobsInsertDiskFullTrigger(db);
 
     const lostJobs: Job[] = [];
     const errorMessages: string[] = [];
@@ -93,173 +111,144 @@ describe('WriteBuffer Data Loss Bugs', () => {
       errorMessages.push(err.message);
     };
 
-    const onCriticalError: CriticalErrorCallback = (jobs, _lastError) => {
+    const onCriticalError: CriticalErrorCallback = (jobs) => {
       lostJobs.push(...jobs);
     };
 
-    const buffer = new WriteBuffer(mockBatchManager, 100, 60000, onError, onCriticalError);
+    const buffer = trackBuffer(new WriteBuffer(batchManager, 100, 60000, onError, onCriticalError));
 
-    // Add jobs
     for (let i = 0; i < 5; i++) {
-      buffer.add(createMockJob(i));
+      buffer.add(createTestJob(i));
     }
 
     expect(buffer.pendingCount).toBe(5);
 
-    // stop() will try to flush, which will fail
     buffer.stop();
 
-    // BUG: After stop(), the 5 jobs are silently lost.
-    // The catch at line 294 swallows the error.
-    // No callback is fired to report the lost jobs.
-    // FIX: stop() should call onCriticalError when flush fails during shutdown
     expect(lostJobs.length).toBe(5);
+    expect(errorMessages.some((msg) => msg.includes('database or disk is full'))).toBe(true);
+    expect(listPersistedJobIds(db)).toEqual([]);
   });
 
   /**
-   * BUG 3: After flush error recovery, pendingCount should include
-   * ALL recovered jobs (both failed flush jobs + newly added jobs).
-   * This verifies the error recovery path at line 204 works correctly.
+   * BUG 3: After flush error recovery, pendingCount and subsequent flush order
+   * preserve all recovered jobs ahead of newly added jobs.
    */
   test('flush error recovery preserves all jobs in correct order', () => {
-    let flushAttempt = 0;
-    const flushedJobIds: number[] = [];
+    const { db, batchManager } = openRealBatchEnv();
+    installJobsInsertDiskFullTrigger(db);
 
-    const mockBatchManager = {
-      insertJobsBatch: (jobs: Job[]) => {
-        flushAttempt++;
-        if (flushAttempt === 1) {
-          throw new Error('First flush fails');
-        }
-        // Second flush succeeds
-        for (const job of jobs) {
-          flushedJobIds.push(Number(job.id));
-        }
-      },
-    } as unknown as BatchInsertManager;
+    const buffer = trackBuffer(new WriteBuffer(batchManager, 100, 60000, () => {}));
 
-    const buffer = new WriteBuffer(mockBatchManager, 100, 60000, () => {});
+    const j1 = createTestJob(1);
+    const j2 = createTestJob(2);
+    const j3 = createTestJob(3);
+    const j4 = createTestJob(4);
+    const j5 = createTestJob(5);
 
-    try {
-      // Add initial jobs
-      buffer.add(createMockJob(1));
-      buffer.add(createMockJob(2));
-      buffer.add(createMockJob(3));
+    buffer.add(j1);
+    buffer.add(j2);
+    buffer.add(j3);
 
-      // First flush fails - jobs should be recovered
-      try {
-        buffer.flush();
-      } catch {
-        // Expected
-      }
+    // First flush fails against real SQLite SQLITE_FULL; jobs stay pending.
+    expect(buffer.flush()).toBe(0);
+    expect(buffer.pendingCount).toBe(3);
+    expect(listPersistedJobIds(db)).toEqual([]);
 
-      // After failed flush, all 3 jobs should still be pending
-      expect(buffer.pendingCount).toBe(3);
+    // Add more jobs after failure.
+    buffer.add(j4);
+    buffer.add(j5);
+    expect(buffer.pendingCount).toBe(5);
 
-      // Add more jobs after failure
-      buffer.add(createMockJob(4));
-      buffer.add(createMockJob(5));
-
-      // Now we have 5 pending: [1,2,3] (recovered) + [4,5] (new)
-      expect(buffer.pendingCount).toBe(5);
-
-      // Second flush succeeds
-      const flushed = buffer.flush();
-      expect(flushed).toBe(5);
-
-      // Order should be: failed jobs first (1,2,3), then new jobs (4,5)
-      expect(flushedJobIds).toEqual([1, 2, 3, 4, 5]);
-
-      // Nothing pending
-      expect(buffer.pendingCount).toBe(0);
-    } finally {
-      buffer.stop();
-    }
+    // Clear SQLite fault; second flush persists all 5 jobs in exact order.
+    removeJobsInsertDiskFullTrigger(db);
+    const flushed = buffer.flush();
+    expect(flushed).toBe(5);
+    expect(listPersistedJobIds(db)).toEqual([
+      String(j1.id),
+      String(j2.id),
+      String(j3.id),
+      String(j4.id),
+      String(j5.id),
+    ]);
+    expect(buffer.pendingCount).toBe(0);
   });
 
   /**
-   * BUG 4: Verify that the number of jobs reported as lost by
-   * onCriticalError after max retries is accurate.
-   *
-   * After max retries are exhausted, ALL buffered jobs (including any
-   * newly added during retry window) should be reported.
+   * BUG 4: After max retries are exhausted, ALL buffered jobs (including any
+   * newly added during the retry window) are reported via onCriticalError.
    */
   test('max retries reports ALL buffered jobs as lost, including those added during retries', () => {
-    let flushCount = 0;
-    const mockBatchManager = {
-      insertJobsBatch: () => {
-        flushCount++;
-        throw new Error('Persistent error');
-      },
-    } as unknown as BatchInsertManager;
+    const { db, batchManager } = openRealBatchEnv();
+    installJobsInsertDiskFullTrigger(db);
 
     let reportedLostJobs: Job[] = [];
     const onCriticalError: CriticalErrorCallback = (jobs) => {
       reportedLostJobs = [...jobs];
     };
 
-    const buffer = new WriteBuffer(mockBatchManager, 100, 60000, () => {}, onCriticalError);
+    const buffer = trackBuffer(
+      new WriteBuffer(batchManager, 100, 60000, () => {}, onCriticalError)
+    );
 
-    // Add initial jobs
-    buffer.add(createMockJob(1));
-    buffer.add(createMockJob(2));
+    const j1 = createTestJob(1);
+    const j2 = createTestJob(2);
+    const j3 = createTestJob(3);
 
-    // Run 9 failed flushes (max is 10)
+    buffer.add(j1);
+    buffer.add(j2);
+
+    // Run 9 failed flushes (max is 10).
     for (let i = 0; i < 9; i++) {
-      try {
-        buffer.flush();
-      } catch {
-        // Expected
-      }
+      expect(buffer.flush()).toBe(0);
     }
+    expect(buffer.getRetryState().retryCount).toBe(9);
+    expect(reportedLostJobs.length).toBe(0);
 
-    // Add another job during retry window
-    buffer.add(createMockJob(3));
+    // Add another job during the retry window.
+    buffer.add(j3);
 
-    // This should be the 10th attempt, triggering critical error
-    try {
-      buffer.flush();
-    } catch {
-      // Expected
-    }
-
+    // 10th attempt exhausts retries and invokes onCriticalError with all 3 jobs.
+    expect(buffer.flush()).toBe(0);
     buffer.stop();
 
-    // ALL 3 jobs should be reported as lost (2 original + 1 added during retries)
     expect(reportedLostJobs.length).toBe(3);
-    const lostIds = reportedLostJobs.map((j) => Number(j.id)).sort();
-    expect(lostIds).toEqual([1, 2, 3]);
+    expect(reportedLostJobs.map((j) => String(j.id)).sort()).toEqual(
+      [String(j1.id), String(j2.id), String(j3.id)].sort()
+    );
+    expect(listPersistedJobIds(db)).toEqual([]);
   });
 
   /**
-   * BUG 5: stopGracefully should report exact lost jobs via onCriticalError
-   * when flush fails, so the caller knows precisely which jobs were lost.
+   * BUG 5: stopGracefully reports exact lost jobs via onCriticalError when flush fails.
    */
   test('stopGracefully reports exact lost jobs via onCriticalError when flush fails', async () => {
-    const mockBatchManager = {
-      insertJobsBatch: () => {
-        throw new Error('DB write failure');
-      },
-    } as unknown as BatchInsertManager;
+    const { db, batchManager } = openRealBatchEnv();
+    installJobsInsertDiskFullTrigger(db);
 
     const lostJobs: Job[] = [];
     const onCriticalError: CriticalErrorCallback = (jobs) => {
       lostJobs.push(...jobs);
     };
 
-    const buffer = new WriteBuffer(mockBatchManager, 100, 60000, () => {}, onCriticalError);
+    const buffer = trackBuffer(
+      new WriteBuffer(batchManager, 100, 60000, () => {}, onCriticalError)
+    );
 
-    buffer.add(createMockJob(1));
-    buffer.add(createMockJob(2));
-    buffer.add(createMockJob(3));
+    const j1 = createTestJob(1);
+    const j2 = createTestJob(2);
+    const j3 = createTestJob(3);
+    buffer.add(j1);
+    buffer.add(j2);
+    buffer.add(j3);
 
     const result = await buffer.stopGracefully(5000);
 
-    // Flush failed, returns 0
     expect(result).toBe(0);
-    // onCriticalError should report the exact 3 lost jobs
     expect(lostJobs.length).toBe(3);
-    const lostIds = lostJobs.map((j) => Number(j.id)).sort();
-    expect(lostIds).toEqual([1, 2, 3]);
+    expect(lostJobs.map((j) => String(j.id)).sort()).toEqual(
+      [String(j1.id), String(j2.id), String(j3.id)].sort()
+    );
+    expect(listPersistedJobIds(db)).toEqual([]);
   });
 });

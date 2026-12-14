@@ -1,113 +1,45 @@
-use std::net::TcpListener;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Barrier, Mutex};
+use std::sync::{Arc, Barrier};
 use std::thread;
 use std::time::Duration;
 
 use rmpv::Value;
 
+use crate::real_test_broker::{RealBroker, RealTcpProxy, frame_cmd, unique_queue};
+use crate::wire::get;
 use crate::worker_ack_batch::AckBatcher;
 use crate::worker_pool::PoolContext;
-use crate::worker_pool_tests::{mock_field, mock_ok_reply, read_mock_frame, write_mock_frame};
 use crate::worker_runtime::WorkerStats;
 use crate::worker_state::WorkerSync;
-use crate::{Connection, ConnectionOptions, Error, Worker, WorkerOptions};
-
-fn spawn_ack_server(
-    handler: impl Fn(&str, String, &Value) -> Value + Send + Sync + 'static,
-) -> (u16, Arc<AtomicBool>, thread::JoinHandle<()>) {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind mock");
-    let port = listener.local_addr().expect("addr").port();
-    listener.set_nonblocking(true).expect("nb");
-    let stop = Arc::new(AtomicBool::new(false));
-    let (stop_s, handler) = (stop.clone(), Arc::new(handler));
-    let server = thread::spawn(move || {
-        let mut conns = Vec::new();
-        while !stop_s.load(Ordering::Acquire) {
-            match listener.accept() {
-                Ok((mut s, _)) => {
-                    let _ = s.set_nonblocking(false);
-                    let _ = s.set_read_timeout(Some(Duration::from_secs(3)));
-                    let (stop_c, h_c) = (stop_s.clone(), handler.clone());
-                    conns.push(thread::spawn(move || {
-                        while !stop_c.load(Ordering::Acquire) {
-                            let Some(req) = read_mock_frame(&mut s) else {
-                                continue;
-                            };
-                            let cmd = mock_field(&req, "cmd")
-                                .and_then(Value::as_str)
-                                .unwrap_or("");
-                            let rid = mock_field(&req, "reqId")
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .to_owned();
-                            write_mock_frame(&mut s, &h_c(cmd, rid, &req));
-                        }
-                    }));
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    thread::sleep(Duration::from_millis(5));
-                }
-                Err(_) => break,
-            }
-        }
-        for c in conns {
-            let _ = c.join();
-        }
-    });
-    (port, stop, server)
-}
+use crate::{Connection, ConnectionOptions, Error, JobOptions, Queue, Worker, WorkerOptions};
 
 #[test]
 fn ackb_serialization_error_falls_back_to_per_item_ack_mixed_and_oversized() {
-    let pull_round = Arc::new(AtomicUsize::new(0));
-    let ackb_seen = Arc::new(AtomicUsize::new(0));
-    let ack_ids = Arc::new(Mutex::new(Vec::<String>::new()));
-    let (round_s, ackb_s, ack_ids_s) = (pull_round.clone(), ackb_seen.clone(), ack_ids.clone());
+    let broker = RealBroker::start();
+    let proxy = RealTcpProxy::start(broker.port, None, None);
+    let qname = unique_queue("ackb-ser-fb");
+    let queue = Queue::new(
+        qname.clone(),
+        ConnectionOptions {
+            host: "127.0.0.1".into(),
+            port: broker.port,
+            ..Default::default()
+        },
+    );
 
-    let (port, stop, server) = spawn_ack_server(move |cmd, rid, req| match cmd {
-        "PULLB" => {
-            let items: &[(&str, &str)] = match round_s.fetch_add(1, Ordering::SeqCst) {
-                0 => &[("good-1", "t1"), ("bad-ext", "t2")],
-                _ => &[("big-1", "t3"), ("big-2", "t4")],
-            };
-            let jobs = items
-                .iter()
-                .map(|(id, _)| {
-                    Value::Map(vec![
-                        (Value::from("id"), Value::from(*id)),
-                        (Value::from("name"), Value::from(*id)),
-                    ])
-                })
-                .collect();
-            let tokens = items.iter().map(|(_, t)| Value::from(*t)).collect();
-            Value::Map(vec![
-                (Value::from("ok"), Value::from(true)),
-                (Value::from("reqId"), Value::from(rid)),
-                (Value::from("jobs"), Value::Array(jobs)),
-                (Value::from("tokens"), Value::Array(tokens)),
-            ])
-        }
-        "ACKB" => {
-            ackb_s.fetch_add(1, Ordering::SeqCst);
-            mock_ok_reply(rid)
-        }
-        "ACK" => {
-            if let Some(id) = mock_field(req, "id").and_then(Value::as_str) {
-                ack_ids_s.lock().unwrap().push(id.to_owned());
-            }
-            mock_ok_reply(rid)
-        }
-        _ => mock_ok_reply(rid),
-    });
+    let good = queue
+        .add("good-1", Value::Nil, JobOptions::default())
+        .expect("enqueue good-1");
+    let _bad = queue
+        .add("bad-ext", Value::Nil, JobOptions::default())
+        .expect("enqueue bad-ext");
 
     let bar = Arc::new(Barrier::new(2));
     let bar_p = bar.clone();
     let worker = Worker::new(
-        "ackb-ser-fb",
+        qname,
         move |job| {
             bar_p.wait();
-            match job.id().as_str() {
+            match job.name().as_str() {
                 "good-1" => Ok(Value::from("healthy")),
                 "bad-ext" => Ok(Value::Ext(9, vec![1, 2, 3])),
                 "big-1" | "big-2" => Ok(Value::Binary(vec![b'x'; 33 * 1024 * 1024])),
@@ -117,22 +49,62 @@ fn ackb_serialization_error_falls_back_to_per_item_ack_mixed_and_oversized() {
         WorkerOptions {
             connection: ConnectionOptions {
                 host: "127.0.0.1".into(),
-                port,
+                port: proxy.port,
+                command_timeout: Duration::from_secs(15),
                 ..Default::default()
             },
             concurrency: 2,
             batch_size: 2,
-            poll_timeout_ms: 10,
+            poll_timeout_ms: 50,
             heartbeat_interval: None,
             ..Default::default()
         },
     );
 
     assert!(matches!(worker.run_once(), Err(Error::Serialization(_))));
-    assert_eq!(ackb_seen.load(Ordering::Acquire), 0);
-    assert_eq!(*ack_ids.lock().unwrap(), vec!["good-1".to_owned()]);
+    let recorded_after_mixed = proxy.recorded_commands();
+    let ackb_count = recorded_after_mixed
+        .iter()
+        .filter(|cmd| frame_cmd(cmd) == "ACKB")
+        .count();
+    let ack_ids_first: Vec<String> = recorded_after_mixed
+        .iter()
+        .filter(|cmd| frame_cmd(cmd) == "ACK")
+        .filter_map(|cmd| {
+            get(cmd.as_map().unwrap(), "id")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .collect();
+    assert_eq!(ackb_count, 0);
+    assert_eq!(ack_ids_first, vec![good.id()]);
     assert_eq!(worker.stats.snapshot().1, 1);
     assert!(worker.sync.snapshot_active_leases().is_empty());
+    assert_eq!(
+        queue.get_state(&good.id()).expect("good state"),
+        "completed"
+    );
+
+    let big1 = queue
+        .add(
+            "big-1",
+            Value::Nil,
+            JobOptions {
+                remove_on_complete: Some(true),
+                ..Default::default()
+            },
+        )
+        .expect("enqueue big-1");
+    let big2 = queue
+        .add(
+            "big-2",
+            Value::Nil,
+            JobOptions {
+                remove_on_complete: Some(true),
+                ..Default::default()
+            },
+        )
+        .expect("enqueue big-2");
 
     assert_eq!(
         worker
@@ -140,31 +112,39 @@ fn ackb_serialization_error_falls_back_to_per_item_ack_mixed_and_oversized() {
             .expect("two 33 MiB results must fall back to per-item ACK"),
         2
     );
-    assert_eq!(ackb_seen.load(Ordering::Acquire), 0);
-    let mut seen = ack_ids.lock().unwrap().clone();
-    seen.sort();
-    assert_eq!(seen, vec!["big-1", "big-2", "good-1"]);
+    let recorded_all = proxy.recorded_commands();
+    let ackb_count_all = recorded_all
+        .iter()
+        .filter(|cmd| frame_cmd(cmd) == "ACKB")
+        .count();
+    let mut ack_ids_all: Vec<String> = recorded_all
+        .iter()
+        .filter(|cmd| frame_cmd(cmd) == "ACK")
+        .filter_map(|cmd| {
+            get(cmd.as_map().unwrap(), "id")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .collect();
+    ack_ids_all.sort();
+    let mut expected_ids = vec![big1.id(), big2.id(), good.id()];
+    expected_ids.sort();
+    assert_eq!(ackb_count_all, 0);
+    assert_eq!(ack_ids_all, expected_ids);
     assert_eq!(worker.stats.snapshot().1, 3);
 
     worker.close();
-    stop.store(true, Ordering::Release);
-    server.join().expect("server");
+    queue.obliterate().expect("cleanup queue");
+    queue.close();
 }
 
 #[test]
 fn resolve_batch_error_notifies_every_waiter_in_multi_item_batch() {
-    let (port, stop, server) = spawn_ack_server(move |cmd, rid, _| match cmd {
-        "ACKB" => Value::Map(vec![
-            (Value::from("ok"), Value::from(false)),
-            (Value::from("reqId"), Value::from(rid)),
-            (Value::from("error"), Value::from("Not authenticated")),
-        ]),
-        _ => mock_ok_reply(rid),
-    });
+    let broker = RealBroker::start_with_env(&[("AUTH_TOKENS", "secret")]);
     let opts = WorkerOptions {
         connection: ConnectionOptions {
             host: "127.0.0.1".into(),
-            port,
+            port: broker.port,
             ..Default::default()
         },
         concurrency: 3,
@@ -196,8 +176,6 @@ fn resolve_batch_error_notifies_every_waiter_in_multi_item_batch() {
     let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
     ctx.command_connection.close();
     ctx.pull_connection.close();
-    stop.store(true, Ordering::Release);
-    server.join().expect("server");
 
     for (idx, res) in results.iter().enumerate() {
         assert!(

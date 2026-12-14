@@ -1,3 +1,4 @@
+import type { Database } from 'bun:sqlite';
 import { afterEach, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -235,15 +236,28 @@ test('recovery replays a reparented failure outbox after a crash between link an
     durable: true,
   });
 
-  const internals = setup.manager as unknown as {
-    moveParentToFailed: () => Promise<void>;
-  };
-  internals.moveParentToFailed = async () => {
-    throw new Error('simulated crash after durable backpatch');
-  };
-  await expect(setup.manager.updateJobParent(child.id, parent.id)).rejects.toThrow(
-    'simulated crash'
+  const db = (setup.manager as unknown as { storage: { db: Database } }).storage.db;
+  const escapedParentId = String(parent.id).replaceAll("'", "''");
+  db.run(
+    `CREATE TEMP TRIGGER bq_test_crash_parent_dlq_insert BEFORE INSERT ON dlq
+     WHEN NEW.job_id = '${escapedParentId}'
+     BEGIN
+       SELECT RAISE(ABORT, 'simulated crash after durable backpatch');
+     END;`
   );
+  await expect(setup.manager.updateJobParent(child.id, parent.id)).rejects.toThrow(
+    'simulated crash after durable backpatch'
+  );
+  const persistedParent = db
+    .query<{ state: string }, [string]>('SELECT state FROM jobs WHERE id = ?')
+    .get(String(parent.id));
+  const persistedOutbox = db
+    .query<{ mode: string }, [string, string]>(
+      'SELECT mode FROM flow_failures WHERE parent_id = ? AND child_id = ?'
+    )
+    .get(String(parent.id), String(child.id));
+  expect(persistedParent?.state).toBe('waiting-children');
+  expect(persistedOutbox?.mode).toBe('fail');
 
   setup.manager.shutdown();
   manager = new QueueManager({ dataPath: setup.dataPath });

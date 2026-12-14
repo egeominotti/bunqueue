@@ -10,23 +10,48 @@
  * has a safety net that requeues the job if moveToProcessing() fails.
  */
 import { describe, it, expect, afterEach } from 'bun:test';
+import type { Database } from 'bun:sqlite';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { QueueManager } from '../src/application/queueManager';
-import { unlinkSync } from 'fs';
+import type { SqliteStorage } from '../src/infrastructure/persistence/sqlite';
 
-const DB_PATH = '/tmp/test-issue-64-markactive.db';
+let tempDir = '';
 
-function cleanup() {
-  for (const f of [DB_PATH, `${DB_PATH}-wal`, `${DB_PATH}-shm`]) {
-    try {
-      unlinkSync(f);
-    } catch {
-      // The database sidecar may not exist.
-    }
+function makeDbPath(): string {
+  tempDir = mkdtempSync(join(tmpdir(), 'bq-issue-64-markactive-'));
+  return join(tempDir, 'queue.db');
+}
+
+function getStorage(manager: QueueManager): SqliteStorage & { db: Database } {
+  return (manager as unknown as { storage: SqliteStorage & { db: Database } }).storage;
+}
+
+function installActiveUpdateFullTrigger(db: Database): void {
+  removeActiveUpdateFullTrigger(db);
+  db.run(`ATTACH DATABASE ':memory:' AS bq_active_fault`);
+  db.run(`PRAGMA bq_active_fault.max_page_count = 2`);
+  db.run(`CREATE TABLE bq_active_fault.sink (blob BLOB)`);
+  db.run(`CREATE TEMP TRIGGER bq_fail_mark_active
+    BEFORE UPDATE ON jobs
+    WHEN NEW.state = 'active'
+    BEGIN
+      INSERT INTO bq_active_fault.sink VALUES (zeroblob(200000));
+    END`);
+}
+
+function removeActiveUpdateFullTrigger(db: Database): void {
+  db.run('DROP TRIGGER IF EXISTS temp.bq_fail_mark_active');
+  try {
+    db.run('DETACH DATABASE bq_active_fault');
+  } catch {
+    // Not attached
   }
 }
 
 describe('Issue #64 follow-up: job lost when markActive fails', () => {
-  let manager: QueueManager;
+  let manager: QueueManager | null = null;
 
   afterEach(() => {
     try {
@@ -34,108 +59,91 @@ describe('Issue #64 follow-up: job lost when markActive fails', () => {
     } catch {
       // Cleanup still removes any database files after a shutdown failure.
     }
-    cleanup();
+    manager = null;
+    if (tempDir) {
+      rmSync(tempDir, { recursive: true, force: true });
+      tempDir = '';
+    }
   });
 
   it('job should be recoverable after markActive() throws', async () => {
-    cleanup();
-    manager = new QueueManager({ dataPath: DB_PATH });
-
+    manager = new QueueManager({ dataPath: makeDbPath() });
+    const storage = getStorage(manager);
     const queue = 'test-markactive-fail';
 
-    // Push a job
     const job = await manager.push(queue, { name: 'test-job', data: { x: 1 } });
     expect(job).toBeDefined();
 
-    // Verify job is in queue
     const countsBefore = manager.getQueueJobCounts(queue);
     expect(countsBefore.waiting).toBe(1);
 
-    // Monkey-patch markActive to throw (simulating disk I/O error)
-    const storage = (manager as unknown as { storage: { markActive: Function } }).storage;
-    const originalMarkActive = storage.markActive.bind(storage);
-    storage.markActive = () => {
-      throw new Error('disk I/O error');
-    };
+    expect(storage.getDiskFullStatus().since).toBeNull();
+    installActiveUpdateFullTrigger(storage.db);
+    let pulledJob;
+    try {
+      // Pull — real SQLITE_FULL in markActive is caught inside moveToProcessing (non-fatal)
+      // so the pull should succeed and return the job.
+      pulledJob = await manager.pull(queue, 0);
+    } finally {
+      removeActiveUpdateFullTrigger(storage.db);
+    }
 
-    // Pull — markActive error is now caught inside moveToProcessing (non-fatal)
-    // so the pull should succeed and return the job
-    const pulledJob = await manager.pull(queue, 0);
-
-    // Restore markActive
-    storage.markActive = originalMarkActive;
-
-    // With the fix, the job should be pulled successfully despite markActive failure
+    expect(storage.getDiskFullStatus().since).not.toBeNull();
     expect(pulledJob).not.toBeNull();
     expect(pulledJob!.id).toBe(job.id);
   });
 
   it('batch pull: all jobs should be pulled even if markActive() throws', async () => {
-    cleanup();
-    manager = new QueueManager({ dataPath: DB_PATH });
-
+    manager = new QueueManager({ dataPath: makeDbPath() });
+    const storage = getStorage(manager);
     const queue = 'test-batch-markactive-fail';
 
-    // Push 5 jobs
     for (let i = 0; i < 5; i++) {
       await manager.push(queue, { name: `job-${i}`, data: { i } });
     }
 
     expect(manager.getQueueJobCounts(queue).waiting).toBe(5);
+    expect(storage.getDiskFullStatus().since).toBeNull();
 
-    // Force both the batch transaction and its scalar fallback to fail.
-    const storage = (
-      manager as unknown as { storage: { markActive: Function; markActiveBatch: Function } }
-    ).storage;
-    const originalMarkActive = storage.markActive.bind(storage);
-    const originalMarkActiveBatch = storage.markActiveBatch.bind(storage);
-    storage.markActive = () => {
-      throw new Error('disk I/O error');
-    };
-    storage.markActiveBatch = () => {
-      throw new Error('disk I/O error');
-    };
+    // Real SQLITE_FULL trigger fires on both markActiveBatch and its scalar markActive fallback.
+    installActiveUpdateFullTrigger(storage.db);
+    let pulled;
+    try {
+      pulled = await manager.pullBatch(queue, 5, 0);
+    } finally {
+      removeActiveUpdateFullTrigger(storage.db);
+    }
 
-    // Pull batch — markActive failures are non-fatal, so all jobs should be returned
-    const pulled = await manager.pullBatch(queue, 5, 0);
-
-    // Restore markActive
-    storage.markActive = originalMarkActive;
-    storage.markActiveBatch = originalMarkActiveBatch;
-
-    // All 5 jobs should be pulled despite markActive failures
+    expect(storage.getDiskFullStatus().since).not.toBeNull();
     expect(pulled.length).toBe(5);
     expect(manager.getQueueJobCounts(queue).waiting).toBe(0);
   });
 
   it('durable job: pull succeeds and job is in processing despite markActive failure', async () => {
-    cleanup();
-    manager = new QueueManager({ dataPath: DB_PATH });
-
+    manager = new QueueManager({ dataPath: makeDbPath() });
+    const storage = getStorage(manager);
     const queue = 'test-desync';
 
-    // Push a durable job (immediately in SQLite)
     const job = await manager.push(queue, {
       name: 'durable-job',
       data: { important: true },
       durable: true,
     });
 
-    // Monkey-patch markActive to throw
-    const storage = (manager as unknown as { storage: { markActive: Function } }).storage;
-    const originalMarkActive = storage.markActive.bind(storage);
-    storage.markActive = () => {
-      throw new Error('disk I/O error');
-    };
+    expect(storage.getDiskFullStatus().since).toBeNull();
+    installActiveUpdateFullTrigger(storage.db);
+    let pulled;
+    try {
+      pulled = await manager.pull(queue, 0);
+    } finally {
+      removeActiveUpdateFullTrigger(storage.db);
+    }
 
-    // Pull should succeed (markActive failure is non-fatal)
-    const pulled = await manager.pull(queue, 0);
-    storage.markActive = originalMarkActive;
-
+    expect(storage.getDiskFullStatus().since).not.toBeNull();
+    expect(storage.getJobStateRaw(job.id)).toBe('waiting');
     expect(pulled).not.toBeNull();
     expect(pulled!.id).toBe(job.id);
 
-    // Job should be in active/processing state (in-memory)
     const state = await manager.getJobState(job.id);
     expect(state).toBe('active');
   });

@@ -306,9 +306,9 @@ The harness uses dynamic ports and a temporary SQLite directory. Flow E2E must
 cover trees, chains, fan-in, custom IDs, reciprocal snapshots, reads, and
 “invalid batch creates zero jobs”.
 
-The Worker error-path tests drive the real loop through a scripted connection
-double, and the compatibility tests pin every 0.2.0 option result. They need
-no broker, and `tests/run_e2e.py` also runs them:
+The Worker error-path tests drive the real loop against a real broker through
+`RealTcpProxy` fault injection, and the compatibility tests pin every 0.2.0
+option result against the real broker. `tests/run_e2e.py` also runs them:
 
 ```bash
 python -m pytest tests/test_worker_pull_errors.py tests/test_worker_wire_errors.py \

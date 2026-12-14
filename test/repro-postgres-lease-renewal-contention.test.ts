@@ -2,281 +2,240 @@
  * Regression: PostgreSQL lease renewal retry and non-blocking projection repair.
  * Uncovered at t=558.5m of Proxmox Soak v3 under tc netem on pg-b1.
  */
-import { describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect, test } from 'bun:test';
+import type { SQL } from 'bun';
+import { PostgresQueueManager } from '../src/application/postgresQueueManager';
+import type { PostgresProjectionRefreshes } from '../src/application/postgres-queue-manager/projectionRefreshes';
+import type { PostgresQueueSnapshot } from '../src/application/postgres-queue-manager/snapshot';
 import { createJob, jobId, type JobId } from '../src/domain/types/job';
-import { encodePostgresValue } from '../src/infrastructure/persistence/postgres/codec';
+import { PostgresQueueStore } from '../src/infrastructure/persistence/postgres';
 import type { PostgresContext } from '../src/infrastructure/persistence/postgres/context';
 import { renewPostgresLeases } from '../src/infrastructure/persistence/postgres/leaseRenewal';
-import type {
-  PostgresJobRow,
-  PostgresStoredJob,
-} from '../src/infrastructure/persistence/postgres/types';
-import { PostgresQueueManagerLease } from '../src/application/postgres-queue-manager/lease';
-import { PostgresProjectionRefreshes } from '../src/application/postgres-queue-manager/projectionRefreshes';
-import { PostgresQueueSnapshot } from '../src/application/postgres-queue-manager/snapshot';
+import {
+  cleanupPostgresNamespace,
+  deferred,
+  eventually,
+  pausePostgresEventStream,
+  postgresManagerStore,
+} from './support/postgres-event-race';
+import { createPgError, wrapRealPgWithFaultProxy } from './support/real-pg-fault-proxy';
 
-function buildActiveRow(
-  id: JobId,
-  token: string,
-  now: number,
-  leaseDurationMs = 4_000
-): PostgresJobRow {
-  const job = createJob(id, 'soak-pro', { data: { kind: 'heartbeat' } }, now);
-  job.startedAt = now;
-  job.lastHeartbeat = now;
-  return {
-    namespace: 'default',
-    id: String(id),
-    queue: 'soak-pro',
-    state: 'active',
-    priority: 0,
-    lifo: false,
-    run_at: now,
-    created_at: now,
-    started_at: now,
-    completed_at: null,
-    attempts: 0,
-    max_attempts: 3,
-    ttl: null,
-    timeout: null,
-    custom_id: null,
-    unique_key: null,
-    unique_expires_at: null,
-    parent_id: null,
-    group_id: null,
-    group_order: null,
-    lease_owner: 'worker-1',
-    lease_token: token,
-    lease_broker_id: 'broker-1',
-    lease_broker_session_id: 'session-1',
-    lease_until: now + leaseDurationMs,
-    lease_duration_ms: leaseDurationMs,
-    lease_renewals: 0,
-    error: null,
-    failure_reason: null,
-    result: null,
-    dlq_entry: null,
-    dlq_retry_state: null,
-    payload: encodePostgresValue(job),
-    version: 1,
-  };
+const postgresUrl = Bun.env.BUNQUEUE_TEST_POSTGRES_URL;
+const createdNamespaces: string[] = [];
+
+function makeNamespace(label: string): string {
+  const ns = `repro-pg-lease-cont-${label}-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`;
+  createdNamespaces.push(ns);
+  return ns;
 }
 
-function buildStored(id: JobId, token: string, now: number, renewals = 0): PostgresStoredJob {
-  const job = createJob(id, 'soak-pro', { data: { kind: 'heartbeat' } }, now);
-  job.startedAt = now;
-  job.lastHeartbeat = now + renewals * 1_000;
-  return {
-    job,
-    state: 'active',
-    result: null,
-    error: null,
-    dlqEntry: null,
-    dlqRetryState: null,
-    token,
-    leaseOwner: 'worker-1',
-    leaseBrokerId: 'broker-1',
-    leaseUntil: now + 4_000 + renewals * 1_000,
-    leaseDurationMs: 4_000,
-    leaseRenewals: renewals,
-    version: renewals + 1,
-  };
+function isProjectionLoadQuery(sqlText: string): boolean {
+  return (
+    sqlText.includes('SELECT * FROM bunqueue_jobs') &&
+    sqlText.includes('id = ANY(') &&
+    !sqlText.includes('FOR UPDATE')
+  );
 }
+
+afterAll(async () => {
+  if (!postgresUrl) return;
+  for (const ns of createdNamespaces) {
+    await cleanupPostgresNamespace(postgresUrl, ns);
+  }
+}, 30_000);
 
 describe('PostgreSQL lease renewal contention and non-blocking projection repair', () => {
-  test('renewPostgresLeases retries transient 55P03 lock_not_available rollback', async () => {
-    const now = Date.now();
-    const id = jobId('repro-lease-55p03');
-    const token = 'tok-55p03';
-    const row = buildActiveRow(id, token, now, 4_000);
-    let beginAttempts = 0;
-
-    const fakeSql = {
-      begin: async <T>(fn: (tx: unknown) => Promise<T>): Promise<T> => {
-        beginAttempts++;
-        if (beginAttempts === 1) {
-          throw Object.assign(new Error('canceling statement due to lock timeout'), {
-            sqlState: '55P03',
-          });
-        }
-        let queryIdx = 0;
-        const tx = Object.assign(
-          async () => {
-            queryIdx++;
-            if (queryIdx === 1) return [{ broker_id: 'broker-1' }]; // lockPostgresBrokerSession
-            if (queryIdx === 2) return [{ now: now + 1_000 }]; // databaseNow
-            if (queryIdx === 3) return [row]; // SELECT ... FOR UPDATE OF job
-            if (queryIdx === 4) return [{ id: String(id) }]; // UPDATE ... RETURNING job.id
-            return [];
-          },
-          { array: (values: unknown[]) => values }
-        );
-        return await fn(tx);
-      },
-    };
-
-    const ctx = {
-      sql: fakeSql,
-      config: {
-        namespace: 'default',
-        brokerId: 'broker-1',
-        brokerSessionId: 'session-1',
+  test.skipIf(!postgresUrl)(
+    'renewPostgresLeases retries transient 55P03 lock_not_available rollback',
+    async () => {
+      const ns = makeNamespace('55p03');
+      const store = new PostgresQueueStore({
+        url: postgresUrl!,
+        namespace: ns,
+        brokerId: 'lease-55p03-b1',
         leaseDurationMs: 30_000,
-      },
-    } as unknown as PostgresContext;
+        pollIntervalMs: 60_000,
+      });
+      try {
+        await store.initialize();
+        const id = jobId('repro-lease-55p03');
+        await store.insert(createJob(id, 'soak-pro', { data: { kind: 'heartbeat' } }));
+        const [claimed] = await store.claim('soak-pro', 1, 'worker-1', 4_000);
+        expect(claimed?.job.id).toBe(id);
 
-    const renewed = await renewPostgresLeases(ctx, [{ id, token }]);
-    expect(beginAttempts).toBe(2);
-    expect(renewed).toHaveLength(1);
-    expect(renewed[0].row.leaseUntil).toBe(now + 1_000 + 4_000);
-    expect(renewed[0].row.leaseRenewals).toBe(1);
-  });
-
-  test('renewLeaseBatch does not block JobHeartbeat on synchronous refreshJobs when a renewed lease ticket was superseded by concurrent progress/event', async () => {
-    const now = Date.now();
-    const id = jobId('repro-lease-nonblocking-repair');
-    const token = 'tok-concurrent';
-    const initialStored = buildStored(id, token, now, 0);
-    const renewedStored = buildStored(id, token, now, 1);
-
-    const loadGate = Promise.withResolvers<undefined>();
-    let syncRefreshCalls = 0;
-    let backgroundLoads = 0;
-
-    const snapshot = new PostgresQueueSnapshot(100, 100);
-    snapshot.put(initialStored);
-    const activeTokens = new Map<JobId, string>([[id, token]]);
-
-    const projectionRefreshes = new PostgresProjectionRefreshes(
-      async (requests) => {
-        backgroundLoads++;
-        await loadGate.promise;
-        return new Map(requests.map((req) => [req.id, { row: renewedStored, completion: null }]));
-      },
-      (_targetId, projection) => {
-        if (projection.row) snapshot.put(projection.row);
-      },
-      () => {},
-      50
-    );
-    projectionRefreshes.start();
-
-    const fakeManager = Object.assign(
-      Object.create(PostgresQueueManagerLease.prototype) as PostgresQueueManagerLease,
-      {
-        postgresReady: Promise.resolve(),
-        postgresSnapshot: snapshot,
-        activeTokens,
-        projectionRefreshes,
-        tokenFor: (target: JobId, explicit?: string) =>
-          explicit ?? activeTokens.get(target) ?? null,
-        forgetToken: (target: JobId) => activeTokens.delete(target),
-        runPostgresOperation: async <T>(fn: () => Promise<T>) => await fn(),
-        refreshJobs: async () => {
-          syncRefreshCalls++;
-          await loadGate.promise;
-        },
-        postgresStore: {
-          renewMany: async () => {
-            // Simulate concurrent updateProgress()/event invalidating our direct ticket mid-flight.
-            projectionRefreshes.supersede(id);
-            return [{ row: renewedStored, token }];
+        let beginAttempts = 0;
+        const { sql: faultSql } = wrapRealPgWithFaultProxy(store.context.sql, {
+          onBegin: () => {
+            beginAttempts++;
+            if (beginAttempts === 1) {
+              return {
+                throwError: createPgError('canceling statement due to lock timeout', '55P03'),
+              };
+            }
+            return 'forward';
           },
-        },
+        });
+        const faultCtx: PostgresContext = { ...store.context, sql: faultSql };
+
+        const renewed = await renewPostgresLeases(faultCtx, [{ id, token: claimed.token }]);
+        expect(beginAttempts).toBe(2);
+        expect(renewed).toHaveLength(1);
+        expect(renewed[0].row.leaseRenewals).toBe(1);
+        expect(renewed[0].row.leaseUntil).toBeGreaterThanOrEqual(claimed.leaseUntil);
+      } finally {
+        await store.close();
       }
-    );
+    },
+    20_000
+  );
 
-    const heartbeatPromise = fakeManager.heartbeatDurable(id, token);
-
-    const outcome = await Promise.race([
-      heartbeatPromise.then((ok) => ({ settled: true, ok })),
-      Bun.sleep(150).then(() => ({ settled: false, ok: false })),
-    ]);
-
-    try {
-      // Must settle immediately without waiting for loadGate (syncRefreshCalls === 0).
-      expect(outcome).toEqual({ settled: true, ok: true });
-      expect(syncRefreshCalls).toBe(0);
-
-      // Background coalesced repair should have been scheduled and converge once released.
-      loadGate.resolve(undefined);
-      const deadline = Date.now() + 2_000;
-      while (snapshot.get(id)?.leaseRenewals !== 1 && Date.now() < deadline) {
-        await Bun.sleep(10);
-      }
-      await projectionRefreshes.drain();
-      expect(backgroundLoads).toBe(1);
-      expect(snapshot.get(id)?.leaseRenewals).toBe(1);
-    } finally {
-      loadGate.resolve(undefined);
-      projectionRefreshes.close();
-      await projectionRefreshes.drain();
-    }
-  });
-
-  test('renewLeaseBatch synchronously repairs stale entries and deduplicates mixed/duplicate-id batches', async () => {
-    const now = Date.now();
-    const id1 = jobId('repro-lease-mixed-1');
-    const id2 = jobId('repro-lease-mixed-2');
-
-    const repairedIds: JobId[][] = [];
-    let backgroundLoads = 0;
-    const snapshot = new PostgresQueueSnapshot(100, 100);
-    snapshot.put(buildStored(id1, 'tok-valid', now));
-    snapshot.put(buildStored(id2, 'tok-old', now));
-    const activeTokens = new Map<JobId, string>([
-      [id1, 'tok-valid'],
-      [id2, 'tok-old'],
-    ]);
-    const projectionRefreshes = new PostgresProjectionRefreshes(
-      async () => {
-        backgroundLoads++;
-        return new Map();
-      },
-      () => {},
-      () => {},
-      50
-    );
-    projectionRefreshes.start();
-
-    const fakeManager = Object.assign(
-      Object.create(PostgresQueueManagerLease.prototype) as PostgresQueueManagerLease,
-      {
-        postgresReady: Promise.resolve(),
-        postgresSnapshot: snapshot,
-        activeTokens,
-        projectionRefreshes,
-        tokenFor: (target: JobId, explicit?: string) =>
-          explicit ?? activeTokens.get(target) ?? null,
-        forgetToken: (target: JobId) => activeTokens.delete(target),
-        runPostgresOperation: async <T>(fn: () => Promise<T>) => await fn(),
-        refreshJobs: async (ids: JobId[]) => {
-          repairedIds.push(ids);
+  test.skipIf(!postgresUrl)(
+    'renewLeaseBatch does not block JobHeartbeat on synchronous refreshJobs when a renewed lease ticket was superseded by concurrent progress/event',
+    async () => {
+      const ns = makeNamespace('nonblocking-repair');
+      const manager = new PostgresQueueManager({
+        postgres: {
+          url: postgresUrl!,
+          namespace: ns,
+          brokerId: 'lease-nb-b1',
+          pollIntervalMs: 60_000,
         },
-        postgresStore: {
-          renewMany: async () => {
-            // Supersede id1 so it enters deferredRepairs, then gets deduplicated by stale duplicate id1.
-            projectionRefreshes.supersede(id1);
-            return [{ row: buildStored(id1, 'tok-valid', now, 1), token: 'tok-valid' }];
+      });
+      const loadGate = deferred<void>();
+      let origSql: SQL | null = null;
+      try {
+        await manager.waitUntilReady();
+        const job = await manager.push('soak-pro', { data: { kind: 'heartbeat' } });
+        const claimed = await manager.pullWithLock('soak-pro', 'worker-1', 0, 4_000);
+        expect(claimed.job?.id).toBe(job.id);
+
+        const store = postgresManagerStore(manager);
+        const snapshot = Reflect.get(manager, 'postgresSnapshot') as PostgresQueueSnapshot;
+        const projectionRefreshes = Reflect.get(
+          manager,
+          'projectionRefreshes'
+        ) as PostgresProjectionRefreshes;
+        origSql = store.context.sql;
+
+        let backgroundLoads = 0;
+        store.context.sql = wrapRealPgWithFaultProxy(origSql, {
+          onQuery: (sqlText) => {
+            if (sqlText.includes('lease_renewals = job.lease_renewals + 1')) {
+              // Simulate concurrent updateProgress()/event invalidating our direct ticket mid-flight.
+              projectionRefreshes.supersede(job.id);
+              return 'forward';
+            }
+            if (isProjectionLoadQuery(sqlText)) {
+              backgroundLoads++;
+              return { beforeWait: loadGate.promise };
+            }
+            return 'forward';
           },
-        },
-      }
-    );
+        }).sql;
 
-    try {
-      const count = await fakeManager.heartbeatBatchDurable(
-        [id1, id1, id2],
-        ['tok-valid', 'tok-stale-dup', 'tok-old']
-      );
-      await Bun.sleep(25);
-      await projectionRefreshes.drain();
-      expect(count).toBe(1);
-      expect(repairedIds).toEqual([[id1, id2]]);
-      expect(backgroundLoads).toBe(0);
-      expect(activeTokens.get(id1)).toBe('tok-valid');
-      expect(activeTokens.has(id2)).toBe(false);
-    } finally {
-      projectionRefreshes.close();
-    }
-  });
+        const heartbeatPromise = manager.heartbeatDurable(job.id, claimed.token!);
+
+        const outcome = await Promise.race([
+          heartbeatPromise.then((ok) => ({ settled: true, ok })),
+          Bun.sleep(250).then(() => ({ settled: false, ok: false })),
+        ]);
+
+        // Must settle immediately without waiting for loadGate (no synchronous refreshJobs block).
+        expect(outcome).toEqual({ settled: true, ok: true });
+
+        // Background coalesced repair should have been scheduled and converge once released.
+        loadGate.resolve();
+        expect(await eventually(() => snapshot.get(job.id)?.leaseRenewals === 1, 5_000)).toBe(true);
+        await projectionRefreshes.drain();
+        expect(backgroundLoads).toBeGreaterThanOrEqual(1);
+        expect(snapshot.get(job.id)?.leaseRenewals).toBe(1);
+      } finally {
+        loadGate.resolve();
+        if (origSql) postgresManagerStore(manager).context.sql = origSql;
+        await manager.shutdownPostgres();
+      }
+    },
+    20_000
+  );
+
+  test.skipIf(!postgresUrl)(
+    'renewLeaseBatch synchronously repairs stale entries and deduplicates mixed/duplicate-id batches',
+    async () => {
+      const ns = makeNamespace('mixed-batch');
+      const manager = new PostgresQueueManager({
+        postgres: {
+          url: postgresUrl!,
+          namespace: ns,
+          brokerId: 'lease-mixed-b1',
+          pollIntervalMs: 60_000,
+        },
+      });
+      let origSql: SQL | null = null;
+      try {
+        await manager.waitUntilReady();
+        const j1 = await manager.push('soak-pro', { data: { k: 1 } });
+        const j2 = await manager.push('soak-pro', { data: { k: 2 } });
+        const c1 = await manager.pullWithLock('soak-pro', 'worker-1', 0, 10_000);
+        const c2 = await manager.pullWithLock('soak-pro', 'worker-1', 0, 10_000);
+        expect(c1.job?.id).toBe(j1.id);
+        expect(c2.job?.id).toBe(j2.id);
+        const tok1 = c1.token!;
+        const tok2 = c2.token!;
+
+        const store = postgresManagerStore(manager);
+        const snapshot = Reflect.get(manager, 'postgresSnapshot') as PostgresQueueSnapshot;
+        const activeTokens = Reflect.get(manager, 'activeTokens') as Map<JobId, string>;
+        const projectionRefreshes = Reflect.get(
+          manager,
+          'projectionRefreshes'
+        ) as PostgresProjectionRefreshes;
+        origSql = store.context.sql;
+
+        // Settle all setup NOTIFY/event-stream deliveries before counting heartbeatBatchDurable projection loads.
+        await pausePostgresEventStream(manager);
+        await projectionRefreshes.drain();
+
+        // Rotate j2's lease_token directly in PostgreSQL so manager's local tok2 is genuinely stale.
+        await origSql`
+          UPDATE bunqueue_jobs
+          SET lease_token = 'tok-taken-over'
+          WHERE namespace = ${ns} AND id = ${String(j2.id)}
+        `;
+
+        let projectionLoadQueries = 0;
+        store.context.sql = wrapRealPgWithFaultProxy(origSql, {
+          onQuery: (sqlText) => {
+            if (sqlText.includes('lease_renewals = job.lease_renewals + 1')) {
+              // Supersede j1 so it enters deferredRepairs, then gets deduplicated by stale duplicate j1.
+              projectionRefreshes.supersede(j1.id);
+              return 'forward';
+            }
+            if (isProjectionLoadQuery(sqlText)) {
+              projectionLoadQueries++;
+            }
+            return 'forward';
+          },
+        }).sql;
+
+        const count = await manager.heartbeatBatchDurable(
+          [j1.id, j1.id, j2.id],
+          [tok1, 'tok-stale-dup', tok2]
+        );
+        await Bun.sleep(40);
+        await projectionRefreshes.drain();
+
+        expect(count).toBe(1);
+        // Single deduplicated synchronous refreshJobs([j1.id, j2.id]) query — no duplicate background load!
+        expect(projectionLoadQueries).toBe(1);
+        expect(activeTokens.get(j1.id)).toBe(tok1);
+        expect(activeTokens.has(j2.id)).toBe(false);
+        expect(snapshot.get(j1.id)?.leaseRenewals).toBe(1);
+        expect(snapshot.get(j2.id)?.token).toBe('tok-taken-over');
+      } finally {
+        if (origSql) postgresManagerStore(manager).context.sql = origSql;
+        await manager.shutdownPostgres();
+      }
+    },
+    20_000
+  );
 });

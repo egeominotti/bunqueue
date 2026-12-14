@@ -3,96 +3,97 @@
 from __future__ import annotations
 
 import socket
-import struct
 import threading
 import time
-from typing import Any, Dict, List, Optional
-
-import msgpack
+from typing import Any, Dict, List
 
 from bunqueue import CommandTimeoutError, Connection, ConnectionClosedError
 from bunqueue.socket_io import TlsSocketState
-from bunqueue.transport import WriteTimeoutError
+from tests.harness import Server
+from tests.real_tcp_proxy import RealTcpProxy
 
 
-def _pack(payload: bytes) -> bytes:
-    return struct.pack(">I", len(payload)) + payload
+def _capture(fn: Any, out: List[BaseException]) -> None:
+    try:
+        fn()
+    except BaseException as exc:  # noqa: BLE001
+        out.append(exc)
 
 
 def test_close_toctou_connecting_sock_and_atomic_auth_target() -> None:
     """Finding #3: close() reads _connecting_sock and _auth_target once (no AttributeError)."""
+    # 1) Atomic _auth_target tuple (no split _auth_sock / _auth_tls_state TOCTOU)
+    c_shape = Connection()
+    assert hasattr(c_shape, "_auth_target"), "Connection must store atomic _auth_target tuple"
+    assert not hasattr(c_shape, "_auth_sock") and not hasattr(c_shape, "_auth_tls_state")
 
-    class FakeSock:
-        def __init__(self) -> None:
-            self.shut = 0
+    auth_srv = Server(extra_env={"AUTH_TOKENS": "tok"}).start()
+    try:
+        # 2) Live close() while real Auth is in flight (_auth_target holds real OS socket)
+        auth_seen = threading.Event()
 
-        def shutdown(self, _how: int) -> None:
-            self.shut += 1
+        def hold_auth(cmd: str, _payload: Dict[str, Any]) -> str:
+            if cmd == "Auth":
+                auth_seen.set()
+                return "hold"
+            return "forward"
 
-    # 1) Deterministic TOCTOU on _connecting_sock: socket on read 1, None on read 2
-    class FlakyConnSock(Connection):
-        def __init__(self) -> None:
-            super().__init__()
-            self._flaky_sock: Optional[FakeSock] = FakeSock()
+        with RealTcpProxy(auth_srv.port, on_request=hold_auth) as hold_proxy:
+            c1 = Connection(host="127.0.0.1", port=hold_proxy.port, token="tok", command_timeout=5.0)
+            errs1: List[BaseException] = []
+            t1 = threading.Thread(target=lambda: _capture(c1.connect, errs1), daemon=True)
+            t1.start()
+            try:
+                assert auth_seen.wait(3.0), "Auth never reached proxy"
+                t0 = time.monotonic()
+                c1.close()
+                t1.join(timeout=2.0)
+                assert not t1.is_alive() and time.monotonic() - t0 < 1.5
+                assert len(errs1) == 1 and isinstance(errs1[0], ConnectionClosedError), errs1
+                assert not c1.connected and c1._sock is None and c1._auth_target is None
+            finally:
+                c1.close()
 
-        @property
-        def _connecting_sock(self) -> Any:  # type: ignore[override]
-            s = self._flaky_sock
-            self._flaky_sock = None
-            return s
+        # 3) Real concurrent connect() vs close() races across delayed Auth proxy
+        with RealTcpProxy(
+            auth_srv.port,
+            on_request=lambda cmd, _p: ("delay", 0.015) if cmd == "Auth" else "forward",
+        ) as delay_proxy:
+            race_errors: List[BaseException] = []
+            for idx in range(12):
+                conn = Connection(
+                    host="127.0.0.1", port=delay_proxy.port, token="tok", command_timeout=5.0
+                )
+                connect_errs: List[BaseException] = []
+                tc = threading.Thread(target=lambda c=conn, e=connect_errs: _capture(c.connect, e), daemon=True)
+                tc.start()
+                time.sleep(0.001 * (idx % 6))
+                try:
+                    conn.close()
+                except BaseException as exc:  # noqa: BLE001
+                    race_errors.append(exc)
+                tc.join(timeout=3.0)
+                assert not tc.is_alive(), f"connect() hung during concurrent close (iter {idx})"
+                for exc in connect_errs:
+                    if not isinstance(exc, ConnectionClosedError):
+                        race_errors.append(exc)
+                assert not conn.connected and conn._sock is None
+                assert conn._connecting_sock is None and conn._auth_target is None
+            assert race_errors == [], f"concurrent connect/close raised: {race_errors}"
+    finally:
+        auth_srv.stop()
 
-        @_connecting_sock.setter
-        def _connecting_sock(self, val: Any) -> None:
-            self._flaky_sock = val
-
-    c1 = FlakyConnSock()
-    live1 = FakeSock()
-    c1._sock = live1  # type: ignore[assignment]
-    c1._connected = True
-    c1.close()
-    assert not c1.connected and c1._sock is None and live1.shut == 1
-
-    # 2) Atomic _auth_target tuple (no split _auth_sock / _auth_tls_state TOCTOU)
-    c2 = Connection()
-    assert hasattr(c2, "_auth_target"), "Connection must store atomic _auth_target tuple"
-    assert not hasattr(c2, "_auth_sock") and not hasattr(c2, "_auth_tls_state")
-
-    class FlakyAuthTarget(Connection):
-        def __init__(self) -> None:
-            super().__init__()
-            self._tls = TlsSocketState()
-            self._sock_ref = FakeSock()
-            self._flaky_target: Any = (self._sock_ref, self._tls)
-
-        @property
-        def _auth_target(self) -> Any:  # type: ignore[override]
-            t = self._flaky_target
-            self._flaky_target = None
-            return t
-
-        @_auth_target.setter
-        def _auth_target(self, val: Any) -> None:
-            self._flaky_target = val
-
-    c3 = FlakyAuthTarget()
-    live3 = FakeSock()
-    c3._sock = live3  # type: ignore[assignment]
-    c3._connected = True
-    c3.close()
-    assert c3._sock_ref.shut == 1 and c3._tls.closed.is_set()
-    assert not c3.connected and live3.shut == 1
-
-    # 3) Concurrent toggle stress: 0 AttributeError across 200 close() races
+    # 4) High-frequency toggle stress with real OS socketpair() + real TlsSocketState: 0 AttributeError
     c4 = Connection()
+    sa, sb = socket.socketpair()
     stop = threading.Event()
     errors: List[BaseException] = []
 
     def toggler() -> None:
-        fs = FakeSock()
         ts = TlsSocketState()
         while not stop.is_set():
-            c4._connecting_sock = fs  # type: ignore[assignment]
-            c4._auth_target = (fs, ts)  # type: ignore[assignment]
+            c4._connecting_sock = sa
+            c4._auth_target = (sa, ts)
             c4._connecting_sock = None
             c4._auth_target = None
 
@@ -107,143 +108,137 @@ def test_close_toctou_connecting_sock_and_atomic_auth_target() -> None:
     finally:
         stop.set()
         t.join(2)
+        sa.close()
+        sb.close()
     assert errors == [], f"concurrent close() raised: {errors}"
 
 
 def test_no_abba_deadlock_and_telemetry_outside_write_lock() -> None:
     """Finding #4: _teardown() and telemetry run outside _write_lock; no AB-BA with connect()."""
+    # 1) Real kernel WriteTimeoutError(wrote_any=True) and BrokenPipeError (OSError) via real socketpairs:
+    #    both _teardown() ("disconnect") and _send() ("command_timeout"/"error") telemetry run outside locks.
     lock_states: List[tuple] = []
     conn = Connection(
-        command_timeout=None,
+        command_timeout=0.08,
         on_telemetry=lambda ev: lock_states.append(
             (ev["type"], conn._write_lock.locked(), conn._conn_lock._is_owned())  # type: ignore[attr-defined]
         ),
     )
-    teardown_write_locked: List[bool] = []
-    orig_teardown = conn._teardown
 
-    def spy_teardown(*args: Any, **kwargs: Any) -> Any:
-        teardown_write_locked.append(conn._write_lock.locked())
-        return orig_teardown(*args, **kwargs)
-
-    conn._teardown = spy_teardown  # type: ignore[method-assign]
-
-    class FailSock:
-        def __init__(self, exc: BaseException) -> None:
-            self._exc = exc
-
-        def sendall(self, _data: bytes) -> None:
-            raise self._exc
-
-        def shutdown(self, _how: int) -> None:
-            pass
-
-    for err_to_raise, expected_exc in (
-        (OSError("broken pipe"), ConnectionClosedError),
-        (WriteTimeoutError("stalled", wrote_any=True), CommandTimeoutError),
-    ):
-        conn._sock = FailSock(err_to_raise)  # type: ignore[assignment]
-        conn._connected = True
-        conn._generation += 1
+    # Case A: Peer never reads -> small SO_SNDBUF + 4 MiB frame -> real WriteTimeoutError(wrote_any=True)
+    sa1, sb1 = socket.socketpair()
+    try:
         try:
-            conn._send({"cmd": "Ping"})
-            raise AssertionError(f"expected {expected_exc}")
-        except expected_exc:
-            pass
-    assert teardown_write_locked == [False, False], teardown_write_locked
-    assert lock_states and all(not wl and not cl for _, wl, cl in lock_states), lock_states
-
-    # Live AB-BA deadlock repro: connect(token=...) + failing _send() with command_timeout=None
-    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    srv.bind(("127.0.0.1", 0))
-    srv.listen(4)
-    port = srv.getsockname()[1]
-    accepted = threading.Event()
-    peers: List[socket.socket] = []
-
-    def auth_server() -> None:
-        peer, _ = srv.accept()
-        peers.append(peer)
-        accepted.set()
-        buf = bytearray()
-        try:
-            while True:
-                chunk = peer.recv(4096)
-                if not chunk:
-                    return
-                buf.extend(chunk)
-                if len(buf) >= 4:
-                    (n,) = struct.unpack_from(">I", buf)
-                    if len(buf) >= 4 + n:
-                        msg = msgpack.unpackb(bytes(buf[4 : 4 + n]), raw=False)
-                        rep = msgpack.packb({"ok": True, "reqId": msg["reqId"]}, use_bin_type=True)
-                        peer.sendall(_pack(rep))
-                        return
+            sa1.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 8192)
         except OSError:
             pass
-
-    threading.Thread(target=auth_server, daemon=True).start()
-    tel_locks: List[tuple] = []
-    c = Connection(
-        host="127.0.0.1",
-        port=port,
-        token="tok",
-        command_timeout=None,
-        on_telemetry=lambda ev: tel_locks.append(
-            (ev["type"], c._write_lock.locked(), c._conn_lock._is_owned())  # type: ignore[attr-defined]
-        ),
-    )
-    in_send, fail_send = threading.Event(), threading.Event()
-
-    class BlockingFailSock:
-        def sendall(self, _data: bytes) -> None:
-            in_send.set()
-            fail_send.wait(3)
-            raise OSError("dead peer")
-
-        def shutdown(self, _how: int) -> None:
-            pass
-
-    c._sock = BlockingFailSock()  # type: ignore[assignment]
-    c._connected, c._generation = True, 1
-    errs_a: List[BaseException] = []
-    errs_b: List[BaseException] = []
-
-    def thread_b_send() -> None:
+        conn._sock = sa1
+        conn._connected = True
+        conn._generation = 1
         try:
-            c._send({"cmd": "Ping"})
+            conn._send({"cmd": "PUSH", "queue": "wt-test", "data": "x" * (4 * 1024 * 1024)}, timeout=0.08)
+            raise AssertionError("expected CommandTimeoutError on stalled socket write")
+        except CommandTimeoutError:
+            pass
+        assert not conn.connected and conn._sock is None
+    finally:
+        sa1.close()
+        sb1.close()
+
+    # Case B: Peer closed before write -> real BrokenPipeError / OSError on sendall()
+    sa2, sb2 = socket.socketpair()
+    sb2.close()
+    try:
+        conn._sock = sa2
+        conn._connected = True
+        conn._generation = 2
+        try:
+            conn._send({"cmd": "Ping"}, timeout=None)
+            raise AssertionError("expected ConnectionClosedError on closed peer socket")
         except ConnectionClosedError:
             pass
-        except BaseException as exc:  # noqa: BLE001
-            errs_b.append(exc)
-
-    def thread_a_connect() -> None:
-        try:
-            c.connect()
-        except BaseException as exc:  # noqa: BLE001
-            errs_a.append(exc)
-
-    tb = threading.Thread(target=thread_b_send, daemon=True)
-    tb.start()
-    try:
-        assert in_send.wait(2)
-        with c._conn_lock:
-            c._connected, c._sock = False, None
-        ta = threading.Thread(target=thread_a_connect, daemon=True)
-        ta.start()
-        assert accepted.wait(2), "connect() never dialed server"
-        time.sleep(0.05)
-        fail_send.set()
-        ta.join(timeout=2.0)
-        tb.join(timeout=2.0)
-        assert not ta.is_alive() and not tb.is_alive(), "AB-BA deadlock between _conn_lock and _write_lock!"
-        assert not errs_a and not errs_b, f"errs_a={errs_a}, errs_b={errs_b}"
-        assert c.connected
-        assert all(not wl and not cl for _, wl, cl in tel_locks), tel_locks
+        assert not conn.connected and conn._sock is None
     finally:
-        fail_send.set()
-        c.close()
-        for p in peers:
-            p.close()
-        srv.close()
+        sa2.close()
+
+    event_types = [ev_type for ev_type, _, _ in lock_states]
+    assert event_types.count("disconnect") >= 2, lock_states
+    assert "command_timeout" in event_types and "error" in event_types, lock_states
+    assert all(not wl and not cl for _, wl, cl in lock_states), lock_states
+
+    # 2) Live AB-BA deadlock repro: real Server(AUTH_TOKENS="tok") connect() + blocked real socket write
+    auth_srv = Server(extra_env={"AUTH_TOKENS": "tok"}).start()
+    sa3, sb3 = socket.socketpair()
+    try:
+        try:
+            sa3.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 8192)
+        except OSError:
+            pass
+        tel_locks: List[tuple] = []
+        c = Connection(
+            host="127.0.0.1",
+            port=auth_srv.port,
+            token="tok",
+            command_timeout=None,
+            on_telemetry=lambda ev: tel_locks.append(
+                (ev["type"], c._write_lock.locked(), c._conn_lock._is_owned())  # type: ignore[attr-defined]
+            ),
+        )
+        c._sock = sa3
+        c._connected, c._generation = True, 1
+        errs_a: List[BaseException] = []
+        errs_b: List[BaseException] = []
+
+        def thread_b_send() -> None:
+            try:
+                c._send({"cmd": "PUSH", "queue": "abba", "data": "x" * (4 * 1024 * 1024)})
+            except ConnectionClosedError:
+                pass
+            except BaseException as exc:  # noqa: BLE001
+                errs_b.append(exc)
+
+        def thread_a_connect() -> None:
+            try:
+                c.connect()
+            except BaseException as exc:  # noqa: BLE001
+                errs_a.append(exc)
+
+        tb = threading.Thread(target=thread_b_send, daemon=True)
+        tb.start()
+        try:
+            deadline = time.monotonic() + 2.0
+            while not c._write_lock.locked() and time.monotonic() < deadline:
+                time.sleep(0.005)
+            assert c._write_lock.locked(), "Thread B never entered _write_lock"
+            with c._conn_lock:
+                c._connected, c._sock = False, None
+            ta = threading.Thread(target=thread_a_connect, daemon=True)
+            ta.start()
+            # Give Thread A time to dial real auth_srv and block on _write_lock inside _authenticate()
+            time.sleep(0.1)
+            # Closing real OS peer wakes Thread B's blocked sendall() with real BrokenPipeError
+            sb3.close()
+            ta.join(timeout=3.0)
+            tb.join(timeout=3.0)
+            assert not ta.is_alive() and not tb.is_alive(), (
+                "AB-BA deadlock between _conn_lock and _write_lock!"
+            )
+            assert not errs_a and not errs_b, f"errs_a={errs_a}, errs_b={errs_b}"
+            assert c.connected and c.ping() is True
+            assert tel_locks and all(not wl and not cl for _, wl, cl in tel_locks), tel_locks
+        finally:
+            try:
+                sb3.close()
+            except OSError:
+                pass
+            c.close()
+    finally:
+        try:
+            sa3.close()
+        except OSError:
+            pass
+        try:
+            sb3.close()
+        except OSError:
+            pass
+        auth_srv.stop()

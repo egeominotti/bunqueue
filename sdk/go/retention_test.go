@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"net"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -287,37 +286,18 @@ func TestKeepJobsPolicyJSONAndMsgpackWireMarshaling(t *testing.T) {
 }
 
 func TestKeepJobsQueueFlowAndSchedulerWire(t *testing.T) {
-	var mu sync.Mutex
-	var cmds []map[string]any
-	var nextID atomic.Int64
-
-	broker := startFakeBroker(t, func(_ int64, cmd map[string]any, _ net.Conn) (map[string]any, bool) {
-		mu.Lock()
-		cmds = append(cmds, cmd)
-		mu.Unlock()
-		switch asString(cmd["cmd"]) {
-		case "PUSH":
-			return map[string]any{"ok": true, "id": fmt.Sprintf("j-%d", nextID.Add(1))}, false
-		case "PUSHB":
-			jobs := asSlice(cmd["jobs"])
-			ids := make([]any, len(jobs))
-			for i := range jobs {
-				ids[i] = fmt.Sprintf("b-%d", nextID.Add(1))
-			}
-			return map[string]any{"ok": true, "ids": ids}, false
-		default:
-			return map[string]any{"ok": true}, false
-		}
+	proxy := startRealTCPProxy(t, shared.port, nil, nil)
+	queue := NewQueue(uniqueName("retention-wire"), Options{Host: "127.0.0.1", Port: proxy.port})
+	t.Cleanup(func() {
+		_ = queue.Obliterate()
+		queue.Close()
 	})
 
-	queue := NewQueue("retention-wire", Options{Host: "127.0.0.1", Port: broker.port})
-	defer queue.Close()
-
+	cursor := 0
 	resetCaptured := func() []map[string]any {
-		mu.Lock()
-		defer mu.Unlock()
-		out := cmds
-		cmds = nil
+		all := proxy.Commands()
+		out := all[cursor:]
+		cursor = len(all)
 		return out
 	}
 
@@ -421,48 +401,39 @@ func TestKeepJobsQueueFlowAndSchedulerWire(t *testing.T) {
 	})
 
 	t.Run("FlowProducer serializes retention and rejects invalid before I/O", func(t *testing.T) {
-		var flowCmd map[string]any
-		calls := 0
-		producer := &FlowProducer{Connection: NewConnection(Options{})}
-		producer.call = func(command map[string]any) (map[string]any, error) {
-			calls++
-			flowCmd = command
-			rawJobs := command["jobs"].([]map[string]any)
-			snapshots := make([]any, 0, len(rawJobs))
-			for _, item := range rawJobs {
-				snap := map[string]any{"id": item["id"], "queue": item["queue"]}
-				for k, v := range asMap(item["input"]) {
-					snap[k] = v
-				}
-				snapshots = append(snapshots, snap)
-			}
-			return map[string]any{"data": map[string]any{"jobs": snapshots}}, nil
-		}
+		resetCaptured()
+		flowQueue := testQueue(t, "retention-flow")
+		producer := NewFlowProducer(Options{Host: "127.0.0.1", Port: proxy.port})
+		defer producer.Close()
 
 		if _, err := producer.Add(FlowJob{
-			Name: "bad", QueueName: "q", Opts: JobOptions{"removeOnFail": KeepJobsCount(-2)},
+			Name: "bad", QueueName: flowQueue.Name, Opts: JobOptions{"removeOnFail": KeepJobsCount(-2)},
 		}); err == nil {
 			t.Fatal("FlowProducer.Add accepted invalid removeOnFail")
 		}
-		if calls != 0 {
-			t.Fatalf("invalid FlowProducer.Add made %d calls, want 0", calls)
+		if captured := resetCaptured(); len(captured) != 0 {
+			t.Fatalf("invalid FlowProducer.Add made %d calls, want 0", len(captured))
 		}
 
 		if _, err := producer.Add(FlowJob{
 			Name:      "parent",
-			QueueName: "q",
+			QueueName: flowQueue.Name,
 			Opts:      JobOptions{"removeOnComplete": KeepJobsCount(5)},
 			Children: []FlowJob{{
 				Name:      "child",
-				QueueName: "q",
+				QueueName: flowQueue.Name,
 				Opts:      JobOptions{"removeOnFail": KeepJobsSpec(KeepJobs{Age: float64Ptr(15), Limit: intPtr(10)})},
 			}},
 		}); err != nil {
 			t.Fatalf("FlowProducer.Add failed: %v", err)
 		}
-		planned := flowCmd["jobs"].([]map[string]any)
-		childInput := asMap(planned[0]["input"])
-		parentInput := asMap(planned[1]["input"])
+		captured := resetCaptured()
+		if len(captured) != 1 || asString(captured[0]["cmd"]) != "PUSHF" {
+			t.Fatalf("captured flow commands = %#v, want 1 PUSHF", captured)
+		}
+		planned := asSlice(captured[0]["jobs"])
+		childInput := asMap(asMap(planned[0])["input"])
+		parentInput := asMap(asMap(planned[1])["input"])
 		if asMap(childInput["removeOnFail"])["age"] != float64(15) || asInt(asMap(childInput["removeOnFail"])["limit"]) != 10 {
 			t.Fatalf("child removeOnFail = %#v", childInput["removeOnFail"])
 		}
@@ -473,7 +444,9 @@ func TestKeepJobsQueueFlowAndSchedulerWire(t *testing.T) {
 
 	t.Run("UpsertJobScheduler serializes KeepJobs and rejects invalid before I/O", func(t *testing.T) {
 		resetCaptured()
-		err := queue.UpsertJobScheduler("sched-retention", SchedulerRepeat{EveryMs: 60_000}, SchedulerTemplate{
+		schedID := uniqueName("sched-retention")
+		t.Cleanup(func() { _ = queue.RemoveJobScheduler(schedID) })
+		err := queue.UpsertJobScheduler(schedID, SchedulerRepeat{EveryMs: 60_000}, SchedulerTemplate{
 			Name: "tick",
 			Data: map[string]any{"k": 1},
 			Opts: JobOptions{
@@ -497,7 +470,7 @@ func TestKeepJobsQueueFlowAndSchedulerWire(t *testing.T) {
 			t.Fatalf("Cron jobOptions.removeOnFail = %#v, want 2", jobOpts["removeOnFail"])
 		}
 
-		if err := queue.UpsertJobScheduler("sched-bad", SchedulerRepeat{EveryMs: 60_000}, SchedulerTemplate{
+		if err := queue.UpsertJobScheduler(uniqueName("sched-bad"), SchedulerRepeat{EveryMs: 60_000}, SchedulerTemplate{
 			Name: "tick",
 			Opts: JobOptions{"removeOnComplete": KeepJobsSpec(KeepJobs{Age: float64Ptr(-5)})},
 		}); err == nil {
@@ -525,17 +498,13 @@ func TestWorkerRetentionValidationAndWireForwarding(t *testing.T) {
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
-				var frames atomic.Int64
-				broker := startFakeBroker(t, func(_ int64, _ map[string]any, _ net.Conn) (map[string]any, bool) {
-					frames.Add(1)
-					return map[string]any{"ok": true}, false
-				})
+				proxy := startRealTCPProxy(t, shared.port, nil, nil)
 				tc.opts.Host = "127.0.0.1"
-				tc.opts.Port = broker.port
+				tc.opts.Port = proxy.port
 				tc.opts.PollTimeoutMs = -1
 				tc.opts.DisableHeartbeat = true
 
-				w := NewWorker("ret-invalid", func(*Job) (any, error) { return nil, nil }, tc.opts)
+				w := NewWorker(uniqueName("ret-invalid"), func(*Job) (any, error) { return nil, nil }, tc.opts)
 				defer w.Close()
 				if w.RemoveOnComplete() != nil || w.RemoveOnFail() != nil {
 					t.Fatal("invalid worker exposed non-nil retention getters")
@@ -546,8 +515,8 @@ func TestWorkerRetentionValidationAndWireForwarding(t *testing.T) {
 				if err := w.pollOnce(); err == nil || !strings.Contains(err.Error(), tc.want) {
 					t.Fatalf("pollOnce() = %v, want error containing %q", err, tc.want)
 				}
-				if frames.Load() != 0 {
-					t.Fatalf("invalid worker sent %d frames, want 0", frames.Load())
+				if got := len(proxy.Commands()); got != 0 {
+					t.Fatalf("invalid worker sent %d frames, want 0", got)
 				}
 			})
 		}
@@ -569,30 +538,42 @@ func TestWorkerRetentionValidationAndWireForwarding(t *testing.T) {
 			{"spec forwarded", KeepJobsSpec(KeepJobs{Age: float64Ptr(60), Count: intPtr(10), Limit: intPtr(50)}), true, `{"age":60,"count":10,"limit":50}`},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				var mu sync.Mutex
-				var ackCmd map[string]any
-				broker := startFakeBroker(t, func(_ int64, cmd map[string]any, _ net.Conn) (map[string]any, bool) {
-					if asString(cmd["cmd"]) == "ACK" {
-						mu.Lock()
-						ackCmd = cmd
-						mu.Unlock()
-					}
-					return map[string]any{"ok": true}, false
+				q := testQueue(t, "ret-ack")
+				added, err := q.Add("j", nil, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				pulled, err := q.Connection.Call(map[string]any{
+					"cmd": "PULL", "queue": q.Name, "owner": "ret-ack-test", "timeout": 2000,
 				})
-				w := NewWorker("ret-ack", func(*Job) (any, error) { return "done", nil }, WorkerOptions{
+				if err != nil {
+					t.Fatal(err)
+				}
+				tok := asString(pulled["token"])
+
+				proxy := startRealTCPProxy(t, shared.port, nil, nil)
+				w := NewWorker(q.Name, func(*Job) (any, error) { return "done", nil }, WorkerOptions{
 					Host:             "127.0.0.1",
-					Port:             broker.port,
+					Port:             proxy.port,
 					DisableHeartbeat: true,
 					RemoveOnComplete: tc.policy,
 				})
 				defer w.Close()
 
-				applied, err := w.ackJob(1, "job-1", "done", "tok-1")
+				applied, err := w.ackJob(1, added.ID(), "done", tok)
 				if err != nil || !applied {
 					t.Fatalf("ackJob failed: applied=%v err=%v", applied, err)
 				}
-				mu.Lock()
-				defer mu.Unlock()
+				var ackCmd map[string]any
+				for _, cmd := range proxy.Commands() {
+					if asString(cmd["cmd"]) == "ACK" {
+						ackCmd = cmd
+						break
+					}
+				}
+				if ackCmd == nil {
+					t.Fatal("proxy did not observe ACK")
+				}
 				val, present := ackCmd["removeOnComplete"]
 				if present != tc.present {
 					t.Fatalf("ACK removeOnComplete present=%v (%#v), want %v", present, val, tc.present)
@@ -607,6 +588,29 @@ func TestWorkerRetentionValidationAndWireForwarding(t *testing.T) {
 		}
 	})
 
+	pullTwoActive := func(t *testing.T, prefix string) (*Queue, []pendingAck) {
+		t.Helper()
+		q := testQueue(t, prefix)
+		if _, err := q.AddBulk([]BulkEntry{{Name: "j1", Data: 1}, {Name: "j2", Data: 2}}); err != nil {
+			t.Fatal(err)
+		}
+		pulled, err := q.Connection.Call(map[string]any{
+			"cmd": "PULLB", "queue": q.Name, "count": 2, "owner": "ret-ackb-test", "timeout": 2000,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		jobs := asSlice(pulled["jobs"])
+		tokens := asSlice(pulled["tokens"])
+		if len(jobs) != 2 || len(tokens) != 2 {
+			t.Fatalf("expected 2 pulled jobs, got %d/%d", len(jobs), len(tokens))
+		}
+		return q, []pendingAck{
+			{id: asString(asMap(jobs[0])["id"]), result: "r1", token: asString(tokens[0]), done: make(chan ackResult, 1)},
+			{id: asString(asMap(jobs[1])["id"]), result: "r2", token: asString(tokens[1]), done: make(chan ackResult, 1)},
+		}
+	}
+
 	t.Run("ACKB forwards removeOnCompletes and preserves policy on single-ACK fallback", func(t *testing.T) {
 		for _, failBatch := range []bool{false, true} {
 			name := "batch"
@@ -614,40 +618,34 @@ func TestWorkerRetentionValidationAndWireForwarding(t *testing.T) {
 				name = "fallback-to-single-ack"
 			}
 			t.Run(name, func(t *testing.T) {
+				q, batch := pullTwoActive(t, "ret-ackb")
 				var mu sync.Mutex
 				var ackbCmd map[string]any
 				var fallbackAcks []map[string]any
-				broker := startFakeBroker(t, func(_ int64, cmd map[string]any, _ net.Conn) (map[string]any, bool) {
+				proxy := startRealTCPProxy(t, shared.port, func(cmd string, req map[string]any) proxyAction {
 					mu.Lock()
 					defer mu.Unlock()
-					switch asString(cmd["cmd"]) {
+					switch cmd {
 					case "ACKB":
-						ackbCmd = cmd
+						ackbCmd = req
 						if failBatch {
-							return map[string]any{"ok": false, "error": "Invalid lock token"}, false
+							return proxyAction{kind: proxyReply, reply: map[string]any{"ok": false, "error": "Invalid lock token"}}
 						}
-						return map[string]any{"ok": true}, false
 					case "ACK":
-						fallbackAcks = append(fallbackAcks, cmd)
-						return map[string]any{"ok": true}, false
-					default:
-						return map[string]any{"ok": true}, false
+						fallbackAcks = append(fallbackAcks, req)
 					}
-				})
+					return proxyAction{kind: proxyForward}
+				}, nil)
 
 				policy := KeepJobsSpec(KeepJobs{Count: intPtr(2), Limit: intPtr(25)})
-				w := NewWorker("ret-ackb", func(*Job) (any, error) { return "ok", nil }, WorkerOptions{
+				w := NewWorker(q.Name, func(*Job) (any, error) { return "ok", nil }, WorkerOptions{
 					Host:             "127.0.0.1",
-					Port:             broker.port,
+					Port:             proxy.port,
 					DisableHeartbeat: true,
 					RemoveOnComplete: policy,
 				})
 				defer w.Close()
 
-				batch := []pendingAck{
-					{id: "j1", result: "r1", token: "t1", done: make(chan ackResult, 1)},
-					{id: "j2", result: "r2", token: "t2", done: make(chan ackResult, 1)},
-				}
 				w.flushAckBatch(batch)
 				for i, item := range batch {
 					res := <-item.done
@@ -659,7 +657,7 @@ func TestWorkerRetentionValidationAndWireForwarding(t *testing.T) {
 				mu.Lock()
 				defer mu.Unlock()
 				if ackbCmd == nil {
-					t.Fatal("broker did not receive ACKB")
+					t.Fatal("proxy did not observe ACKB")
 				}
 				policies := asSlice(ackbCmd["removeOnCompletes"])
 				if len(policies) != 2 {
@@ -686,32 +684,28 @@ func TestWorkerRetentionValidationAndWireForwarding(t *testing.T) {
 		}
 
 		// Inactive policy omits removeOnCompletes from ACKB.
-		var mu sync.Mutex
-		var ackbCmd map[string]any
-		broker := startFakeBroker(t, func(_ int64, cmd map[string]any, _ net.Conn) (map[string]any, bool) {
-			if asString(cmd["cmd"]) == "ACKB" {
-				mu.Lock()
-				ackbCmd = cmd
-				mu.Unlock()
-			}
-			return map[string]any{"ok": true}, false
-		})
-		w := NewWorker("ret-ackb-off", func(*Job) (any, error) { return "ok", nil }, WorkerOptions{
+		qOff, batch := pullTwoActive(t, "ret-ackb-off")
+		proxy := startRealTCPProxy(t, shared.port, nil, nil)
+		w := NewWorker(qOff.Name, func(*Job) (any, error) { return "ok", nil }, WorkerOptions{
 			Host:             "127.0.0.1",
-			Port:             broker.port,
+			Port:             proxy.port,
 			DisableHeartbeat: true,
 			RemoveOnComplete: KeepJobsBool(false),
 		})
 		defer w.Close()
-		batch := []pendingAck{
-			{id: "j1", result: "r1", token: "t1", done: make(chan ackResult, 1)},
-			{id: "j2", result: "r2", token: "t2", done: make(chan ackResult, 1)},
-		}
 		w.flushAckBatch(batch)
 		<-batch[0].done
 		<-batch[1].done
-		mu.Lock()
-		defer mu.Unlock()
+		var ackbCmd map[string]any
+		for _, cmd := range proxy.Commands() {
+			if asString(cmd["cmd"]) == "ACKB" {
+				ackbCmd = cmd
+				break
+			}
+		}
+		if ackbCmd == nil {
+			t.Fatal("proxy did not observe ACKB")
+		}
 		if _, present := ackbCmd["removeOnCompletes"]; present {
 			t.Fatalf("inactive policy must omit removeOnCompletes, got %#v", ackbCmd["removeOnCompletes"])
 		}
@@ -732,37 +726,48 @@ func TestWorkerRetentionValidationAndWireForwarding(t *testing.T) {
 			{"spec forwarded", KeepJobsSpec(KeepJobs{Age: float64Ptr(120), Count: intPtr(3)}), true, `{"age":120,"count":3}`},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				var mu sync.Mutex
-				var failCmd map[string]any
-				failedEvent := make(chan struct{}, 1)
-				broker := startFakeBroker(t, func(_ int64, cmd map[string]any, _ net.Conn) (map[string]any, bool) {
-					if asString(cmd["cmd"]) == "FAIL" {
-						mu.Lock()
-						failCmd = cmd
-						mu.Unlock()
-					}
-					return map[string]any{"ok": true}, false
+				q := testQueue(t, "ret-fail")
+				if _, err := q.Add("f", nil, JobOptions{"attempts": 1}); err != nil {
+					t.Fatal(err)
+				}
+				pulled, err := q.Connection.Call(map[string]any{
+					"cmd": "PULL", "queue": q.Name, "owner": "ret-fail-test", "timeout": 2000,
 				})
-				w := NewWorker("ret-fail", func(*Job) (any, error) { return nil, errors.New("boom") }, WorkerOptions{
+				if err != nil {
+					t.Fatal(err)
+				}
+				raw := asMap(pulled["job"])
+				tok := asString(pulled["token"])
+
+				proxy := startRealTCPProxy(t, shared.port, nil, nil)
+				failedEvent := make(chan struct{}, 1)
+				w := NewWorker(q.Name, func(*Job) (any, error) { return nil, errors.New("boom") }, WorkerOptions{
 					Host:             "127.0.0.1",
-					Port:             broker.port,
+					Port:             proxy.port,
 					DisableHeartbeat: true,
 					RemoveOnFail:     tc.policy,
 				})
 				defer w.Close()
 				w.On("failed", func(...any) { failedEvent <- struct{}{} })
 
-				raw := map[string]any{"id": "job-fail-1", "name": "f", "data": nil}
-				job := newJob(raw, w.commandConnection, "tok-f")
-				w.failJob(1, job, "tok-f", errors.New("boom"), raw, func() {})
+				job := newJob(raw, w.commandConnection, tok)
+				w.failJob(1, job, tok, errors.New("boom"), raw, func() {})
 				select {
 				case <-failedEvent:
 				case <-time.After(5 * time.Second):
 					t.Fatal("failed event not emitted")
 				}
 
-				mu.Lock()
-				defer mu.Unlock()
+				var failCmd map[string]any
+				for _, cmd := range proxy.Commands() {
+					if asString(cmd["cmd"]) == "FAIL" {
+						failCmd = cmd
+						break
+					}
+				}
+				if failCmd == nil {
+					t.Fatal("proxy did not observe FAIL")
+				}
 				val, present := failCmd["removeOnFail"]
 				if present != tc.present {
 					t.Fatalf("FAIL removeOnFail present=%v (%#v), want %v", present, val, tc.present)

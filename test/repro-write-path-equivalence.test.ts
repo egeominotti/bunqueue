@@ -13,6 +13,10 @@ import { join } from 'node:path';
 import { QueueManager } from '../src/application/queueManager';
 import { EventType } from '../src/domain/types/queue';
 import { SqliteStorage } from '../src/infrastructure/persistence/sqlite';
+import {
+  installSqliteFullJobsTrigger,
+  removeSqliteFullJobsTrigger,
+} from './support/real-sqlite-fault';
 
 const directories: string[] = [];
 
@@ -29,18 +33,40 @@ function tempPath(): string {
 }
 
 const nextTurn = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
-const diskFull = (): Error => new Error('SQLITE_FULL: database or disk is full');
 
-// Internal handles used to inject storage failures.
+// Internal handles used to inspect storage and install real SQLite triggers.
 type Internals = {
-  storage: Omit<SqliteStorage, 'batchManager'> & {
-    batchManager: { insertJobsBatch: (jobs: unknown[]) => unknown };
-    statements: Map<string, unknown>;
-    writeBuffer: { flush: () => number };
+  storage: Omit<SqliteStorage, 'writeBuffer'> & {
+    db: Database;
+    writeBuffer: {
+      timer: ReturnType<typeof setInterval> | null;
+      flush: () => number;
+    };
     getBufferedJobState: (id: unknown) => string | null;
   };
   jobIndex: Map<unknown, { type: string }>;
 };
+
+function installSqliteFullResultsTrigger(db: Database): void {
+  removeSqliteFullResultsTrigger(db);
+  db.run(`ATTACH DATABASE ':memory:' AS bq_res_full_fault`);
+  db.run(`PRAGMA bq_res_full_fault.max_page_count = 2`);
+  db.run(`CREATE TABLE bq_res_full_fault.sink (blob BLOB)`);
+  db.run(`CREATE TEMP TRIGGER bq_test_full_results_insert
+    BEFORE INSERT ON job_results
+    BEGIN
+      INSERT INTO bq_res_full_fault.sink VALUES (zeroblob(200000));
+    END`);
+}
+
+function removeSqliteFullResultsTrigger(db: Database): void {
+  db.run('DROP TRIGGER IF EXISTS temp.bq_test_full_results_insert');
+  try {
+    db.run('DETACH DATABASE bq_res_full_fault');
+  } catch {
+    // Not attached
+  }
+}
 
 /**
  * Jobs stay in the write buffer (inserts fail as on a full disk), then every
@@ -50,29 +76,21 @@ async function ackBufferedWithFailingResults(mode: 'scalar' | 'batch') {
   const manager = new QueueManager({ dataPath: tempPath() });
   const internals = manager as unknown as Internals;
   const storage = internals.storage;
-  const batchManager = storage.batchManager;
-  const insertJobs = batchManager.insertJobsBatch.bind(batchManager);
-  let failInserts = true;
-  batchManager.insertJobsBatch = (jobs) => {
-    if (failInserts) throw diskFull();
-    return insertJobs(jobs);
-  };
+  const db = storage.db;
+  if (storage.writeBuffer.timer) clearInterval(storage.writeBuffer.timer);
+  storage.writeBuffer.timer = null;
+  installSqliteFullJobsTrigger(db);
   try {
     const count = mode === 'batch' ? 6 : 1;
     for (let index = 0; index < count; index++) await manager.push('q', { data: { index } });
     try {
       storage.writeBuffer.flush();
     } catch {
-      // The injected failure keeps the jobs buffered.
+      // The real SQLITE_FULL trigger keeps the jobs buffered.
     }
     const jobs =
       mode === 'batch' ? await manager.pullBatch('q', count) : [(await manager.pull('q'))!];
-    const insertResult = storage.statements.get('insertResult');
-    storage.statements.set('insertResult', {
-      run() {
-        throw diskFull();
-      },
-    });
+    installSqliteFullResultsTrigger(db);
     let threw = false;
     try {
       if (mode === 'batch') {
@@ -84,8 +102,8 @@ async function ackBufferedWithFailingResults(mode: 'scalar' | 'batch') {
       threw = true;
     }
     const buffered = jobs.map((job) => storage.getBufferedJobState(job.id));
-    storage.statements.set('insertResult', insertResult);
-    failInserts = false;
+    removeSqliteFullResultsTrigger(db);
+    removeSqliteFullJobsTrigger(db);
     storage.flushWriteBuffer();
     return {
       threw,
@@ -95,6 +113,8 @@ async function ackBufferedWithFailingResults(mode: 'scalar' | 'batch') {
       jobIndex: jobs.map((job) => internals.jobIndex.get(job.id)?.type),
     };
   } finally {
+    removeSqliteFullResultsTrigger(db);
+    removeSqliteFullJobsTrigger(db);
     manager.shutdown();
   }
 }

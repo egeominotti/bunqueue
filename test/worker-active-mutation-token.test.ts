@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import type { Worker } from '../src/client';
 import type { JobId } from '../src/domain/types/job';
 import {
@@ -325,12 +325,7 @@ for (const mode of MODES) {
       harness = await startHarness('worker-discard-duplicate', mode);
       const queue = harness.queue(`discard-duplicate-${mode}`);
       const manager = harness.brokerManager();
-      const originalDiscard = manager.discard.bind(manager);
-      let discardCalls = 0;
-      manager.discard = async (id, token) => {
-        discardCalls++;
-        return originalDiscard(id, token);
-      };
+      const discardSpy = spyOn(manager, 'discard');
       const worker = harness.worker(
         queue.name,
         (job) => {
@@ -342,24 +337,31 @@ for (const mode of MODES) {
       );
       const signals = collectWorkerSignals(worker);
 
-      const job = await queue.add('discard-duplicate', {}, { attempts: 1, durable: true });
-      await waitForState(queue, job.id, 'failed');
-      await worker.close();
-      manager.discard = originalDiscard;
-      expect(discardCalls).toBe(1);
-      expect(signals).toEqual({ errors: [], completed: [], failed: [] });
+      try {
+        const job = await queue.add('discard-duplicate', {}, { attempts: 1, durable: true });
+        await waitForState(queue, job.id, 'failed');
+        await worker.close();
+        expect(discardSpy).toHaveBeenCalledTimes(1);
+        expect(signals).toEqual({ errors: [], completed: [], failed: [] });
+      } finally {
+        discardSpy.mockRestore();
+      }
     }, 20_000);
 
     test('an authoritative discard no-op suppresses automatic terminal commands without noise', async () => {
       harness = await startHarness('worker-discard-ignored', mode);
       const queue = harness.queue(`discard-ignored-${mode}`);
       const manager = harness.brokerManager();
-      const originalDiscard = manager.discard.bind(manager);
-      manager.discard = async () => false;
+      const discarded = deferred();
       const worker = harness.worker(
         queue.name,
-        (job) => {
+        async (job) => {
+          // Remove the job externally on the broker before job.discard() so the real
+          // broker discard genuinely returns false / "Job not found".
+          expect(await manager.moveActiveToWait(job.id as JobId, job.token)).toBe(true);
+          expect(await manager.cancel(job.id as JobId)).toBe(true);
           job.discard();
+          discarded.resolve();
           return 'must-not-ack';
         },
         { concurrency: 1, lockDuration: 60_000 }
@@ -367,8 +369,8 @@ for (const mode of MODES) {
       const signals = collectWorkerSignals(worker);
 
       const job = await queue.add('discard-ignored', {}, { attempts: 1, durable: true });
+      await discarded.promise;
       await worker.close();
-      manager.discard = originalDiscard;
       expect(await queue.getJobState(job.id)).not.toBe('completed');
       expect(await queue.getJobState(job.id)).not.toBe('failed');
       expect(signals).toEqual({ errors: [], completed: [], failed: [] });
@@ -379,13 +381,13 @@ for (const mode of MODES) {
       harness = await startHarness('worker-discard-error', mode);
       const queue = harness.queue(`discard-error-${mode}`);
       const manager = harness.brokerManager();
-      const originalDiscard = manager.discard.bind(manager);
-      manager.discard = async () => {
-        throw new Error('injected discard rejection');
-      };
       const worker = harness.worker(
         queue.name,
         (job) => {
+          // Replace the real lease on the broker so manager.discard() genuinely rejects
+          // with a fencing error in both embedded and TCP modes.
+          expect(manager.releaseLock(job.id as JobId, job.token)).toBe(true);
+          expect(manager.createLock(job.id as JobId, 'other-worker', 60_000)).not.toBeNull();
           job.discard();
           return 'must-not-ack';
         },
@@ -396,15 +398,14 @@ for (const mode of MODES) {
       const job = await queue.add('discard-error', {}, { attempts: 1, durable: true });
       await waitUntil(() => signals.errors.length === 1, 'discard Worker error');
       await worker.close();
-      manager.discard = originalDiscard;
       expect(signals.completed).toEqual([]);
       expect(signals.failed).toEqual([]);
       expect(signals.errors).toHaveLength(1);
       expect(signals.errors[0]).toMatchObject({
-        message: 'injected discard rejection',
         context: 'discard',
         jobId: job.id,
       });
+      expect(signals.errors[0].message).toContain('Invalid or expired lock token');
       expect(await queue.getJobCountsAsync()).toMatchObject({ completed: 0, failed: 0 });
     }, 20_000);
   });

@@ -3,16 +3,12 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { QueueManager } from '../src/application/queueManager';
-import {
-  createDequeueScan,
-  tryDequeueNextJob,
-  type PullContext,
-} from '../src/application/operations/pullStateTransition';
-import { Shard } from '../src/domain/queue/shard';
+import { SandboxedWorker } from '../src/client/sandboxed';
 import { WaiterManager } from '../src/domain/queue/waiterManager';
-import { createJob, jobId } from '../src/domain/types/job';
 import { createHttpServer } from '../src/infrastructure/server/http';
-import { fakeBroker, SandboxedProbe, until } from './sandboxed-timers-support';
+import { createTcpServer } from '../src/infrastructure/server/tcp';
+import { waitUntil } from './docs-guide-support';
+import { RealTcpFaultProxy } from './support/real-tcp-fault-proxy';
 
 const cleanups: Array<() => Promise<void> | void> = [];
 
@@ -170,55 +166,94 @@ describe('pullFilter Skeptic R1 regression tests', () => {
   test('SandboxedWorker autoStart idle watch waits until count reaches minWaiting', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'bunqueue-sandboxed-minwaiting-'));
     const processor = join(dir, 'processor.ts');
-    writeFileSync(processor, 'export default async () => null;\n');
+    writeFileSync(processor, 'export default async () => "ok";\n');
     cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
 
-    const { manager } = fakeBroker();
-    const probe = new SandboxedProbe({
-      manager,
-      processor,
-      autoStart: true,
-      autoStartPollMs: 10,
-      minWaiting: 5,
+    const qm = createManager();
+    const server = createTcpServer(qm, { hostname: '127.0.0.1', port: 0 });
+    cleanups.push(() => server.stop());
+
+    let countCalls = 0;
+    let fastEmptyPull = true;
+    const proxy = new RealTcpFaultProxy({
+      upstreamPort: server.server.port,
+      onRequest: (cmd) => {
+        if (cmd === 'GetJobCounts') {
+          countCalls++;
+          return 'forward';
+        }
+        if ((cmd === 'PULL' || cmd === 'PULLB') && fastEmptyPull) {
+          return { reply: { ok: true, job: null } };
+        }
+        return 'forward';
+      },
     });
-    cleanups.push(() => probe.stop(true));
+    cleanups.push(() => proxy.stop());
 
-    const gate = probe.gateCounts();
-    await probe.stopAndWatchQueue();
+    const worker = new SandboxedWorker('sandboxed-minwaiting', {
+      processor,
+      connection: { host: '127.0.0.1', port: proxy.port, poolSize: 1, pingInterval: 0 },
+      idleTimeout: 30,
+      autoStart: true,
+      autoStartPollMs: 15,
+      minWaiting: 5,
+      heartbeatInterval: 0,
+      skipStalledCheck: true,
+    });
+    cleanups.push(() => worker.stop(true));
 
-    await until(() => gate.calls === 1, 'first watch count');
-    gate.answer(4);
-    await until(() => gate.calls === 2, 'second watch count after below-threshold reply');
-    expect(probe.startCalls).toBe(0);
-    expect(probe.isRunning()).toBe(false);
+    let completed = 0;
+    worker.on('completed', () => completed++);
 
-    gate.answer(5);
-    await until(() => probe.startCalls === 1, 'restart once count reaches minWaiting');
-    expect(probe.isRunning()).toBe(true);
+    await worker.start();
+    await waitUntil(() => !worker.isRunning(), 'initial idle stop into watch', 3_000);
+    fastEmptyPull = false;
+
+    for (let i = 0; i < 4; i++) {
+      await qm.push('sandboxed-minwaiting', { data: { i } });
+    }
+    const countsAfterFour = countCalls;
+    await waitUntil(
+      () => countCalls >= countsAfterFour + 3,
+      'watch counts below minWaiting',
+      3_000
+    );
+    expect(worker.isRunning()).toBe(false);
+    expect(completed).toBe(0);
+
+    await qm.push('sandboxed-minwaiting', { data: { i: 4 } });
+    await waitUntil(() => worker.isRunning(), 'restart once count reaches minWaiting', 5_000);
+    await waitUntil(
+      () => completed === 1,
+      'first eligible job to complete once minWaiting reached',
+      5_000
+    );
+    expect(worker.isRunning()).toBe(true);
+    expect(qm.getQueueJobCounts('sandboxed-minwaiting').waiting).toBe(4);
   });
 
-  test('tryDequeueNextJob avoids float64 rounding overflow in minWaitMs boundary check', () => {
-    const shard = new Shard();
-    const job = createJob(jobId('precision-1'), 'prec-q', { data: {}, timestamp: 2 });
-    job.runAt = 2;
-    shard.getQueue('prec-q').push(job);
-    shard.incrementQueued(job.id, false, job.createdAt, 'prec-q', job.runAt);
+  test('QueueManager pull avoids float64 rounding overflow in minWaitMs boundary check', async () => {
+    const qm = createManager();
+    const realDateNow = Date.now;
+    try {
+      Date.now = () => 2;
+      const job = await qm.push('prec-q', { data: {} });
 
-    const ctx = {
-      storage: null,
-      shards: [shard],
-      shardLocks: [],
-      processingShards: Array.from({ length: 64 }, () => new Map()),
-      processingLocks: [],
-      jobIndex: new Map([[job.id, { type: 'queue', shardIdx: 0, queueName: 'prec-q' }]]),
-      totalPulled: { value: 0n },
-      broadcast: () => {},
-    } as unknown as PullContext;
+      // now = 2^53, minWaitMs = 2^53 - 1, runAt = 2 => exact age = 2^53 - 2 < minWaitMs.
+      // `runAt + minWaitMs > now` fails because 2 + (2^53 - 1) rounds down to 2^53 in IEEE-754.
+      Date.now = () => 2 ** 53;
+      const blocked = await qm.pull('prec-q', 0, undefined, undefined, {
+        minWaitMs: Number.MAX_SAFE_INTEGER,
+      });
+      expect(blocked).toBeNull();
 
-    // now = 2^53, minWaitMs = 2^53 - 1, runAt = 2 => exact age = 2^53 - 2 < minWaitMs.
-    // `runAt + minWaitMs > now` fails because 2 + (2^53 - 1) rounds down to 2^53 in IEEE-754.
-    const scan = createDequeueScan(undefined, { minWaitMs: Number.MAX_SAFE_INTEGER });
-    const result = tryDequeueNextJob(shard, 'prec-q', 2 ** 53, ctx, scan);
-    expect(result.status).toBe('stop');
+      // At minWaitMs = 2^53 - 2, exact age equals minWaitMs so the job is eligible.
+      const eligible = await qm.pull('prec-q', 0, undefined, undefined, {
+        minWaitMs: Number.MAX_SAFE_INTEGER - 1,
+      });
+      expect(eligible?.id).toBe(job.id);
+    } finally {
+      Date.now = realDateNow;
+    }
   });
 });

@@ -30,6 +30,7 @@ import {
   waitUntil,
   type CoreE2eHarness,
 } from './docs-guide-support';
+import { RealTcpFaultProxy } from './support/real-tcp-fault-proxy';
 
 const tempDirs: string[] = [];
 
@@ -445,40 +446,47 @@ for (const mode of ['embedded', 'tcp'] as const) {
 describe('SandboxedWorker Phase 1: targeted durability, fencing, and custom manager', () => {
   test('TCP ACK and FAIL retry transiently failed broker replies without losing outcomes', async () => {
     const dir = makeTempDir('tcp-retry');
+    const runsFile = join(dir, 'runs.txt');
     const proc = writeProcessor(
       dir,
       'proc.ts',
-      `export default async (job: any) => {
+      `import { appendFileSync } from 'node:fs';
+      export default async (job: any) => {
+        appendFileSync(${JSON.stringify(runsFile)}, job.data.fail ? 'F' : 'A');
+        await Bun.sleep(100);
         if (job.data.fail) throw new Error('proc-fail');
         return { ok: true };
       };`
     );
     const manager = new QueueManager();
     const srv = createTcpServer(manager, { hostname: '127.0.0.1', port: 0 });
-    const conn = { host: '127.0.0.1', port: srv.server.port, poolSize: 1 };
-    const queue = new Queue<{ fail?: boolean }>('p1-tcp-retry', {
-      embedded: false,
-      connection: conn,
-      autoBatch: { enabled: false },
-    });
-    const worker = new SandboxedWorker(queue.name, { processor: proc, connection: conn });
-
-    // Inject transient first failure on ACK and FAIL via worker's TCP pool
-    const pool = (worker as unknown as { tcp: { send: Function } }).tcp;
-    const origSend = pool.send.bind(pool);
     let ackFlakes = 1;
     let failFlakes = 1;
-    pool.send = async (cmd: Record<string, unknown>, opts?: unknown) => {
-      if (cmd.cmd === 'ACK' && ackFlakes > 0) {
-        ackFlakes--;
-        throw new Error('Connection lost');
-      }
-      if (cmd.cmd === 'FAIL' && failFlakes > 0) {
-        failFlakes--;
-        throw new Error('Connection lost');
-      }
-      return origSend(cmd, opts);
-    };
+    const proxy = new RealTcpFaultProxy({
+      upstreamPort: srv.server.port,
+      onRequest: (cmd) => {
+        if ((cmd === 'ACK' || cmd === 'ACKB') && ackFlakes > 0) {
+          ackFlakes--;
+          return 'drop';
+        }
+        if (cmd === 'FAIL' && failFlakes > 0) {
+          failFlakes--;
+          return 'drop';
+        }
+        return 'forward';
+      },
+    });
+    const queue = new Queue<{ fail?: boolean }>('p1-tcp-retry', {
+      embedded: false,
+      connection: { host: '127.0.0.1', port: srv.server.port, poolSize: 1 },
+      autoBatch: { enabled: false },
+    });
+    const worker = new SandboxedWorker(queue.name, {
+      processor: proc,
+      connection: { host: '127.0.0.1', port: proxy.port, poolSize: 1 },
+      lockDuration: 5_000,
+      lockRenewTime: 25,
+    });
 
     try {
       await worker.start();
@@ -489,9 +497,11 @@ describe('SandboxedWorker Phase 1: targeted durability, fencing, and custom mana
       const failJob = await queue.add('bad', { fail: true }, { attempts: 1 });
       await waitForState(queue, failJob.id, 'failed', 10_000);
       expect(failFlakes).toBe(0);
+      expect(await Bun.file(runsFile).text()).toBe('AF');
     } finally {
       await worker.stop(true);
       await queue.disconnect();
+      proxy.stop();
       srv.stop();
       manager.shutdown();
     }
@@ -570,37 +580,40 @@ describe('SandboxedWorker Phase 1: targeted durability, fencing, and custom mana
         process.exit(1);
       };`
     );
-    const customManager = new QueueManager();
+    const manager = new QueueManager();
+    const srv = createTcpServer(manager, { hostname: '127.0.0.1', port: 0 });
+    let failStarted = false;
+    const proxy = new RealTcpFaultProxy({
+      upstreamPort: srv.server.port,
+      onRequest: (cmd) => {
+        if (cmd === 'FAIL') {
+          failStarted = true;
+          return { delayMs: 200 };
+        }
+        return 'forward';
+      },
+    });
     const worker = new SandboxedWorker('p1-crash-drain', {
       processor: proc,
-      manager: customManager,
+      connection: { host: '127.0.0.1', port: proxy.port, poolSize: 1 },
       concurrency: 1,
       autoRestart: true,
       maxRestarts: 5,
     });
     worker.on('error', () => undefined);
 
-    let failStarted = false;
-    let failFinished = false;
-    const origFail = customManager.fail.bind(customManager);
-    customManager.fail = (async (...args: Parameters<typeof customManager.fail>) => {
-      failStarted = true;
-      await Bun.sleep(200);
-      const res = await origFail(...args);
-      failFinished = true;
-      return res;
-    }) as typeof customManager.fail;
-
     try {
       await worker.start();
-      await customManager.push('p1-crash-drain', { data: {}, maxAttempts: 1 });
+      const job = await manager.push('p1-crash-drain', { data: {}, maxAttempts: 1 });
       await waitUntil(() => failStarted, 'crashed-slot fail started', 10_000);
       // Stop gracefully while crashed slot's FAIL is still in flight (slot already replaced by autoRestart!)
       await worker.stop(false);
-      expect(failFinished).toBe(true);
+      expect(await manager.getJobState(job.id)).toBe('failed');
     } finally {
       await worker.stop(true);
-      customManager.shutdown();
+      proxy.stop();
+      srv.stop();
+      manager.shutdown();
     }
   }, 20_000);
 
@@ -624,27 +637,19 @@ describe('SandboxedWorker Phase 1: targeted durability, fencing, and custom mana
     );
     const manager = new QueueManager();
     const srv = createTcpServer(manager, { hostname: '127.0.0.1', port: 0 });
-    const conn = { host: '127.0.0.1', port: srv.server.port, poolSize: 2 };
+    const proxy = new RealTcpFaultProxy({ upstreamPort: srv.server.port });
     const queue = new Queue<{ mode?: string; ms?: number; n?: number }>('p1-skeptic-r1', {
       embedded: false,
-      connection: conn,
+      connection: { host: '127.0.0.1', port: srv.server.port, poolSize: 2 },
       autoBatch: { enabled: false },
     });
     const worker = new SandboxedWorker(queue.name, {
       processor: proc,
-      connection: conn,
+      connection: { host: '127.0.0.1', port: proxy.port, poolSize: 2 },
       concurrency: 2,
       useLocks: false,
       lockRenewTime: 40,
     });
-
-    const sentCmds: Array<Record<string, unknown>> = [];
-    const pool = (worker as unknown as { tcp: { send: Function } }).tcp;
-    const origSend = pool.send.bind(pool);
-    pool.send = async (cmd: Record<string, unknown>, opts?: unknown) => {
-      sentCmds.push(cmd);
-      return origSend(cmd, opts);
-    };
 
     const lost: string[] = [];
     const failedErrs: Error[] = [];
@@ -662,6 +667,7 @@ describe('SandboxedWorker Phase 1: targeted durability, fencing, and custom mana
         waitForState(queue, j2.id, 'completed', 10_000),
       ]);
       expect(lost).toEqual([]);
+      const sentCmds = proxy.commands.map((entry) => entry.payload);
       const hbBatch = sentCmds.filter((c) => c.cmd === 'JobHeartbeatB');
       expect(hbBatch.length).toBeGreaterThanOrEqual(1);
       for (const hb of hbBatch) {
@@ -683,7 +689,7 @@ describe('SandboxedWorker Phase 1: targeted durability, fencing, and custom mana
       await waitForState(queue, jUnrec.id, 'failed', 10_000);
       expect(await Bun.file(countFile).text()).toBe('1');
       expect(failedErrs.some((e) => e.name === 'UnrecoverableError')).toBe(true);
-      const fails = sentCmds.filter((c) => c.cmd === 'FAIL');
+      const fails = proxy.commands.map((entry) => entry.payload).filter((c) => c.cmd === 'FAIL');
       expect(fails.some((f) => f.unrecoverable === true && !('removeOnFail' in f))).toBe(true);
 
       // stop(true) -> start() must emit zero post-closed events from the aborted run
@@ -716,6 +722,7 @@ describe('SandboxedWorker Phase 1: targeted durability, fencing, and custom mana
     } finally {
       await worker.stop(true);
       await queue.disconnect();
+      proxy.stop();
       srv.stop();
       manager.shutdown();
     }

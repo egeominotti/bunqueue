@@ -1,16 +1,30 @@
-"""Broker-free RED->GREEN regressions for RateGate.destroy() & Bunqueue.close()."""
+"""Real-broker RED->GREEN regressions for RateGate.destroy() & Bunqueue.close()."""
 
 from __future__ import annotations
 
+import os
+import sys
 import threading
 import time
-from typing import Any, List
+from typing import Any, Callable, List
 
-from worker_fakes import ScriptedConnection, job, make_worker, wait_until
+_SDK_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if _SDK_ROOT not in sys.path:
+    sys.path.insert(0, _SDK_ROOT)
 
-from bunqueue import Bunqueue
-from bunqueue.simple.cancellation import CancellationManager
+from tests.real_tcp_proxy import shared_server, unique_queue
+
+from bunqueue import Bunqueue, Queue
 from bunqueue.simple.rate_gate import RateGate
+
+
+def _wait_until(predicate: Callable[[], bool], timeout: float = 10.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.01)
+    return predicate()
 
 
 def _raises(exc_type: Any, fn: Any, match: str = "") -> None:
@@ -21,36 +35,6 @@ def _raises(exc_type: Any, fn: Any, match: str = "") -> None:
             raise AssertionError(f"{match!r} not in {str(exc)!r}") from exc
         return
     raise AssertionError(f"expected {exc_type}")
-
-
-def _make_rate_limited_app(
-    jobs: List[Any],
-    processor: Any,
-    *,
-    duration_ms: int,
-    concurrency: int = 2,
-) -> tuple[Bunqueue, List[bool]]:
-    app = Bunqueue.__new__(Bunqueue)
-    app.name = "rg-close"
-    app._middlewares = []
-    app._retry_config = None
-    app._ttl_checker = None
-    app._cancellation = CancellationManager()
-    app._base_processor = processor
-    app._rate_gate = RateGate({"max": 1, "duration": duration_ms})
-    app._cb = None
-    app._ager = None
-    app._batch_acc = None
-    q_closed: List[bool] = []
-
-    class FakeQ:
-        def close(self) -> None:
-            q_closed.append(True)
-
-    conn = ScriptedConnection(jobs)
-    app.queue = FakeQ()  # type: ignore[assignment]
-    app.worker = make_worker(conn, app._process_job, concurrency=concurrency)
-    return app, q_closed
 
 
 def test_rate_gate_acquire_after_destroy_and_while_waiting_raises() -> None:
@@ -83,68 +67,107 @@ def test_rate_gate_acquire_after_destroy_and_while_waiting_raises() -> None:
 
 
 def test_bunqueue_force_close_aborts_rate_limited_job_without_running_processor() -> None:
-    """force=True must fail a job waiting in RateGate.acquire() and NEVER invoke
+    """force=True must abort a job waiting in RateGate.acquire() and NEVER invoke
     the user processor for it."""
+    srv = shared_server()
+    qname = unique_queue("rg-force")
     processed: List[str] = []
     active_ids: List[str] = []
-    failed: List[tuple] = []
-    j1_done = threading.Event()
+    first_done = threading.Event()
+    lock = threading.Lock()
 
     def proc(j: Any) -> str:
-        processed.append(j.id)
-        if j.id == "j1":
-            j1_done.set()
+        with lock:
+            processed.append(j.id)
+        first_done.set()
         return j.id
 
-    app, q_closed = _make_rate_limited_app([job("j1"), job("j2")], proc, duration_ms=30_000)
+    app = Bunqueue(
+        qname,
+        host="127.0.0.1",
+        port=srv.port,
+        processor=proc,
+        concurrency=2,
+        batch_size=2,
+        poll_timeout_ms=100,
+        heartbeat_interval_s=0,
+        rate_limit={"max": 1, "duration": 30_000},
+        autorun=False,
+    )
     app.worker.on("active", lambda j: active_ids.append(j.id))
-    app.worker.on("failed", lambda j, e: failed.append((j.id, str(e))))
-    app.worker.start()
     try:
-        assert j1_done.wait(3)
-        assert wait_until(lambda: "j2" in active_ids, 3), active_ids
-        time.sleep(0.03)  # j2 is now blocked inside RateGate.acquire()
+        app.add("t", {"n": 1})
+        app.add("t", {"n": 2})
+        app.worker.start()
+
+        assert first_done.wait(5.0)
+        assert _wait_until(lambda: len(active_ids) == 2, 5.0), active_ids
+        time.sleep(0.03)  # second job is now blocked inside RateGate.acquire()
         t0 = time.monotonic()
         app.close(force=True)
         assert time.monotonic() - t0 < 1.0
-        assert wait_until(lambda: any(jid == "j2" for jid, _ in failed), 2), failed
-        assert processed == ["j1"], f"j2 ran processor after force close: {processed}"
-        assert any(jid == "j2" and "RateGate destroyed" in msg for jid, msg in failed), failed
-        assert q_closed == [True]
+        time.sleep(0.05)
+        assert len(processed) == 1, f"second job ran processor after force close: {processed}"
+        assert app.is_closed()
+        assert app.queue.connection._closed
+        assert app._rate_gate is not None
+        _raises(RuntimeError, lambda: app._rate_gate.acquire(""), "RateGate destroyed")
     finally:
-        app.worker.close(timeout=5)
+        app.close(force=True)
+        with Queue(qname, host="127.0.0.1", port=srv.port) as cleanup_q:
+            cleanup_q.obliterate()
 
 
 def test_bunqueue_graceful_close_drains_rate_limited_job_then_destroys_gate() -> None:
     """force=False must keep RateGate alive while worker drains so the waiting job
     acquires the next window and completes, then destroy RateGate in finally."""
+    srv = shared_server()
+    qname = unique_queue("rg-graceful")
     processed: List[str] = []
     active_ids: List[str] = []
     completed: List[str] = []
     failed: List[tuple] = []
-    j1_done = threading.Event()
+    first_done = threading.Event()
+    lock = threading.Lock()
 
     def proc(j: Any) -> str:
-        processed.append(j.id)
-        if j.id == "j1":
-            j1_done.set()
+        with lock:
+            processed.append(j.id)
+        first_done.set()
         return j.id
 
-    app, q_closed = _make_rate_limited_app([job("j1"), job("j2")], proc, duration_ms=100)
+    app = Bunqueue(
+        qname,
+        host="127.0.0.1",
+        port=srv.port,
+        processor=proc,
+        concurrency=2,
+        batch_size=2,
+        poll_timeout_ms=100,
+        heartbeat_interval_s=0,
+        rate_limit={"max": 1, "duration": 150},
+        autorun=False,
+    )
     app.worker.on("active", lambda j: active_ids.append(j.id))
     app.worker.on("completed", lambda j, _r: completed.append(j.id))
     app.worker.on("failed", lambda j, e: failed.append((j.id, str(e))))
-    app.worker.start()
     try:
-        assert j1_done.wait(3)
-        assert wait_until(lambda: "j2" in active_ids, 3), active_ids
-        time.sleep(0.02)  # j2 is waiting in RateGate.acquire() for the 100ms window
+        j1 = app.add("t", {"n": 1})
+        j2 = app.add("t", {"n": 2})
+        app.worker.start()
+
+        assert first_done.wait(5.0)
+        assert _wait_until(lambda: len(active_ids) == 2, 5.0), active_ids
+        time.sleep(0.02)  # second job is waiting in RateGate.acquire() for the 150ms window
         app.close(force=False)
-        assert sorted(processed) == ["j1", "j2"], processed
-        assert sorted(completed) == ["j1", "j2"], completed
+        assert sorted(processed) == sorted([j1.id, j2.id]), processed
+        assert sorted(completed) == sorted([j1.id, j2.id]), completed
         assert failed == [], failed
-        assert q_closed == [True]
+        assert app.is_closed()
+        assert app.queue.connection._closed
         assert app._rate_gate is not None
         _raises(RuntimeError, lambda: app._rate_gate.acquire(""), "RateGate destroyed")
     finally:
-        app.worker.close(timeout=5)
+        app.close(force=True)
+        with Queue(qname, host="127.0.0.1", port=srv.port) as cleanup_q:
+            cleanup_q.obliterate()

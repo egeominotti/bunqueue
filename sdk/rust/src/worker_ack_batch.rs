@@ -38,7 +38,7 @@ impl AckWaiter {
         self.done.load(Ordering::Acquire)
     }
 
-    fn take(&self) -> Result<()> {
+    pub(crate) fn take(&self) -> Result<()> {
         let mut guard = match self.outcome.lock() {
             Ok(slot) => slot,
             Err(poisoned) => poisoned.into_inner(),
@@ -66,23 +66,41 @@ struct AckBatchState {
     force_closing: bool,
 }
 
-struct FlushLeaderGuard<'a> {
+pub(crate) struct FlushLeaderGuard<'a> {
     batcher: &'a AckBatcher,
     ctx: &'a PoolContext,
     drained: Vec<(u64, Arc<AckWaiter>)>,
 }
 
 impl<'a> FlushLeaderGuard<'a> {
-    fn new(batcher: &'a AckBatcher, ctx: &'a PoolContext, batch: &[PendingAck]) -> Self {
+    fn enter(
+        batcher: &'a AckBatcher,
+        ctx: &'a PoolContext,
+        guard: &mut AckBatchState,
+        batch: &[PendingAck],
+    ) -> Self {
         let drained = batch
             .iter()
             .map(|item| (item.delivery_id, item.waiter.clone()))
             .collect();
+        guard.flushing = true;
+        guard.timer_armed = false;
+        guard.timer_epoch = guard.timer_epoch.wrapping_add(1);
         Self {
             batcher,
             ctx,
             drained,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn enter_for_unwind(
+        batcher: &'a AckBatcher,
+        ctx: &'a PoolContext,
+        batch: &[PendingAck],
+    ) -> Self {
+        let mut guard = batcher.lock_state();
+        Self::enter(batcher, ctx, &mut guard, batch)
     }
 }
 
@@ -191,18 +209,6 @@ impl AckBatcher {
         token: String,
         result: Value,
     ) -> Result<()> {
-        self.settle_ack_with_flusher(ctx, delivery_id, id, token, result, flush_batch)
-    }
-
-    pub(crate) fn settle_ack_with_flusher(
-        &self,
-        ctx: &PoolContext,
-        delivery_id: u64,
-        id: String,
-        token: String,
-        result: Value,
-        mut flush_fn: impl FnMut(&PoolContext, Vec<PendingAck>),
-    ) -> Result<()> {
         let waiter = AckWaiter::new();
         let mut guard = self.lock_state();
         guard.pending_producers = guard.pending_producers.saturating_sub(1);
@@ -250,13 +256,11 @@ impl AckBatcher {
                 if frontier_reached || batch_full || remaining.is_zero() {
                     let take = guard.queue.len().min(max_batch);
                     let batch: Vec<PendingAck> = guard.queue.drain(..take).collect();
-                    guard.flushing = true;
-                    guard.timer_armed = false;
-                    guard.timer_epoch = guard.timer_epoch.wrapping_add(1);
+                    let leader = FlushLeaderGuard::enter(self, ctx, &mut guard, &batch);
                     drop(guard);
                     let _ = catch_unwind(AssertUnwindSafe(|| {
-                        let _leader = FlushLeaderGuard::new(self, ctx, &batch);
-                        flush_fn(ctx, batch);
+                        let _leader = leader;
+                        flush_batch(ctx, batch);
                     }));
                     guard = self.lock_state();
                     continue;

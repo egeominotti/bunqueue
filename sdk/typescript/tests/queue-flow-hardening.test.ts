@@ -1,99 +1,167 @@
 import { describe, expect, test } from 'bun:test';
+import { Connection } from '../src/connection.js';
 import { ConnectionPool } from '../src/connection-pool.js';
 import { CommandError } from '../src/errors.js';
 import { FlowProducer } from '../src/flow.js';
 import { Job } from '../src/job.js';
 import { Queue } from '../src/queue.js';
-import { serializeCommand } from '../src/serialization.js';
-
-type Cmd = Record<string, unknown>;
-type CallFn = (cmd: Cmd, t?: number) => Promise<Cmd>;
-
-function mockConn(fn: CallFn) {
-  const cmds: Cmd[] = [];
-  const conn = {
-    isConnected: true,
-    generation: 1,
-    call: async (cmd: Cmd, t?: number) => {
-      serializeCommand(cmd as { cmd: string }, '1');
-      cmds.push(cmd);
-      return fn(cmd, t);
-    },
-    ping: async () => true,
-    connect: async () => {},
-    close: () => {},
-    on() {
-      return this;
-    },
-  };
-  return { conn, cmds };
-}
+import { Worker } from '../src/worker.js';
+import { getSharedBrokerPort, startRealTcpProxy, uniqueQueue } from './real-tcp-proxy.js';
 
 describe('W3-4: Queue, Job, Groups, Admin and FlowProducer hardening', () => {
   test('Queue pagination, waitForJob, GetDeduplicationJobId, addBulk, Job, Groups, Admin, Flow', async () => {
-    const fixed: Record<string, Cmd> = {
-      GetDeduplicationJobId: { ok: true, data: { jobId: 'dedup-42' } },
-      GetJobs: { ok: true, jobs: [] },
-      WaitJob: { ok: true, completed: false },
-      GetResult: { ok: true, result: { ans: 7 } },
-      PUSHB: { ok: true, ids: ['only-one'] },
-      PauseGroup: { ok: true, data: { changed: true } },
-      GetGroupConcurrency: { ok: true, data: { concurrency: 3 } },
-      GetGroupsJobsCount: { ok: true, data: { count: 9 } },
-      Prometheus: { ok: true, data: { metrics: 'bunqueue_up 1' } },
-      StorageStatus: { ok: true, data: { diskFull: false } },
-      ExtendLocks: { ok: true, count: 2 },
-      TrimEvents: { ok: true, data: { removed: 4 } },
-    };
-    const { conn, cmds } = mockConn(async (c) =>
-      c.cmd === 'GetState'
-        ? { ok: true, state: c.id === 'done' ? 'completed' : 'unknown' }
-        : (fixed[String(c.cmd)] ?? { ok: true, data: {} })
-    );
-    const q = new Queue('q', { connection: conn });
-    expect(await q.getDeduplicationJobId('dk')).toBe('dedup-42');
-    await q.getJobs({ start: 1500, end: -1, asc: false });
-    expect(cmds[1]).toEqual({ cmd: 'GetJobs', queue: 'q', offset: 1500, limit: 1000, asc: false });
-    expect(await q.waitForJob('done', 100)).toEqual({ ans: 7 });
-    expect(await q.addBulk([])).toEqual([]);
-    await expect(q.waitForJob('missing', 100)).rejects.toThrow(CommandError);
-    const optA = { repeat: { every: 1000, limit: undefined }, groupMaxSize: 5 };
-    await expect(
-      q.addBulk([
-        { name: 'a', data: undefined, opts: optA },
-        { name: 'b', data: 1 },
-      ])
-    ).rejects.toThrow(CommandError);
-    expect(await q.pauseGroup('g1')).toBe(true);
-    expect(await q.getGroupConcurrency('g1')).toBe(3);
-    expect(await q.getGroupsJobsCount()).toBe(9);
-    expect(await q.getPrometheusMetrics()).toBe('bunqueue_up 1');
-    expect(await q.getStorageStatus()).toEqual({ diskFull: false });
-    expect(await q.extendJobLocks([{ id: '1', token: 't1', duration: 1000 }])).toBe(2);
-    expect(await q.trimEvents(50)).toBe(4);
+    const brokerPort = await getSharedBrokerPort();
+    let corruptNextPushB = false;
+    const proxy = await startRealTcpProxy({
+      upstreamPort: brokerPort,
+      onRequest: (cmd) => {
+        if (cmd === 'PUSHB' && corruptNextPushB) {
+          corruptNextPushB = false;
+          return { reply: { ok: true, ids: ['only-one'] } };
+        }
+        return 'forward';
+      },
+    });
+    const qName = uniqueQueue('qf-hardening');
+    const doneQName = uniqueQueue('qf-done');
+    const flowQName = uniqueQueue('qf-flow');
+    const sharedQName = uniqueQueue('qf-shared');
+    const conn = new Connection({ host: '127.0.0.1', port: proxy.port });
+    const q = new Queue(qName, { connection: conn });
+    const doneQ = new Queue(doneQName, { host: '127.0.0.1', port: brokerPort });
+    const sharedQ = new Queue(sharedQName, { host: '127.0.0.1', port: brokerPort });
+    const flowConn = new Connection({ host: '127.0.0.1', port: brokerPort });
+    const fp = new FlowProducer({ connection: flowConn });
+    const doneWorker = new Worker(doneQName, async () => ({ ans: 7 }), {
+      host: '127.0.0.1',
+      port: brokerPort,
+      pollTimeoutMs: 50,
+      heartbeatIntervalS: 0,
+    });
 
-    const job = new Job({ id: 'j1', queue: 'q', data: { v: 1 }, progress: 0 }, conn);
-    await expect(job.extendLock(5000)).rejects.toThrow(CommandError);
-    await job.updateProgress(45);
-    await job.updateData({ v: 2 });
-    await job.heartbeat({ duration: 9000, token: 'tok-x' });
-    expect([job.progress, job.data]).toEqual([45, { v: 2 }]);
-    expect(cmds.at(-1)).toEqual({ cmd: 'JobHeartbeat', id: 'j1', token: 'tok-x', duration: 9000 });
+    try {
+      await doneWorker.waitUntilReady();
 
-    const pool = new ConnectionPool(2);
-    new FlowProducer({ connection: pool }).close();
-    pool.close();
-    const g: Record<string, Cmd> = {
-      root: { id: 'root', queue: 'a', data: {}, childrenIds: ['l', 'r'] },
-      l: { id: 'l', queue: 'a', data: {}, childrenIds: ['s'] },
-      r: { id: 'r', queue: 'a', data: {}, childrenIds: ['s'] },
-      s: { id: 's', queue: 'a', data: {}, childrenIds: [] },
-    };
-    const fpConn = mockConn(async (c) => ({ ok: true, job: g[String(c.id)] ?? null })).conn;
-    const fp = new FlowProducer({ connection: fpConn });
-    expect((await fp.getFlow({ id: 'root', maxChildren: -1 }))?.children).toBeUndefined();
-    expect(await fp.getFlow({ id: 'root', queueName: 'other' })).toBeNull();
-    const d = await fp.getFlow({ id: 'root', queueName: 'a' });
-    expect(d?.children?.map((c) => c.children?.[0].job.id)).toEqual(['s', 's']);
+      const dedupKey = `dk-${Date.now().toString(36)}`;
+      const dedupJob = await q.add(
+        'dedup',
+        { ok: 1 },
+        { deduplication: { id: dedupKey, ttl: 60_000 } }
+      );
+      expect(await q.getDeduplicationJobId(dedupKey)).toBe(dedupJob.id);
+
+      await q.getJobs({ start: 1500, end: -1, asc: false });
+      const getJobsCmd = proxy.commands.find((c) => c.cmd === 'GetJobs')?.payload;
+      expect(getJobsCmd).toMatchObject({
+        cmd: 'GetJobs',
+        queue: qName,
+        offset: 1500,
+        limit: 1000,
+        asc: false,
+      });
+
+      const doneJob = await doneQ.add('calc', { n: 7 });
+      expect(await doneQ.waitForJob<{ ans: number }>(doneJob.id, 3000)).toEqual({ ans: 7 });
+
+      expect(await q.addBulk([])).toEqual([]);
+      await expect(q.waitForJob('missing-job-does-not-exist', 100)).rejects.toThrow(CommandError);
+
+      const optA = { repeat: { every: 1000, limit: undefined }, groupMaxSize: 5 };
+      corruptNextPushB = true;
+      await expect(
+        q.addBulk([
+          { name: 'a', data: undefined, opts: optA },
+          { name: 'b', data: 1 },
+        ])
+      ).rejects.toThrow(CommandError);
+
+      await q.add('grouped', { g: 1 }, { groupId: 'g1' });
+      expect(await q.pauseGroup('g1')).toBe(true);
+      await q.setGroupConcurrency('g1', 3);
+      expect(await q.getGroupConcurrency('g1')).toBe(3);
+      expect(await q.getGroupsJobsCount()).toBeGreaterThanOrEqual(1);
+      expect(await q.getPrometheusMetrics()).toContain('bunqueue');
+      expect((await q.getStorageStatus()).diskFull).toBe(false);
+      expect(typeof (await q.trimEvents(50))).toBe('number');
+
+      const noTokJob = await q.add('job-ops', { v: 1 });
+      await expect(noTokJob.extendLock(5000)).rejects.toThrow(CommandError);
+
+      // Drain the earlier dedup job or pull specifically via a fresh queue for active Job ops.
+      const activeQName = uniqueQueue('qf-active');
+      const activeQ = new Queue(activeQName, { connection: conn });
+      const pushed = await activeQ.add('active-op', { v: 1 });
+      const pulled = await conn.call<{
+        job: Record<string, unknown> | null;
+        token?: string;
+      }>({ cmd: 'PULL', queue: activeQName, owner: 'qf-owner', timeout: 2000 });
+      expect(pulled.job).not.toBeNull();
+      const activeToken = String(pulled.token);
+      expect(
+        await activeQ.extendJobLocks([{ id: pushed.id, token: activeToken, duration: 5000 }])
+      ).toBe(1);
+
+      const job = new Job(pulled.job!, conn, activeToken);
+      await job.updateProgress(45);
+      await job.updateData({ v: 2 });
+      await job.heartbeat({ duration: 9000, token: activeToken });
+      expect([job.progress, job.data]).toEqual([45, { v: 2 }]);
+      const lastHb = [...proxy.commands].reverse().find((c) => c.cmd === 'JobHeartbeat')?.payload;
+      expect(lastHb).toMatchObject({
+        cmd: 'JobHeartbeat',
+        id: pushed.id,
+        token: activeToken,
+        duration: 9000,
+      });
+      await conn.call({ cmd: 'ACK', id: pushed.id, token: activeToken });
+      activeQ.close();
+
+      // ConnectionPool ownership: closing FlowProducer does not close a borrowed pool.
+      const pool = new ConnectionPool(2, { host: '127.0.0.1', port: brokerPort });
+      new FlowProducer({ connection: pool }).close();
+      expect(await pool.ping()).toBe(true);
+      pool.close();
+
+      // Real diamond DAG on the real broker: root -> [l, r], both l and r link shared child s.
+      const tree = await fp.add({
+        name: 'root',
+        queueName: flowQName,
+        children: [
+          { name: 'l', queueName: flowQName },
+          { name: 'r', queueName: flowQName },
+        ],
+      });
+      const sharedChild = await sharedQ.add('s', { shared: true });
+      const pulledLeaves = await flowConn.call<{
+        jobs: Array<{ id: string }>;
+        tokens: string[];
+      }>({ cmd: 'PULLB', queue: flowQName, count: 2, owner: 'flow-owner', timeout: 2000 });
+      expect(pulledLeaves.jobs).toHaveLength(2);
+      for (let i = 0; i < pulledLeaves.jobs.length; i++) {
+        await flowConn.call({
+          cmd: 'MoveToWaitingChildren',
+          id: String(pulledLeaves.jobs[i].id),
+          token: pulledLeaves.tokens[i],
+          child: { id: sharedChild.id, queue: sharedQName },
+        });
+      }
+
+      expect((await fp.getFlow({ id: tree.job.id, maxChildren: -1 }))?.children).toBeUndefined();
+      expect(await fp.getFlow({ id: tree.job.id, queueName: 'other' })).toBeNull();
+      const d = await fp.getFlow({ id: tree.job.id, queueName: flowQName });
+      expect(d?.children?.map((c) => c.children?.[0]?.job.id)).toEqual([
+        sharedChild.id,
+        sharedChild.id,
+      ]);
+    } finally {
+      await doneWorker.close(true);
+      fp.close();
+      flowConn.close();
+      sharedQ.close();
+      doneQ.close();
+      q.close();
+      conn.close();
+      await proxy.close();
+    }
   });
 });

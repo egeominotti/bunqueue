@@ -10,36 +10,14 @@ import { describe, expect, test } from 'bun:test';
 import { createServer } from 'node:net';
 import { BrokerAdmin } from '../src/admin.js';
 import { createConnection } from '../src/canonical-transport/transport.js';
-import type { ConnectionLike } from '../src/connection-types.js';
+import { Connection } from '../src/connection.js';
 import { SerializationError } from '../src/errors.js';
 import { FlowProducer } from '../src/flow.js';
 import { planFlows } from '../src/flow-plan.js';
 import { MAX_FRAME_SIZE } from '../src/frame.js';
 import { Queue } from '../src/queue.js';
-import { serializeCommand } from '../src/serialization.js';
 import { resolveConnectionOptions } from '../src/validation.js';
-
-type Cmd = Record<string, unknown>;
-
-function mockConn(fn: (cmd: Cmd) => Promise<Cmd>) {
-  const cmds: Cmd[] = [];
-  const conn: ConnectionLike = {
-    isConnected: true,
-    generation: 1,
-    connect: async () => {},
-    ping: async () => true,
-    close: () => {},
-    on() {
-      return this;
-    },
-    async call<R = Cmd>(cmd: Cmd) {
-      serializeCommand(cmd as { cmd: string }, '1');
-      cmds.push(cmd);
-      return (await fn(cmd)) as R;
-    },
-  };
-  return { conn, cmds };
-}
+import { getSharedBrokerPort, startRealTcpProxy, uniqueQueue } from './real-tcp-proxy.js';
 
 describe('Audit #4: 64 MiB + 4-byte header write queue cap', () => {
   test('default maxWriteQueueBytes allows MAX_FRAME_SIZE payload + 4-byte header', async () => {
@@ -70,19 +48,38 @@ describe('Audit #4: 64 MiB + 4-byte header write queue cap', () => {
 
 describe('Audit #7: FlowProducer.getFlow limits & flow-plan Object.hasOwn', () => {
   test('getFlow handles NaN/negative depth & maxChildren safely; planFlows ignores prototype keys', async () => {
-    const graph: Record<string, Cmd> = {
-      root: { id: 'root', queue: 'q', data: {}, childrenIds: ['c1', 'c2'] },
-      c1: { id: 'c1', queue: 'q', data: {}, childrenIds: ['g1'] },
-      c2: { id: 'c2', queue: 'q', data: {}, childrenIds: [] },
-      g1: { id: 'g1', queue: 'q', data: {}, childrenIds: [] },
-    };
-    const { conn } = mockConn(async (c) => ({ ok: true, job: graph[String(c.id)] ?? null }));
-    const fp = new FlowProducer({ connection: conn });
+    const brokerPort = await getSharedBrokerPort();
+    const queueName = uniqueQueue('flow-lim');
+    const fp = new FlowProducer({ host: '127.0.0.1', port: brokerPort });
+    try {
+      const tree = await fp.add({
+        name: 'root',
+        queueName,
+        data: {},
+        children: [
+          {
+            name: 'c1',
+            queueName,
+            data: {},
+            children: [{ name: 'g1', queueName, data: {} }],
+          },
+          { name: 'c2', queueName, data: {} },
+        ],
+      });
+      const full = await fp.getFlow({ id: tree.job.id });
+      expect(full?.children).toHaveLength(2);
 
-    expect((await fp.getFlow({ id: 'root', depth: Number.NaN }))?.children).toBeUndefined();
-    expect((await fp.getFlow({ id: 'root', depth: -5 }))?.children).toBeUndefined();
-    expect((await fp.getFlow({ id: 'root', maxChildren: Number.NaN }))?.children).toBeUndefined();
-    expect((await fp.getFlow({ id: 'root', maxChildren: -Infinity }))?.children).toBeUndefined();
+      expect((await fp.getFlow({ id: tree.job.id, depth: Number.NaN }))?.children).toBeUndefined();
+      expect((await fp.getFlow({ id: tree.job.id, depth: -5 }))?.children).toBeUndefined();
+      expect(
+        (await fp.getFlow({ id: tree.job.id, maxChildren: Number.NaN }))?.children
+      ).toBeUndefined();
+      expect(
+        (await fp.getFlow({ id: tree.job.id, maxChildren: -Infinity }))?.children
+      ).toBeUndefined();
+    } finally {
+      fp.close();
+    }
 
     const proto = { toString: { attempts: 9 }, inherited: { attempts: 7 } };
     const queuesOptions = Object.create(proto) as Record<string, { attempts?: number }>;
@@ -105,31 +102,45 @@ describe('Audit #7: FlowProducer.getFlow limits & flow-plan Object.hasOwn', () =
 
 describe('Audit #8: Strip undefined in option builders without weakening user data checks', () => {
   test('addCron, setDlqConfig, setStallConfig strip nested undefined; user data still rejects it', async () => {
-    const { conn, cmds } = mockConn(async () => ({ ok: true, cron: { name: 'c1', queue: 'q' } }));
+    const brokerPort = await getSharedBrokerPort();
+    const proxy = await startRealTcpProxy({ upstreamPort: brokerPort });
+    const conn = new Connection({ host: '127.0.0.1', port: proxy.port });
+    const queueName = uniqueQueue('strip-undef');
+    const cronName = uniqueQueue('cron-strip');
     const admin = new BrokerAdmin(conn);
-    await admin.addCron({
-      name: 'c1',
-      queue: 'q',
-      schedule: '* * * * *',
-      dedup: { ttl: 1000, extend: undefined },
-      jobOptions: {
+    const q = new Queue(queueName, { connection: conn });
+
+    try {
+      await admin.addCron({
+        name: cronName,
+        queue: queueName,
+        schedule: '* * * * *',
+        dedup: { ttl: 1000, extend: undefined },
+        jobOptions: {
+          maxAttempts: 3,
+          delay: undefined,
+          backoff: { type: 'exponential', delay: 100, maxDelay: undefined },
+        },
+      });
+      const cronCmd = proxy.commands.find((c) => c.cmd === 'Cron')?.payload;
+      expect(cronCmd?.dedup).toEqual({ ttl: 1000 });
+      expect(cronCmd?.jobOptions).toEqual({
         maxAttempts: 3,
-        delay: undefined,
-        backoff: { type: 'exponential', delay: 100, maxDelay: undefined },
-      },
-    });
-    expect(cmds[0].dedup).toEqual({ ttl: 1000 });
-    expect(cmds[0].jobOptions).toEqual({
-      maxAttempts: 3,
-      backoff: { type: 'exponential', delay: 100 },
-    });
+        backoff: { type: 'exponential', delay: 100 },
+      });
 
-    const q = new Queue('q', { connection: conn });
-    await q.setDlqConfig({ autoRetry: true, maxEntries: undefined });
-    await q.setStallConfig({ stallInterval: 5000, gracePeriod: undefined });
-    expect(cmds[1].config).toEqual({ autoRetry: true });
-    expect(cmds[2].config).toEqual({ stallInterval: 5000 });
+      await q.setDlqConfig({ autoRetry: true, maxEntries: undefined });
+      await q.setStallConfig({ stallInterval: 5000, gracePeriod: undefined });
+      const dlqCmd = proxy.commands.find((c) => c.cmd === 'SetDlqConfig')?.payload;
+      const stallCmd = proxy.commands.find((c) => c.cmd === 'SetStallConfig')?.payload;
+      expect(dlqCmd?.config).toEqual({ autoRetry: true });
+      expect(stallCmd?.config).toEqual({ stallInterval: 5000 });
 
-    await expect(q.add('job', { nested: undefined })).rejects.toBeInstanceOf(SerializationError);
+      await expect(q.add('job', { nested: undefined })).rejects.toBeInstanceOf(SerializationError);
+    } finally {
+      await admin.deleteCron(cronName).catch(() => {});
+      conn.close();
+      await proxy.close();
+    }
   });
 });

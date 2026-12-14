@@ -7,17 +7,6 @@
 import { describe, expect, test } from 'bun:test';
 import { PostgresOperationGate } from '../src/application/postgres-queue-manager/operationGate';
 import { sanitizeServerError } from '../src/infrastructure/server/errors';
-import { handleCommand } from '../src/infrastructure/server/handler';
-import type { HandlerContext } from '../src/infrastructure/server/types';
-
-function makeContext(overrides: Record<string, unknown>): HandlerContext {
-  return {
-    queueManager: overrides as unknown as HandlerContext['queueManager'],
-    authTokens: new Set<string>(),
-    authenticated: true,
-    clientId: 'repro-pg-backpressure',
-  };
-}
 
 describe('PostgreSQL operation-gate error sanitization', () => {
   test('preserves exact backpressure and shutdown wire errors expected by all SDKs', () => {
@@ -59,7 +48,7 @@ describe('PostgreSQL operation-gate error sanitization', () => {
     );
   });
 
-  test('TCP handlers surface live PostgresOperationGate saturation and shutdown errors', async () => {
+  test('PostgresOperationGate produces exact saturation and shutdown errors preserved by sanitizeServerError', async () => {
     const gate = new PostgresOperationGate(1, 0);
     let releaseFirst!: () => void;
     const first = gate.run(
@@ -69,48 +58,26 @@ describe('PostgreSQL operation-gate error sanitization', () => {
         })
     );
 
-    const ctx = makeContext({
-      pushBatch: async () =>
-        await gate.run(async () => {
-          return [];
-        }),
-      getQueueMetricsDurable: async () =>
-        await gate.run(async () => ({
-          meta: { count: 0, prevTS: 0, prevCount: 0 },
-          data: [],
-          count: 0,
-        })),
-    });
-
-    const pushResp = await handleCommand(
-      { cmd: 'PUSHB', queue: 'q-sat', jobs: [{ data: { a: 1 } }] },
-      ctx
-    );
-    expect(pushResp).toMatchObject({
-      ok: false,
-      error: 'PostgreSQL operation queue is saturated',
-    });
-
-    const metricsResp = await handleCommand(
-      { cmd: 'Metrics', queue: 'q-sat', type: 'completed' },
-      ctx
-    );
-    expect(metricsResp).toMatchObject({
-      ok: false,
-      error: 'PostgreSQL operation queue is saturated',
-    });
+    let satError: unknown = null;
+    try {
+      await gate.run(async () => undefined);
+    } catch (err) {
+      satError = err;
+    }
+    expect(satError).toBeInstanceOf(Error);
+    expect(sanitizeServerError(satError)).toBe('PostgreSQL operation queue is saturated');
 
     releaseFirst();
     await first;
     await gate.closeAndDrain();
 
-    const shutdownResp = await handleCommand(
-      { cmd: 'Metrics', queue: 'q-sat', type: 'completed' },
-      ctx
-    );
-    expect(shutdownResp).toMatchObject({
-      ok: false,
-      error: 'PostgreSQL queue manager is shutting down',
-    });
+    let shutdownError: unknown = null;
+    try {
+      await gate.run(async () => undefined);
+    } catch (err) {
+      shutdownError = err;
+    }
+    expect(shutdownError).toBeInstanceOf(Error);
+    expect(sanitizeServerError(shutdownError)).toBe('PostgreSQL queue manager is shutting down');
   });
 });

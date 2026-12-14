@@ -6,7 +6,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach } from 'bun:test';
-import { Queue, shutdownManager } from '../src/client';
+import { Queue, QueueEvents, shutdownManager } from '../src/client';
 import { getSharedManager } from '../src/client/manager';
 import {
   FORCE_EMBEDDED,
@@ -192,29 +192,25 @@ describe('Job Move Operations', () => {
   describe('waitJobUntilFinished()', () => {
     it('should timeout if job does not finish in time', async () => {
       const job = await queue.add('task', { value: 1 });
-
-      // Create a mock queueEvents that never fires
-      const mockEvents = {
-        on: () => {},
-        off: () => {},
-      };
-
-      await expect(queue.waitJobUntilFinished(job.id, mockEvents, 100)).rejects.toThrow(
-        /timed out/
-      );
+      const events = new QueueEvents(queue.name, { embedded: true });
+      try {
+        await expect(queue.waitJobUntilFinished(job.id, events, 100)).rejects.toThrow(/timed out/);
+      } finally {
+        events.close();
+      }
     });
 
     it('should resolve immediately if job is already completed', async () => {
       const id = await addAndPull(queue, 'task', { value: 2 });
       await queue.moveJobToCompleted(id, { done: true });
 
-      const mockEvents = {
-        on: () => {},
-        off: () => {},
-      };
-
-      const result = await queue.waitJobUntilFinished(id, mockEvents, 5000);
-      expect(result).toEqual({ done: true });
+      const events = new QueueEvents(queue.name, { embedded: true });
+      try {
+        const result = await queue.waitJobUntilFinished(id, events, 5000);
+        expect(result).toEqual({ done: true });
+      } finally {
+        events.close();
+      }
     });
 
     it('should reject immediately if job is already failed', async () => {
@@ -222,101 +218,69 @@ describe('Job Move Operations', () => {
       const id = await addAndPull(queue, 'task', { value: 3 }, { attempts: 1 });
       await queue.moveJobToFailed(id, new Error('already failed'));
 
-      const mockEvents = {
-        on: () => {},
-        off: () => {},
-      };
-
-      await expect(queue.waitJobUntilFinished(id, mockEvents, 5000)).rejects.toThrow(
-        /already failed/
-      );
+      const events = new QueueEvents(queue.name, { embedded: true });
+      try {
+        await expect(queue.waitJobUntilFinished(id, events, 5000)).rejects.toThrow(
+          /already failed/
+        );
+      } finally {
+        events.close();
+      }
     });
 
     it('should resolve when completed event fires', async () => {
-      const job = await queue.add('task', { value: 4 });
+      const id = await addAndPull(queue, 'task', { value: 4 });
+      const events = new QueueEvents(queue.name, { embedded: true });
+      try {
+        setTimeout(() => {
+          void queue.moveJobToCompleted(id, 'test-result');
+        }, 15);
 
-      // Create mock events that fire when registered
-      type Handler = (data: { jobId: string; returnvalue?: unknown }) => void;
-      const handlers: Record<string, Handler[]> = {};
-      const mockEvents = {
-        on: (event: string, handler: Handler) => {
-          if (!handlers[event]) handlers[event] = [];
-          handlers[event].push(handler);
-        },
-        off: (event: string, handler: Handler) => {
-          if (handlers[event]) {
-            handlers[event] = handlers[event].filter((h) => h !== handler);
-          }
-        },
-      };
-
-      // Fire completed event in the next tick
-      setTimeout(() => {
-        for (const h of handlers['completed'] ?? []) {
-          h({ jobId: job.id, returnvalue: 'test-result' });
-        }
-      }, 10);
-
-      const result = await queue.waitJobUntilFinished(job.id, mockEvents, 5000);
-      expect(result).toBe('test-result');
+        const result = await queue.waitJobUntilFinished(id, events, 5000);
+        expect(result).toBe('test-result');
+      } finally {
+        events.close();
+      }
     });
 
     it('should reject when failed event fires', async () => {
-      const job = await queue.add('task', { value: 5 });
+      const id = await addAndPull(queue, 'task', { value: 5 }, { attempts: 1 });
+      const events = new QueueEvents(queue.name, { embedded: true });
+      try {
+        setTimeout(() => {
+          void queue.moveJobToFailed(id, new Error('processing error'));
+        }, 15);
 
-      type Handler = (data: { jobId: string; failedReason?: string }) => void;
-      const handlers: Record<string, Handler[]> = {};
-      const mockEvents = {
-        on: (event: string, handler: Handler) => {
-          if (!handlers[event]) handlers[event] = [];
-          handlers[event].push(handler);
-        },
-        off: (event: string, handler: Handler) => {
-          if (handlers[event]) {
-            handlers[event] = handlers[event].filter((h) => h !== handler);
-          }
-        },
-      };
-
-      setTimeout(() => {
-        for (const h of handlers['failed'] ?? []) {
-          h({ jobId: job.id, failedReason: 'processing error' });
-        }
-      }, 10);
-
-      await expect(queue.waitJobUntilFinished(job.id, mockEvents, 5000)).rejects.toThrow(
-        'processing error'
-      );
+        await expect(queue.waitJobUntilFinished(id, events, 5000)).rejects.toThrow(
+          'processing error'
+        );
+      } finally {
+        events.close();
+      }
     });
 
     it('should ignore events for other job IDs', async () => {
       const job = await queue.add('task', { value: 6 });
+      const otherJob = await queue.add('other-task', { value: 7 });
+      const events = new QueueEvents(queue.name, { embedded: true });
+      try {
+        // Pull and complete the second job while keeping the first job active (not completed)
+        const manager = getSharedManager();
+        const firstPulled = await manager.pull(queue.name, 0);
+        const secondPulled = await manager.pull(queue.name, 0);
+        const otherId =
+          String(firstPulled?.id) === job.id ? String(secondPulled?.id) : String(firstPulled?.id);
+        expect(otherId).toBe(otherJob.id);
 
-      type Handler = (data: { jobId: string; returnvalue?: unknown }) => void;
-      const handlers: Record<string, Handler[]> = {};
-      const mockEvents = {
-        on: (event: string, handler: Handler) => {
-          if (!handlers[event]) handlers[event] = [];
-          handlers[event].push(handler);
-        },
-        off: (event: string, handler: Handler) => {
-          if (handlers[event]) {
-            handlers[event] = handlers[event].filter((h) => h !== handler);
-          }
-        },
-      };
+        setTimeout(() => {
+          void queue.moveJobToCompleted(otherId, 'wrong');
+        }, 15);
 
-      // Fire completed for a different job ID -- should not resolve
-      setTimeout(() => {
-        for (const h of handlers['completed'] ?? []) {
-          h({ jobId: 'wrong-id', returnvalue: 'wrong' });
-        }
-      }, 10);
-
-      // Should timeout since the event is for a different job
-      await expect(queue.waitJobUntilFinished(job.id, mockEvents, 200)).rejects.toThrow(
-        /timed out/
-      );
+        // Should timeout since the completed event is for a different job
+        await expect(queue.waitJobUntilFinished(job.id, events, 200)).rejects.toThrow(/timed out/);
+      } finally {
+        events.close();
+      }
     });
   });
 });

@@ -11,6 +11,7 @@ from __future__ import annotations
 import time
 
 from harness import Server, test, unique_name, wait_until
+from tests.real_tcp_proxy import RealTcpProxy
 
 from bunqueue import Bunqueue, Queue, Worker
 from bunqueue.wire import PROTOCOL_VERSION
@@ -41,31 +42,27 @@ def spec_batch_size_clamps_to_server_max(server: Server) -> None:
 @test
 def spec_heartbeat_zero_disables_heartbeats(server: Server) -> None:
     """heartbeat_interval_s=0 must disable heartbeats, not busy-loop them."""
-    with Queue(unique_name("hb0"), port=server.port) as queue:
-        counts = {"hb": 0}
+    with Queue(unique_name("hb0"), port=server.port) as queue, RealTcpProxy(server.port) as proxy:
         worker = Worker(
             queue.name,
             lambda j: "ok",
-            port=server.port,
+            port=proxy.port,
             poll_timeout_ms=300,
             heartbeat_interval_s=0,
             autorun=False,
         )
-        orig_call = worker.connection.call
-
-        def counting_call(command, **kwargs):
-            if isinstance(command, dict) and command.get("cmd") == "Heartbeat":
-                counts["hb"] += 1
-            return orig_call(command, **kwargs)
-
-        worker.connection.call = counting_call  # type: ignore[method-assign]
         try:
             worker.start()
             worker.wait_until_ready()
             queue.add("t", {"x": 1})
             assert wait_until(lambda: queue.get_job_counts().get("completed", 0) >= 1, 15)
             time.sleep(0.7)  # a 0-interval loop would have sent hundreds by now
-            assert counts["hb"] == 0, f"heartbeat storm with interval 0: {counts['hb']} sent"
+            hb_cmds = [
+                c
+                for c in proxy.commands
+                if c.get("cmd") in ("Heartbeat", "JobHeartbeat", "JobHeartbeatB")
+            ]
+            assert len(hb_cmds) == 0, f"heartbeat storm with interval 0: {len(hb_cmds)} sent"
         finally:
             worker.close(timeout=10)
 

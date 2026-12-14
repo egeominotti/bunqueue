@@ -91,23 +91,40 @@ func TestConnectionTelemetryAuth(t *testing.T) {
 }
 
 func TestRateLimitForwardsDurationAndTTL(t *testing.T) {
-	connection, socket := scriptedConnection(t)
-	queue := NewQueueWithConnection("rate", connection)
+	proxy := startRealTCPProxy(t, shared.port, nil, nil)
+	queue := NewQueue(uniqueName("rate"), Options{Host: "127.0.0.1", Port: proxy.port})
+	t.Cleanup(func() {
+		_ = queue.ClearRateLimit()
+		_ = queue.Obliterate()
+		queue.Close()
+	})
 	if err := queue.SetRateLimit(25, RateLimitOptions{DurationMs: 2500, TTLms: 9000}); err != nil {
 		t.Fatal(err)
 	}
-	command := decodeWrittenCommand(t, socket)
-	if asInt(command["duration"]) != 2500 || asInt(command["ttl"]) != 9000 {
+	var command map[string]any
+	for _, cmd := range proxy.Commands() {
+		if asString(cmd["cmd"]) == "RateLimit" {
+			command = cmd
+			break
+		}
+	}
+	if command == nil || asInt(command["duration"]) != 2500 || asInt(command["ttl"]) != 9000 {
 		t.Fatalf("duration/ttl missing from RateLimit: %v", command)
 	}
 }
 
 func TestSchedulerForwardsExplicitFalseBooleans(t *testing.T) {
-	connection, socket := scriptedConnection(t)
-	queue := NewQueueWithConnection("scheduler-bools", connection)
+	proxy := startRealTCPProxy(t, shared.port, nil, nil)
+	schedID := uniqueName("scheduler-bools")
+	queue := NewQueue(uniqueName("scheduler-bools"), Options{Host: "127.0.0.1", Port: proxy.port})
+	t.Cleanup(func() {
+		_ = queue.RemoveJobScheduler(schedID)
+		_ = queue.Obliterate()
+		queue.Close()
+	})
 	disabled := false
 	err := queue.UpsertJobScheduler(
-		"scheduler-bools",
+		schedID,
 		SchedulerRepeat{
 			Pattern: "0 9 * * *", SkipMissedOnRestart: &disabled, PreventOverlap: &disabled,
 		},
@@ -116,8 +133,14 @@ func TestSchedulerForwardsExplicitFalseBooleans(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	command := decodeWrittenCommand(t, socket)
-	if command["skipMissedOnRestart"] != false || command["preventOverlap"] != false {
+	var command map[string]any
+	for _, cmd := range proxy.Commands() {
+		if asString(cmd["cmd"]) == "Cron" {
+			command = cmd
+			break
+		}
+	}
+	if command == nil || command["skipMissedOnRestart"] != false || command["preventOverlap"] != false {
 		t.Fatalf("explicit false scheduler flags were lost: %v", command)
 	}
 }

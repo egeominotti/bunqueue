@@ -62,6 +62,8 @@ mod options_tests;
 #[cfg(test)]
 mod queue_stream_tests;
 #[cfg(test)]
+mod real_test_broker;
+#[cfg(test)]
 mod telemetry_tests;
 #[cfg(test)]
 mod transport_perf_tests;

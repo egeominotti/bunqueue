@@ -3,6 +3,7 @@ import { SQL } from 'bun';
 import { PostgresQueueManager } from '../src/application/postgresQueueManager';
 import type { JobId } from '../src/domain/types/job';
 import { PostgresQueueStore } from '../src/infrastructure/persistence/postgres';
+import { createPgError, wrapRealPgWithFaultProxy } from './support/real-pg-fault-proxy';
 
 const postgresUrl = Bun.env.BUNQUEUE_TEST_POSTGRES_URL;
 const namespaces: string[] = [];
@@ -135,15 +136,21 @@ describe('PostgreSQL event catch-up regressions', () => {
       try {
         await Promise.all([active.waitUntilReady(), remote.waitUntilReady()]);
         const store = managerStore(remote);
-        const originalLoadQueue = store.loadQueueReadModel;
+        const origSql = store.context.sql;
         const retryGate = Promise.withResolvers<undefined>();
         let refreshAttempts = 0;
-        store.loadQueueReadModel = async (...args) => {
-          refreshAttempts++;
-          if (refreshAttempts === 2) await retryGate.promise;
-          if (refreshAttempts <= 3) throw new Error('injected queue refresh failure');
-          return await originalLoadQueue(...args);
-        };
+        store.context.sql = wrapRealPgWithFaultProxy(origSql, {
+          onQuery: async (sqlText) => {
+            if (sqlText.includes('AS payload_bytes')) {
+              refreshAttempts++;
+              if (refreshAttempts === 2) await retryGate.promise;
+              if (refreshAttempts <= 3) {
+                return { throwError: createPgError('injected queue refresh failure', '08006') };
+              }
+            }
+            return 'forward';
+          },
+        }).sql;
         try {
           const queue = 'refresh-retry';
           const ids = await active.pushBatch(
@@ -172,7 +179,7 @@ describe('PostgreSQL event catch-up regressions', () => {
           ).toBe(true);
         } finally {
           retryGate.resolve(undefined);
-          store.loadQueueReadModel = originalLoadQueue;
+          store.context.sql = origSql;
         }
       } finally {
         await Promise.allSettled([active.shutdownPostgres(), remote.shutdownPostgres()]);
@@ -188,12 +195,17 @@ describe('PostgreSQL event catch-up regressions', () => {
     try {
       await Promise.all([active.waitUntilReady(), remote.waitUntilReady()]);
       const store = managerStore(remote);
-      const originalLoadQueue = store.loadQueueReadModel;
+      const origSql = store.context.sql;
       let refreshAttempts = 0;
-      store.loadQueueReadModel = () => {
-        refreshAttempts++;
-        return Promise.reject(new Error('persistent queue refresh failure'));
-      };
+      store.context.sql = wrapRealPgWithFaultProxy(origSql, {
+        onQuery: (sqlText) => {
+          if (sqlText.includes('AS payload_bytes')) {
+            refreshAttempts++;
+            return { throwError: createPgError('persistent queue refresh failure', '08006') };
+          }
+          return 'forward';
+        },
+      }).sql;
       try {
         await active.pushBatch(
           'refresh-shutdown',
@@ -211,7 +223,7 @@ describe('PostgreSQL event catch-up regressions', () => {
         await Bun.sleep(100);
         expect(refreshAttempts).toBe(attemptsAfterShutdown);
       } finally {
-        store.loadQueueReadModel = originalLoadQueue;
+        store.context.sql = origSql;
       }
     } finally {
       await Promise.allSettled([

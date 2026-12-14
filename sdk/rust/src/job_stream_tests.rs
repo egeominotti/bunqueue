@@ -1,33 +1,14 @@
-use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
-use std::thread;
 
-use rmpv::{Value, decode::read_value, encode::write_value};
+use rmpv::Value;
 
-use crate::wire::{MAX_SAFE_INT, Map, get, map};
+use crate::real_test_broker::{RealBroker, RealTcpProxy, frame_cmd, unique_queue};
+use crate::wire::{MAX_SAFE_INT, get, map};
 use crate::{
-    Connection, ConnectionOptions, Error, Job, JobStreamChunk, JobStreamReceipt,
-    MAX_STREAM_CHUNK_BYTES, Queue,
+    Connection, ConnectionOptions, Error, Job, JobOptions, MAX_STREAM_CHUNK_BYTES, Queue, Worker,
+    WorkerOptions,
 };
-
-pub(crate) fn read_frame(stream: &mut TcpStream) -> Option<Value> {
-    let mut header = [0_u8; 4];
-    stream.read_exact(&mut header).ok()?;
-    let mut body = vec![0_u8; u32::from_be_bytes(header) as usize];
-    stream.read_exact(&mut body).ok()?;
-    read_value(&mut body.as_slice()).ok()
-}
-
-pub(crate) fn write_frame(stream: &mut TcpStream, value: &Value) {
-    let mut body = Vec::new();
-    write_value(&mut body, value).expect("encode msgpack frame");
-    stream
-        .write_all(&(body.len() as u32).to_be_bytes())
-        .expect("hdr");
-    stream.write_all(&body).expect("body");
-    stream.flush().expect("flush");
-}
 
 pub(crate) fn field<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
     value.as_map().and_then(|entries| get(entries, key))
@@ -40,20 +21,6 @@ pub(crate) fn kv<const N: usize>(pairs: [(&str, Value); N]) -> Value {
             .map(|(k, v)| (Value::from(k), v))
             .collect(),
     )
-}
-
-pub(crate) fn ok_ack(req: &Value, data: Option<Value>) -> Value {
-    let mut entries = vec![
-        (Value::from("ok"), Value::from(true)),
-        (
-            Value::from("reqId"),
-            field(req, "reqId").cloned().unwrap_or(Value::Nil),
-        ),
-    ];
-    if let Some(d) = data {
-        entries.push((Value::from("data"), d));
-    }
-    Value::Map(entries)
 }
 
 fn make_job(port: u16, id: &str, token: Option<&str>) -> Job {
@@ -136,121 +103,162 @@ fn rejects_invalid_event_and_data_before_io() {
 
 #[test]
 fn job_stream_sends_wire_frame_preserving_nil_and_optional_token() {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind mock");
-    let port = listener.local_addr().expect("addr").port();
-    let seen: Arc<Mutex<Vec<Map>>> = Arc::new(Mutex::new(Vec::new()));
-    let seen_srv = seen.clone();
-
-    let srv = thread::spawn(move || {
-        for _ in 0..2 {
-            let (mut stream, _) = listener.accept().expect("accept");
-            while let Some(req) = read_frame(&mut stream) {
-                let seq = {
-                    let mut guard = seen_srv.lock().expect("lock");
-                    guard.push(req.as_map().cloned().unwrap_or_default());
-                    guard.len() as u64
-                };
-                let data = kv([
-                    ("seq", Value::F64(seq as f64)),
-                    ("event", Value::from("token")),
-                    ("timestamp", Value::F64(1_700_000_000_123.0)),
-                ]);
-                write_frame(&mut stream, &ok_ack(&req, Some(data)));
-            }
-        }
-    });
-
-    let active = make_job(port, "j-1", Some("lease-tok"));
-    let r1 = active
-        .stream_event("  token  ", Value::Nil)
-        .expect("stream nil");
-    assert_eq!(
-        r1,
-        JobStreamReceipt {
-            seq: 1,
-            event: "token".into(),
-            timestamp: 1_700_000_000_123,
-        }
+    let broker = RealBroker::start();
+    let proxy = RealTcpProxy::start(broker.port, None, None);
+    let qname = unique_queue("stream-wire");
+    let queue = Queue::new(
+        qname.clone(),
+        ConnectionOptions {
+            host: "127.0.0.1".into(),
+            port: broker.port,
+            ..Default::default()
+        },
     );
-    active.connection.close();
+    queue
+        .add("stream-target", Value::Nil, JobOptions::default())
+        .expect("enqueue job");
 
-    let untokened = make_job(port, "j-2", None);
-    let r2 = untokened
-        .stream(Value::from("a".repeat(MAX_STREAM_CHUNK_BYTES - 2)))
-        .expect("exact 64 KiB");
-    assert_eq!(r2.seq, 2);
-    untokened.connection.close();
+    let proxy_port = proxy.port;
+    let observed_token: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let observed_token_p = observed_token.clone();
 
-    srv.join().expect("join server");
-    let frames = seen.lock().expect("lock");
-    assert_eq!(get(&frames[0], "cmd"), Some(&Value::from("StreamChunk")));
-    assert_eq!(get(&frames[0], "event"), Some(&Value::from("token")));
-    assert_eq!(get(&frames[0], "data"), Some(&Value::Nil));
-    assert_eq!(get(&frames[0], "token"), Some(&Value::from("lease-tok")));
-    assert_eq!(get(&frames[1], "event"), Some(&Value::from("chunk")));
-    assert_eq!(get(&frames[1], "token"), None);
+    let worker = Worker::new(
+        qname,
+        move |job| {
+            let tok = job.token().expect("active lease token").to_owned();
+            *observed_token_p.lock().expect("lock") = Some(tok);
+
+            let r1 = job
+                .stream_event("  token  ", Value::Nil)
+                .expect("stream nil");
+            assert_eq!(r1.seq, 1);
+            assert_eq!(r1.event, "token");
+            assert!(r1.timestamp > 0);
+
+            let untokened_conn = Connection::new(ConnectionOptions {
+                host: "127.0.0.1".into(),
+                port: proxy_port,
+                ..Default::default()
+            });
+            let untokened = Job::new(job.raw().to_vec(), untokened_conn, None);
+            let r2 = untokened
+                .stream(Value::from("a".repeat(MAX_STREAM_CHUNK_BYTES - 2)))
+                .expect("exact 64 KiB");
+            assert_eq!(r2.seq, 2);
+            assert_eq!(r2.event, "chunk");
+            untokened.connection.close();
+
+            Ok(Value::from("done"))
+        },
+        WorkerOptions {
+            connection: ConnectionOptions {
+                host: "127.0.0.1".into(),
+                port: proxy_port,
+                ..Default::default()
+            },
+            concurrency: 1,
+            batch_size: 1,
+            poll_timeout_ms: 50,
+            heartbeat_interval: None,
+            ..Default::default()
+        },
+    );
+
+    assert_eq!(worker.run_once().expect("process streaming job"), 1);
+    worker.close();
+
+    let real_token = observed_token
+        .lock()
+        .expect("lock")
+        .clone()
+        .expect("captured token");
+    let frames: Vec<Value> = proxy
+        .recorded_commands()
+        .into_iter()
+        .filter(|c| frame_cmd(c) == "StreamChunk")
+        .collect();
+    assert_eq!(frames.len(), 2);
+    assert_eq!(field(&frames[0], "cmd"), Some(&Value::from("StreamChunk")));
+    assert_eq!(field(&frames[0], "event"), Some(&Value::from("token")));
+    assert_eq!(field(&frames[0], "data"), Some(&Value::Nil));
+    assert_eq!(field(&frames[0], "token"), Some(&Value::from(real_token)));
+    assert_eq!(field(&frames[1], "event"), Some(&Value::from("chunk")));
+    assert_eq!(field(&frames[1], "token"), None);
+
+    queue.obliterate().expect("cleanup queue");
+    queue.close();
 }
 
 #[test]
 fn get_job_stream_clamps_limit_and_parses_result() {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind mock");
-    let port = listener.local_addr().expect("addr").port();
-    let seen: Arc<Mutex<Vec<Map>>> = Arc::new(Mutex::new(Vec::new()));
-    let seen_srv = seen.clone();
+    let broker = RealBroker::start();
+    let qname = unique_queue("stream-snap");
+    let direct_opts = ConnectionOptions {
+        host: "127.0.0.1".into(),
+        port: broker.port,
+        ..Default::default()
+    };
+    let direct_queue = Queue::new(qname.clone(), direct_opts.clone());
+    let job = direct_queue
+        .add("snap-job", Value::Nil, JobOptions::default())
+        .expect("enqueue job");
 
-    let srv = thread::spawn(move || {
-        let (mut stream, _) = listener.accept().expect("accept");
-        let req = read_frame(&mut stream).expect("read GetJobStream");
-        seen_srv
-            .lock()
-            .expect("lock")
-            .push(req.as_map().cloned().unwrap_or_default());
-        let data = kv([
-            (
-                "chunks",
-                Value::Array(vec![kv([
-                    ("seq", Value::from(2)),
-                    ("event", Value::from("token")),
-                    ("data", Value::from("world")),
-                    ("timestamp", Value::F64(1_700_000_000_500.0)),
-                ])]),
-            ),
-            ("closed", Value::from(true)),
-            ("state", Value::from("completed")),
-            ("result", Value::from("Hello world")),
-            ("truncated", Value::from(false)),
-        ]);
-        write_frame(&mut stream, &ok_ack(&req, Some(data)));
-    });
+    let worker = Worker::new(
+        qname.clone(),
+        |active| {
+            active
+                .stream_event("token", Value::from("hello"))
+                .expect("chunk 1");
+            active
+                .stream_event("token", Value::from("world"))
+                .expect("chunk 2");
+            Ok(Value::from("Hello world"))
+        },
+        WorkerOptions {
+            connection: direct_opts,
+            concurrency: 1,
+            batch_size: 1,
+            poll_timeout_ms: 50,
+            heartbeat_interval: None,
+            ..Default::default()
+        },
+    );
+    assert_eq!(worker.run_once().expect("complete job"), 1);
+    worker.close();
 
+    let proxy = RealTcpProxy::start(broker.port, None, None);
     let queue = Queue::new(
-        "q",
+        qname,
         ConnectionOptions {
             host: "127.0.0.1".into(),
-            port,
+            port: proxy.port,
             ..Default::default()
         },
     );
     let snap = queue
-        .get_job_stream("job-9", 1, Some(5_000))
+        .get_job_stream(&job.id(), 1, Some(5_000))
         .expect("snapshot");
     queue.close();
-    srv.join().expect("join");
 
     assert!(snap.closed && !snap.truncated && snap.error.is_none());
     assert_eq!(snap.state.as_deref(), Some("completed"));
     assert_eq!(snap.result, Some(Value::from("Hello world")));
-    assert_eq!(
-        snap.chunks,
-        vec![JobStreamChunk {
-            seq: 2,
-            event: "token".into(),
-            data: Value::from("world"),
-            timestamp: 1_700_000_000_500,
-        }]
-    );
-    let frames = seen.lock().expect("lock");
-    assert_eq!(get(&frames[0], "cmd"), Some(&Value::from("GetJobStream")));
-    assert_eq!(get(&frames[0], "afterSeq"), Some(&Value::from(1)));
-    assert_eq!(get(&frames[0], "limit"), Some(&Value::from(1024)));
+    assert_eq!(snap.chunks.len(), 1);
+    assert_eq!(snap.chunks[0].seq, 2);
+    assert_eq!(snap.chunks[0].event, "token");
+    assert_eq!(snap.chunks[0].data, Value::from("world"));
+    assert!(snap.chunks[0].timestamp > 0);
+
+    let frames: Vec<Value> = proxy
+        .recorded_commands()
+        .into_iter()
+        .filter(|c| frame_cmd(c) == "GetJobStream")
+        .collect();
+    assert_eq!(frames.len(), 1);
+    assert_eq!(field(&frames[0], "cmd"), Some(&Value::from("GetJobStream")));
+    assert_eq!(field(&frames[0], "afterSeq"), Some(&Value::from(1)));
+    assert_eq!(field(&frames[0], "limit"), Some(&Value::from(1024)));
+
+    direct_queue.obliterate().expect("cleanup queue");
+    direct_queue.close();
 }

@@ -1,8 +1,13 @@
 import { afterAll, describe, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { SQL } from 'bun';
+import { Database } from 'bun:sqlite';
 import { QueueManager } from '../src/application/queueManager';
 import { PostgresQueueManager } from '../src/application/postgresQueueManager';
 import { createTcpServer } from '../src/infrastructure/server/tcp';
+import { Queue } from '../src/client/queue/queue';
 import { WorkflowRetentionScheduler } from '../src/client/workflow/engineRuntime';
 import { Engine, Workflow } from '../src/client/workflow';
 import { PostgresWorkflowStore } from '../src/client/workflow/postgresStore';
@@ -11,8 +16,12 @@ import { updateExecutionFenced } from '../src/client/workflow/postgresLeaseSql';
 import { startLeaseRenewalWithWatchdog } from '../src/client/workflow/postgresLeaseWait';
 import { startExecution } from '../src/client/workflow/executorLifecycle';
 import { WorkflowExecutionClosedError } from '../src/client/workflow/executionFence';
+import { WorkflowStore } from '../src/client/workflow/store';
+import { toWorkflowStoreBackend } from '../src/client/workflow/storeBackend';
 import type { TimerHandle } from '../src/client/workflow/clock';
 import type { Execution } from '../src/client/workflow/types';
+import { deferred } from './support/postgres-event-race';
+import { createPgError, wrapRealPgWithFaultProxy } from './support/real-pg-fault-proxy';
 
 const postgresUrl = Bun.env.BUNQUEUE_TEST_POSTGRES_URL;
 const namespaces: string[] = [];
@@ -141,41 +150,54 @@ describe('Wave C Enterprise PG Workflow & Queue Hardening Regressions', () => {
       engine.register(new Workflow('drain-wf').step('noop', async () => 'ok'));
 
       const events: string[] = [];
-      let tickStarted!: () => void;
-      const tickEntered = new Promise<void>((r) => {
-        tickStarted = r;
-      });
+      const tickEntered = deferred<undefined>();
+      const releaseSweep = deferred<undefined>();
       const internalStore = (engine as unknown as { store: PostgresWorkflowStore }).store;
-      const origClaim = internalStore.claimExpiredWaits.bind(internalStore);
-      const origClose = internalStore.close.bind(internalStore);
+      const pool = (internalStore as unknown as { pool: { sql: SQL; closed: boolean } }).pool;
+      let origSql: SQL | null = null;
       let intercepted = false;
-      internalStore.claimExpiredWaits = async (names, delay, limit) => {
-        if (!intercepted) {
-          intercepted = true;
-          events.push('sweep-start');
-          tickStarted();
-          await Bun.sleep(150);
-          events.push('sweep-end');
-          return [];
-        }
-        return await origClaim(names, delay, limit);
-      };
-      internalStore.close = async () => {
-        events.push('store-close');
-        await origClose();
-      };
 
       try {
         await engine.ready();
+        origSql = pool.sql;
+        const { sql: faultSql } = wrapRealPgWithFaultProxy(origSql, {
+          onQuery: (sqlText) => {
+            if (!intercepted && sqlText.includes('wait_deadline_at <=')) {
+              intercepted = true;
+              events.push('sweep-start');
+              tickEntered.resolve(undefined);
+              return {
+                afterWait: releaseSweep.promise.then(() => {
+                  events.push('sweep-end');
+                }),
+              };
+            }
+            return 'forward';
+          },
+        });
+        pool.sql = faultSql;
+
         await Promise.race([
-          tickEntered,
+          tickEntered.promise,
           Bun.sleep(3_000).then(() => {
             throw new Error('Wait sweeper never started');
           }),
         ]);
-        await engine.close(false);
+        const closing = engine.close(false).then(() => {
+          events.push('store-close');
+        });
+        // While the in-flight sweeper query is still held, close(false) must wait and keep the pool open.
+        await Bun.sleep(120);
+        expect(events).toEqual(['sweep-start']);
+        expect(pool.closed).toBe(false);
+
+        releaseSweep.resolve(undefined);
+        await closing;
         expect(events).toEqual(['sweep-start', 'sweep-end', 'store-close']);
+        expect(pool.closed).toBe(true);
       } finally {
+        releaseSweep.resolve(undefined);
+        if (origSql && !pool.closed) pool.sql = origSql;
         await engine.close(true);
         await broker.close();
       }
@@ -187,6 +209,10 @@ describe('Wave C Enterprise PG Workflow & Queue Hardening Regressions', () => {
     'C2: startExecution does not delete an already-enqueued execution on shutdown and removePostgresExecution is guarded',
     async () => {
       const namespace = ns('start-shutdown');
+      const broker = await startTcpBroker();
+      const queue = new Queue(`wf_start_shutdown_${Date.now()}`, {
+        connection: { host: '127.0.0.1', port: broker.port },
+      });
       const store = new PostgresWorkflowStore({ url: postgresUrl!, namespace });
       const wf = new Workflow('rolling-start').step('work', async () => 'done');
       const sql = new SQL(postgresUrl!, { max: 2 });
@@ -203,12 +229,17 @@ describe('Wave C Enterprise PG Workflow & Queue Hardening Regressions', () => {
           startExecution(
             {
               store,
-              queue: {} as never,
+              queue,
               workflows: new Map([['rolling-start', wf]]),
               emitter: null,
               timers: new Map(),
-              enqueue: async () => {
-                // Simulate shutdown racing right as enqueue succeeds
+              enqueue: async (exec) => {
+                // Publish to the real queue, then simulate shutdown racing right after enqueue succeeds.
+                await queue.add('wf:step', {
+                  executionId: exec.id,
+                  workflowName: exec.workflowName,
+                  nodeIndex: exec.currentNodeIndex,
+                });
                 active = false;
               },
               assertActive,
@@ -220,7 +251,9 @@ describe('Wave C Enterprise PG Workflow & Queue Hardening Regressions', () => {
           )
         ).rejects.toThrow(WorkflowExecutionClosedError);
 
-        // Row was already enqueued and must NOT have been deleted!
+        // Step job was genuinely published to the real broker and the row must NOT have been deleted.
+        const counts = await queue.getJobCountsAsync();
+        expect(counts.waiting).toBe(1);
         const persisted = await store.get(execId);
         expect(persisted).not.toBeNull();
         expect(persisted?.id).toBe(execId);
@@ -236,7 +269,8 @@ describe('Wave C Enterprise PG Workflow & Queue Hardening Regressions', () => {
           if (claim.kind === 'acquired') await claim.lease.release();
         }
       } finally {
-        await Promise.allSettled([store.close(), sql.close({ timeout: 5 })]);
+        queue.close();
+        await Promise.allSettled([store.close(), sql.close({ timeout: 5 }), broker.close()]);
       }
     },
     15_000
@@ -269,35 +303,23 @@ describe('Wave C Enterprise PG Workflow & Queue Hardening Regressions', () => {
         expect(claim.kind).toBe('acquired');
         const token = claim.kind === 'acquired' ? claim.lease.token! : '';
 
-        // 1. Inject one transient 40P01 deadlock on updateExecutionFenced
+        // 1. Inject one transient 40P01 deadlock on updateExecutionFenced via real-pg fault proxy
         let attempts = 0;
-        const flakySql = new Proxy(sql, {
-          get(target, prop, receiver) {
-            if (prop === 'begin') {
-              return async (fn: (tx: unknown) => Promise<unknown>) => {
-                attempts++;
-                if (attempts === 1) {
-                  throw Object.assign(new Error('deadlock detected'), { errno: '40P01' });
-                }
-                return await target.begin(fn as never);
-              };
-            }
-            return Reflect.get(target, prop, receiver);
-          },
-          apply(target, thisArg, argArray) {
+        const { sql: flakySql } = wrapRealPgWithFaultProxy(sql, {
+          onQuery: () => {
             attempts++;
             if (attempts === 1) {
-              return Promise.reject(
-                Object.assign(new Error('deadlock detected'), { errno: '40P01' })
-              );
+              return {
+                throwError: createPgError(
+                  'deadlock detected',
+                  'ERR_POSTGRES_SERVER_ERROR',
+                  '40P01'
+                ),
+              };
             }
-            return Reflect.apply(
-              target as unknown as (...args: unknown[]) => unknown,
-              thisArg,
-              argArray
-            );
+            return 'forward';
           },
-        }) as unknown as SQL;
+        });
 
         exec.steps.s1 = { status: 'completed', result: 'ok' };
         await updateExecutionFenced(flakySql, namespace, exec, token, false);
@@ -308,14 +330,18 @@ describe('Wave C Enterprise PG Workflow & Queue Hardening Regressions', () => {
         // 2. Lease renewal rapid retry after transient error (intervalMs=900ms, retry must happen < 450ms)
         const renewTimestamps: number[] = [];
         let renewFailOnce = true;
-        const flakyRenewSql = ((...args: unknown[]) => {
-          renewTimestamps.push(Date.now());
-          if (renewFailOnce) {
-            renewFailOnce = false;
-            return Promise.reject(new Error('transient connection reset'));
-          }
-          return (sql as unknown as (...a: unknown[]) => Promise<unknown>)(...args);
-        }) as unknown as SQL;
+        const { sql: flakyRenewSql } = wrapRealPgWithFaultProxy(sql, {
+          onQuery: () => {
+            renewTimestamps.push(Date.now());
+            if (renewFailOnce) {
+              renewFailOnce = false;
+              return {
+                throwError: createPgError('transient connection reset', 'ECONNRESET'),
+              };
+            }
+            return 'forward';
+          },
+        });
 
         let lost = false;
         const stop = startLeaseRenewalWithWatchdog({
@@ -572,30 +598,68 @@ describe('Wave C Enterprise PG Workflow & Queue Hardening Regressions', () => {
   );
 
   test('C7: WorkflowRetentionScheduler recovers after a synchronous store throw instead of latching inFlightPromise', async () => {
-    let calls = 0;
-    const fakeStore = {
-      cleanup() {
-        calls++;
-        if (calls === 1) throw new Error('SQLITE_BUSY synchronous throw');
-        return 0;
-      },
-      archive() {
-        return 0;
-      },
-    } as unknown as ConstructorParameters<typeof WorkflowRetentionScheduler>[0];
+    const tempDir = mkdtempSync(join(tmpdir(), 'bunqueue-wf-c7-'));
+    const dbPath = join(tempDir, 'workflow.sqlite');
+    const sqliteStore = new WorkflowStore(dbPath);
+    const db = sqliteStore.getDatabase();
+    // Fail immediately with synchronous SQLITE_BUSY when another connection holds a write lock.
+    db.run('PRAGMA busy_timeout = 0');
+    const locker = new Database(dbPath);
+    let lockHeld = false;
+
+    const staleAt = Date.now() - 10_000;
+    for (const id of ['wf-c7-1', 'wf-c7-2']) {
+      sqliteStore.save({
+        id,
+        workflowName: 'retention-c7',
+        state: 'completed',
+        input: {},
+        steps: {},
+        currentNodeIndex: 0,
+        signals: {},
+        createdAt: staleAt,
+        updatedAt: staleAt,
+      });
+    }
 
     const scheduler = new WorkflowRetentionScheduler(
-      fakeStore,
+      toWorkflowStoreBackend(sqliteStore),
       { intervalMs: 50, maxAgeMs: 1_000, mode: 'cleanup', states: ['completed'] },
       () => true
     );
     try {
+      // Hold a genuine SQLite write lock so tick 1 hits a real synchronous SQLITE_BUSY throw.
+      locker.run('BEGIN IMMEDIATE');
+      lockHeld = true;
+
       scheduler.start();
-      for (let i = 0; i < 40 && calls < 2; i++) await Bun.sleep(25);
-      expect(calls).toBeGreaterThanOrEqual(2);
+      await Bun.sleep(130);
+      // Still present because cleanup() threw SQLITE_BUSY synchronously while lock was held.
+      expect(sqliteStore.get('wf-c7-1')).not.toBeNull();
+      expect(sqliteStore.get('wf-c7-2')).not.toBeNull();
+
+      // Release the write lock; scheduler must NOT have latched inFlightPromise and must clean up.
+      locker.run('ROLLBACK');
+      lockHeld = false;
+
+      for (let i = 0; i < 60 && sqliteStore.get('wf-c7-1') !== null; i++) {
+        await Bun.sleep(25);
+      }
+      expect(sqliteStore.get('wf-c7-1')).toBeNull();
+      expect(sqliteStore.get('wf-c7-2')).toBeNull();
     } finally {
+      if (lockHeld) {
+        try {
+          locker.run('ROLLBACK');
+        } catch {
+          // Ignore rollback failure on cleanup
+        }
+      }
       scheduler.stop();
       await scheduler.drain();
+      locker.close();
+      sqliteStore.close();
+      rmSync(tempDir, { recursive: true, force: true });
     }
   });
 });

@@ -1,11 +1,11 @@
 /** Hardening tests for Wave 2 transport, framing, backpressure, errors & BrokerAdmin. */
 
 import { describe, expect, test } from 'bun:test';
-import { createServer, type Socket } from 'node:net';
+import { rmSync } from 'node:fs';
+import { connect, createServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { inspect } from 'node:util';
-import { decodeMessagePackFrame } from '../src/msgpack-decode.js';
 import { encodeMessagePack as pack } from '../src/msgpack-encode.js';
 import { Backpressure } from '../src/backpressure.js';
 import { Connection } from '../src/connection.js';
@@ -15,25 +15,58 @@ import { compact, FrameParser, frame, MAX_FRAME_SIZE } from '../src/frame.js';
 import type { TelemetryEvent } from '../src/observability.js';
 import { openSocket } from '../src/socket-factory.js';
 import { resolveWorkerOptions } from '../src/validation.js';
+import { startServer } from './harness.js';
+import { getSharedBrokerPort, startRealTcpProxy, uniqueQueue } from './real-tcp-proxy.js';
 
 const reply = (o: Record<string, unknown>): Buffer => frame(pack(o));
 
-async function rpcServer(onMsg: (m: Record<string, unknown>, s: Socket) => void, path?: string) {
-  const sockets: Socket[] = [];
-  const srv = createServer((s) => {
-    sockets.push(s);
-    s.on('error', () => {});
-    const p = new FrameParser();
-    s.on('data', (c) => {
-      for (const f of p.addData(c)) onMsg(decodeMessagePackFrame(f) as Record<string, unknown>, s);
-    });
+/** Byte-transparent Unix domain socket bridge forwarding raw frames to a real TCP broker. */
+async function startUdsBridge(upstreamPort: number, socketPath: string) {
+  const sockets = new Set<Socket>();
+  const srv = createServer((client) => {
+    sockets.add(client);
+    const upstream = connect({ host: '127.0.0.1', port: upstreamPort });
+    sockets.add(upstream);
+    const cleanup = () => {
+      sockets.delete(client);
+      sockets.delete(upstream);
+      if (!client.destroyed) client.destroy();
+      if (!upstream.destroyed) upstream.destroy();
+    };
+    client.on('error', cleanup);
+    upstream.on('error', cleanup);
+    client.on('close', cleanup);
+    upstream.on('close', cleanup);
+    client.pipe(upstream);
+    upstream.pipe(client);
   });
-  await new Promise<void>((r) => (path ? srv.listen(path, r) : srv.listen(0, '127.0.0.1', r)));
-  const port = path ? 0 : (srv.address() as { port: number }).port;
+  await new Promise<void>((r) => srv.listen(socketPath, r));
+  return {
+    close: async () => {
+      for (const s of sockets) s.destroy();
+      sockets.clear();
+      await new Promise<void>((r) => srv.close(() => r()));
+      rmSync(socketPath, { force: true });
+    },
+  };
+}
+
+/** Silent blackhole TCP listener (Category C wire-timeout probe; never sends bytes). */
+async function startSilentBlackhole() {
+  const sockets = new Set<Socket>();
+  const srv = createServer((s) => {
+    sockets.add(s);
+    s.on('error', () => {});
+    s.on('close', () => sockets.delete(s));
+    s.resume();
+  });
+  await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+  const port = (srv.address() as { port: number }).port;
   return {
     port,
     close: async () => {
       for (const s of sockets) s.destroy();
+      sockets.clear();
       await new Promise<void>((r) => srv.close(() => r()));
     },
   };
@@ -61,15 +94,16 @@ describe('W2-1..W2-2 socket-factory and connection-base', () => {
       openSocket('127.0.0.1', 6789, false, 4000, { signal: abort.signal })
     ).rejects.toBeInstanceOf(ConnectionClosedError);
 
+    const brokerPort = await getSharedBrokerPort();
     const socketPath = join(tmpdir(), `bq-uds-${process.pid}-${Date.now()}.sock`);
-    const uds = await rpcServer(
-      (m, s) => s.write(reply({ ok: true, reqId: m.reqId, data: { pong: true } })),
-      socketPath
-    );
+    const uds = await startUdsBridge(brokerPort, socketPath);
     const conn = new Connection({ socketPath });
-    expect(await conn.ping()).toBe(true);
-    conn.close();
-    await uds.close();
+    try {
+      expect(await conn.ping()).toBe(true);
+    } finally {
+      conn.close();
+      await uds.close();
+    }
   });
 
   test('private #token, validation, Auth race/timeout/no-backoff & close during Auth', async () => {
@@ -88,13 +122,12 @@ describe('W2-1..W2-2 socket-factory and connection-base', () => {
     ];
     for (const bad of bads) expect(() => new Connection(bad as never)).toThrow();
 
-    const srv = await rpcServer((m, s) => {
-      if (m.cmd !== 'Auth')
-        return void s.write(reply({ ok: true, reqId: m.reqId, data: { pong: true } }));
-      const r = m.token === 'good' ? { ok: true } : { ok: false, error: 'bad' };
-      setTimeout(() => s.write(reply({ ...r, reqId: m.reqId })), 25);
+    const authServer = await startServer({ AUTH_TOKENS: 'good' });
+    const srv = await startRealTcpProxy({
+      upstreamPort: authServer.port,
+      onRequest: (cmd) => (cmd === 'Auth' ? { delayMs: 25 } : 'forward'),
     });
-    const silent = await rpcServer(() => {});
+    const silent = await startSilentBlackhole();
     try {
       const bad = new Connection({ host: '127.0.0.1', port: srv.port, token: 'wrong' });
       let fired = false;
@@ -124,6 +157,7 @@ describe('W2-1..W2-2 socket-factory and connection-base', () => {
     } finally {
       await srv.close();
       await silent.close();
+      authServer.proc.kill();
     }
   });
 });
@@ -131,26 +165,40 @@ describe('W2-1..W2-2 socket-factory and connection-base', () => {
 describe('W2-3..W2-7 decoding, framing, backpressure, pool & validation', () => {
   test('poison reqId, strict ok, corrupt teardown, copyBuffers & write-queue cap', async () => {
     const events: TelemetryEvent[] = [];
-    const srv = await rpcServer((m, s) => {
-      if (m.cmd === 'PoisonReqId') {
-        s.write(reply({ ok: true, reqId: { toString: null, valueOf: null } }));
-        s.write(reply({ ok: true, reqId: m.reqId, bin: new Uint8Array([7, 8, 9]) }));
-      } else if (m.cmd === 'TruthyOk') {
-        s.write(reply({ ok: 'yes' as never, error: 123 as never, reqId: m.reqId }));
-      } else if (m.cmd === 'Corrupt') s.write(frame(Buffer.from([0xc1, 0xc1, 0xc1])));
+    const brokerPort = await getSharedBrokerPort();
+    let faultStep = 0;
+    const srv = await startRealTcpProxy({
+      upstreamPort: brokerPort,
+      onResponse: (payload) => {
+        faultStep += 1;
+        if (faultStep === 1) {
+          return {
+            rawBytes: Buffer.concat([
+              reply({ ok: true, reqId: { toString: null, valueOf: null } }),
+              reply({ ok: true, reqId: payload.reqId, bin: new Uint8Array([7, 8, 9]) }),
+            ]),
+          };
+        }
+        if (faultStep === 2) {
+          return {
+            reply: { ok: 'yes' as never, error: 123 as never, reqId: payload.reqId },
+          };
+        }
+        return { rawBytes: frame(Buffer.from([0xc1, 0xc1, 0xc1])) };
+      },
     });
     const base = { host: '127.0.0.1', port: srv.port };
     const conn = new Connection({ ...base, onTelemetry: (e) => events.push(e) });
     const capped = new Connection({ ...base, maxWriteQueueBytes: 64 });
     try {
-      const r1 = await conn.call<{ ok: true; bin: Uint8Array }>({ cmd: 'PoisonReqId' });
+      const r1 = await conn.call<{ ok: true; bin: Uint8Array }>({ cmd: 'Ping' });
       expect(r1.bin.buffer.byteLength).toBe(3);
-      await expect(conn.call({ cmd: 'TruthyOk' })).rejects.toThrow('unknown server error');
-      await expect(conn.call({ cmd: 'Corrupt' })).rejects.toBeInstanceOf(ConnectionClosedError);
+      await expect(conn.call({ cmd: 'Ping' })).rejects.toThrow('unknown server error');
+      await expect(conn.call({ cmd: 'Ping' })).rejects.toBeInstanceOf(ConnectionClosedError);
       expect(events.some((e) => e.type === 'error' && e.operation === 'socket')).toBe(true);
-      await expect(capped.call({ cmd: 'PUSH', data: 'x'.repeat(200) })).rejects.toBeInstanceOf(
-        ConnectionClosedError
-      );
+      await expect(
+        capped.call({ cmd: 'PUSH', queue: uniqueQueue('cap'), data: 'x'.repeat(200) })
+      ).rejects.toBeInstanceOf(ConnectionClosedError);
     } finally {
       conn.close();
       capped.close();
@@ -182,10 +230,8 @@ describe('W2-3..W2-7 decoding, framing, backpressure, pool & validation', () => 
     bp.clear();
     await expect(p4).rejects.toBeInstanceOf(ConnectionClosedError);
 
-    const srv = await rpcServer((m, s) =>
-      s.write(reply({ ok: true, reqId: m.reqId, data: { pong: true } }))
-    );
-    const pool = new ConnectionPool(2, { host: '127.0.0.1', port: srv.port });
+    const brokerPort = await getSharedBrokerPort();
+    const pool = new ConnectionPool(2, { host: '127.0.0.1', port: brokerPort });
     let secondRan = false;
     pool.on('connect', () => {
       throw new Error('boom');
@@ -198,7 +244,6 @@ describe('W2-3..W2-7 decoding, framing, backpressure, pool & validation', () => 
     expect(await pool.ping()).toBe(true);
     pool.close();
     expect(members[0].listenerCount('connect')).toBe(0);
-    await srv.close();
     const mk = (v: unknown) =>
       resolveWorkerOptions({ ackBatch: { enabled: true, maxSize: v as number } });
     expect(() => mk(Number.NaN)).toThrow(RangeError);

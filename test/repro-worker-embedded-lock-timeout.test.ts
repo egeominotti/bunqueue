@@ -10,15 +10,19 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { QueueManager } from '../src/application/queueManager';
 import { Worker } from '../src/client';
+import { SandboxedWorker } from '../src/client/sandboxed';
 import { isTransientPullError } from '../src/client/worker/workerPull';
+import { shardIndex } from '../src/shared/hash';
+import type { RWLock } from '../src/shared/lock';
 import {
   LockTimeoutError,
   READ_LOCK_TIMEOUT_MESSAGE,
   WRITE_LOCK_TIMEOUT_MESSAGE,
 } from '../src/shared/lockError';
+import { configureLockTimeoutMs, lockTimeoutMs } from '../src/shared/lockTimeout';
 import { closeHarness, startHarness, waitUntil, type CoreE2eHarness } from './docs-guide-support';
-import { SandboxedProbe, fakeBroker, until } from './sandboxed-timers-support';
 
 const LOCK_TIMEOUTS = [
   new LockTimeoutError(),
@@ -35,34 +39,56 @@ afterEach(async () => {
   harness = null;
 });
 
-/** Count `error` emits made while no listener is attached: each one ends the process. */
-function countUnhandledErrors(emitter: Worker): { count: number } {
-  const unhandled = { count: 0 };
-  const emit = emitter.emit.bind(emitter);
-  emitter.emit = ((event: string | symbol, ...args: unknown[]) => {
-    if (event === 'error' && emitter.listenerCount('error') === 0) {
-      unhandled.count++;
-      return false;
-    }
-    return emit(event, ...args);
-  }) as Worker['emit'];
-  return unhandled;
+function withShortLockTimeout(ms: number): void {
+  const previous = lockTimeoutMs();
+  configureLockTimeoutMs(ms);
+  cleanups.push(() => configureLockTimeoutMs(previous));
 }
 
-type PullMethod = (...args: unknown[]) => Promise<unknown>;
+function captureUnhandled(): { count: () => number; restore: () => void } {
+  let unhandled = 0;
+  const onRejection = () => {
+    unhandled++;
+  };
+  const onException = () => {
+    unhandled++;
+  };
+  process.on('unhandledRejection', onRejection);
+  process.on('uncaughtException', onException);
+  return {
+    count: () => unhandled,
+    restore: () => {
+      process.off('unhandledRejection', onRejection);
+      process.off('uncaughtException', onException);
+    },
+  };
+}
 
-/** Reject the first `failures` embedded pulls with a lock timeout. */
-function failEmbeddedPulls(active: CoreE2eHarness, failures: number): void {
-  const manager = active.brokerManager() as unknown as Record<string, PullMethod>;
-  let pulls = 0;
-  for (const method of ['pullWithLock', 'pullBatchWithLock', 'pull', 'pullBatch']) {
-    const original = manager[method];
-    manager[method] = (...args) =>
-      ++pulls <= failures ? Promise.reject(new LockTimeoutError()) : original.apply(manager, args);
-    cleanups.push(() => {
-      manager[method] = original;
-    });
-  }
+function captureConsoleError(): { lines: string[]; restore: () => void } {
+  const lines: string[] = [];
+  const original = console.error;
+  console.error = (...args: unknown[]) => {
+    lines.push(String(args[0]));
+  };
+  return {
+    lines,
+    restore: () => {
+      console.error = original;
+    },
+  };
+}
+
+async function holdShardWriteLock(manager: QueueManager, queueName: string): Promise<() => void> {
+  const shardLocks = (manager as unknown as { shardLocks: RWLock[] }).shardLocks;
+  const guard = await shardLocks[shardIndex(queueName)].acquireWrite();
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    guard.release();
+  };
+  cleanups.push(release);
+  return release;
 }
 
 describe('an embedded lock timeout is a transient pull error', () => {
@@ -75,7 +101,10 @@ describe('an embedded lock timeout is a transient pull error', () => {
 
   test('an embedded Worker without an error listener survives lock timeouts', async () => {
     harness = await startHarness('worker-embedded-lock-timeout', 'embedded');
+    withShortLockTimeout(25);
     const queue = harness.queue('lock-timeout');
+    const job = await queue.add('job', {});
+
     const worker = new Worker(
       queue.name,
       async () => 'done',
@@ -84,32 +113,77 @@ describe('an embedded lock timeout is a transient pull error', () => {
     harness.addCleanup(() => worker.close(true));
     let completed = 0;
     worker.on('completed', () => completed++);
-    const unhandled = countUnhandledErrors(worker);
-    failEmbeddedPulls(harness, 2);
 
-    await queue.add('job', {});
+    const unhandled = captureUnhandled();
+    cleanups.push(unhandled.restore);
+    const consoleErr = captureConsoleError();
+    cleanups.push(consoleErr.restore);
+
+    const manager = harness.brokerManager();
+    const releaseLock = await holdShardWriteLock(manager, queue.name);
     worker.run();
+
+    // Confirm real shard write-lock contention throws LockTimeoutError on embedded pulls.
+    await expect(manager.pullWithLock(queue.name, 'probe-worker', 0)).rejects.toThrow(
+      LockTimeoutError
+    );
+    await Bun.sleep(200);
+    expect(completed).toBe(0);
+
+    releaseLock();
     await waitUntil(() => completed === 1, 'the job to complete after the lock timeouts', 3_000);
 
-    expect(unhandled.count).toBe(0);
+    expect(unhandled.count()).toBe(0);
+    expect(consoleErr.lines.filter((line) => line.includes(queue.name))).toEqual([]);
+    expect(await queue.getJobState(job.id)).toBe('completed');
   });
 
   test('an embedded SandboxedWorker without an error listener survives lock timeouts', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'bunqueue-sandboxed-lock-timeout-'));
     cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
     const processor = join(dir, 'processor.ts');
-    writeFileSync(processor, 'export default async () => null;\n');
-    const { calls, manager } = fakeBroker();
-    const probe = new SandboxedProbe({ manager, processor });
-    cleanups.push(() => probe.stop(true));
-    const emitted = probe.recordErrorEmits();
-    calls.script.push(...LOCK_TIMEOUTS);
+    writeFileSync(processor, 'export default async () => "ok";\n');
 
-    probe.addThread(false);
-    probe.runPullLoop();
-    // Three refused pulls back off 100, 200 and 400 ms; the fourth is answered.
-    await until(() => calls.pulls >= 4, 'the pull loop to pull again', 3_000);
+    withShortLockTimeout(25);
+    const manager = new QueueManager();
+    cleanups.push(() => manager.shutdown());
+    const queueName = 'sandboxed-lock-timeout';
+    const job = await manager.push(queueName, { data: { n: 1 } });
 
-    expect(emitted).toEqual([]);
+    const worker = new SandboxedWorker(queueName, {
+      manager,
+      processor,
+      heartbeatInterval: 0,
+      skipStalledCheck: true,
+    });
+    cleanups.push(() => worker.stop(true));
+    let completed = 0;
+    worker.on('completed', () => completed++);
+
+    const unhandled = captureUnhandled();
+    cleanups.push(unhandled.restore);
+    const consoleErr = captureConsoleError();
+    cleanups.push(consoleErr.restore);
+
+    const releaseLock = await holdShardWriteLock(manager, queueName);
+    await worker.start();
+
+    // Confirm real shard contention throws LockTimeoutError while the worker's pull loop runs.
+    await expect(manager.pullWithLock(queueName, 'probe-sandboxed', 0)).rejects.toThrow(
+      LockTimeoutError
+    );
+    await Bun.sleep(200);
+    expect(completed).toBe(0);
+
+    releaseLock();
+    await waitUntil(
+      () => completed === 1,
+      'sandboxed worker to complete the job after lock timeouts',
+      3_000
+    );
+
+    expect(unhandled.count()).toBe(0);
+    expect(consoleErr.lines.filter((line) => line.includes(queueName))).toEqual([]);
+    expect(await manager.getJobState(job.id)).toBe('completed');
   });
 });

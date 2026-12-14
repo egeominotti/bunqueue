@@ -15,10 +15,11 @@ import { encodeMessagePack as pack } from '../src/msgpack-encode.js';
 import { buildClientTls, createConnection } from '../src/canonical-transport/transport.js';
 import { Connection } from '../src/connection.js';
 import { CommandTimeoutError, SerializationError } from '../src/errors.js';
-import { decodeFrame, frame, MAX_FRAME_SIZE } from '../src/frame.js';
+import { decodeFrame, MAX_FRAME_SIZE } from '../src/frame.js';
 import type { TelemetryEvent } from '../src/observability.js';
 import { serializeCommand } from '../src/serialization.js';
 import { buildTlsOptions, openSocket } from '../src/socket-factory.js';
+import { getSharedBrokerPort } from './real-tcp-proxy.js';
 
 describe('Prod v2 #1: Packr slab retention cap', () => {
   test('small serializeCommand after >1 MiB frame does not retain a multi-MiB backing slab', () => {
@@ -80,13 +81,7 @@ describe('Prod v2 #3: DrainController timeout telemetry, noteTimeout & non-numer
   });
 
   test('non-numeric socket.writableLength is normalized to 0 instead of NaN', async () => {
-    const server = createServer((sock) => {
-      sock.on('data', () => {
-        sock.write(frame(pack({ ok: true, reqId: '1', data: { pong: true } })));
-      });
-    });
-    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
-    const port = (server.address() as { port: number }).port;
+    const port = await getSharedBrokerPort();
     const conn = new Connection({ host: '127.0.0.1', port, maxWriteQueueBytes: 1024 });
     try {
       await conn.connect();
@@ -96,7 +91,6 @@ describe('Prod v2 #3: DrainController timeout telemetry, noteTimeout & non-numer
       expect(res.ok).toBe(true);
     } finally {
       conn.close();
-      await new Promise<void>((r) => server.close(() => r()));
     }
   });
 });

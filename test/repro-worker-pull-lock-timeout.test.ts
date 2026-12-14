@@ -8,9 +8,12 @@
  * pull backoff and reported only to an attached `error` listener.
  */
 import { afterEach, describe, expect, test } from 'bun:test';
-import { Worker } from '../src/client';
+import { QueueManager } from '../src/application/queueManager';
+import { Queue, Worker } from '../src/client';
 import { PullRefusedError, isTransientRefusal } from '../src/client/worker/workerPull';
-import { closeHarness, startHarness, waitUntil, type CoreE2eHarness } from './docs-guide-support';
+import { createTcpServer } from '../src/infrastructure/server/tcp';
+import { waitUntil } from './docs-guide-support';
+import { RealTcpFaultProxy } from './support/real-tcp-fault-proxy';
 
 const LOCK_TIMEOUTS = [
   'Lock acquisition timed out',
@@ -18,43 +21,37 @@ const LOCK_TIMEOUTS = [
   'Write lock acquisition timed out',
 ];
 
-let harness: CoreE2eHarness | null = null;
+const cleanups: Array<() => Promise<void> | void> = [];
 
 afterEach(async () => {
-  await closeHarness(harness);
-  harness = null;
+  while (cleanups.length > 0) {
+    await cleanups.pop()?.();
+  }
 });
 
-type Send = (
-  command: Record<string, unknown>,
-  options?: { timeout?: number }
-) => Promise<Record<string, unknown>>;
-
-/** Refuse the first `refusals` PULL/PULLB commands of `worker` with `message`. */
-function refusePulls(worker: Worker, refusals: number, message: string): void {
-  const pool = (worker as unknown as { tcp: { send: Send } }).tcp;
-  const send = pool.send.bind(pool);
+function startProxiedTcpBroker(refusals: number, message: string) {
+  const manager = new QueueManager();
+  const server = createTcpServer(manager, { hostname: '127.0.0.1', port: 0 });
   let pulls = 0;
-  pool.send = async (command, options) => {
-    if ((command.cmd === 'PULL' || command.cmd === 'PULLB') && ++pulls <= refusals) {
-      return { ok: false, error: message };
-    }
-    return send(command, options);
+  const proxy = new RealTcpFaultProxy({
+    upstreamPort: server.server.port,
+    onRequest: (cmd) => {
+      if ((cmd === 'PULL' || cmd === 'PULLB') && ++pulls <= refusals) {
+        return { reply: { ok: false, error: message } };
+      }
+      return 'forward';
+    },
+  });
+  cleanups.push(() => {
+    proxy.stop();
+    server.stop();
+    manager.shutdown();
+  });
+  return {
+    serverPort: server.server.port,
+    proxyPort: proxy.port,
+    pullCount: () => pulls,
   };
-}
-
-/** Count `error` emits made while no listener is attached: each one ends the process. */
-function countUnhandledErrors(worker: Worker): { count: number } {
-  const unhandled = { count: 0 };
-  const emit = worker.emit.bind(worker);
-  worker.emit = ((event: string | symbol, ...args: unknown[]) => {
-    if (event === 'error' && worker.listenerCount('error') === 0) {
-      unhandled.count++;
-      return false;
-    }
-    return emit(event, ...args);
-  }) as Worker['emit'];
-  return unhandled;
 }
 
 describe('a lock-timeout pull refusal is transient', () => {
@@ -67,24 +64,41 @@ describe('a lock-timeout pull refusal is transient', () => {
   test.each(LOCK_TIMEOUTS)(
     'a Worker without an error listener survives %p refusals and completes the job [tcp]',
     async (message) => {
-      harness = await startHarness('worker-pull-lock-timeout', 'tcp');
-      const queue = harness.queue('lock-timeout');
-      const worker = new Worker(
-        queue.name,
-        async () => 'done',
-        harness.workerOptions({ autorun: false, heartbeatInterval: 0, skipStalledCheck: true })
-      );
-      harness.addCleanup(() => worker.close(true));
+      const broker = startProxiedTcpBroker(2, message);
+      const queueName = `lock-timeout-${crypto.randomUUID()}`;
+      const queue = new Queue(queueName, {
+        embedded: false,
+        connection: { host: '127.0.0.1', port: broker.serverPort, poolSize: 1 },
+        autoBatch: { enabled: false },
+      });
+      cleanups.push(() => queue.disconnect());
+
+      const worker = new Worker(queueName, async () => 'done', {
+        embedded: false,
+        connection: { host: '127.0.0.1', port: broker.proxyPort, poolSize: 1 },
+        autorun: false,
+        heartbeatInterval: 0,
+        skipStalledCheck: true,
+      });
+      cleanups.push(() => worker.close(true));
+
       let completed = 0;
+      let unhandledRejections = 0;
+      const onUnhandled = () => {
+        unhandledRejections++;
+      };
+      process.on('unhandledRejection', onUnhandled);
+      cleanups.push(() => {
+        process.off('unhandledRejection', onUnhandled);
+      });
       worker.on('completed', () => completed++);
-      const unhandled = countUnhandledErrors(worker);
-      refusePulls(worker, 2, message);
 
       await queue.add('job', {});
       worker.run();
       await waitUntil(() => completed === 1, 'the job to complete after the refusals', 3_000);
 
-      expect(unhandled.count).toBe(0);
+      expect(broker.pullCount()).toBeGreaterThanOrEqual(3);
+      expect(unhandledRejections).toBe(0);
     }
   );
 });

@@ -6,98 +6,36 @@
  * `GetChildrenValues` and `Worker` silently returned `{}` instead of throwing.
  */
 import { describe, expect, test } from 'bun:test';
-import { createServer, type Socket } from 'node:net';
-import { FrameParser } from '../src/infrastructure/server/protocol';
-import { decodeMessagePack, encodeMessagePack } from '../src/shared/msgpack';
 import { Queue } from '../src/client/queue';
 import { Worker } from '../src/client/worker';
 import { createTcpServer } from '../src/infrastructure/server/tcp';
 import { QueueManager } from '../src/application/queueManager';
-
-interface ScriptedBroker {
-  port: number;
-  close(): Promise<void>;
-}
-
-async function startScriptedBroker(
-  respond: (cmd: Record<string, unknown>) => Record<string, unknown> | null
-): Promise<ScriptedBroker> {
-  const sockets = new Set<Socket>();
-  const server = createServer((socket) => {
-    sockets.add(socket);
-    const parser = new FrameParser();
-    socket.on('data', (chunk: Buffer) => {
-      for (const frame of parser.addData(chunk)) {
-        const cmd = decodeMessagePack<Record<string, unknown>>(frame);
-        const reply = respond(cmd);
-        if (reply && !socket.destroyed) {
-          socket.write(FrameParser.frame(encodeMessagePack({ ...reply, reqId: cmd.reqId })));
-        }
-      }
-    });
-    socket.on('close', () => sockets.delete(socket));
-    socket.on('error', () => sockets.delete(socket));
-  });
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const address = server.address();
-  const port = typeof address === 'object' && address ? address.port : 0;
-  return {
-    port,
-    async close() {
-      for (const s of sockets) s.destroy();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-    },
-  };
-}
+import { RealTcpFaultProxy } from './support/real-tcp-fault-proxy';
 
 const SATURATED = 'PostgreSQL operation queue is saturated';
 
 describe('TCP client flow/child query & mutation error propagation', () => {
   test('Worker job child methods throw on broker error and honor removed=false', async () => {
-    let delivered = false;
     let removeDependencyMode: 'error' | 'false' = 'error';
-    const broker = await startScriptedBroker((cmd) => {
-      switch (cmd.cmd) {
-        case 'Hello':
-          return { ok: true, protocolVersion: 2 };
-        case 'RegisterWorker':
-          return { ok: true, workerId: 'w-1' };
-        case 'PULL':
-        case 'PULLB': {
-          if (delivered) return { ok: true, jobs: [], job: null };
-          delivered = true;
-          const job = {
-            id: 'parent-1',
-            queue: 'err-prop',
-            data: { name: 'parent', ok: true },
-            priority: 0,
-            createdAt: Date.now(),
-            runAt: Date.now(),
-            attempts: 0,
-            maxAttempts: 3,
-          };
-          return cmd.cmd === 'PULLB'
-            ? { ok: true, jobs: [job], tokens: ['tok-1'] }
-            : { ok: true, job, token: 'tok-1' };
+    const qm = new QueueManager();
+    const server = createTcpServer(qm, { port: 0, hostname: '127.0.0.1' });
+    const proxy = new RealTcpFaultProxy({
+      upstreamPort: server.server.port,
+      onRequest: (cmd) => {
+        switch (cmd) {
+          case 'GetChildrenValues':
+          case 'GetFailedChildrenValues':
+          case 'GetIgnoredChildrenFailures':
+          case 'RemoveUnprocessedChildren':
+            return { reply: { ok: false, error: SATURATED } };
+          case 'RemoveChildDependency':
+            return removeDependencyMode === 'error'
+              ? { reply: { ok: false, error: SATURATED } }
+              : { reply: { ok: true, removed: false } };
+          default:
+            return 'forward';
         }
-        case 'GetChildrenValues':
-        case 'GetFailedChildrenValues':
-        case 'GetIgnoredChildrenFailures':
-        case 'RemoveUnprocessedChildren':
-          return { ok: false, error: SATURATED };
-        case 'RemoveChildDependency':
-          return removeDependencyMode === 'error'
-            ? { ok: false, error: SATURATED }
-            : { ok: true, removed: false };
-        case 'ACK':
-        case 'ACKB':
-        case 'FAIL':
-        case 'UnregisterWorker':
-        case 'Ping':
-          return { ok: true };
-        default:
-          return { ok: true };
-      }
+      },
     });
 
     const outcomes: Record<string, string | boolean> = {};
@@ -105,6 +43,8 @@ describe('TCP client flow/child query & mutation error propagation', () => {
     const done = new Promise<void>((r) => {
       resolveDone = r;
     });
+
+    await qm.push('err-prop', { data: { name: 'parent', ok: true } });
 
     const worker = new Worker(
       'err-prop',
@@ -129,7 +69,7 @@ describe('TCP client flow/child query & mutation error propagation', () => {
       },
       {
         embedded: false,
-        connection: { host: '127.0.0.1', port: broker.port, autoReconnect: false },
+        connection: { host: '127.0.0.1', port: proxy.port, autoReconnect: false },
         concurrency: 1,
         pollTimeout: 100,
       }
@@ -150,62 +90,47 @@ describe('TCP client flow/child query & mutation error propagation', () => {
       expect(outcomes.removeUnprocessedChildren).toBe(`threw:${SATURATED}`);
     } finally {
       await worker.close();
-      await broker.close();
+      proxy.stop();
+      server.stop();
+      qm.shutdown();
     }
   });
 
   test('Queue.getChildrenValues and Queue.add/getJob/getJobsAsync proxies throw on broker error', async () => {
-    const sampleJob = {
-      id: 'job-proxy-1',
-      queue: 'proxy-err',
-      data: { name: 'parent' },
-      priority: 0,
-      createdAt: Date.now(),
-      runAt: Date.now(),
-      attempts: 0,
-      maxAttempts: 3,
-      state: 'waiting',
-      timeline: [],
-    };
-    const broker = await startScriptedBroker((cmd) => {
-      switch (cmd.cmd) {
-        case 'Hello':
-          return { ok: true, protocolVersion: 2 };
-        case 'PUSH':
-          return { ok: true, id: 'job-proxy-1' };
-        case 'PUSHB':
-          return { ok: true, ids: ['job-proxy-1'] };
-        case 'GetJob':
-          return { ok: true, job: sampleJob };
-        case 'GetJobs':
-          return { ok: true, jobs: [sampleJob] };
-        case 'GetChildrenValues':
-        case 'GetFailedChildrenValues':
-        case 'GetIgnoredChildrenFailures':
-        case 'RemoveChildDependency':
-        case 'RemoveUnprocessedChildren':
-          return { ok: false, error: SATURATED };
-        default:
-          return { ok: true };
-      }
+    const qm = new QueueManager();
+    const server = createTcpServer(qm, { port: 0, hostname: '127.0.0.1' });
+    const proxy = new RealTcpFaultProxy({
+      upstreamPort: server.server.port,
+      onRequest: (cmd) => {
+        switch (cmd) {
+          case 'GetChildrenValues':
+          case 'GetFailedChildrenValues':
+          case 'GetIgnoredChildrenFailures':
+          case 'RemoveChildDependency':
+          case 'RemoveUnprocessedChildren':
+            return { reply: { ok: false, error: SATURATED } };
+          default:
+            return 'forward';
+        }
+      },
     });
 
     const queue = new Queue('proxy-err', {
       embedded: false,
-      connection: { host: '127.0.0.1', port: broker.port, poolSize: 1, autoReconnect: false },
+      connection: { host: '127.0.0.1', port: proxy.port, poolSize: 1, autoReconnect: false },
     });
 
     try {
-      await expect(queue.getChildrenValues('job-proxy-1')).rejects.toThrow(SATURATED);
-
       const addedProxy = await queue.add('parent', { ok: true }, { durable: true });
+      await expect(queue.getChildrenValues(addedProxy.id)).rejects.toThrow(SATURATED);
+
       await expect(addedProxy.getChildrenValues()).rejects.toThrow(SATURATED);
       await expect(addedProxy.getFailedChildrenValues()).rejects.toThrow(SATURATED);
       await expect(addedProxy.getIgnoredChildrenFailures()).rejects.toThrow(SATURATED);
       await expect(addedProxy.removeChildDependency()).rejects.toThrow(SATURATED);
       await expect(addedProxy.removeUnprocessedChildren()).rejects.toThrow(SATURATED);
 
-      const fetchedProxy = await queue.getJob('job-proxy-1');
+      const fetchedProxy = await queue.getJob(addedProxy.id);
       expect(fetchedProxy).not.toBeNull();
       await expect(fetchedProxy!.getChildrenValues()).rejects.toThrow(SATURATED);
       await expect(fetchedProxy!.getFailedChildrenValues()).rejects.toThrow(SATURATED);
@@ -222,7 +147,9 @@ describe('TCP client flow/child query & mutation error propagation', () => {
       await expect(simpleProxy.removeUnprocessedChildren()).rejects.toThrow(SATURATED);
     } finally {
       queue.close();
-      await broker.close();
+      proxy.stop();
+      server.stop();
+      qm.shutdown();
     }
   });
 

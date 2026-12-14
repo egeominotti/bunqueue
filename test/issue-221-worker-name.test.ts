@@ -31,7 +31,7 @@ import { parseJobFromResponse } from '../src/client/worker/jobParser';
 import { jobId, type Job as InternalJob } from '../src/domain/types/job';
 import { createHttpServer } from '../src/infrastructure/server/http';
 import { createTcpServer } from '../src/infrastructure/server/tcp';
-import { createMockCtx } from './support/job-proxy-doubles';
+import { TcpConnectionPool } from '../src/client/tcpPool';
 
 const tempDirs: string[] = [];
 
@@ -342,28 +342,49 @@ describe('Issue #220: Client job conversion, parser, and proxy processedBy propa
     ).toBe('override-helper');
   });
 
-  test('metadataFromJob, createJobProxy, and createSimpleJob propagate processedBy', () => {
+  test('metadataFromJob, createJobProxy, and createSimpleJob propagate processedBy', async () => {
     const internal = makeInternalJob({ processedBy: 'worker-proxy-1' });
     const meta = metadataFromJob(internal);
     expect(meta.processedBy).toBe('worker-proxy-1');
 
-    const { ctx } = createMockCtx({ queueName: 'unit-q' });
-    const tcpJob = createJobProxy('j1', 'unit-task', { ok: true }, ctx, meta);
-    expect(tcpJob.processedBy).toBe('worker-proxy-1');
+    const fixture = await startTcpHttpFixture();
+    const pool = new TcpConnectionPool({ ...fixture.connection, poolSize: 1, pingInterval: 0 });
+    const queue = new Queue('unit-q', { embedded: false, connection: fixture.connection });
+    try {
+      const ctx = {
+        queueName: 'unit-q',
+        tcp: pool,
+        getJobState: (id: string) => queue.getJobState(id),
+        removeAsync: (id: string) => queue.removeAsync(id),
+        retryJob: (id: string) => queue.retryJob(id),
+        getChildrenValues: (id: string) => queue.getChildrenValues(id),
+      };
+      const tcpJob = createJobProxy('j1', 'unit-task', { ok: true }, ctx, meta);
+      expect(tcpJob.processedBy).toBe('worker-proxy-1');
 
-    const tcpJobNoMeta = createJobProxy('j2', 'unit-task', { ok: true }, ctx);
-    expect(tcpJobNoMeta.processedBy).toBeUndefined();
+      const tcpJobNoMeta = createJobProxy('j2', 'unit-task', { ok: true }, ctx);
+      expect(tcpJobNoMeta.processedBy).toBeUndefined();
 
-    const simpleJob = createSimpleJob('j1', 'unit-task', { ok: true }, Date.now(), {
-      queueName: 'unit-q',
-      embedded: true,
-      getJobState: async () => 'completed',
-      removeAsync: async () => {},
-      retryJob: async () => {},
-      getChildrenValues: async () => ({}),
-      meta,
-    });
-    expect(simpleJob.processedBy).toBe('worker-proxy-1');
+      const embQueue = new Queue('unit-q', { embedded: true });
+      try {
+        const simpleJob = createSimpleJob('j1', 'unit-task', { ok: true }, Date.now(), {
+          queueName: 'unit-q',
+          embedded: true,
+          getJobState: (id: string) => embQueue.getJobState(id),
+          removeAsync: (id: string) => embQueue.removeAsync(id),
+          retryJob: (id: string) => embQueue.retryJob(id),
+          getChildrenValues: (id: string) => embQueue.getChildrenValues(id),
+          meta,
+        });
+        expect(simpleJob.processedBy).toBe('worker-proxy-1');
+      } finally {
+        await embQueue.close();
+      }
+    } finally {
+      await queue.close();
+      pool.close();
+      fixture.stop();
+    }
   });
 });
 

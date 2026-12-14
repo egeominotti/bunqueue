@@ -301,234 +301,328 @@ describe('SseHandler', () => {
 // ============================================================
 
 describe('WsHandler', () => {
-  let wsHandler: WsHandler;
+  let qm: QueueManager;
+  let httpServer: ReturnType<typeof import('../src/infrastructure/server/http').createHttpServer>;
+  let wsBaseUrl: string;
+  const openSockets: WebSocket[] = [];
+  const extraServers: Array<{ stop(closeActiveConnections?: boolean): void }> = [];
 
-  beforeEach(() => {
-    wsHandler = new WsHandler();
+  async function connectWs(
+    path = '/ws',
+    urlBase = wsBaseUrl
+  ): Promise<{
+    ws: WebSocket;
+    messages: string[];
+    nextMessage: (timeoutMs?: number) => Promise<string>;
+    waitForEvent: (
+      predicate: (msg: Record<string, unknown>) => boolean,
+      timeoutMs?: number
+    ) => Promise<Record<string, unknown>>;
+  }> {
+    const messages: string[] = [];
+    const waiters: Array<(msg: string) => void> = [];
+    const ws = new WebSocket(`${urlBase}${path}`);
+    openSockets.push(ws);
+    ws.addEventListener('message', (ev) => {
+      const text =
+        typeof ev.data === 'string' ? ev.data : new TextDecoder().decode(ev.data as ArrayBuffer);
+      const waiter = waiters.shift();
+      if (waiter) waiter(text);
+      else messages.push(text);
+    });
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`WS connect timeout: ${path}`)), 3000);
+      ws.addEventListener(
+        'open',
+        () => {
+          clearTimeout(timer);
+          resolve();
+        },
+        { once: true }
+      );
+      ws.addEventListener(
+        'error',
+        () => {
+          clearTimeout(timer);
+          reject(new Error(`WS connect error: ${path}`));
+        },
+        { once: true }
+      );
+    });
+
+    const nextMessage = (timeoutMs = 2000): Promise<string> => {
+      const buffered = messages.shift();
+      if (buffered !== undefined) return Promise.resolve(buffered);
+      return new Promise<string>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          const idx = waiters.indexOf(onMsg);
+          if (idx >= 0) waiters.splice(idx, 1);
+          reject(new Error('WS message timeout'));
+        }, timeoutMs);
+        const onMsg = (msg: string) => {
+          clearTimeout(timer);
+          resolve(msg);
+        };
+        waiters.push(onMsg);
+      });
+    };
+
+    const waitForEvent = async (
+      predicate: (msg: Record<string, unknown>) => boolean,
+      timeoutMs = 2000
+    ): Promise<Record<string, unknown>> => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        const raw = await nextMessage(Math.max(50, deadline - Date.now()));
+        const parsed = JSON.parse(raw) as Record<string, unknown>;
+        if (predicate(parsed)) return parsed;
+      }
+      throw new Error('Timed out waiting for matching WS message');
+    };
+
+    return { ws, messages, nextMessage, waitForEvent };
+  }
+
+  async function waitForCount(expected: number, timeoutMs = 2000): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (httpServer.getWsClientCount() === expected) return;
+      await Bun.sleep(10);
+    }
+    expect(httpServer.getWsClientCount()).toBe(expected);
+  }
+
+  beforeEach(async () => {
+    qm = new QueueManager();
+    const { createHttpServer } = await import('../src/infrastructure/server/http');
+    httpServer = createHttpServer(qm, { hostname: '127.0.0.1', port: 0 });
+    wsBaseUrl = `ws://127.0.0.1:${httpServer.server.port}`;
   });
 
-  /** Create a mock WebSocket object */
-  function createMockWs(overrides: Partial<WsData> = {}): any {
-    const messages: string[] = [];
-    return {
-      data: {
-        id: overrides.id ?? `ws-${Date.now()}-${Math.random()}`,
-        authenticated: overrides.authenticated ?? false,
-        queueFilter: overrides.queueFilter ?? null,
-        subscriptions: overrides.subscriptions ?? null,
-      },
-      send(msg: string) {
-        messages.push(msg);
-      },
-      _messages: messages,
-    };
-  }
+  afterEach(() => {
+    for (const ws of openSockets.splice(0)) {
+      try {
+        ws.close();
+      } catch {
+        // already closed
+      }
+    }
+    for (const srv of extraServers.splice(0)) srv.stop(true);
+    httpServer.stop();
+    qm.shutdown();
+  });
 
   describe('client management', () => {
     test('should start with zero clients', () => {
+      const wsHandler = new WsHandler();
       expect(wsHandler.size).toBe(0);
+      expect(httpServer.getWsClientCount()).toBe(0);
     });
 
-    test('should register client on open', () => {
-      const ws = createMockWs({ id: 'ws-1' });
-      wsHandler.onOpen(ws);
-      expect(wsHandler.size).toBe(1);
+    test('should register client on open', async () => {
+      await connectWs('/ws');
+      await waitForCount(1);
+      expect(httpServer.getWsClientCount()).toBe(1);
     });
 
-    test('should register multiple clients', () => {
-      wsHandler.onOpen(createMockWs({ id: 'ws-1' }));
-      wsHandler.onOpen(createMockWs({ id: 'ws-2' }));
-      wsHandler.onOpen(createMockWs({ id: 'ws-3' }));
-      expect(wsHandler.size).toBe(3);
+    test('should register multiple clients', async () => {
+      await Promise.all([connectWs('/ws'), connectWs('/ws'), connectWs('/ws')]);
+      await waitForCount(3);
+      expect(httpServer.getWsClientCount()).toBe(3);
     });
 
-    test('should remove client on close', () => {
-      const ws = createMockWs({ id: 'ws-1' });
-      wsHandler.onOpen(ws);
-      expect(wsHandler.size).toBe(1);
+    test('should remove client on close', async () => {
+      const { ws } = await connectWs('/ws');
+      await waitForCount(1);
 
-      wsHandler.onClose(ws);
-      expect(wsHandler.size).toBe(0);
-    });
-
-    test('should handle closing non-existent client gracefully', () => {
-      const ws = createMockWs({ id: 'non-existent' });
-      expect(() => wsHandler.onClose(ws)).not.toThrow();
+      ws.close();
+      await waitForCount(0);
+      expect(httpServer.getWsClientCount()).toBe(0);
     });
   });
 
   describe('event broadcasting', () => {
-    test('should broadcast event to all connected clients', () => {
-      const ws1 = createMockWs({ id: 'ws-1' });
-      const ws2 = createMockWs({ id: 'ws-2' });
-      wsHandler.onOpen(ws1);
-      wsHandler.onOpen(ws2);
+    test('should broadcast event to all connected clients', async () => {
+      const c1 = await connectWs('/ws');
+      const c2 = await connectWs('/ws');
+      await waitForCount(2);
 
-      const event = createJobEvent({ queue: 'emails' });
-      wsHandler.broadcast(event);
+      await qm.push('emails', { data: { to: 'a@test.com' } });
 
-      expect(ws1._messages.length).toBe(1);
-      expect(ws2._messages.length).toBe(1);
-      const parsed1 = JSON.parse(ws1._messages[0]);
-      expect(parsed1.queue).toBe('emails');
+      const [ev1, ev2] = await Promise.all([
+        c1.waitForEvent((m) => m.queue === 'emails' && m.eventType === EventType.Pushed),
+        c2.waitForEvent((m) => m.queue === 'emails' && m.eventType === EventType.Pushed),
+      ]);
+      expect(ev1.queue).toBe('emails');
+      expect(ev2.queue).toBe('emails');
     });
 
-    test('should only broadcast to clients with matching queue filter', () => {
-      const wsEmails = createMockWs({ id: 'ws-emails', queueFilter: 'emails' });
-      const wsOrders = createMockWs({ id: 'ws-orders', queueFilter: 'orders' });
-      wsHandler.onOpen(wsEmails);
-      wsHandler.onOpen(wsOrders);
+    test('should only broadcast to clients with matching queue filter', async () => {
+      const emails = await connectWs('/ws/queues/emails');
+      const orders = await connectWs('/ws/queues/orders');
+      await waitForCount(2);
 
-      const event = createJobEvent({ queue: 'emails' });
-      wsHandler.broadcast(event);
+      await qm.push('emails', { data: { to: 'filtered@test.com' } });
 
-      expect(wsEmails._messages.length).toBe(1);
-      expect(wsOrders._messages.length).toBe(0);
+      const ev = await emails.waitForEvent(
+        (m) => m.queue === 'emails' && m.eventType === EventType.Pushed
+      );
+      expect(ev.queue).toBe('emails');
+
+      // Orders client receives no emails event (confirm with Ping round-trip)
+      orders.ws.send(JSON.stringify({ cmd: 'Ping', reqId: 'orders-ping' }));
+      const reply = JSON.parse(await orders.nextMessage()) as Record<string, unknown>;
+      expect(reply.ok).toBe(true);
+      expect(reply.reqId).toBe('orders-ping');
+      expect(orders.messages.every((m) => !m.includes('"emails"'))).toBe(true);
     });
 
-    test('should broadcast to client with null queue filter (global)', () => {
-      const wsGlobal = createMockWs({ id: 'ws-global', queueFilter: null });
-      wsHandler.onOpen(wsGlobal);
+    test('should broadcast to client with null queue filter (global)', async () => {
+      const globalClient = await connectWs('/ws');
+      await waitForCount(1);
 
-      const event = createJobEvent({ queue: 'some-queue' });
-      wsHandler.broadcast(event);
+      await qm.push('some-queue', { data: { global: true } });
 
-      expect(wsGlobal._messages.length).toBe(1);
+      const ev = await globalClient.waitForEvent(
+        (m) => m.queue === 'some-queue' && m.eventType === EventType.Pushed
+      );
+      expect(ev.queue).toBe('some-queue');
     });
 
     test('should broadcast to no clients when none are connected', () => {
-      // Should not throw
+      const wsHandler = new WsHandler();
       expect(() => wsHandler.broadcast(createJobEvent())).not.toThrow();
     });
   });
 
   describe('message handling', () => {
-    let qm: QueueManager;
-    let ctx: HandlerContext;
-
-    beforeEach(() => {
-      qm = new QueueManager();
-      ctx = createContext(qm);
-    });
-
-    afterEach(() => {
-      qm.shutdown();
-    });
-
     test('should handle valid command as string', async () => {
-      const ws = createMockWs({ id: 'ws-test', authenticated: false });
-      wsHandler.onOpen(ws);
+      const { ws, nextMessage } = await connectWs('/ws');
+      ws.send(JSON.stringify({ cmd: 'Ping', reqId: 'ping-str' }));
 
-      const message = JSON.stringify({ cmd: 'Ping' });
-      await wsHandler.onMessage(ws, message, ctx);
-
-      expect(ws._messages.length).toBe(1);
-      const response = JSON.parse(ws._messages[0]);
+      const response = JSON.parse(await nextMessage()) as Record<string, unknown>;
       expect(response.ok).toBe(true);
+      expect(response.reqId).toBe('ping-str');
     });
 
-    test('should handle valid command as Buffer', async () => {
-      const ws = createMockWs({ id: 'ws-test' });
-      wsHandler.onOpen(ws);
+    test('should handle valid command as binary Buffer', async () => {
+      const { ws, nextMessage } = await connectWs('/ws');
+      ws.send(Buffer.from(JSON.stringify({ cmd: 'Ping', reqId: 'ping-buf' })));
 
-      const message = Buffer.from(JSON.stringify({ cmd: 'Ping' }));
-      await wsHandler.onMessage(ws, message, ctx);
-
-      expect(ws._messages.length).toBe(1);
-      const response = JSON.parse(ws._messages[0]);
+      const response = JSON.parse(await nextMessage()) as Record<string, unknown>;
       expect(response.ok).toBe(true);
+      expect(response.reqId).toBe('ping-buf');
     });
 
     test('should send error for invalid command format', async () => {
-      const ws = createMockWs({ id: 'ws-test' });
-      wsHandler.onOpen(ws);
+      const { ws, nextMessage } = await connectWs('/ws');
+      ws.send('not valid json');
 
-      await wsHandler.onMessage(ws, 'not valid json', ctx);
-
-      expect(ws._messages.length).toBe(1);
-      const response = JSON.parse(ws._messages[0]);
+      const response = JSON.parse(await nextMessage()) as Record<string, unknown>;
       expect(response.ok).toBe(false);
       expect(response.error).toBe('Invalid JSON');
     });
 
     test('should send error for command missing cmd field', async () => {
-      const ws = createMockWs({ id: 'ws-test' });
-      wsHandler.onOpen(ws);
+      const { ws, nextMessage } = await connectWs('/ws');
+      ws.send(JSON.stringify({ queue: 'test' }));
 
-      await wsHandler.onMessage(ws, JSON.stringify({ queue: 'test' }), ctx);
-
-      expect(ws._messages.length).toBe(1);
-      const response = JSON.parse(ws._messages[0]);
+      const response = JSON.parse(await nextMessage()) as Record<string, unknown>;
       expect(response.ok).toBe(false);
       expect(response.error).toBe('Invalid command');
     });
 
     test('should handle PUSH command via WebSocket', async () => {
-      const ws = createMockWs({ id: 'ws-test' });
-      wsHandler.onOpen(ws);
+      const { ws, waitForEvent } = await connectWs('/ws');
+      ws.send(
+        JSON.stringify({
+          cmd: 'PUSH',
+          queue: 'emails',
+          data: { to: 'user@test.com' },
+          reqId: 'ws-push-1',
+        })
+      );
 
-      const message = JSON.stringify({
-        cmd: 'PUSH',
-        queue: 'emails',
-        data: { to: 'user@test.com' },
+      const response = await waitForEvent((m) => m.reqId === 'ws-push-1');
+      expect(response.ok).toBe(true);
+      expect(typeof response.id).toBe('string');
+    });
+
+    test('should update authentication state on successful in-band Auth and reject failed Auth', async () => {
+      const wsHandler = new WsHandler(true);
+      const authTokens = new Set(['secret-token']);
+      let counter = 0;
+      const authServer = Bun.serve<WsData>({
+        hostname: '127.0.0.1',
+        port: 0,
+        fetch(req, srv) {
+          const upgraded = srv.upgrade(req, {
+            data: {
+              id: `ws-auth-${++counter}`,
+              authenticated: false,
+              queueFilter: null,
+              subscriptions: null,
+            },
+          });
+          return upgraded ? undefined : new Response('upgrade failed', { status: 400 });
+        },
+        websocket: {
+          open(ws) {
+            wsHandler.onOpen(ws);
+          },
+          async message(ws, msg) {
+            const authCtx: HandlerContext = {
+              queueManager: qm,
+              authTokens,
+              authenticated: ws.data.authenticated,
+              clientId: ws.data.id,
+            };
+            await wsHandler.onMessage(ws, msg, authCtx);
+          },
+          close(ws) {
+            wsHandler.onClose(ws);
+          },
+        },
       });
-      await wsHandler.onMessage(ws, message, ctx);
+      extraServers.push(authServer);
 
-      expect(ws._messages.length).toBe(1);
-      const response = JSON.parse(ws._messages[0]);
-      expect(response.ok).toBe(true);
-      expect(response.id).toBeDefined();
-    });
+      const authBaseUrl = `ws://127.0.0.1:${authServer.port}`;
 
-    test('should update authentication state on successful Auth', async () => {
-      const authCtx: HandlerContext = {
-        queueManager: qm,
-        authTokens: new Set(['secret-token']),
-        authenticated: false,
-        clientId: 'ws-auth-test',
-      };
+      // Failed Auth keeps connection unauthenticated
+      const badClient = await connectWs('/ws', authBaseUrl);
+      badClient.ws.send(JSON.stringify({ cmd: 'Auth', token: 'wrong-token', reqId: 'a-bad' }));
+      const badRes = JSON.parse(await badClient.nextMessage()) as Record<string, unknown>;
+      expect(badRes.ok).toBe(false);
 
-      const ws = createMockWs({ id: 'ws-auth', authenticated: false });
-      wsHandler.onOpen(ws);
+      badClient.ws.send(JSON.stringify({ cmd: 'Ping', reqId: 'p-unauth' }));
+      const unauthPing = JSON.parse(await badClient.nextMessage()) as Record<string, unknown>;
+      expect(unauthPing.ok).toBe(false);
+      expect(unauthPing.error).toBe('Not authenticated');
 
-      const message = JSON.stringify({ cmd: 'Auth', token: 'secret-token' });
-      await wsHandler.onMessage(ws, message, authCtx);
+      // Successful Auth unlocks subsequent commands on the real ServerWebSocket
+      const goodClient = await connectWs('/ws', authBaseUrl);
+      goodClient.ws.send(JSON.stringify({ cmd: 'Auth', token: 'secret-token', reqId: 'a-ok' }));
+      const goodRes = JSON.parse(await goodClient.nextMessage()) as Record<string, unknown>;
+      expect(goodRes.ok).toBe(true);
 
-      expect(ws._messages.length).toBe(1);
-      const response = JSON.parse(ws._messages[0]);
-      expect(response.ok).toBe(true);
-      expect(ws.data.authenticated).toBe(true);
-    });
-
-    test('should not update authentication on failed Auth', async () => {
-      const authCtx: HandlerContext = {
-        queueManager: qm,
-        authTokens: new Set(['secret-token']),
-        authenticated: false,
-        clientId: 'ws-auth-test',
-      };
-
-      const ws = createMockWs({ id: 'ws-auth', authenticated: false });
-      wsHandler.onOpen(ws);
-
-      const message = JSON.stringify({ cmd: 'Auth', token: 'wrong-token' });
-      await wsHandler.onMessage(ws, message, authCtx);
-
-      expect(ws._messages.length).toBe(1);
-      const response = JSON.parse(ws._messages[0]);
-      expect(response.ok).toBe(false);
-      expect(ws.data.authenticated).toBe(false);
+      goodClient.ws.send(JSON.stringify({ cmd: 'Ping', reqId: 'p-authed' }));
+      const authedPing = JSON.parse(await goodClient.nextMessage()) as Record<string, unknown>;
+      expect(authedPing.ok).toBe(true);
     });
   });
 
   describe('getClients', () => {
-    test('should return the clients map', () => {
-      const clients = wsHandler.getClients();
-      expect(clients).toBeInstanceOf(Map);
-      expect(clients.size).toBe(0);
+    test('should return the live clients map', async () => {
+      expect(httpServer.wsClients).toBeInstanceOf(Map);
+      expect(httpServer.wsClients.size).toBe(0);
 
-      wsHandler.onOpen(createMockWs({ id: 'ws-1' }));
-      expect(clients.size).toBe(1);
+      const { ws } = await connectWs('/ws');
+      await waitForCount(1);
+      expect(httpServer.wsClients.size).toBe(1);
+
+      ws.close();
+      await waitForCount(0);
+      expect(httpServer.wsClients.size).toBe(0);
     });
   });
 });

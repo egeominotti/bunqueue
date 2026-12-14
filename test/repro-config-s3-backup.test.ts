@@ -21,20 +21,24 @@
 
 import { afterAll, afterEach, describe, expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import type { S3Client } from 'bun';
 import { resolveBackupConfig } from '../src/config/resolve';
 import type { BunqueueConfig } from '../src/config/types';
 import { S3BackupManager } from '../src/infrastructure/backup/s3Backup';
-import type { S3BackupConfig } from '../src/infrastructure/backup/s3BackupConfig';
 import {
   cleanupOldBackups,
   listBackups,
   performBackup,
 } from '../src/infrastructure/backup/s3BackupOperations';
 import { makeSandbox, outcome, withEnv } from './config-test-support';
+import { startLocalS3Server, type LocalS3Server } from './support/real-s3-server';
 
 const env = withEnv();
-afterEach(() => env.restore());
+const activeServers: LocalS3Server[] = [];
+
+afterEach(async () => {
+  env.restore();
+  await Promise.all(activeServers.splice(0).map((server) => server.stop()));
+});
 
 const box = makeSandbox('bunqueue-s3-config-');
 afterAll(() => box.cleanup());
@@ -47,46 +51,17 @@ const db = box.dataPath;
   sqlite.close();
 }
 
-/** In-memory S3 double: just enough for publish, list and delete. */
-function memoryS3(): S3Client & { keys(): string[] } {
-  const objects = new Map<string, Uint8Array>();
-  const client = {
-    file(key: string) {
-      return {
-        async write(data: Uint8Array | string) {
-          objects.set(key, typeof data === 'string' ? new TextEncoder().encode(data) : data);
-        },
-      };
-    },
-    async delete(key: string) {
-      objects.delete(key);
-    },
-    async list(options: { prefix?: string }) {
-      const contents = [...objects.entries()]
-        .filter(([key]) => !options.prefix || key.startsWith(options.prefix))
-        .map(([key, value]) => ({ key, size: value.byteLength, lastModified: new Date() }));
-      return { contents, isTruncated: false };
-    },
-    keys: () => [...objects.keys()].filter((key) => key.endsWith('.db')).sort(),
-  };
-  return client as unknown as S3Client & { keys(): string[] };
+function makeS3Server(): LocalS3Server {
+  const server = startLocalS3Server();
+  activeServers.push(server);
+  return server;
+}
+
+function dbKeys(server: LocalS3Server): string[] {
+  return [...server.objects.keys()].filter((key) => key.endsWith('.db')).sort();
 }
 
 const CREDS = { bucket: 'bucket', accessKeyId: 'key', secretAccessKey: 'secret' };
-
-function config(overrides: Partial<S3BackupConfig> = {}): S3BackupConfig {
-  return {
-    enabled: true,
-    accessKeyId: 'key',
-    secretAccessKey: 'secret',
-    bucket: 'bucket',
-    intervalMs: 3_600_000,
-    retention: 7,
-    prefix: 'backups/',
-    databasePath: db,
-    ...overrides,
-  };
-}
 
 function resolveFile(backup: Record<string, unknown>) {
   return outcome(() =>
@@ -135,20 +110,21 @@ describe('retention (finding 4, CRITICAL)', () => {
   });
 
   test('a manager carrying configuration errors never uploads or prunes', async () => {
-    const s3 = memoryS3();
-    for (let i = 0; i < 3; i++) await performBackup(config(), s3);
-    const before = s3.keys();
+    const s3Server = makeS3Server();
+    const client = s3Server.createClient();
+    const cfg = s3Server.createConfig(db, { intervalMs: 3_600_000, retention: 7 });
+    for (let i = 0; i < 3; i++) await performBackup(cfg, client);
+    const before = dbKeys(s3Server);
     const manager = new S3BackupManager({
-      ...config(),
+      ...cfg,
       configErrors: ['Invalid S3_BACKUP_RETENTION: "-1"'],
     });
-    (manager as unknown as { client: S3Client }).client = s3;
     const result = await manager.backup();
     expect(result).toEqual({
       success: false,
       error: expect.stringContaining('S3_BACKUP_RETENTION'),
     });
-    expect(s3.keys()).toEqual(before);
+    expect(dbKeys(s3Server)).toEqual(before);
     expect(manager.validate()).toEqual({
       valid: false,
       errors: ['Invalid S3_BACKUP_RETENTION: "-1"'],
@@ -158,24 +134,30 @@ describe('retention (finding 4, CRITICAL)', () => {
   test.each([Number.NaN, 0, -1, 2.5, Number.POSITIVE_INFINITY, '3'])(
     'the prune deletes nothing when retention is %p (defense in depth)',
     async (retention) => {
-      const s3 = memoryS3();
-      for (let i = 0; i < 3; i++) await performBackup(config(), s3);
-      const before = s3.keys();
+      const s3Server = makeS3Server();
+      const client = s3Server.createClient();
+      const cfg = s3Server.createConfig(db, { intervalMs: 3_600_000, retention: 7 });
+      for (let i = 0; i < 3; i++) await performBackup(cfg, client);
+      const before = dbKeys(s3Server);
       expect(before).toHaveLength(3);
-      await cleanupOldBackups(config({ retention: retention as number }), s3);
-      expect(s3.keys()).toEqual(before);
+      await cleanupOldBackups(
+        s3Server.createConfig(db, { intervalMs: 3_600_000, retention: retention as number }),
+        client
+      );
+      expect(dbKeys(s3Server)).toEqual(before);
     }
   );
 
   test('a backup run with an invalid retention keeps the new backup and every old one', async () => {
-    const s3 = memoryS3();
-    for (let i = 0; i < 3; i++) await performBackup(config(), s3);
-    const manager = new S3BackupManager({ ...config(), retention: Number.NaN });
-    (manager as unknown as { client: S3Client }).client = s3;
+    const s3Server = makeS3Server();
+    const client = s3Server.createClient();
+    const cfg = s3Server.createConfig(db, { intervalMs: 3_600_000, retention: 7 });
+    for (let i = 0; i < 3; i++) await performBackup(cfg, client);
+    const manager = new S3BackupManager({ ...cfg, retention: Number.NaN });
 
     const result = await manager.backup();
     expect(result.success).toBe(true);
-    const remaining = (await listBackups(config(), s3)).map((item) => item.key);
+    const remaining = (await listBackups(cfg, client)).map((item) => item.key);
     expect(remaining).toHaveLength(4);
     expect(remaining).toContain(result.key!);
   });
@@ -213,16 +195,28 @@ describe('interval (finding 3)', () => {
     ['NaN (invalid)', Number.NaN],
     ['30 days (valid, above the native timer limit)', 2_592_000_000],
   ])('the scheduler never runs back-to-back backups: %s', async (_label, intervalMs) => {
-    const manager = new S3BackupManager(config({ intervalMs }));
-    let calls = 0;
-    manager.backup = async () => {
-      calls++;
-      return { success: true };
-    };
+    const s3Server = makeS3Server();
+    let flushCalls = 0;
+    const events: string[] = [];
+    const manager = new S3BackupManager({
+      ...s3Server.createConfig(db, { intervalMs }),
+      flushBeforeBackup: () => {
+        flushCalls++;
+      },
+    });
+    manager.setDashboardEmit((event) => {
+      events.push(event);
+    });
     manager.start();
-    await Bun.sleep(300);
-    manager.stop();
-    expect(calls).toBe(0);
+    try {
+      await Bun.sleep(300);
+    } finally {
+      manager.stop();
+    }
+    expect(flushCalls).toBe(0);
+    expect(events).toHaveLength(0);
+    expect(s3Server.requests).toHaveLength(0);
+    expect(s3Server.objects.size).toBe(0);
   });
 });
 

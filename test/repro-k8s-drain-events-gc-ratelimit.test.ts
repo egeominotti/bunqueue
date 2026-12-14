@@ -1,14 +1,70 @@
 import { describe, expect, test } from 'bun:test';
 import { QueueManager } from '../src/application/queueManager';
 import { PostgresEventCommitGc } from '../src/infrastructure/persistence/postgres/eventCommitGc';
-import { PostgresEventStream } from '../src/infrastructure/persistence/postgres/events';
-import type { PostgresContext } from '../src/infrastructure/persistence/postgres/context';
-import { PostgresStorageHealthTracker } from '../src/infrastructure/persistence/postgres/storageHealth';
 import { createHttpServer } from '../src/infrastructure/server/http';
-import { getRateLimiter } from '../src/infrastructure/server/rateLimiter';
-import { WsHandler } from '../src/infrastructure/server/wsHandler';
+import { getRateLimiter, stopRateLimiter } from '../src/infrastructure/server/rateLimiter';
 
-describe('Wave B: K8s drain /ready, PostgresEventStream close & sticky-503, EventCommitGc backoff, HTTP/WS settlement rate-limit', () => {
+class WsTestClient {
+  private readonly ws: WebSocket;
+  private readonly inbox: string[] = [];
+  private readonly waiters: Array<{
+    resolve: (msg: string) => void;
+    reject: (err: Error) => void;
+  }> = [];
+
+  private constructor(ws: WebSocket) {
+    this.ws = ws;
+    ws.addEventListener('message', (event) => {
+      const msg = typeof event.data === 'string' ? event.data : String(event.data);
+      const waiter = this.waiters.shift();
+      if (waiter) waiter.resolve(msg);
+      else this.inbox.push(msg);
+    });
+    ws.addEventListener('close', () => {
+      const err = new Error('WebSocket closed before response');
+      while (this.waiters.length > 0) this.waiters.shift()!.reject(err);
+    });
+  }
+
+  static connect(url: string, headers?: Record<string, string>): Promise<WsTestClient> {
+    return new Promise((resolve, reject) => {
+      const ws = headers
+        ? new WebSocket(url, { headers } as unknown as string[])
+        : new WebSocket(url);
+      const client = new WsTestClient(ws);
+      ws.addEventListener('open', () => resolve(client), { once: true });
+      ws.addEventListener('error', () => reject(new Error('WebSocket connection failed')), {
+        once: true,
+      });
+    });
+  }
+
+  async sendRaw(payload: string): Promise<Record<string, unknown>> {
+    this.ws.send(payload);
+    while (true) {
+      const parsed = JSON.parse(await this.nextMessage()) as Record<string, unknown>;
+      // Real HTTP/WS server broadcasts job events to connected clients alongside command replies.
+      if ('ok' in parsed) return parsed;
+    }
+  }
+
+  sendJson(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+    return this.sendRaw(JSON.stringify(payload));
+  }
+
+  private nextMessage(): Promise<string> {
+    if (this.inbox.length > 0) return Promise.resolve(this.inbox.shift()!);
+    return new Promise((resolve, reject) => {
+      this.waiters.push({ resolve, reject });
+    });
+  }
+
+  close(): void {
+    this.ws.close();
+  }
+}
+
+describe('Wave B: K8s drain /ready, EventCommitGc backoff, HTTP/WS settlement rate-limit', () => {
   test('HTTP server /ready handler returns 503 with draining:true once http.beginDrain() starts', async () => {
     const qm = new QueueManager();
     const http = createHttpServer(qm, { port: 0, hostname: '127.0.0.1' });
@@ -31,89 +87,6 @@ describe('Wave B: K8s drain /ready, PostgresEventStream close & sticky-503, Even
       http.stop();
       qm.shutdown();
     }
-  });
-
-  test('PostgresEventStream clears sticky event-stream 503 error on healthy idle drain even while retentionRetryTimer is armed', async () => {
-    const fakeConfig = {
-      namespace: 'ns',
-      brokerId: 'b1',
-      pollIntervalMs: 5000,
-      maxQueueEvents: 100,
-      leaseDurationMs: 30_000,
-      statementTimeoutMs: 30_000,
-    } as unknown as PostgresContext['config'];
-    const health = new PostgresStorageHealthTracker(fakeConfig);
-    health.record('event-stream', new Error('transient failover blip'));
-    expect(health.snapshot().ok).toBe(false);
-
-    const fakeSql = Object.assign(async () => [], {
-      begin: async (fn: (tx: unknown) => Promise<unknown>) => await fn(async () => []),
-    }) as unknown as PostgresContext['sql'];
-    const fakeCtx = {
-      sql: fakeSql,
-      health,
-      config: fakeConfig,
-    } as unknown as PostgresContext;
-    const stream = new PostgresEventStream(fakeCtx);
-    stream.subscribeDrainStatus((err) => {
-      if (err) health.record('event-stream', err);
-      else health.clear('event-stream');
-    });
-    const dummyTimer = setTimeout(() => undefined, 60_000);
-    try {
-      (
-        stream as unknown as {
-          retentionRetryTimer: ReturnType<typeof setTimeout> | null;
-          drain: () => Promise<void>;
-        }
-      ).retentionRetryTimer = dummyTimer;
-
-      await (stream as unknown as { drain: () => Promise<void> }).drain();
-      expect(health.snapshot().ok).toBe(true);
-    } finally {
-      clearTimeout(dummyTimer);
-      await stream.close();
-    }
-  });
-
-  test('PostgresEventStream.close() resolves pending waiters even when subscription.unlisten() rejects', async () => {
-    const fakeCtx = {
-      sql: {},
-      config: {
-        namespace: 'ns',
-        brokerId: 'b1',
-        pollIntervalMs: 5000,
-        maxQueueEvents: 100,
-      },
-    } as unknown as PostgresContext;
-    const stream = new PostgresEventStream(fakeCtx);
-    (stream as unknown as { subscription: { unlisten: () => Promise<void> } }).subscription = {
-      async unlisten() {
-        throw new Error('connection terminated during PG failover');
-      },
-    };
-
-    let waiterResolved = false;
-    const waitPromise = stream.wait('hot-q', 30_000).then(() => {
-      waiterResolved = true;
-    });
-
-    let closeError: unknown = null;
-    try {
-      await stream.close();
-    } catch (err) {
-      closeError = err;
-    }
-
-    expect(closeError).toBeInstanceOf(Error);
-    await Promise.race([
-      waitPromise,
-      Bun.sleep(200).then(() => {
-        throw new Error('wait() leaked and never resolved after failed unlisten()');
-      }),
-    ]);
-    expect(waiterResolved).toBe(true);
-    expect((stream as unknown as { waiters: Map<string, unknown> }).waiters.size).toBe(0);
   });
 
   test('PostgresEventCommitGc applies exponential backoff on consecutive errors instead of spinning at 40 qps', async () => {
@@ -139,12 +112,13 @@ describe('Wave B: K8s drain /ready, PostgresEventStream close & sticky-503, Even
   test('authenticated HTTP settlement routes (ACK/heartbeat) bypass ProtocolRateLimiter under K8s SNAT exhaustion', async () => {
     const qm = new QueueManager();
     const token = 'wave-b-secret-token';
+    stopRateLimiter();
+    getRateLimiter({ windowMs: 60_000, maxRequests: 1, cleanupIntervalMs: 0 });
     const http = createHttpServer(qm, {
       port: 0,
       hostname: '127.0.0.1',
       authTokens: [token],
     });
-    const limiter = getRateLimiter();
     const port = http.server.port;
 
     try {
@@ -152,127 +126,134 @@ describe('Wave B: K8s drain /ready, PostgresEventStream close & sticky-503, Even
       const { job: pulled, token: lockToken } = await qm.pullWithLock('settle-http-q', 'w1');
       expect(pulled?.id).toBe(job.id);
 
-      // Exhaust the rate limiter bucket for 127.0.0.1 (simulating K8s kube-proxy SNAT shared IP)
-      const origIsAllowed = limiter.isAllowed.bind(limiter);
-      limiter.isAllowed = () => false;
-      try {
-        // Non-settlement route MUST still be rate-limited (429)
-        const nonSettlement = await fetch(`http://127.0.0.1:${port}/queues/settle-http-q/counts`, {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        expect(nonSettlement.status).toBe(429);
+      // Exhaust the real ProtocolRateLimiter bucket for 127.0.0.1 with 1 normal request
+      const firstCount = await fetch(`http://127.0.0.1:${port}/queues/settle-http-q/counts`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      expect(firstCount.status).toBe(200);
 
-        // Unauthenticated settlement route MUST NOT bypass rate limit (401 or 429)
-        const unauthAck = await fetch(`http://127.0.0.1:${port}/jobs/${String(job.id)}/ack`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ token: lockToken }),
-        });
-        expect(unauthAck.status === 401 || unauthAck.status === 429).toBe(true);
+      // Non-settlement route MUST now be rate-limited (429)
+      const nonSettlement = await fetch(`http://127.0.0.1:${port}/queues/settle-http-q/counts`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      expect(nonSettlement.status).toBe(429);
 
-        // Authenticated heartbeat & ACK MUST bypass rate limiter so active leases never expire!
-        const hb = await fetch(`http://127.0.0.1:${port}/jobs/${String(job.id)}/heartbeat`, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${token}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({ token: lockToken }),
-        });
-        expect(hb.status).toBe(200);
+      // Unauthenticated settlement route MUST NOT bypass rate limit (401 or 429)
+      const unauthAck = await fetch(`http://127.0.0.1:${port}/jobs/${String(job.id)}/ack`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: lockToken }),
+      });
+      expect(unauthAck.status === 401 || unauthAck.status === 429).toBe(true);
 
-        const ack = await fetch(`http://127.0.0.1:${port}/jobs/${String(job.id)}/ack`, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${token}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({ token: lockToken, result: { settled: true } }),
-        });
-        expect(ack.status).toBe(200);
-      } finally {
-        limiter.isAllowed = origIsAllowed;
-      }
+      // Authenticated heartbeat & ACK MUST bypass rate limiter so active leases never expire!
+      const hb = await fetch(`http://127.0.0.1:${port}/jobs/${String(job.id)}/heartbeat`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ token: lockToken }),
+      });
+      expect(hb.status).toBe(200);
+
+      const ack = await fetch(`http://127.0.0.1:${port}/jobs/${String(job.id)}/ack`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ token: lockToken, result: { settled: true } }),
+      });
+      expect(ack.status).toBe(200);
+      expect(await qm.getJobState(job.id)).toBe('completed');
     } finally {
       http.stop();
+      stopRateLimiter();
       qm.shutdown();
     }
   });
 
-  test('authenticated WebSocket settlement commands bypass ProtocolRateLimiter', async () => {
+  test('authenticated WebSocket settlement commands bypass ProtocolRateLimiter over real WebSocket connections', async () => {
     const qm = new QueueManager();
-    const limiter = getRateLimiter();
-    const wsHandler = new WsHandler(true);
-    const replies: string[] = [];
-    const fakeWs = {
-      data: { id: 'ws-settle-client', authenticated: true, queueFilter: null, subscriptions: null },
-      send(msg: string) {
-        replies.push(msg);
-      },
-    } as unknown as Parameters<WsHandler['onMessage']>[0];
+    const token = 'wave-b-ws-secret';
+    stopRateLimiter();
+    getRateLimiter({ windowMs: 60_000, maxRequests: 2, cleanupIntervalMs: 0 });
+    const http = createHttpServer(qm, {
+      port: 0,
+      hostname: '127.0.0.1',
+      authTokens: [token],
+    });
+    const port = http.server.port;
+    const wsUrl = `ws://127.0.0.1:${port}/ws`;
+    const authHeaders = { Authorization: `Bearer ${token}` };
+
+    let authedClient: WsTestClient | null = null;
+    let unauthClient: WsTestClient | null = null;
 
     try {
-      const job = await qm.push('settle-ws-q', { data: { ok: 1 } });
-      const { token: lockToken } = await qm.pullWithLock('settle-ws-q', 'w1');
-      const origIsAllowed = limiter.isAllowed.bind(limiter);
-      limiter.isAllowed = () => false;
-      try {
-        await wsHandler.onMessage(
-          fakeWs,
-          JSON.stringify({ cmd: 'ACK', id: String(job.id), token: lockToken, reqId: 'r1' }),
-          {
-            queueManager: qm,
-            authTokens: new Set(['tok']),
-            authenticated: true,
-            clientId: 'ws-settle-client',
-          }
-        );
-        expect(replies).toHaveLength(1);
-        const parsed = JSON.parse(replies[0]) as { ok: boolean; error?: string };
-        expect(parsed.ok).toBe(true);
+      const job1 = await qm.push('settle-ws-q', { data: { ok: 1 } });
+      const { token: lockToken1 } = await qm.pullWithLock('settle-ws-q', 'w1');
+      const job2 = await qm.push('settle-ws-q', { data: { ok: 2 } });
+      const { token: lockToken2 } = await qm.pullWithLock('settle-ws-q', 'w2');
 
-        // Non-object JSON frames ("null", "[]", "123") MUST still be rate-limited!
-        for (const payload of ['null', '[]', '123', '"hello"']) {
-          replies.length = 0;
-          await wsHandler.onMessage(fakeWs, payload, {
-            queueManager: qm,
-            authTokens: new Set(['tok']),
-            authenticated: true,
-            clientId: 'ws-settle-client',
-          });
-          expect(replies).toHaveLength(1);
-          expect(JSON.parse(replies[0])).toMatchObject({ ok: false, error: 'Rate limit exceeded' });
-        }
+      // Connect two real WebSocket clients while 127.0.0.1 has budget 2
+      authedClient = await WsTestClient.connect(wsUrl, authHeaders);
+      const client1Id = [...http.wsClients.keys()][0]!;
+      unauthClient = await WsTestClient.connect(wsUrl, authHeaders);
+      const client2Id = [...http.wsClients.keys()].find((id) => id !== client1Id)!;
 
-        // Unauthenticated clients MUST be rate-limited before parsing even for settlement commands!
-        const unauthWs = {
-          data: {
-            id: 'ws-unauth-client',
-            authenticated: false,
-            queueFilter: null,
-            subscriptions: null,
-          },
-          send(msg: string) {
-            replies.push(msg);
-          },
-        } as unknown as Parameters<WsHandler['onMessage']>[0];
-        replies.length = 0;
-        await wsHandler.onMessage(
-          unauthWs,
-          JSON.stringify({ cmd: 'ACK', id: String(job.id), token: lockToken }),
-          {
-            queueManager: qm,
-            authTokens: new Set(['tok']),
-            authenticated: false,
-            clientId: 'ws-unauth-client',
-          }
-        );
-        expect(replies).toHaveLength(1);
-        expect(JSON.parse(replies[0])).toMatchObject({ ok: false, error: 'Rate limit exceeded' });
-      } finally {
-        limiter.isAllowed = origIsAllowed;
+      // Exhaust authenticated client's real per-client rate limiter bucket (maxRequests = 2)
+      expect(await authedClient.sendJson({ cmd: 'Ping', reqId: 'p1' })).toMatchObject({ ok: true });
+      expect(await authedClient.sendJson({ cmd: 'Ping', reqId: 'p2' })).toMatchObject({ ok: true });
+      expect(await authedClient.sendJson({ cmd: 'Ping', reqId: 'p3' })).toMatchObject({
+        ok: false,
+        error: 'Rate limit exceeded',
+      });
+
+      // Authenticated ACK MUST bypass the exhausted rate limiter and complete the job
+      const ackReply = await authedClient.sendJson({
+        cmd: 'ACK',
+        id: String(job1.id),
+        token: lockToken1,
+        reqId: 'r1',
+      });
+      expect(ackReply).toMatchObject({ ok: true, reqId: 'r1' });
+      expect(await qm.getJobState(job1.id)).toBe('completed');
+
+      // Non-object JSON frames ("null", "[]", "123", '"hello"') MUST still be rate-limited!
+      for (const payload of ['null', '[]', '123', '"hello"']) {
+        const reply = await authedClient.sendRaw(payload);
+        expect(reply).toMatchObject({ ok: false, error: 'Rate limit exceeded' });
       }
+
+      // Unauthenticated WS upgrade is denied on HTTP
+      const unauthUpgrade = await fetch(`http://127.0.0.1:${port}/ws`);
+      expect(unauthUpgrade.status === 401 || unauthUpgrade.status === 429).toBe(true);
+
+      // Unauthenticated WebSocket sessions MUST be rate-limited before parsing even for ACK
+      const serverWs2 = http.wsClients.get(client2Id)!;
+      serverWs2.data.authenticated = false;
+      expect(await unauthClient.sendJson({ cmd: 'Ping' })).toMatchObject({
+        ok: false,
+        error: 'Not authenticated',
+      });
+      expect(await unauthClient.sendJson({ cmd: 'Ping' })).toMatchObject({
+        ok: false,
+        error: 'Not authenticated',
+      });
+      const unauthAckReply = await unauthClient.sendJson({
+        cmd: 'ACK',
+        id: String(job2.id),
+        token: lockToken2,
+      });
+      expect(unauthAckReply).toMatchObject({ ok: false, error: 'Rate limit exceeded' });
+      expect(await qm.getJobState(job2.id)).toBe('active');
     } finally {
+      authedClient?.close();
+      unauthClient?.close();
+      http.stop();
+      stopRateLimiter();
       qm.shutdown();
     }
   });

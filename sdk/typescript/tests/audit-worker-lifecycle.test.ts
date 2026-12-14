@@ -15,112 +15,146 @@ import {
   UnrecoverableError,
 } from '../src/errors.js';
 import type { Job } from '../src/job.js';
-import { serializeCommand } from '../src/serialization.js';
+import { Queue } from '../src/queue.js';
 import { Worker } from '../src/worker.js';
+import { getSharedBrokerPort, startRealTcpProxy, uniqueQueue } from './real-tcp-proxy.js';
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 type Cmd = Record<string, unknown>;
-type CallFn = (cmd: Cmd, t?: number) => Promise<Cmd>;
 
-function stubWorker(w: Worker, fn: CallFn): Cmd[] {
-  const sent: Cmd[] = [];
-  (w.connection as unknown as { call: CallFn }).call = async (c, t) => {
-    serializeCommand(c as { cmd: string }, '1');
-    sent.push(c);
-    return fn(c, t);
-  };
-  return sent;
+async function waitFor(check: () => boolean, timeoutMs = 5000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!check()) {
+    if (Date.now() >= deadline) throw new Error('waitFor timed out');
+    await sleep(10);
+  }
 }
 
 describe('Audit #1: Worker graceful vs force close heartbeat lifecycle', () => {
   test('graceful close(false) keeps renewing active leases until delivery finishes', async () => {
-    let pulled = false;
+    const brokerPort = await getSharedBrokerPort();
+    const queueName = uniqueQueue('hb-drain');
+    const hbsDuringClose: Cmd[] = [];
+    let closing = false;
+    const proxy = await startRealTcpProxy({
+      upstreamPort: brokerPort,
+      onRequest: (cmd, payload) => {
+        if (closing && (cmd === 'Heartbeat' || cmd === 'JobHeartbeatB')) {
+          hbsDuringClose.push(payload);
+        }
+        return 'forward';
+      },
+    });
+    const q = new Queue(queueName, { host: '127.0.0.1', port: brokerPort });
     let releaseJob!: () => void;
     let startedJob!: () => void;
     const jobStarted = new Promise<void>((r) => (startedJob = r));
-    const hbsDuringClose: Cmd[] = [];
-    let closing = false;
+    let deliveredToken = '';
+    let deliveredId = '';
 
     const w = new Worker(
-      'hb-drain',
-      async () => {
+      queueName,
+      async (job) => {
+        deliveredId = job.id;
+        deliveredToken = job.token ?? '';
         startedJob();
         await new Promise<void>((r) => (releaseJob = r));
         return 'ok';
       },
-      { autorun: false, heartbeatIntervalS: 0.02, pollTimeoutMs: 0 }
+      {
+        host: '127.0.0.1',
+        port: proxy.port,
+        autorun: false,
+        heartbeatIntervalS: 0.02,
+        pollTimeoutMs: 50,
+      }
     );
-    stubWorker(w, async (c) => {
-      if (closing && (c.cmd === 'Heartbeat' || c.cmd === 'JobHeartbeatB')) {
-        hbsDuringClose.push(c);
-      }
-      if (c.cmd === 'PULLB' && !pulled) {
-        pulled = true;
-        return { ok: true, jobs: [{ id: 'j-drain', queue: 'hb-drain', data: {} }], tokens: ['t1'] };
-      }
-      if (c.cmd === 'PULLB') return { ok: true, jobs: [], tokens: [] };
-      return { ok: true };
-    });
 
-    w.run();
-    await w.waitUntilReady();
-    await jobStarted;
+    try {
+      await q.add('drain-job', { ok: true });
+      w.run();
+      await w.waitUntilReady();
+      await jobStarted;
 
-    closing = true;
-    const closePromise = w.close(false);
-    await sleep(90);
-    releaseJob();
-    await closePromise;
+      closing = true;
+      const closePromise = w.close(false);
+      await sleep(100);
+      releaseJob();
+      await closePromise;
 
-    expect(hbsDuringClose.some((c) => c.cmd === 'Heartbeat')).toBe(true);
-    expect(
-      hbsDuringClose.some((c) => c.cmd === 'JobHeartbeatB' && JSON.stringify(c.tokens) === '["t1"]')
-    ).toBe(true);
+      expect(hbsDuringClose.some((c) => c.cmd === 'Heartbeat')).toBe(true);
+      expect(
+        hbsDuringClose.some(
+          (c) =>
+            c.cmd === 'JobHeartbeatB' &&
+            Array.isArray(c.tokens) &&
+            c.tokens.includes(deliveredToken)
+        )
+      ).toBe(true);
 
-    const countAfterClose = hbsDuringClose.length;
-    await sleep(60);
-    expect(hbsDuringClose.length).toBe(countAfterClose);
+      const countAfterClose = hbsDuringClose.length;
+      await sleep(60);
+      expect(hbsDuringClose.length).toBe(countAfterClose);
+      expect(await q.getJobState(deliveredId)).toBe('completed');
+    } finally {
+      await w.close(true);
+      q.close();
+      await proxy.close();
+    }
   });
 
   test('force close(true) stops heartbeats immediately', async () => {
-    let pulled = false;
+    const brokerPort = await getSharedBrokerPort();
+    const queueName = uniqueQueue('hb-force');
+    const proxy = await startRealTcpProxy({ upstreamPort: brokerPort });
+    const q = new Queue(queueName, { host: '127.0.0.1', port: brokerPort });
     let startedJob!: () => void;
     const jobStarted = new Promise<void>((r) => (startedJob = r));
-    let hbsAfterForce = 0;
-    let forced = false;
 
     const w = new Worker(
-      'hb-force',
+      queueName,
       async () => {
         startedJob();
         await sleep(500);
         return 'ok';
       },
-      { autorun: false, heartbeatIntervalS: 0.02, pollTimeoutMs: 0 }
-    );
-    stubWorker(w, async (c) => {
-      if (forced && (c.cmd === 'Heartbeat' || c.cmd === 'JobHeartbeatB')) hbsAfterForce += 1;
-      if (c.cmd === 'PULLB' && !pulled) {
-        pulled = true;
-        return { ok: true, jobs: [{ id: 'j-f', queue: 'hb-force', data: {} }], tokens: ['tf'] };
+      {
+        host: '127.0.0.1',
+        port: proxy.port,
+        autorun: false,
+        heartbeatIntervalS: 0.02,
+        pollTimeoutMs: 50,
       }
-      if (c.cmd === 'PULLB') return { ok: true, jobs: [], tokens: [] };
-      return { ok: true };
-    });
+    );
 
-    w.run();
-    await w.waitUntilReady();
-    await jobStarted;
-    forced = true;
-    await w.close(true);
-    await sleep(70);
-    expect(hbsAfterForce).toBe(0);
+    try {
+      await q.add('force-job', { ok: true });
+      w.run();
+      await w.waitUntilReady();
+      await jobStarted;
+
+      const t0 = performance.now();
+      await w.close(true);
+      expect(performance.now() - t0).toBeLessThan(200);
+      const countAtClose = proxy.commands.filter(
+        (c) => c.cmd === 'Heartbeat' || c.cmd === 'JobHeartbeatB'
+      ).length;
+      await sleep(80);
+      const countAfter = proxy.commands.filter(
+        (c) => c.cmd === 'Heartbeat' || c.cmd === 'JobHeartbeatB'
+      ).length;
+      expect(countAfter).toBe(countAtClose);
+    } finally {
+      await w.close(true);
+      q.close();
+      await proxy.close();
+    }
   });
 });
 
 describe('Audit #2 & #3: UnrecoverableError brand & Simple Mode executeWithRetry', () => {
   test('#2: UNRECOVERABLE_ERROR_BRAND aligns with canonical Symbol.for("bunqueue.unrecoverable")', () => {
-    expect(UNRECOVERABLE_ERROR_BRAND).toBe(Symbol.for('bunqueue.unrecoverable'));
+    expect(UNRECOVERABLE_ERROR_BRAND as symbol).toBe(Symbol.for('bunqueue.unrecoverable'));
     const sdkErr = new UnrecoverableError('fatal');
     expect(sdkErr[Symbol.for('bunqueue.unrecoverable') as keyof typeof sdkErr]).toBe(true);
 
@@ -159,47 +193,88 @@ describe('Audit #2 & #3: UnrecoverableError brand & Simple Mode executeWithRetry
 
 describe('Audit #5: Bunqueue graceful close defers rateGate.destroy()', () => {
   test('in-flight job awaiting rateGate drains cleanly on close(false)', async () => {
-    const app = new Bunqueue('rg-drain', {
+    const brokerPort = await getSharedBrokerPort();
+    const queueName = uniqueQueue('rg-drain');
+    const completed: number[] = [];
+    let activeCount = 0;
+
+    const app = new Bunqueue<{ n: number }, number>(queueName, {
+      connection: { host: '127.0.0.1', port: brokerPort },
       processor: async (j: Job<{ n: number }>) => j.data.n,
-      rateLimit: { max: 1, duration: 40 },
+      concurrency: 2,
+      rateLimit: { max: 1, duration: 80 },
       autorun: false,
     });
-    const runJob = (job: Job<{ n: number }>) =>
-      (app as unknown as { processJob: (j: Job<{ n: number }>) => Promise<number> }).processJob(
-        job
-      );
-    const j1 = { id: '1', name: 'op', data: { n: 1 }, timestamp: Date.now() } as Job<{ n: number }>;
-    const j2 = { id: '2', name: 'op', data: { n: 2 }, timestamp: Date.now() } as Job<{ n: number }>;
-    expect(await runJob(j1)).toBe(1);
+    app.on('active', () => {
+      activeCount += 1;
+    });
+    app.on('completed', (_job: Job<{ n: number }>, result: number) => {
+      completed.push(result);
+    });
 
-    const p2 = runJob(j2);
-    let j2Result: number | undefined;
-    (app.worker as unknown as { close: (force?: boolean) => Promise<void> }).close = async () => {
-      j2Result = await p2;
-    };
-    await app.close(false);
-    expect(j2Result).toBe(2);
-    await expect(app.rateGate!.acquire('')).rejects.toThrow(/destroyed/i);
+    try {
+      const [j1, j2] = await app.addBulk([
+        { name: 'op', data: { n: 1 } },
+        { name: 'op', data: { n: 2 } },
+      ]);
+      app.worker.run();
+      await app.worker.waitUntilReady();
+      // Both jobs are pulled concurrently; job 1 completes immediately while job 2 awaits rateGate.
+      await waitFor(() => activeCount === 2 && completed.length === 1);
+
+      await app.close(false);
+      expect(completed.sort((a, b) => a - b)).toEqual([1, 2]);
+      await expect(app.rateGate!.acquire('')).rejects.toThrow(/destroyed/i);
+
+      const inspect = new Queue(queueName, { host: '127.0.0.1', port: brokerPort });
+      try {
+        expect(await inspect.getJobState(j1.id)).toBe('completed');
+        expect(await inspect.getJobState(j2.id)).toBe('completed');
+      } finally {
+        inspect.close();
+      }
+    } finally {
+      await app.close(true);
+    }
   });
 
   test('force close(true) immediately aborts in-flight rateGate wait', async () => {
-    const app = new Bunqueue('rg-force', {
+    const brokerPort = await getSharedBrokerPort();
+    const queueName = uniqueQueue('rg-force');
+    const completed: number[] = [];
+    let activeCount = 0;
+
+    const app = new Bunqueue<{ n: number }, number>(queueName, {
+      connection: { host: '127.0.0.1', port: brokerPort },
       processor: async (j: Job<{ n: number }>) => j.data.n,
+      concurrency: 2,
       rateLimit: { max: 1, duration: 60_000 },
       autorun: false,
     });
-    const runJob = (job: Job<{ n: number }>) =>
-      (app as unknown as { processJob: (j: Job<{ n: number }>) => Promise<number> }).processJob(
-        job
-      );
-    const j1 = { id: '1', name: 'op', data: { n: 1 }, timestamp: Date.now() } as Job<{ n: number }>;
-    const j2 = { id: '2', name: 'op', data: { n: 2 }, timestamp: Date.now() } as Job<{ n: number }>;
-    expect(await runJob(j1)).toBe(1);
+    app.on('error', () => {});
+    app.on('active', () => {
+      activeCount += 1;
+    });
+    app.on('completed', (_job: Job<{ n: number }>, result: number) => {
+      completed.push(result);
+    });
 
-    const p2 = runJob(j2);
-    const t0 = performance.now();
-    await app.close(true);
-    await expect(p2).rejects.toThrow(/RateGate destroyed|Job cancelled/i);
-    expect(performance.now() - t0).toBeLessThan(300);
+    try {
+      await app.addBulk([
+        { name: 'op', data: { n: 1 } },
+        { name: 'op', data: { n: 2 } },
+      ]);
+      app.worker.run();
+      await app.worker.waitUntilReady();
+      await waitFor(() => activeCount === 2 && completed.length === 1);
+
+      const t0 = performance.now();
+      await app.close(true);
+      expect(performance.now() - t0).toBeLessThan(300);
+      expect(completed).toHaveLength(1);
+      await expect(app.rateGate!.acquire('')).rejects.toThrow(/destroyed/i);
+    } finally {
+      await app.close(true);
+    }
   });
 });

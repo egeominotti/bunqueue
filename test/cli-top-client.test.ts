@@ -4,6 +4,7 @@ import { TopTcpClient } from '../src/cli/top/client';
 import { FrameParser } from '../src/infrastructure/server/protocol';
 import { createTcpServer, type TcpServer } from '../src/infrastructure/server/tcp';
 import { encodeMessagePack } from '../src/shared/msgpack';
+import { RealTcpFaultProxy } from './support/real-tcp-fault-proxy';
 
 let qm: QueueManager | null = null;
 let server: TcpServer | null = null;
@@ -226,25 +227,15 @@ describe('bunqueue top: persistent TCP client against live broker', () => {
   });
 
   test('rejects promptly on malformed MessagePack frame without deadlocking client', async () => {
-    let replyBad = true;
-    const rawServer = Bun.listen({
-      hostname: '127.0.0.1',
-      port: 0,
-      socket: {
-        data(sock) {
-          if (replyBad) {
-            replyBad = false;
-            sock.write(FrameParser.frame(new Uint8Array([0xc1, 0xc1, 0xc1])));
-          } else {
-            sock.write(FrameParser.frame(encodeMessagePack({ ok: true, version: '2.9.99' })));
-          }
-        },
-      },
+    const { port } = startBroker();
+    const proxy = new RealTcpFaultProxy({
+      upstreamPort: port,
+      onRequest: () => ({ rawBytes: FrameParser.frame(new Uint8Array([0xc1, 0xc1, 0xc1])) }),
     });
     try {
       client = new TopTcpClient({
         host: '127.0.0.1',
-        port: rawServer.port,
+        port: proxy.port,
         commandTimeoutMs: 1500,
       });
       const started = Date.now();
@@ -252,40 +243,31 @@ describe('bunqueue top: persistent TCP client against live broker', () => {
       // Must fail immediately on decode error, not wait for the 1500ms command timeout.
       expect(Date.now() - started).toBeLessThan(800);
     } finally {
-      rawServer.stop(true);
+      proxy.stop();
     }
   });
 
   test('propagates transport disconnect during optional ListWebhooks call instead of swallowing it', async () => {
-    let calls = 0;
-    const rawServer = Bun.listen({
-      hostname: '127.0.0.1',
-      port: 0,
-      socket: {
-        data(sock) {
-          calls += 1;
-          if (calls === 1) {
-            sock.write(FrameParser.frame(encodeMessagePack({ ok: true, version: '2.9.99' })));
-          } else if (calls === 2) {
-            sock.write(FrameParser.frame(encodeMessagePack({ ok: true, data: {} })));
-          } else if (calls === 3) {
-            sock.write(FrameParser.frame(encodeMessagePack({ ok: true, data: { queues: [] } })));
-          } else {
-            // Drop TCP connection mid-flight during optional ListWebhooks
-            sock.end();
-          }
-        },
-      },
+    const { port } = startBroker();
+    const proxy = new RealTcpFaultProxy({
+      upstreamPort: port,
+      onRequest: (cmd) => (cmd === 'ListWebhooks' ? 'drop' : 'forward'),
     });
     try {
       client = new TopTcpClient({
         host: '127.0.0.1',
-        port: rawServer.port,
+        port: proxy.port,
         commandTimeoutMs: 1000,
       });
       await expect(client.fetchSnapshot()).rejects.toThrow(/closed|disconnect|timeout/i);
+      expect(proxy.commands.map((c) => c.cmd)).toEqual([
+        'Hello',
+        'DashboardOverview',
+        'DashboardQueues',
+        'ListWebhooks',
+      ]);
     } finally {
-      rawServer.stop(true);
+      proxy.stop();
     }
   });
 
@@ -336,24 +318,20 @@ describe('bunqueue top: persistent TCP client against live broker', () => {
   });
 
   test('rejects cleanly on non-object MessagePack reply (null) and drops socket without TypeError', async () => {
-    const rawServer = Bun.listen({
-      hostname: '127.0.0.1',
-      port: 0,
-      socket: {
-        data(sock) {
-          sock.write(FrameParser.frame(encodeMessagePack(null)));
-        },
-      },
+    const { port } = startBroker();
+    const proxy = new RealTcpFaultProxy({
+      upstreamPort: port,
+      onRequest: () => ({ rawBytes: FrameParser.frame(encodeMessagePack(null)) }),
     });
     try {
       client = new TopTcpClient({
         host: '127.0.0.1',
-        port: rawServer.port,
+        port: proxy.port,
         commandTimeoutMs: 1000,
       });
       await expect(client.fetchSnapshot()).rejects.toThrow(/Invalid response object/i);
     } finally {
-      rawServer.stop(true);
+      proxy.stop();
     }
   });
 });

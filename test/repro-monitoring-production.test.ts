@@ -1,14 +1,21 @@
+import type { Database } from 'bun:sqlite';
 import { afterEach, describe, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { QueueManager } from '../src/application/queueManager';
 import { healthEndpoint } from '../src/infrastructure/server/httpEndpoints';
 import { createHttpServer } from '../src/infrastructure/server/http';
+import { installSqliteFullJobsTrigger } from './support/real-sqlite-fault';
 
 const managers: QueueManager[] = [];
 const servers: ReturnType<typeof createHttpServer>[] = [];
+const tempDirs: string[] = [];
 
 afterEach(() => {
   for (const server of servers.splice(0)) server.stop();
   for (const manager of managers.splice(0)) manager.shutdown();
+  for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
 function manager(): QueueManager {
@@ -17,17 +24,31 @@ function manager(): QueueManager {
   return value;
 }
 
+function sqliteManager(prefix: string): QueueManager {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  const value = new QueueManager({ dataPath: join(dir, 'queue.db') });
+  managers.push(value);
+  return value;
+}
+
+async function triggerRealDiskFull(queueManager: QueueManager): Promise<void> {
+  const db = (queueManager as unknown as { storage: { db: Database } }).storage.db;
+  installSqliteFullJobsTrigger(db);
+  await queueManager.push('disk-full-probe', { data: { probe: true }, durable: true }).catch(() => {
+    // Expected SQLITE_FULL rejection from native SQLite trigger.
+  });
+}
+
 describe('production monitoring regressions', () => {
   test('health reports real TCP connections and degrades with a non-200 status', async () => {
-    const queueManager = manager();
+    const queueManager = sqliteManager('bq-monitoring-health-');
     const healthy = await healthEndpoint(queueManager, 2, 3, 7).json();
     expect(healthy.connections).toEqual({ tcp: 7, ws: 2, sse: 3 });
 
-    queueManager.getStorageStatus = () => ({
-      diskFull: true,
-      error: 'database or disk is full',
-      since: 123,
-    });
+    await triggerRealDiskFull(queueManager);
+    expect(queueManager.getStorageStatus().diskFull).toBe(true);
+
     const degraded = healthEndpoint(queueManager, 0, 0, 0);
     expect(degraded.status).toBe(503);
     expect(await degraded.json()).toMatchObject({
@@ -38,12 +59,10 @@ describe('production monitoring regressions', () => {
   });
 
   test('readiness fails closed when persistence is degraded', async () => {
-    const queueManager = manager();
-    queueManager.getStorageStatus = () => ({
-      diskFull: true,
-      error: 'database or disk is full',
-      since: 123,
-    });
+    const queueManager = sqliteManager('bq-monitoring-ready-');
+    await triggerRealDiskFull(queueManager);
+    expect(queueManager.getStorageStatus().diskFull).toBe(true);
+
     const server = createHttpServer(queueManager, {
       port: 0,
       hostname: '127.0.0.1',

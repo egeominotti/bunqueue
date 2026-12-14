@@ -34,19 +34,14 @@ import { FrameParser } from '../src/infrastructure/server/protocol';
 import { decodeMessagePack as unpack } from '../src/shared/msgpack';
 import type { Socket, TCPSocketListener } from 'bun';
 
-let mockServer: TCPSocketListener<unknown> | null = null;
+let corruptFrameServer: TCPSocketListener<unknown> | null = null;
 
 afterEach(() => {
-  if (mockServer) {
-    mockServer.stop(true);
-    mockServer = null;
+  if (corruptFrameServer) {
+    corruptFrameServer.stop(true);
+    corruptFrameServer = null;
   }
 });
-
-/** Pick a random high port to avoid collisions. */
-function randomPort(): number {
-  return 20000 + Math.floor(Math.random() * 20000);
-}
 
 /**
  * Build a framed message whose payload is NOT valid msgpack.
@@ -61,8 +56,8 @@ function malformedFrame(): Uint8Array {
 }
 
 /**
- * Start a mock TCP server that:
- *   1. Speaks the bunqueue frame protocol (4-byte BE length + msgpack payload).
+ * Start a corrupt-frame TCP listener (Category C wire-fault probe) that:
+ *   1. Reads incoming command frames on the bunqueue frame protocol.
  *   2. Counts incoming command frames.
  *   3. Once it has received `expectCount` commands (i.e. all of them are
  *      in-flight on the client), it emits a SINGLE malformed frame.
@@ -71,50 +66,44 @@ function malformedFrame(): Uint8Array {
  * client's command promises to settle is via correct handling of the
  * malformed frame in handleData().
  */
-function startMockGarbageServer(
-  port: number,
-  expectCount: number
-): Promise<TCPSocketListener<unknown>> {
-  return new Promise((resolve) => {
-    const server = Bun.listen({
-      hostname: 'localhost',
-      port,
-      socket: {
-        // One parser per connection so partial frames are reassembled.
-        open(sock: Socket<{ parser: FrameParser; seen: number }>) {
-          sock.data = { parser: new FrameParser(), seen: 0 };
-        },
-        data(sock: Socket<{ parser: FrameParser; seen: number }>, data: Buffer) {
-          const state = sock.data;
-          const frames = state.parser.addData(new Uint8Array(data));
-          for (const frame of frames) {
-            // Sanity: confirm the client really is speaking msgpack to us.
-            unpack(frame);
-            state.seen += 1;
-          }
-          if (state.seen >= expectCount) {
-            // All commands are now in-flight on the client. Reply with garbage.
-            sock.write(malformedFrame());
-          }
-        },
-        close() {},
-        error() {},
+function startCorruptFrameServer(expectCount: number): TCPSocketListener<unknown> {
+  const server = Bun.listen({
+    hostname: '127.0.0.1',
+    port: 0,
+    socket: {
+      // One parser per connection so partial frames are reassembled.
+      open(sock: Socket<{ parser: FrameParser; seen: number }>) {
+        sock.data = { parser: new FrameParser(), seen: 0 };
       },
-    });
-    mockServer = server;
-    resolve(server);
+      data(sock: Socket<{ parser: FrameParser; seen: number }>, data: Buffer) {
+        const state = sock.data;
+        const frames = state.parser.addData(new Uint8Array(data));
+        for (const frame of frames) {
+          // Sanity: confirm the client really is speaking msgpack to us.
+          unpack(frame);
+          state.seen += 1;
+        }
+        if (state.seen >= expectCount) {
+          // All commands are now in-flight on the client. Reply with garbage.
+          sock.write(malformedFrame());
+        }
+      },
+      close() {},
+      error() {},
+    },
   });
+  corruptFrameServer = server;
+  return server;
 }
 
 describe('BUG H6: TcpClient pipelining leaks in-flight commands on malformed frame', () => {
   it('settles ALL concurrent in-flight commands when the server sends a malformed frame', async () => {
-    const port = randomPort();
     const CONCURRENCY = 5;
-    await startMockGarbageServer(port, CONCURRENCY);
+    const server = startCorruptFrameServer(CONCURRENCY);
 
     const client = new TcpClient({
-      host: 'localhost',
-      port,
+      host: '127.0.0.1',
+      port: server.port,
       autoReconnect: false,
       connectTimeout: 2000,
       // Long command timeout so the per-command timeout CANNOT mask the bug.
@@ -173,12 +162,11 @@ describe('BUG H6: TcpClient pipelining leaks in-flight commands on malformed fra
   });
 
   it('does not leave any command pending after a malformed frame (single command)', async () => {
-    const port = randomPort();
-    await startMockGarbageServer(port, 1);
+    const server = startCorruptFrameServer(1);
 
     const client = new TcpClient({
-      host: 'localhost',
-      port,
+      host: '127.0.0.1',
+      port: server.port,
       autoReconnect: false,
       connectTimeout: 2000,
       commandTimeout: 25000,

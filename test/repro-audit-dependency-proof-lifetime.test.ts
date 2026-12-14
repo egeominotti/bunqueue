@@ -3,8 +3,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { QueueManager } from '../src/application/queueManager';
-import { processPendingDependencies } from '../src/application/dependencyProcessor';
 import type { JobId } from '../src/domain/types/job';
+import { EventType } from '../src/domain/types/queue';
 import { TcpClient } from '../src/client/tcp/client';
 import { createTcpServer } from '../src/infrastructure/server/tcp';
 
@@ -66,24 +66,38 @@ describe.each(['memory', 'SQLite'])('%s retained dependency generations', (backe
 
   test('a queued completion notification cannot satisfy a retried generation', async () => {
     start(backend);
-    const runtime = manager as unknown as {
-      scheduleDependencyFlush(): void;
-      contextFactory: { getBackgroundContext(): Parameters<typeof processPendingDependencies>[0] };
-    };
-    runtime.scheduleDependencyFlush = () => {};
     const source = await manager.push('retry-source', { data: {}, durable: true });
     const parent = await manager.push('parent', {
       dependsOn: [source.id],
       data: {},
       durable: true,
     });
-    await complete('retry-source', source.id);
-    expect(manager.retryCompleted('retry-source', source.id)).toBe(1);
-    await processPendingDependencies(runtime.contextFactory.getBackgroundContext());
-    expect(await manager.getJobState(parent.id)).toBe('waiting-children');
-    await complete('retry-source', source.id);
-    await processPendingDependencies(runtime.contextFactory.getBackgroundContext());
-    expect((await manager.pull('parent'))?.id).toBe(parent.id);
+    // Retry the completed source synchronously inside its Completed event broadcast:
+    // ackJob broadcasts Completed right before onJobCompleted() enqueues source.id into
+    // pendingDepChecks and schedules the real microtask dependency flush, so the flush
+    // naturally observes the stale completion notification after retryCompleted().
+    let retriedOnFirstCompletion = 0;
+    const unsubscribe = manager.subscribe((event) => {
+      if (
+        retriedOnFirstCompletion === 0 &&
+        event.eventType === EventType.Completed &&
+        event.jobId === source.id
+      ) {
+        retriedOnFirstCompletion = manager.retryCompleted('retry-source', source.id);
+      }
+    });
+    try {
+      await complete('retry-source', source.id);
+      expect(retriedOnFirstCompletion).toBe(1);
+      // Let the real microtask dependency flush settle.
+      await Bun.sleep(10);
+      expect(await manager.getJobState(source.id)).toBe('waiting');
+      expect(await manager.getJobState(parent.id)).toBe('waiting-children');
+      await complete('retry-source', source.id);
+      expect((await manager.pull('parent', 300))?.id).toBe(parent.id);
+    } finally {
+      unsubscribe();
+    }
   });
 });
 

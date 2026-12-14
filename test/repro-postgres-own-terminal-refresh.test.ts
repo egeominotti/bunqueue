@@ -14,7 +14,6 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import { PostgresQueueManager } from '../src/application/postgresQueueManager';
 import type { JobId } from '../src/domain/types/job';
-import type { PostgresQueueStore } from '../src/infrastructure/persistence/postgres';
 import {
   cleanupPostgresNamespace,
   deferred,
@@ -23,6 +22,19 @@ import {
   postgresEventStream,
   postgresManagerStore,
 } from './support/postgres-event-race';
+import {
+  createPgError,
+  wrapRealPgWithFaultProxy,
+  type PgFaultAction,
+} from './support/real-pg-fault-proxy';
+
+function isProjectionLoadQuery(sqlText: string): boolean {
+  return (
+    sqlText.includes('SELECT * FROM bunqueue_jobs') &&
+    sqlText.includes('id = ANY(') &&
+    !sqlText.includes('FOR UPDATE')
+  );
+}
 
 const postgresUrl = Bun.env.BUNQUEUE_TEST_POSTGRES_URL;
 const namespaces: string[] = [];
@@ -345,20 +357,19 @@ describe('PostgreSQL own writes versus an older in-flight queue refresh (#158)',
 });
 
 describe('PostgreSQL own writes installed without their direct reload (#158)', () => {
-  /** Fail a claimed job while `projections` intercepts the broker's per-job reloads. */
+  /** Fail a claimed job while `onProjectionQuery` intercepts the broker's per-job SQL reloads. */
   async function expectFailureSurvives(
     label: string,
-    projections: (
+    onProjectionQuery: (
       broker: PostgresQueueManager,
-      id: JobId,
-      load: PostgresQueueStore['loadJobProjections']
-    ) => PostgresQueueStore['loadJobProjections']
+      id: JobId
+    ) => (sqlText: string) => PgFaultAction | Promise<PgFaultAction>
   ): Promise<void> {
     await withBroker(label, async (broker, queue) => {
       const job = await broker.push(queue, { data: { role: label }, maxAttempts: 1 });
       const claimed = await broker.pullWithLock(queue, `${label}-worker`);
       const store = postgresManagerStore(broker);
-      const original = store.loadJobProjections;
+      const originalSql = store.context.sql;
       const inDlq = () =>
         dlqIds(broker, queue).join() === String(job.id) && !has(broker, queue, job.id, 'active');
       let directInstalls = 0;
@@ -375,38 +386,43 @@ describe('PostgreSQL own writes installed without their direct reload (#158)', (
           },
           inDlq,
           async () => {
-            store.loadJobProjections = projections(broker, job.id, original);
+            const onQuery = onProjectionQuery(broker, job.id);
+            store.context.sql = wrapRealPgWithFaultProxy(originalSql, {
+              onQuery: (sqlText) => (isProjectionLoadQuery(sqlText) ? onQuery(sqlText) : 'forward'),
+            }).sql;
             restoreInstalls = observeInstalls(broker, (id, _projection, ownWrite) => {
               if (id === job.id && ownWrite) directInstalls++;
             });
           }
         );
       } finally {
-        store.loadJobProjections = original;
+        store.context.sql = originalSql;
         restoreInstalls();
       }
     });
   }
 
   test.skipIf(!postgresUrl)('after the direct reload fails once', async () => {
-    await expectFailureSurvives('reload-error', (_broker, _id, load) => {
+    await expectFailureSurvives('reload-error', () => {
       let calls = 0;
-      return async (...args) => {
-        if (++calls === 1) throw new Error('injected projection failure');
-        return await load(...args);
+      return () => {
+        if (++calls === 1) {
+          return { throwError: createPgError('injected projection failure', '08006') };
+        }
+        return 'forward';
       };
     });
   });
 
   test.skipIf(!postgresUrl)('after direct reads supersede both reload attempts', async () => {
-    await expectFailureSurvives('reload-superseded', (broker, id, load) => {
+    await expectFailureSurvives('reload-superseded', (broker, id) => {
       let calls = 0;
-      return async (...args) => {
+      return () => {
         // A read of the same job starts while each own-write attempt loads; both
         // attempts are fenced out and the write falls back to a background batch.
         calls++;
         if (calls === 1 || calls === 3) void broker.getJobState(id).catch(() => undefined);
-        return await load(...args);
+        return 'forward';
       };
     });
   });

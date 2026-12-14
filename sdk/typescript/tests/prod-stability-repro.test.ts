@@ -1,9 +1,10 @@
 import { describe, expect, test } from 'bun:test';
-import { createServer } from 'node:net';
-import { Connection } from '../src/connection.js';
+import { createServer, type Socket } from 'node:net';
 import { AckBatcher } from '../src/ack-batcher.js';
-import { RateGate } from '../src/bunqueue/rate-gate.js';
 import { Bunqueue } from '../src/bunqueue/bunqueue.js';
+import { RateGate } from '../src/bunqueue/rate-gate.js';
+import { Connection } from '../src/connection.js';
+import { getSharedBrokerPort, startRealTcpProxy } from './real-tcp-proxy.js';
 
 describe('sdk/typescript production stability regressions', () => {
   test('S1: Connection does not crash or stay connected when peer resets immediately after TCP accept', async () => {
@@ -43,9 +44,10 @@ describe('sdk/typescript production stability regressions', () => {
   });
 
   test('S1b: disconnect() during connect handoff aborts connect and leaves no live socket', async () => {
-    const accepted: Array<{ destroyed: boolean }> = [];
+    const accepted: Socket[] = [];
     const server = createServer((socket) => {
       accepted.push(socket);
+      socket.on('error', () => {});
     });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const addr = server.address();
@@ -60,6 +62,7 @@ describe('sdk/typescript production stability regressions', () => {
       expect(conn.isConnected).toBe(false);
     } finally {
       conn.close();
+      for (const s of accepted) s.destroy();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
@@ -75,28 +78,29 @@ describe('sdk/typescript production stability regressions', () => {
   });
 
   test('S3: Legacy AckBatcher.stop() clears armed timer and settles pending items with error', async () => {
-    let flushCalls = 0;
-    const fakeConn = {
-      call: async () => {
-        flushCalls++;
-        return { ok: true };
-      },
-    } as never;
-    const batcher = new AckBatcher(fakeConn, 100, 40);
-    let settledErr: unknown = null;
-    batcher.add({
-      id: 'j1',
-      token: 'tok1',
-      result: { ok: true },
-      onSettled: (err) => {
-        settledErr = err;
-      },
-    });
-    expect(typeof (batcher as unknown as { stop?: () => void }).stop).toBe('function');
-    (batcher as unknown as { stop: () => void }).stop();
-    expect(settledErr).toBeInstanceOf(Error);
-    await Bun.sleep(70);
-    expect(flushCalls).toBe(0);
+    const brokerPort = await getSharedBrokerPort();
+    const proxy = await startRealTcpProxy({ upstreamPort: brokerPort });
+    const conn = new Connection({ host: '127.0.0.1', port: proxy.port });
+    try {
+      const batcher = new AckBatcher(conn, 100, 40);
+      let settledErr: unknown = null;
+      batcher.add({
+        id: 'j1',
+        token: 'tok1',
+        result: { ok: true },
+        onSettled: (err) => {
+          settledErr = err;
+        },
+      });
+      expect(typeof batcher.stop).toBe('function');
+      batcher.stop();
+      expect(settledErr).toBeInstanceOf(Error);
+      await Bun.sleep(70);
+      expect(proxy.commands).toHaveLength(0);
+    } finally {
+      conn.close();
+      await proxy.close();
+    }
   });
 
   test('S4: Legacy RateGate.groupFor handles null-prototype objects without throwing', () => {

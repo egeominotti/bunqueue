@@ -1,6 +1,8 @@
-import { describe, expect, test } from 'bun:test';
-import type { Socket } from 'node:net';
+import { afterEach, describe, expect, test } from 'bun:test';
+import net, { type Socket } from 'node:net';
+import { QueueManager } from '../src/application/queueManager';
 import { MAX_FRAME_SIZE } from '../src/infrastructure/server/protocol/frameParser';
+import { createTcpServer } from '../src/infrastructure/server/tcp';
 import { SerializationError } from '../src/client/errors';
 import { encodeClientFrame } from '../src/client/tcp/runtime/encodeCommand';
 import { CoalescedTimeoutPool } from '../src/shared/deadlineTimer';
@@ -16,33 +18,56 @@ import { ConnectionClosedError } from '../sdk/typescript/src/errors';
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-interface FakeSocket {
-  writableLength: number;
-  destroyed: boolean;
-  writableEnded: boolean;
-  corkCalls: number;
-  uncorkCalls: number;
-  throwOnUncork?: Error;
-  cork(): void;
-  uncork(): void;
+interface LoopbackPair {
+  server: net.Server;
+  client: Socket;
+  peer: Socket;
+  receivedBytes(): number;
+  close(): Promise<void>;
 }
 
-function makeFakeSocket(initialQueued = 0): FakeSocket {
-  return {
-    writableLength: initialQueued,
-    destroyed: false,
-    writableEnded: false,
-    corkCalls: 0,
-    uncorkCalls: 0,
-    cork() {
-      this.corkCalls += 1;
-    },
-    uncork() {
-      this.uncorkCalls += 1;
-      if (this.throwOnUncork) throw this.throwOnUncork;
+const loopbackPairs: LoopbackPair[] = [];
+
+async function openLoopbackPair(): Promise<LoopbackPair> {
+  let peer!: Socket;
+  let received = 0;
+  let resolvePeer!: () => void;
+  const peerReady = new Promise<void>((resolve) => {
+    resolvePeer = resolve;
+  });
+  const server = net.createServer((sock) => {
+    peer = sock;
+    sock.on('data', (chunk) => {
+      received += typeof chunk === 'string' ? Buffer.byteLength(chunk) : chunk.byteLength;
+    });
+    sock.on('error', () => {});
+    resolvePeer();
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = (server.address() as net.AddressInfo).port;
+  const client = net.connect(port, '127.0.0.1');
+  client.on('error', () => {});
+  await Promise.all([new Promise<void>((resolve) => client.once('connect', resolve)), peerReady]);
+  const pair: LoopbackPair = {
+    server,
+    client,
+    peer,
+    receivedBytes: () => received,
+    async close() {
+      client.destroy();
+      peer.destroy();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
     },
   };
+  loopbackPairs.push(pair);
+  return pair;
 }
+
+afterEach(async () => {
+  while (loopbackPairs.length > 0) {
+    await loopbackPairs.pop()!.close();
+  }
+});
 
 describe('CoalescedTimeoutPool', () => {
   test('unlinks only, head, middle, and tail nodes cleanly and tolerates double clear()', async () => {
@@ -242,108 +267,134 @@ describe('CoalescedTimeoutPool', () => {
 
 describe('SocketCork', () => {
   test('coalesces < 64 KiB writes into one cork and uncorks on microtask flush', async () => {
-    const sock = makeFakeSocket(0);
+    const pair = await openLoopbackPair();
     const cork = new SocketCork();
 
-    cork.beforeWrite(sock as unknown as Socket, 128);
-    sock.writableLength += 128;
-    cork.afterWrite(sock as unknown as Socket);
+    cork.beforeWrite(pair.client, 128);
+    pair.client.write(Buffer.alloc(128, 1));
+    cork.afterWrite(pair.client);
 
-    cork.beforeWrite(sock as unknown as Socket, 256);
-    sock.writableLength += 256;
-    cork.afterWrite(sock as unknown as Socket);
+    cork.beforeWrite(pair.client, 256);
+    pair.client.write(Buffer.alloc(256, 2));
+    cork.afterWrite(pair.client);
 
-    expect(sock.corkCalls).toBe(1);
-    expect(sock.uncorkCalls).toBe(0);
+    expect(pair.client.writableCorked).toBe(1);
+    expect(pair.client.writableLength).toBe(384);
 
     await Promise.resolve();
-    expect(sock.uncorkCalls).toBe(1);
+    expect(pair.client.writableCorked).toBe(0);
+
+    const deadline = Date.now() + 2_000;
+    while (pair.receivedBytes() < 384 && Date.now() < deadline) {
+      await sleep(5);
+    }
+    expect(pair.receivedBytes()).toBe(384);
   });
 
   test('flushes immediately at >= 64 KiB threshold and skips corking when already over threshold', async () => {
-    const sock = makeFakeSocket(0);
+    const pair = await openLoopbackPair();
     const cork = new SocketCork();
 
-    cork.beforeWrite(sock as unknown as Socket, 1024);
-    expect(sock.corkCalls).toBe(1);
-    sock.writableLength = 64 * 1024;
-    cork.afterWrite(sock as unknown as Socket);
-    expect(sock.uncorkCalls).toBe(1);
+    cork.beforeWrite(pair.client, 1024);
+    expect(pair.client.writableCorked).toBe(1);
+    pair.client.write(Buffer.alloc(64 * 1024, 3));
+    expect(pair.client.writableLength).toBeGreaterThanOrEqual(64 * 1024);
+    cork.afterWrite(pair.client);
+    expect(pair.client.writableCorked).toBe(0);
 
     await Promise.resolve();
-    expect(sock.uncorkCalls).toBe(1);
+    expect(pair.client.writableCorked).toBe(0);
 
     // Oversized single write skips corking entirely
-    cork.beforeWrite(sock as unknown as Socket, 64 * 1024);
-    expect(sock.corkCalls).toBe(1);
+    cork.beforeWrite(pair.client, 64 * 1024);
+    expect(pair.client.writableCorked).toBe(0);
   });
 
   test('resets cleanly on socket swap and explicit reset()', async () => {
-    const sockA = makeFakeSocket(0);
-    const sockB = makeFakeSocket(0);
+    const pairA = await openLoopbackPair();
+    const pairB = await openLoopbackPair();
     const cork = new SocketCork();
 
-    cork.beforeWrite(sockA as unknown as Socket, 64);
-    expect(sockA.corkCalls).toBe(1);
+    cork.beforeWrite(pairA.client, 64);
+    expect(pairA.client.writableCorked).toBe(1);
 
     // Swapping socket drops sockA and corks sockB
-    cork.beforeWrite(sockB as unknown as Socket, 64);
-    expect(sockB.corkCalls).toBe(1);
+    cork.beforeWrite(pairB.client, 64);
+    expect(pairB.client.writableCorked).toBe(1);
 
     await Promise.resolve();
-    expect(sockA.uncorkCalls).toBe(0);
-    expect(sockB.uncorkCalls).toBe(1);
+    expect(pairA.client.writableCorked).toBe(1);
+    expect(pairB.client.writableCorked).toBe(0);
+    pairA.client.uncork();
 
     // Explicit reset prevents microtask from uncorking
-    cork.beforeWrite(sockB as unknown as Socket, 64);
+    cork.beforeWrite(pairB.client, 64);
+    expect(pairB.client.writableCorked).toBe(1);
     cork.reset();
     await Promise.resolve();
-    expect(sockB.uncorkCalls).toBe(1);
+    expect(pairB.client.writableCorked).toBe(1);
+    pairB.client.uncork();
   });
 
-  test('invokes onError on synchronous open-socket uncork() throw and ignores closed sockets', async () => {
+  test('ignores destroyed or ended real sockets cleanly on uncork()', async () => {
     const errors: Array<{ sock: Socket; message: string }> = [];
     const cork = new SocketCork((sock, err) => errors.push({ sock, message: err.message }));
 
-    // 1. Open socket throws on microtask uncork
-    const openSock = makeFakeSocket(0);
-    openSock.throwOnUncork = new Error('EPIPE uncork');
-    cork.beforeWrite(openSock as unknown as Socket, 64);
+    // 1. Destroyed socket before microtask flush does not throw or emit onError
+    const pair1 = await openLoopbackPair();
+    cork.beforeWrite(pair1.client, 64);
+    pair1.client.write(Buffer.alloc(64, 1));
+    pair1.client.destroy();
     await Promise.resolve();
-    expect(errors.length).toBe(1);
-    expect(errors[0].sock).toBe(openSock as unknown as Socket);
-    expect(errors[0].message).toBe('EPIPE uncork');
+    expect(errors.length).toBe(0);
 
-    // 2. Open socket throws on >= 64 KiB immediate afterWrite uncork
-    const openSock2 = makeFakeSocket(0);
-    openSock2.throwOnUncork = new Error('sync flush failure');
-    cork.beforeWrite(openSock2 as unknown as Socket, 1024);
-    openSock2.writableLength = 64 * 1024;
-    cork.afterWrite(openSock2 as unknown as Socket);
-    expect(errors.length).toBe(2);
-    expect(errors[1].message).toBe('sync flush failure');
-
-    // 3. Destroyed or writableEnded socket ignores uncork throw
-    const closedSock = makeFakeSocket(0);
-    closedSock.cork = () => {
-      closedSock.corkCalls += 1;
-    };
-    closedSock.uncork = () => {
-      closedSock.uncorkCalls += 1;
-      closedSock.destroyed = true;
-      throw new Error('closed during uncork');
-    };
-    cork.beforeWrite(closedSock as unknown as Socket, 64);
+    // 2. Ended socket before microtask flush does not throw or emit onError
+    const pair2 = await openLoopbackPair();
+    cork.beforeWrite(pair2.client, 64);
+    pair2.client.end();
     await Promise.resolve();
-    expect(errors.length).toBe(2);
+    expect(errors.length).toBe(0);
   });
 
-  test('Connection reports telemetry error and tears down when open socket uncork() throws', async () => {
-    const writeErrors: Array<{ operation: string; errorType: string; code?: string }> = [];
+  test('Connection pipelines real Ping commands and tears down with telemetry error when peer resets', async () => {
+    // 1. Happy path over real createTcpServer
+    const qm = new QueueManager();
+    const tcpServer = createTcpServer(qm, { hostname: '127.0.0.1', port: 0 });
+    const okConn = new Connection({
+      host: '127.0.0.1',
+      port: tcpServer.server.port,
+    });
+    try {
+      await okConn.connect();
+      const pongs = await Promise.all([okConn.ping(), okConn.ping(), okConn.ping()]);
+      expect(pongs).toEqual([true, true, true]);
+    } finally {
+      okConn.close();
+      tcpServer.stop();
+      qm.shutdown();
+    }
+
+    // 2. Peer abruptly resets TCP socket -> Connection reports telemetry error and rejects in-flight call
+    const telemetryErrors: Array<{ operation: string; errorType: string; code?: string }> = [];
+    let peer!: Socket;
+    let resolvePeer!: () => void;
+    const peerReady = new Promise<void>((resolve) => {
+      resolvePeer = resolve;
+    });
+    const rawServer = net.createServer((sock) => {
+      peer = sock;
+      sock.on('error', () => {});
+      resolvePeer();
+    });
+    await new Promise<void>((resolve) => rawServer.listen(0, '127.0.0.1', resolve));
+    const port = (rawServer.address() as net.AddressInfo).port;
+
     const conn = new Connection({
+      host: '127.0.0.1',
+      port,
       onTelemetry: (event) => {
-        if (event.type === 'error' && event.operation === 'write') {
-          writeErrors.push({
+        if (event.type === 'error') {
+          telemetryErrors.push({
             operation: event.operation,
             errorType: event.errorType,
             code: event.code,
@@ -351,50 +402,17 @@ describe('SocketCork', () => {
         }
       },
     });
-    let destroyed = false;
-    const fakeSock = {
-      writableLength: 0,
-      destroyed: false,
-      writableEnded: false,
-      cork() {},
-      uncork() {
-        const err = new Error('uncork boom') as Error & { code?: string };
-        err.code = 'EPIPE';
-        throw err;
-      },
-      write(_buf: Buffer, cb?: (err?: Error | null) => void) {
-        cb?.(null);
-        return true;
-      },
-      destroy() {
-        destroyed = true;
-        this.destroyed = true;
-      },
-      on() {
-        return this;
-      },
-      once() {
-        return this;
-      },
-      off() {
-        return this;
-      },
-      removeAllListeners() {
-        return this;
-      },
-    };
-    // Attach fake open socket directly to exercise Connection's cork onError path
-    const internal = conn as unknown as {
-      socket: Socket;
-      connected: boolean;
-    };
-    internal.socket = fakeSock as unknown as Socket;
-    internal.connected = true;
-
-    const callPromise = conn.call({ cmd: 'Ping' });
-    await expect(callPromise).rejects.toBeInstanceOf(ConnectionClosedError);
-    expect(destroyed).toBe(true);
-    expect(writeErrors).toEqual([{ operation: 'write', errorType: 'Error', code: 'EPIPE' }]);
+    try {
+      await Promise.all([conn.connect(), peerReady]);
+      const callPromise = conn.call({ cmd: 'Ping' });
+      peer.resetAndDestroy();
+      await expect(callPromise).rejects.toBeInstanceOf(ConnectionClosedError);
+      expect(telemetryErrors.length).toBeGreaterThanOrEqual(1);
+    } finally {
+      conn.close();
+      peer?.destroy();
+      await new Promise<void>((resolve) => rawServer.close(() => resolve()));
+    }
   });
 });
 

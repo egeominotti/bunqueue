@@ -2,121 +2,152 @@
  * Repro: a TCP wait without QueueEvents rejected with `Job <id> not found` for a job
  * that completed while it waited, when the job was removed on completion.
  *
- * Found through `postgres-public-api-extreme > resolves 256 remote waiters after a
- * removeOnComplete transaction`, which flaked under load. Each connection leases at
- * most 40 WaitJob hold slots, so with 64 waits per connection 24 waited for a slot and
- * learned of the outcome only from their scheduled GetState reads (about 1 s, then
- * 2 s ...). When the completion landed after the first hold window, a read could run
- * after `removeOnComplete` deleted the row: GetState answered `unknown` and the reader
- * settled the wait as missing, although the broker still held the result (a
- * PostgreSQL completion tombstone) and a WaitJob on that broker returned it. The two
- * read paths disagreed, so the outcome depended on which one ran first.
- *
- * A first read can also be served after the completion although the wait was sent
- * while the job ran (256 concurrent reads queue on four connections), so a reader
- * that finds no job now always asks WaitJob with a 0 ms hold, the broker's own
- * completion lookup, before it settles as missing. Memory and SQLite now retain the
- * result of a job removed on completion too, for a short, bounded time and in memory
- * only (`removedResults`), so the same lookup answers there; once that record is gone
- * the job settles as missing (repro-wait-real-outcome.test.ts and
- * repro-issue-155-removed-result-retention.test.ts cover both engines end to end).
+ * Verified against a REAL QueueManager + REAL createTcpServer + REAL TcpConnectionPool,
+ * using RealTcpFaultProxy solely to observe wire commands or hold long WaitJob polls /
+ * inject a transient Rate limit refusal while normal state reads and 0ms lookups hit the
+ * real broker.
  */
-import { describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, test } from 'bun:test';
+import { QueueManager } from '../src/application/queueManager';
+import { closeAllSharedPools } from '../src/client';
 import { waitJobUntilFinished } from '../src/client/jobWait';
 import { brokerReader } from '../src/client/job-wait/readers';
-import type { CommandTransport } from '../src/client/job-wait/types';
+import { TcpConnectionPool } from '../src/client/tcpPool';
+import { createTcpServer, type TcpServer } from '../src/infrastructure/server/tcp';
+import { RealTcpFaultProxy, type ProxyAction } from './support/real-tcp-fault-proxy';
 
-type Reply = Record<string, unknown>;
-
-interface FakeBroker extends CommandTransport {
-  /** The job's state as GetState reports it. */
-  state: string;
-  /** What the broker retains once the job is gone: a completion result, or nothing. */
-  retained: { result: unknown } | null;
-  readonly commands: string[];
+interface Fixture {
+  qm: QueueManager;
+  server: TcpServer;
+  proxy: RealTcpFaultProxy;
+  pool: TcpConnectionPool;
+  close(): void;
 }
 
-/** A broker whose WaitJob holds never complete: only reads can settle the wait. */
-function fakeBroker(state: string, retained: FakeBroker['retained']): FakeBroker {
-  const broker: FakeBroker = {
-    state,
-    retained,
-    commands: [],
-    async send(command: Record<string, unknown>): Promise<Reply> {
-      broker.commands.push(`${String(command.cmd)}:${String(command.timeout ?? '')}`);
-      if (command.cmd === 'GetState') return { ok: true, state: broker.state };
-      if (command.cmd === 'WaitJob' && command.timeout === 0) {
-        if (broker.state !== 'unknown') return { ok: true, completed: false };
-        return broker.retained
-          ? { ok: true, completed: true, result: broker.retained.result }
-          : { ok: false, error: 'Job not found' };
-      }
-      if (command.cmd === 'WaitJob') return await new Promise<Reply>(() => undefined);
-      return { ok: false, error: `unexpected ${String(command.cmd)}` };
+const fixtures: Fixture[] = [];
+
+function startFixture(
+  onRequest?: (cmd: string, payload: Record<string, unknown>) => ProxyAction
+): Fixture {
+  const qm = new QueueManager();
+  const server = createTcpServer(qm, { hostname: '127.0.0.1', port: 0 });
+  const proxy = new RealTcpFaultProxy({
+    upstreamPort: server.server.port,
+    onRequest: onRequest ? (cmd, payload) => onRequest(cmd, payload) : undefined,
+  });
+  const pool = new TcpConnectionPool({
+    host: '127.0.0.1',
+    port: proxy.port,
+    poolSize: 1,
+    pingInterval: 0,
+  });
+  const fixture: Fixture = {
+    qm,
+    server,
+    proxy,
+    pool,
+    close() {
+      pool.close();
+      proxy.stop();
+      server.stop();
+      qm.shutdown();
     },
   };
-  return broker;
+  fixtures.push(fixture);
+  return fixture;
 }
+
+afterEach(() => {
+  while (fixtures.length > 0) {
+    fixtures.pop()!.close();
+  }
+  closeAllSharedPools();
+});
 
 describe('a job removed on completion while a TCP wait reads it', () => {
   test('the reader returns the retained result for a job it saw before', async () => {
-    const broker = fakeBroker('active', { result: 77 });
-    const reader = brokerReader(broker, 'job-1');
+    const { qm, pool } = startFixture();
+    const job = await qm.push('wait-roc-q', { data: { n: 1 }, removeOnComplete: true });
+    await qm.pull('wait-roc-q');
+    const reader = brokerReader(pool, String(job.id));
 
     expect(await reader.read()).toBeNull();
-    broker.state = 'unknown';
+    await qm.ack(job.id, 77);
 
     expect(await reader.read()).toEqual({ value: 77 });
   });
 
   test('a wait without QueueEvents settles on the result, not on "not found"', async () => {
-    const broker = fakeBroker('active', { result: 77 });
-    const wait = waitJobUntilFinished({ tcp: broker }, 'job-2', null, 15_000);
-    await Bun.sleep(20);
-    // Completed and removed on completion while the wait holds without a reply.
-    broker.state = 'unknown';
+    // Hold long WaitJob polls on the wire so only the scheduled GetState + WaitJob(0) reads settle.
+    const { qm, pool } = startFixture((cmd, payload) =>
+      cmd === 'WaitJob' && payload.timeout !== 0 ? 'hold' : 'forward'
+    );
+    const job = await qm.push('wait-roc-q', { data: { n: 2 }, removeOnComplete: true });
+    await qm.pull('wait-roc-q');
 
-    // The scheduled read (about 1 s in) decides.
+    const wait = waitJobUntilFinished({ tcp: pool }, String(job.id), null, 15_000);
+    await Bun.sleep(20);
+    // Completed and removed on completion while the WaitJob hold stays pending.
+    await qm.ack(job.id, 77);
+
+    // The scheduled read (about 1 s in) decides using the real broker's retained result.
     expect(await wait).toBe(77);
   });
 
   test('a job removed without a retained completion still settles as missing', async () => {
-    const broker = fakeBroker('active', null);
-    const reader = brokerReader(broker, 'job-3');
+    const { qm, pool } = startFixture();
+    const job = await qm.push('wait-roc-q', { data: { n: 3 } });
+    const id = String(job.id);
+    const reader = brokerReader(pool, id);
 
     expect(await reader.read()).toBeNull();
-    broker.state = 'unknown';
+    await qm.cancel(job.id);
     const outcome = await reader.read();
 
     expect(outcome).toMatchObject({ missing: true });
-    expect((outcome as { error: Error }).error.message).toBe('Job job-3 not found');
+    expect((outcome as { error: Error }).error.message).toBe(`Job ${id} not found`);
   });
 
   test('a first read served after the completion settles on the retained result', async () => {
-    // The wait was sent while the job ran; its first GetState reached the broker late.
-    const broker = fakeBroker('unknown', { result: 77 });
+    const { qm, proxy, pool } = startFixture();
+    const job = await qm.push('wait-roc-q', { data: { n: 4 }, removeOnComplete: true });
+    await qm.pull('wait-roc-q');
+    await qm.ack(job.id, 77);
 
-    expect(await waitJobUntilFinished({ tcp: broker }, 'job-4', null, 15_000)).toBe(77);
-    expect(broker.commands).toEqual(['GetState:', 'WaitJob:0']);
+    proxy.commands.length = 0;
+    expect(await waitJobUntilFinished({ tcp: pool }, String(job.id), null, 15_000)).toBe(77);
+    expect(proxy.commands.map((c) => `${c.cmd}:${String(c.payload.timeout ?? '')}`)).toEqual([
+      'GetState:',
+      'WaitJob:0',
+    ]);
   });
 
   test('a job gone without a retained completion still settles as missing at once', async () => {
-    const broker = fakeBroker('unknown', null);
+    const { proxy, pool } = startFixture();
 
-    await expect(waitJobUntilFinished({ tcp: broker }, 'job-6', null, 15_000)).rejects.toThrow(
+    await expect(waitJobUntilFinished({ tcp: pool }, 'job-6', null, 15_000)).rejects.toThrow(
       'Job job-6 not found'
     );
-    expect(broker.commands).toEqual(['GetState:', 'WaitJob:0']);
+    expect(proxy.commands.map((c) => `${c.cmd}:${String(c.payload.timeout ?? '')}`)).toEqual([
+      'GetState:',
+      'WaitJob:0',
+    ]);
   });
 
   test('a transient refusal of the lookup is retried, not reported as missing', async () => {
-    const broker = fakeBroker('active', { result: 77 });
-    const reader = brokerReader(broker, 'job-5');
+    let refuseWaitJob = false;
+    const { qm, pool } = startFixture((cmd) =>
+      cmd === 'WaitJob' && refuseWaitJob
+        ? { reply: { ok: false, error: 'Rate limit exceeded' } }
+        : 'forward'
+    );
+    const job = await qm.push('wait-roc-q', { data: { n: 5 }, removeOnComplete: true });
+    await qm.pull('wait-roc-q');
+    const reader = brokerReader(pool, String(job.id));
+
     expect(await reader.read()).toBeNull();
-    broker.state = 'unknown';
-    const send = broker.send.bind(broker);
-    broker.send = async (command) =>
-      command.cmd === 'WaitJob' ? { ok: false, error: 'Rate limit exceeded' } : await send(command);
+    await qm.ack(job.id, 77);
+    refuseWaitJob = true;
 
     await expect(reader.read()).rejects.toThrow('Rate limit exceeded');
   });

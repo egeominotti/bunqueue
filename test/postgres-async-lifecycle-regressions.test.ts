@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, test } from 'bun:test';
+import type { SQL } from 'bun';
 import { PostgresQueueManager } from '../src/application/postgresQueueManager';
 import { PostgresQueueStore } from '../src/infrastructure/persistence/postgres';
 import { PostgresStartupEventBuffer } from '../src/application/postgres-queue-manager/startupEventBuffer';
@@ -9,6 +10,7 @@ import {
   pausePostgresEventStream,
   postgresManagerStore,
 } from './support/postgres-event-race';
+import { createPgError, wrapRealPgWithFaultProxy } from './support/real-pg-fault-proxy';
 
 const postgresUrl = Bun.env.BUNQUEUE_TEST_POSTGRES_URL;
 const namespaces: string[] = [];
@@ -36,6 +38,7 @@ describe('PostgreSQL asynchronous lifecycle regressions', () => {
     async () => {
       const value = namespace('client-release');
       const broker = manager(value, 'client-release');
+      let origSql: SQL | null = null;
       try {
         await broker.waitUntilReady();
         const ids = await broker.pushBatch('release', [
@@ -46,18 +49,30 @@ describe('PostgreSQL asynchronous lifecycle regressions', () => {
         for (const id of ids) broker.registerClientJob('client', id);
 
         const store = postgresManagerStore(broker);
-        const releaseClientLease = store.releaseClientLease.bind(store);
+        origSql = store.context.sql;
         let attempts = 0;
-        store.releaseClientLease = async (id, token) => {
-          attempts++;
-          if (attempts === 1) throw new Error('injected transient release failure');
-          return await releaseClientLease(id, token);
-        };
+        store.context.sql = wrapRealPgWithFaultProxy(origSql, {
+          onQuery: (sqlText) => {
+            if (
+              sqlText.includes('UPDATE bunqueue_jobs') &&
+              sqlText.includes('lease_renewals = 0')
+            ) {
+              attempts++;
+              if (attempts === 1) {
+                return { throwError: createPgError('injected transient release failure', '08006') };
+              }
+            }
+            return 'forward';
+          },
+        }).sql;
 
         expect(await releaseClientJobsWithRetry(broker, 'client', 3)).toBe(2);
-        store.releaseClientLease = releaseClientLease;
+        store.context.sql = origSql;
+        origSql = null;
+        expect(attempts).toBe(3);
         expect(await store.list('release', { states: ['active'], limit: 100 })).toHaveLength(0);
       } finally {
+        if (origSql) postgresManagerStore(broker).context.sql = origSql;
         await broker.shutdownPostgres();
       }
     }

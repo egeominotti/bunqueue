@@ -1,55 +1,22 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { Queue, shutdownManager } from '../src/client';
 import { BatchExecution } from '../src/client/worker/batchExecution';
 import type { FlowJobData, Job } from '../src/client/types';
 
-function makeJob(id: string, value: number): Job<{ value: number } & FlowJobData> {
-  return {
-    id,
-    name: 'batch-item',
-    data: { value },
-    queueName: 'batch-q',
-    attemptsMade: 0,
-    timestamp: Date.now(),
-    progress: 0,
-    updateProgress: async () => {},
-    log: async () => {},
-    getState: async () => 'active',
-    remove: async () => {},
-    retry: async () => {},
-    getChildrenValues: async () => ({}),
-    updateData: async () => {},
-    promote: async () => {},
-    changeDelay: async () => {},
-    changePriority: async () => {},
-    extendLock: async () => 0,
-    clearLogs: async () => {},
-    getDependencies: async () => ({ processed: {}, unprocessed: [] }),
-    getDependenciesCount: async () => ({ processed: 0, unprocessed: 0 }),
-    moveToCompleted: async () => null,
-    moveToFailed: async () => {},
-    moveToWait: async () => false,
-    moveToDelayed: async () => {},
-    moveToWaitingChildren: async () => false,
-    waitUntilFinished: async () => undefined,
-    discard: () => {},
-    getFailedChildrenValues: async () => ({}),
-    getIgnoredChildrenFailures: async () => ({}),
-    removeChildDependency: async () => false,
-    removeDeduplicationKey: async () => false,
-    removeUnprocessedChildren: async () => {},
-    isWaiting: async () => false,
-    isActive: async () => true,
-    isDelayed: async () => false,
-    isCompleted: async () => false,
-    isFailed: async () => false,
-    isWaitingChildren: async () => false,
-    asJSON: () => ({}) as ReturnType<Job['asJSON']>,
-    opts: {},
-  } as unknown as Job<{ value: number } & FlowJobData>;
-}
+type BatchTestData = { value: number } & FlowJobData;
 
 const origWithResolvers = Promise.withResolvers;
 const origAbortSignalAny = AbortSignal.any;
+let queue: Queue<BatchTestData>;
+
+function makeRealJob(value: number): Promise<Job<BatchTestData>> {
+  return queue.add('batch-item', { value });
+}
+
+beforeEach(() => {
+  queue = new Queue<BatchTestData>('batch-node20-q', { embedded: true });
+  queue.obliterate();
+});
 
 afterEach(() => {
   Object.defineProperty(Promise, 'withResolvers', {
@@ -62,10 +29,13 @@ afterEach(() => {
     configurable: true,
     writable: true,
   });
+  queue.close();
+  shutdownManager();
 });
 
 describe('BatchExecution Node.js 20 compatibility (W1-1)', () => {
   test('works when Promise.withResolvers is unavailable (Node 20)', async () => {
+    const [j1, j2] = await Promise.all([makeRealJob(10), makeRealJob(32)]);
     Object.defineProperty(Promise, 'withResolvers', {
       value: undefined,
       configurable: true,
@@ -79,12 +49,13 @@ describe('BatchExecution Node.js 20 compatibility (W1-1)', () => {
 
     const h0 = batch.handler(0);
     const h1 = batch.handler(1);
-    const [r0, r1] = await Promise.all([h0(makeJob('1', 10)), h1(makeJob('2', 32))]);
+    const [r0, r1] = await Promise.all([h0(j1), h1(j2)]);
     expect(r0).toBe(42);
     expect(r1).toBe(42);
   });
 
   test('works and propagates aborts with cleanup when AbortSignal.any is unavailable (Node 20.0-20.2)', async () => {
+    const [j1, j2] = await Promise.all([makeRealJob(1), makeRealJob(2)]);
     Object.defineProperty(AbortSignal, 'any', {
       value: undefined,
       configurable: true,
@@ -107,10 +78,7 @@ describe('BatchExecution Node.js 20 compatibility (W1-1)', () => {
 
     const h0 = batch.handler(0);
     const h1 = batch.handler(1);
-    const p = Promise.all([
-      h0(makeJob('1', 1), { signal: c0.signal }),
-      h1(makeJob('2', 2), { signal: c1.signal }),
-    ]);
+    const p = Promise.all([h0(j1, { signal: c0.signal }), h1(j2, { signal: c1.signal })]);
 
     await Bun.sleep(10);
     expect(observedSignal).toBeDefined();
@@ -128,6 +96,7 @@ describe('BatchExecution Node.js 20 compatibility (W1-1)', () => {
   });
 
   test('fallback immediately aborts when an input signal is already aborted', async () => {
+    const [j1, j2] = await Promise.all([makeRealJob(1), makeRealJob(2)]);
     Object.defineProperty(AbortSignal, 'any', {
       value: undefined,
       configurable: true,
@@ -149,8 +118,8 @@ describe('BatchExecution Node.js 20 compatibility (W1-1)', () => {
 
     await expect(
       Promise.all([
-        batch.handler(0)(makeJob('1', 1), { signal: c0.signal }),
-        batch.handler(1)(makeJob('2', 2), { signal: c1.signal }),
+        batch.handler(0)(j1, { signal: c0.signal }),
+        batch.handler(1)(j2, { signal: c1.signal }),
       ])
     ).rejects.toBe(preReason);
     expect(seenAborted).toBe(true);

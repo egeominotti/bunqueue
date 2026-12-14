@@ -66,7 +66,7 @@
       "description": "In CI run 48862079651 (commit 274d8d3e, attempt 1 failed PostgreSQL 19.0 Integration Tests; attempt 2 GREEN), test/repro-postgres-parity-block5.test.ts:274 timed out waiting for raceSeen.length >= 2 because all 12 Promise.all(raceQ.add(...)) pushes raced ahead of raceW pulling the first job, collapsing into 1 waiting job instead of hitting active keepLastIfActive. Synchronize job 1 active state before firing the concurrent batch.",
       "dependencies": [],
       "status": "not-started",
-      "evidence": "",
+      "evidence": "Observed again 2026-12-14 in CI workflow_dispatch run https://github.com/egeominotti/bunqueue/actions/runs/49203862843 attempt 1 (PostgreSQL 17.x cluster, test/repro-postgres-parity-block5.test.ts:274); passed on attempt 2 rerun.",
       "issue": null
     },
     {
@@ -174,6 +174,15 @@
       "status": "done",
       "branch": "fix-ci-delivery-accounting",
       "evidence": "2026-11-14 completed; base42225c31, branchfix-ci-delivery-accounting, implementation bca26a94. Real SQLite RED with original default backoff/waits/drain: all100IDs49completed+51delayed, old>=50 fails49; strict conservation GREEN. Read-clock boundary RED expected1got0, fixed by independent retry deadlines; missing-job mutation rejected. All18original race paths/options retained,17other bodies token-identical; final native family21/0/564, focused Linux17/0/559. Real PG17 row-lock RED proves applied Progress-failure retry token0/attempt0 -> newtoken/attempt1, result14/log1, durablefailed1/completed1, then oldonce1fails2. Strict checker21cases (19negative/2positive). FINAL owned-Linux PG16.16/17.12/18.7 each571pass/0fail/1opt-insoakskip,572tests126files. Artifacts artifacts/ci-delivery-accounting/. Historical CI43559077874 cause remains unclassified; no runtime/lease/SDK changes. Full bun run test:sandbox PASS on treee2c50d5737b2dff3d2efc2c4ad3e96318cb54a4a: unit11931/0/404,TCP553/0(69suites),embedded349/0(43),0errors/anomalies/OOM,423validsamples,6.79min; artifacts/test-sandbox/2026-11-14T10-45-13.122Z/. Fresh native Ubuntu24.04.5arm64 Machine gate PASS same tree: Bun1.4.4+38afee6c8,4CPU/16GiB,unit12062/0/404,TCP553/0,embedded349/0,tinyfs9/0,type890+2163/format2373,15m40s,matching snapshot/logs copied/Machine deleted; artifacts/machines/20261114T104513Z/manifest.md. ./init.sh green11s. Model/SDK standalone gates not triggered (tests/docs/state only; model runs inside unit gate). CI43588585824 attempt1 on implementation bca26a9408cea04e443808f8af12351e67ae149a GREEN (ci-watch.sh exit0): https://github.com/egeominotti/bunqueue/actions/runs/43588585824 ;26successful jobs/9expected skips,unit12066/0/400,TCP553/0,embedded349/0,PG16/17/18.6 each571/0/1;all SDK/type/format/docs jobs passed. Artifacts artifacts/ci-delivery-accounting/source-ci-*.log/json. Pre-commit and separate pre-push skeptic PASS on exact implementation tree6a934451d7d247f8fe137170994875d455b65c82. Post-gate source delta6a934451 changes only changelog/state, gate-delta.sh exit3;408/0 readers,259 release posts and64 docs assets checked;latest init green9s. This final state-record commit and authorized PR192 integration follow without executable changes.",
+      "issue": null
+    },
+    {
+      "id": "ci-npm-publish-transitive-skip-when-rebuild-docker-false",
+      "name": "Fix GitHub Actions transitive skip of Publish bunqueue to npm when rebuild_docker=false",
+      "description": "Observed live on 2026-12-14 in CI workflow_dispatch run 49202813297 (commit 435384ce, npm_version=2.9.32, rebuild_docker=false): Pack bunqueue for npm ran and succeeded (with !cancelled() in its if:), but Publish bunqueue to npm (needs: [version-gate, npm-pack]) was skipped because its if: lacked !cancelled() and GitHub Actions evaluates implicit success() transitively across skipped ancestors build/docker. Add !cancelled() and needs.version-gate.result == 'success' to the npm job if: and add a failing-first contract test in test/npm-publication-workflow.test.ts.",
+      "dependencies": [],
+      "status": "not-started",
+      "evidence": "Observed 2026-12-14 on https://github.com/egeominotti/bunqueue/actions/runs/49202813297 (Pack bunqueue for npm succeeded, Publish bunqueue to npm skipped). Workaround rebuild_docker=true succeeded in run 49203862843.",
       "issue": null
     },
     {
@@ -494,12 +503,35 @@
       "issue": null
     },
     {
+      "id": "eliminate-all-mocks-real-tests",
+      "name": "Eliminate all mocks across codebase and enforce real-code-only testing permanently",
+      "description": "User-requested zero-mock campaign across test/, src/, and all 4 official SDKs (sdk/{typescript,python,go,rust}/): eliminate all 209 verified Category A mocks/stubs/fakes of bunqueue components (fake QueueManager/Shard/HandlerContext/WsHandler, fake TcpClient/TcpConnectionPool/CLI socket, scripted raw-TCP fake brokers, fake SandboxedWorker/Bunqueue/Queue/Worker/Job, fake SQLite WriteBuffer/BatchInsertManager, fake PostgreSQL SQL/TransactionSQL/PostgresQueueManager/WorkflowStore, in-memory S3Client stubs migrated to real Bun.S3Client over local HTTP Bun.serve, and mockTcpScopeIds test accommodation in src/client/queue/helpers.ts), eliminate bun:test mock() imports, codify the permanent Zero-Mock Policy across CLAUDE.md, AGENTS.md, sdk/CLAUDE.md, docs/testing.md, and skeptic profiles, and enforce it fail-closed with test/zero-mocks-policy.test.ts.",
+      "dependencies": [
+        "release-2.9.32",
+        "release-sdk-ts-0.2.8"
+      ],
+      "status": "in-progress",
+      "branch": "feat-zero-mocks-real-tests",
+      "evidence": "2026-12-14 on branch feat-zero-mocks-real-tests (base 435384ce), gated tree b22071149e28b6f0766ed170571de92c5b2222f6 (post-gate delta state-only verified via gate-delta.sh exit 3; independent repo-wide auditor verdict PASS: 0 Category A violations across src/, test/, sdk/{typescript,python,go,rust}/, scripts/, bench/, examples/; 320+ files migrated to real code across Waves 0-5 plus all Pre-Commit Skeptic R1 harness/guard remediations; retired fake-worker-broker.ts, job-proxy-doubles.ts, sandboxed-timers-support.ts, worker_fakes.py; removed production test seams mockTcpScopeIds and settle_ack_with_flusher; codified Zero-Mock Policy across CLAUDE.md, AGENTS.md, sdk/CLAUDE.md, docs/testing.md, skeptic profiles, and fail-closed test/zero-mocks-policy.test.ts; recorded 3 real production bugs exposed by removing mocks as not-started items go-sdk-worker-close-interrupts-pullb-before-drain, tcp-client-release-retry-drops-client-on-lock-timeout, tcp-client-tls-noverify-and-auth-close-rejects-queued): bun run test:sandbox PASS in 5.09 min with 0 anomalies (unit 12888/0/649, tcp 553/0/0, embedded 349/0/0; artifacts/test-sandbox/2026-12-14T12-49-20.090Z/summary.md), bun run test:sandbox:sdk PASS in 6.19 min with 0 anomalies and 0 survivors (typescript 1246/0/0, python 366/0/0, go 230/0/1, rust 213/0/1; SQLite & PG 26/26 CONFORMANT; artifacts/test-sandbox-sdk/2026-12-14T12-54-48.196Z/summary.md), Proxmox Debian 13 KVM VM (proxmox-gate.sh exit 0 in 9m11s, artifacts/machines/20261214T124935Z/manifest.md, vmid=240 destroyed+purged rc=0: unit 13174/0/649 across 1373 files, tcp 69/69 553/553, embedded 43/43 349/349, typecheck 1073+2627 clean, format 2823 clean, tinyfs 9/0), bun run test:model PASS (12/0, 98,766 expects), real PG 19.0 full suite PASS (837/0/1 across 197 files on 1136f225 + 181/0 across all 36 real-pg-fault-proxy files and .simple() probe on b2207114), check:client-parity (544 modules, 0 diffs), ./init.sh GREEN; Pre-Commit Code Skeptic R2 PASS (0 SEVERE, 0 MEDIUM). Ready for user commit/push authorization and CI green.",
+      "issue": null
+    },
+    {
       "id": "go-sdk-postgres-conformance-c01-timeout-flake",
       "name": "CI Official SDKs / Go 1.26.10 PostgreSQL conformance C01 timeout flake",
       "description": "Reproduce first against PostgreSQL 19.0 under CI runner load: observed on 2026-12-05 in CI run 47557675034 attempt 1 (Official SDKs / Go 1.26.10, commit 9d1a4cec): after SQLite conformance passed 18/18, the PostgreSQL conformance phase failed C01 ('Hello protocol v3 and separate-job-name match the server: verification call timed out') followed by connection refused on C02-C17. Passed on attempt 2 rerun (ci-watch.sh exit 3). Reproduce the broker readiness / verification call timeout under load before fixing.",
       "dependencies": [],
       "status": "not-started",
       "evidence": "Observed 2026-12-05 in CI run https://github.com/egeominotti/bunqueue/actions/runs/47557675034 attempt 1 (Official SDKs / Go 1.26.10, Backend: PostgreSQL C01 timeout); passed on attempt 2 rerun (ci-watch.sh exit 3).",
+      "issue": null
+    },
+    {
+      "id": "go-sdk-worker-close-interrupts-pullb-before-drain",
+      "name": "Keep Go SDK Worker PULLB socket open while draining in-flight deliveries during graceful Close()",
+      "description": "Uncovered during zero-mock Wave 3C when replacing fakeBroker with a real broker: in sdk/go/worker.go:252,272-275, Worker.Close() calls w.Stop() before w.inFlight.Wait(), and Stop() unconditionally calls w.Connection.interrupt() which closes the PULLB TCP socket immediately. Because src/infrastructure/server/handlers/pull.ts:171 tracks pulled jobs on the PULLB clientId and src/application/clientTracking.ts:30-34 releases any active delivery with lock.renewalCount === 0 on socket close, calling Worker.Close() before the first heartbeat renewal completes causes the real broker to immediately requeue the draining job instead of keeping it leased. Reproduce first against a real broker, then keep the PULLB connection open (or finish drain before interrupting) during graceful Close().",
+      "dependencies": [],
+      "status": "not-started",
+      "branch": null,
+      "evidence": "Verified 2026-12-14 at sdk/go/worker.go:252,272-275, src/infrastructure/server/handlers/pull.ts:171, src/infrastructure/server/tcp/connections.ts:149, and src/application/clientTracking.ts:30-34 during eliminate-all-mocks-real-tests.",
       "issue": null
     },
     {
@@ -896,7 +928,7 @@
       "description": "Reproduce first against PostgreSQL 17 under parallel=3 contention: observed on 2026-12-04 in CI run 47422548694 attempt 1 (PostgreSQL 17.x Integration Tests, commit 75738341): test/postgres-core-transaction-retry.test.ts:160 ('retries a rolled-back batch claim exactly once') received outcome.status === 'rejected' (expected 'fulfilled') after throughCommitLock() held the event-commit advisory lock for Bun.sleep(150) while lockTimeoutMs was 100 (2 attempts; jitter past 200ms causes both attempts to hit 55P03 before unlock). Passed on attempt 2 rerun (job 145357540510) and on PostgreSQL 18.6 and 19.0 in attempt 1. Reproduce with a stress loop under load, then synchronize unlock deterministically with the first rollback/retry attempt instead of fixed Bun.sleep(150).",
       "dependencies": [],
       "status": "not-started",
-      "evidence": "Observed 2026-12-04 in CI run https://github.com/egeominotti/bunqueue/actions/runs/47422548694 attempt 1 (PostgreSQL 17.x Integration Tests, test/postgres-core-transaction-retry.test.ts:160); passed on attempt 2 rerun (job 145357540510, ci-watch.sh exit 3, 26/26 non-skipped jobs green, 9 release jobs skipped). Observed again 2026-12-05 in CI run https://github.com/egeominotti/bunqueue/actions/runs/47557675034 attempt 1 (PostgreSQL 18.6 Integration Tests, retries a rolled-back single completion / terminal failure, 55P03 lock timeout under parallel=4); passed on attempt 2 rerun (ci-watch.sh exit 3). Observed again 2026-12-06 in CI run https://github.com/egeominotti/bunqueue/actions/runs/47654067520 attempt 1 (PostgreSQL 17.x Integration Tests, commit 15aa4a52, test/postgres-core-transaction-retry.test.ts:131 'retries a rolled-back atomic flow exactly once'); passed on attempt 2 rerun (ci-watch.sh exit 3).",
+      "evidence": "Observed 2026-12-04 in CI run https://github.com/egeominotti/bunqueue/actions/runs/47422548694 attempt 1 (PostgreSQL 17.x Integration Tests, test/postgres-core-transaction-retry.test.ts:160); passed on attempt 2 rerun (job 145357540510, ci-watch.sh exit 3, 26/26 non-skipped jobs green, 9 release jobs skipped). Observed again 2026-12-05 in CI run https://github.com/egeominotti/bunqueue/actions/runs/47557675034 attempt 1 (PostgreSQL 18.6 Integration Tests, retries a rolled-back single completion / terminal failure, 55P03 lock timeout under parallel=4); passed on attempt 2 rerun (ci-watch.sh exit 3). Observed again 2026-12-06 in CI run https://github.com/egeominotti/bunqueue/actions/runs/47654067520 attempt 1 (PostgreSQL 17.x Integration Tests, commit 15aa4a52, test/postgres-core-transaction-retry.test.ts:131 'retries a rolled-back atomic flow exactly once'); passed on attempt 2 rerun (ci-watch.sh exit 3). Observed again 2026-12-14 in CI run https://github.com/egeominotti/bunqueue/actions/runs/49201600946 attempt 1 (PostgreSQL 18.6 parallel, commit 435384ce, test/postgres-core-transaction-retry.test.ts:144 'retries a rolled-back batch claim exactly once'); passed on attempt 2 rerun (ci-watch.sh exit 3).",
       "issue": null
     },
     {
@@ -942,6 +974,15 @@
       "dependencies": [],
       "status": "not-started",
       "evidence": "Observed 2026-12-04 in CI run https://github.com/egeominotti/bunqueue/actions/runs/47374851348 attempt 1 (PostgreSQL 18.6 Integration Tests, job 145187268823, parallel batch 510/1, sqlState 55P03); passed on attempt 2 rerun (ci-watch.sh exit 3, 26/26 non-skipped jobs green, 9 release jobs skipped) and locally on PG 17.12 (13,094 expects) and PG 18.6 (13,167 expects, 634/0/1 each).",
+      "issue": null
+    },
+    {
+      "id": "postgres-public-api-extreme-collision-storm-ci-flake",
+      "name": "CI PostgreSQL 19.0 cluster Storage unavailable flake in test/postgres-public-api-extreme.test.ts",
+      "description": "Reproduce first against PostgreSQL 19.0 under cluster batch contention: observed on 2026-12-14 in CI workflow_dispatch run 49202813297 attempt 1 (PostgreSQL 19.0 cluster, commit 435384ce): test/postgres-public-api-extreme.test.ts:75 ('linearizes a 256-request custom-ID collision storm across four brokers') threw 'Storage unavailable'. Passed on attempt 2 rerun and on the same commit in run 49201600946.",
+      "dependencies": [],
+      "status": "not-started",
+      "evidence": "Observed 2026-12-14 in CI run https://github.com/egeominotti/bunqueue/actions/runs/49202813297 attempt 1 (PostgreSQL 19.0 cluster, test/postgres-public-api-extreme.test.ts:75); passed on attempt 2 rerun.",
       "issue": null
     },
     {
@@ -1198,9 +1239,9 @@
         "perf-ci-20-runner-wave-scheduling",
         "release-2.9.31"
       ],
-      "status": "in-progress",
+      "status": "done",
       "branch": "release-2.9.32",
-      "evidence": "GATED 2026-12-14, base 80d2227c, branch release-2.9.32, frozen gated tree a0e7eea7ced0c1d47b6c42e20a94273c2fe73838 (post-gate state-only delta feature_list.json + progress.md, gate-delta.sh exit 3): Bumped package.json to 2.9.32 and sdk/typescript/{package.json,src/index.ts,src/legacy.ts} to 0.2.8, aligned 6 pinned Docker tag docs (test/docs-docker-tags-version.test.ts 2/2 PASS), HomeHero.astro, HomeKubernetes.astro, and docs/public/llms.txt, regenerated docs:api (BROKEN_DEFINED_IN=0, check:docs-data OK), dated changelogs with code-audited Upgrade notes, and wrote docs/src/content/docs/blog/bunqueue-v2-9-32.md (generate-release-posts.ts --check 269 OK, Astro 375 pages + validate:discovery OK, 0 em/en dashes). All 3 candidate gates PASS on frozen tree a0e7eea7ced0c1d47b6c42e20a94273c2fe73838: (1) bun run test:sandbox PASS in 5.20 min (unit 12,987/0/571, tcp 553/0/0, embedded 349/0/0, anomalies none; artifacts/test-sandbox/2026-12-14T02-31-26.755Z/summary.md); (2) bun run test:sandbox:sdk PASS in 6.06 min (typescript 1,245/0/0 incl. all 7 sdk:certify cells + Node 20 + 26/26 SQLite & PG 19 conformance, python 366/0/0, go 230/0/1, rust 213/0/1, anomalies none across all 4 SDKs, 0 survivors; artifacts/test-sandbox-sdk/2026-12-14T02-36-51.472Z/summary.md); (3) fresh Proxmox Debian 13 KVM VM proxmox-gate.sh exit 0 in 9m8s (unit 13,272/0/571, tcp 553/553, embedded 349/349, typecheck 1,073+2,619, format 2,815, tinyfs 9/0, vmid 240 destroyed+purged rc=0; artifacts/machines/20261214T023127Z/manifest.md). Remediated all Pre-Commit Release Skeptic R1 findings; proceeding to Pre-Commit Release Skeptic R2, commit, FF-merge to main, Pre-Push Skeptic, push main, CI release verification, and npm OIDC dispatches for bunqueue-client@0.2.8 and bunqueue@2.9.32.",
+      "evidence": "Published 2026-12-14: commit 435384ceaf84bfb933cdd6abec40a1f71c03a7cc, tag refs/tags/v2.9.32 -> 435384ce (7 commits since v2.9.31, frozen gated tree a0e7eea7ced0c1d47b6c42e20a94273c2fe73838, post-gate state-only delta to c2bfab7e43bb510b176bc0b9cba112ef0cc5d13e gate-delta.sh exit 3). Pre-Commit Release Skeptic R2 PASS & Pre-Push Release Skeptic PASS. Candidate gates PASS on a0e7eea7: bun run test:sandbox PASS (5.20 min, unit 12,987/0/571, tcp 553/0/0, embedded 349/0/0, anomalies none; artifacts/test-sandbox/2026-12-14T02-31-26.755Z/summary.md); bun run test:sandbox:sdk PASS (6.06 min, ts 1,245/0/0 incl. 7/7 sdk:certify cells + Node 20 + 26/26 SQLite/PG conformance, py 366/0/0, go 230/0/1, rust 213/0/1, anomalies none, 0 survivors; artifacts/test-sandbox-sdk/2026-12-14T02-36-51.472Z/summary.md); fresh Proxmox Debian 13 KVM VM proxmox-gate.sh exit 0 (9m8s, unit 13,272/0/571, tcp 553/553, embedded 349/349, typecheck 1,073+2,619, format 2,815, tinyfs 9/0, vmid 240 destroyed+purged rc=0; artifacts/machines/20261214T023127Z/manifest.md). CI push release run 49201600946 attempt 2 GREEN (https://github.com/egeominotti/bunqueue/actions/runs/49201600946; attempt-1 PG18.6 flake tracked as postgres-core-transaction-retry-claim-lock-flake): GitHub Release v2.9.32 live (11 assets), GHCR & Docker Hub multi-arch amd64+arm64 live (sha256:85affe3f3dccf9c4dee202f206a1bb1311715566ebad6ab1a32ad6a436a26a28 + SBOM/attestations), Homebrew Tap live. npm workflow_dispatch run 49203862843 attempt 2 GREEN (https://github.com/egeominotti/bunqueue/actions/runs/49203862843; attempt-1 PG17 flake tracked as block5-pg-keep-last-if-active-test-race; prior run 49202813297 npm transitive skip tracked as ci-npm-publish-transitive-skip-when-rebuild-docker-false and PG19 flake as postgres-public-api-extreme-collision-storm-ci-flake): live verified https://registry.npmjs.org/bunqueue/2.9.32 HTTP 200 OK, latest=2.9.32, dependencies=null, 372 files, 3,325,297 B unpacked, shasum 5fcda707dd95d1f394f91fa9afceaae5e47618d7, SLSA OIDC provenance https://search.sigstore.dev/?logIndex=4393860837. Step 7 releaseMeta.json refreshed (269 versions, 200 tagged).",
       "issue": null
     },
     {
@@ -1235,9 +1276,9 @@
         "bunqueue-client-full-certification-profiling",
         "release-sdk-ts-0.2.7"
       ],
-      "status": "not-started",
+      "status": "done",
       "branch": "release-2.9.32",
-      "evidence": "",
+      "evidence": "Published 2026-12-14: commit 435384ceaf84bfb933cdd6abec40a1f71c03a7cc, tag refs/tags/sdk-ts-v0.2.8 -> 435384ce, sdk-release.yml run 49202808478 attempt 1 GREEN (https://github.com/egeominotti/bunqueue/actions/runs/49202808478). Live verified https://registry.npmjs.org/bunqueue-client/0.2.8 HTTP 200 OK, latest=0.2.8, dependencies=null, 630 files, 2,514,075 B unpacked, shasum 9933e3672abaa4dc5ca823cd4ead41c05c176733, SLSA OIDC provenance https://search.sigstore.dev/?logIndex=4393859876. Pre-publish gates shared with release-2.9.32 on frozen tree a0e7eea7 (bun run test:sandbox & bun run test:sandbox:sdk PASS).",
       "issue": null
     },
     {
@@ -1481,6 +1522,26 @@
       "status": "not-started",
       "branch": null,
       "evidence": "",
+      "issue": null
+    },
+    {
+      "id": "tcp-client-release-retry-drops-client-on-lock-timeout",
+      "name": "Preserve clientJobs tracking across LockTimeoutError retries so TCP disconnect forceReleaseClientJobs fallback runs",
+      "description": "Uncovered during zero-mock Wave 5A when replacing QueueManager.releaseClientJobs mock with real shard RWLock contention: in src/application/clientTracking.ts:45-50,124-130, when releaseClientJobs() throws LockTimeoutError on attempt 0, its finally block calls dropClient(clientId, ctx) and deletes ctx.clientJobs. Consequently, attempt 1 of releaseClientJobsWithRetry() in src/infrastructure/server/tcp/clientRelease.ts:10-17 sees !jobs and returns 0 without throwing, so the .catch(() => forceReleaseClientJobs(clientId)) fallback in src/infrastructure/server/tcp/connections.ts:149-157 is never reached (leaving locked jobs to wait for full stall timeout). Reproduce first with real shard lock contention, then preserve unreleased job IDs in clientJobs on LockTimeoutError until retry succeeds or forceReleaseClientJobs clears them.",
+      "dependencies": [],
+      "status": "not-started",
+      "branch": null,
+      "evidence": "Verified 2026-12-14 at src/application/clientTracking.ts:45-50,124-130, src/infrastructure/server/tcp/clientRelease.ts:10-17, and src/infrastructure/server/tcp/connections.ts:149-157 during eliminate-all-mocks-real-tests.",
+      "issue": null
+    },
+    {
+      "id": "tcp-client-tls-noverify-and-auth-close-rejects-queued",
+      "name": "Fail closed on TLS transport EOF when rejectUnauthorized=false and avoid rejecting queued commands on socket close during Auth",
+      "description": "Uncovered on Linux Docker during eliminate-all-mocks-real-tests when replacing ImmediateCloseTcpClient with a real TCP drop proxy: (1) in src/client/tcp/transport.ts:213-224, when tls.rejectUnauthorized is false (verifyTls=false), Linux BoringSSL firing handshake(socket, false, null) on an early TCP reset skips the verifyTls guard and resolves maybeResolveOpen() on a dead socket; (2) in src/client/tcp/runtime/connectivity.ts:133-146, established is set true before await this.authenticate(), so a socket close during Auth invokes handleClose() -> commands.rejectAll('Connection lost'), rejecting queued user commands instead of letting autoReconnect retry. Reproduce first on Linux with a real drop proxy, then gate handshake transport failure (!success && !authorizationError) independently of verifyTls and isolate auth-phase close from rejecting queued commands when autoReconnect is active.",
+      "dependencies": [],
+      "status": "not-started",
+      "branch": null,
+      "evidence": "Verified 2026-12-14 on Linux Docker (artifacts/test-sandbox/2026-12-14T11-38-26.138Z/unit.log:3026-3038) at src/client/tcp/transport.ts:213-224 and src/client/tcp/runtime/connectivity.ts:133-146.",
       "issue": null
     },
     {

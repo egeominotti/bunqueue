@@ -12,6 +12,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { QueueManager } from '../src/application/queueManager';
 import type { JobId } from '../src/domain/types/job';
+import {
+  installSqliteFullJobsTrigger,
+  removeSqliteFullJobsTrigger,
+} from './support/real-sqlite-fault';
 
 const QUEUE = 'release-persistence';
 const CLIENT = 'client-1';
@@ -91,21 +95,19 @@ describe('client disconnect release persistence', () => {
 
   test('a job still in the write buffer is inserted with its released state', async () => {
     const qm = open();
-    // Hold the buffer: no flush may run until the release has happened, so the
-    // insert carries whatever state the buffered job has by then.
-    const storage = (qm as unknown as { storage: object }).storage;
-    const buffer = (storage as { writeBuffer: Record<string, () => unknown> }).writeBuffer;
-    const flushIfReady = buffer.flushIfReady;
-    const flushBestEffort = buffer.flushBestEffort;
-    buffer.flushIfReady = () => 0;
-    buffer.flushBestEffort = () => undefined;
+    // Hold the job in the real WriteBuffer via a genuine transient SQLITE_FULL fault on `jobs`
+    // inserts until the release has happened, so the flushed insert carries the released state.
+    const db = (qm as unknown as { storage: { db: Database } }).storage.db;
+    installSqliteFullJobsTrigger(db);
+    let pushed;
+    try {
+      pushed = await qm.push(QUEUE, { data: {}, maxAttempts: 1 });
+      await pullAndRelease(qm, pushed.id);
+      expect(row(pushed.id)).toBeNull();
+    } finally {
+      removeSqliteFullJobsTrigger(db);
+    }
 
-    const pushed = await qm.push(QUEUE, { data: {}, maxAttempts: 1 });
-    await pullAndRelease(qm, pushed.id);
-    expect(row(pushed.id)).toBeNull();
-
-    buffer.flushIfReady = flushIfReady;
-    buffer.flushBestEffort = flushBestEffort;
     const next = restart();
     expect(await next.getJobState(pushed.id)).toBe('waiting');
     expect((await next.getJob(pushed.id))?.attempts).toBe(0);

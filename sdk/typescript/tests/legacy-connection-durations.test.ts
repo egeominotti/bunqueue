@@ -14,6 +14,8 @@ import { Connection } from '../src/connection.js';
 import { ConnectionPool } from '../src/connection-pool.js';
 import { CommandTimeoutError, ConnectionClosedError } from '../src/errors.js';
 import { Queue } from '../src/queue.js';
+import type { PulledJobsResponse } from '../src/responses.js';
+import { getSharedBrokerPort, startRealTcpProxy, uniqueQueue } from './real-tcp-proxy.js';
 
 const BEYOND_TIMER_LIMIT = 2 ** 31 + 1_000;
 
@@ -179,40 +181,70 @@ describe('legacy ConnectionPool and Queue options', () => {
 });
 
 describe('legacy Queue.waitForJob ttl', () => {
-  function recordingQueue() {
-    const calls: Array<{ command: Record<string, unknown>; timeoutMs?: number }> = [];
-    const connection = {
-      async call(command: Record<string, unknown>, timeoutMs?: number) {
-        calls.push({ command, timeoutMs });
-        return command.cmd === 'WaitJob'
-          ? { ok: true, completed: true, result: 'done' }
-          : { ok: true };
+  async function setupCompletedJobs(count: number) {
+    const brokerPort = await getSharedBrokerPort();
+    const queueName = uniqueQueue('wait-ttl');
+    const proxy = await startRealTcpProxy({ upstreamPort: brokerPort });
+    const setupQueue = new Queue(queueName, { host: '127.0.0.1', port: brokerPort });
+    const helperConn = new Connection({ host: '127.0.0.1', port: brokerPort });
+    const queue = new Queue(queueName, { host: '127.0.0.1', port: proxy.port });
+
+    const created = await setupQueue.addBulk(
+      Array.from({ length: count }, (_, i) => ({ name: `j-${i}`, data: { i } }))
+    );
+    const pulled = await helperConn.call<PulledJobsResponse>({
+      cmd: 'PULLB',
+      queue: queueName,
+      count,
+      owner: 'wait-ttl-owner',
+      timeout: 2000,
+    });
+    await helperConn.call({
+      cmd: 'ACKB',
+      ids: (pulled.jobs ?? []).map((j) => String(j.id)),
+      tokens: pulled.tokens ?? [],
+      results: Array.from({ length: count }, () => 'done'),
+    });
+
+    return {
+      queue,
+      proxy,
+      jobIds: created.map((j) => j.id),
+      async cleanup() {
+        queue.close();
+        helperConn.close();
+        setupQueue.close();
+        await proxy.close();
       },
     };
-    const queue = new Queue('wait', { connection: connection as unknown as Connection });
-    return { queue, calls };
   }
 
   // sdk/CLAUDE.md rule 4 and protocol spec: waitForJob clamps to [0, 600000] with a
   // finite guard. NaN used to fail serialization; it now means the default hold.
   test('a NaN ttl falls back to the 30000 ms default; a non-numeric value throws', async () => {
-    const { queue, calls } = recordingQueue();
-    await queue.waitForJob('job-1', Number.NaN);
-    expect(calls.map(({ command }) => command.timeout)).toEqual([30_000]);
-    expect(calls.map(({ timeoutMs }) => timeoutMs)).toEqual([35_000]);
-    await expect(queue.waitForJob('job-1', 'soon' as unknown as number)).rejects.toThrow(
-      'Queue: waitForJob() ttlMs must be a number of milliseconds (got "soon")'
-    );
-    expect(calls).toHaveLength(1);
+    const { queue, proxy, jobIds, cleanup } = await setupCompletedJobs(1);
+    try {
+      expect(await queue.waitForJob<string>(jobIds[0], Number.NaN)).toBe('done');
+      expect(proxy.commands.map((c) => c.payload.timeout)).toEqual([30_000]);
+      await expect(queue.waitForJob(jobIds[0], 'soon' as unknown as number)).rejects.toThrow(
+        'Queue: waitForJob() ttlMs must be a number of milliseconds (got "soon")'
+      );
+      expect(proxy.commands).toHaveLength(1);
+    } finally {
+      await cleanup();
+    }
   });
 
   test('the documented clamp to [0, 600000] is kept and null is a zero hold, as in 0.2.2', async () => {
-    const { queue, calls } = recordingQueue();
-    await queue.waitForJob('a', 900_000);
-    await queue.waitForJob('b', -5);
-    await queue.waitForJob('c', Number.POSITIVE_INFINITY);
-    await queue.waitForJob('d', null as unknown as number);
-    expect(calls.map(({ command }) => command.timeout)).toEqual([600_000, 0, 600_000, 0]);
-    expect(calls.map(({ timeoutMs }) => timeoutMs)).toEqual([605_000, 5000, 605_000, 5000]);
+    const { queue, proxy, jobIds, cleanup } = await setupCompletedJobs(4);
+    try {
+      expect(await queue.waitForJob<string>(jobIds[0], 900_000)).toBe('done');
+      expect(await queue.waitForJob<string>(jobIds[1], -5)).toBe('done');
+      expect(await queue.waitForJob<string>(jobIds[2], Number.POSITIVE_INFINITY)).toBe('done');
+      expect(await queue.waitForJob<string>(jobIds[3], null as unknown as number)).toBe('done');
+      expect(proxy.commands.map((c) => c.payload.timeout)).toEqual([600_000, 0, 600_000, 0]);
+    } finally {
+      await cleanup();
+    }
   });
 });

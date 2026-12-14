@@ -11,9 +11,9 @@ use bunqueue_client::{
     Connection, ConnectionOptions, Deduplication, Error, JobOptions, Queue, SchedulerRepeat,
     SchedulerTemplate, TelemetryCallback, TelemetryEvent, TlsOptions, Value,
 };
-use rmpv::decode::read_value;
 use rmpv::encode::write_value;
 use support::Server;
+use support::proxy::{ProxyAction, RealTcpProxy, frame_cmd};
 
 fn unique(prefix: &str) -> String {
     let nanos = SystemTime::now()
@@ -23,22 +23,13 @@ fn unique(prefix: &str) -> String {
     format!("rust-audit-{prefix}-{nanos}")
 }
 
-fn read_frame(stream: &mut std::net::TcpStream) -> Value {
-    let mut header = [0_u8; 4];
-    stream.read_exact(&mut header).expect("read request header");
-    let length = u32::from_be_bytes(header) as usize;
-    let mut body = vec![0_u8; length];
-    stream.read_exact(&mut body).expect("read request body");
-    read_value(&mut body.as_slice()).expect("decode request msgpack")
-}
-
-fn write_frame(stream: &mut std::net::TcpStream, value: &Value) {
+fn encode_framed(value: &Value) -> Vec<u8> {
     let mut body = Vec::new();
     write_value(&mut body, value).expect("encode response msgpack");
-    let header = (body.len() as u32).to_be_bytes();
-    stream.write_all(&header).expect("write response header");
-    stream.write_all(&body).expect("write response body");
-    let _ = stream.flush();
+    let mut out = Vec::with_capacity(4 + body.len());
+    out.extend_from_slice(&(body.len() as u32).to_be_bytes());
+    out.extend_from_slice(&body);
+    out
 }
 
 fn field<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
@@ -48,13 +39,6 @@ fn field<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
             .find(|(k, _)| k.as_str() == Some(key))
             .map(|(_, v)| v)
     })
-}
-
-fn req_id(value: &Value) -> String {
-    field(value, "reqId")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned()
 }
 
 #[test]
@@ -94,65 +78,46 @@ fn s1_get_job_logs_parses_broker_log_entries() {
 
 #[test]
 fn s5_update_job_data_preserves_explicit_nil() {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind mock");
-    let port = listener.local_addr().expect("addr").port();
-    let handle = thread::spawn(move || {
-        let (mut stream, _) = listener.accept().expect("accept");
-        let req = read_frame(&mut stream);
-        let id = req_id(&req);
-        let has_data = field(&req, "data").is_some_and(Value::is_nil);
-        write_frame(
-            &mut stream,
-            &Value::Map(vec![
-                (Value::from("ok"), Value::from(true)),
-                (Value::from("reqId"), Value::from(id)),
-            ]),
-        );
-        has_data
-    });
-
+    let server = Server::start();
+    let proxy = RealTcpProxy::start(server.port, None, None);
+    let qname = unique("nil-update");
     let queue = Queue::new(
-        "nil-update",
+        qname,
         ConnectionOptions {
             host: "127.0.0.1".into(),
-            port,
+            port: proxy.port,
             ..Default::default()
         },
     );
+    let job = queue
+        .add("job-1", Value::from("initial"), JobOptions::default())
+        .expect("add job");
     queue
-        .update_job_data("job-1", Value::Nil)
+        .update_job_data(&job.id(), Value::Nil)
         .expect("update_job_data with Nil");
+    queue.obliterate().expect("cleanup");
     queue.close();
+
+    let update_frame = proxy
+        .recorded_commands()
+        .into_iter()
+        .find(|cmd| frame_cmd(cmd) == "Update")
+        .expect("recorded Update frame");
     assert!(
-        handle.join().expect("mock thread"),
+        field(&update_frame, "data").is_some_and(Value::is_nil),
         "Update command must keep explicit nil data field"
     );
 }
 
 #[test]
 fn s7_dual_stack_localhost_falls_back_to_ipv4_listener() {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind ipv4-only");
-    let port = listener.local_addr().expect("addr").port();
-    let handle = thread::spawn(move || {
-        let (mut stream, _) = listener.accept().expect("accept ipv4");
-        let req = read_frame(&mut stream);
-        let id = req_id(&req);
-        write_frame(
-            &mut stream,
-            &Value::Map(vec![
-                (Value::from("ok"), Value::from(true)),
-                (Value::from("reqId"), Value::from(id)),
-                (
-                    Value::from("data"),
-                    Value::Map(vec![(Value::from("pong"), Value::from(true))]),
-                ),
-            ]),
-        );
-    });
+    let server = Server::start();
+    // RealTcpProxy binds strictly on 127.0.0.1 (IPv4-only) in front of the real broker.
+    let proxy = RealTcpProxy::start(server.port, None, None);
 
     let connection = Connection::new(ConnectionOptions {
         host: "localhost".into(),
-        port,
+        port: proxy.port,
         connect_timeout: Duration::from_secs(2),
         ..Default::default()
     });
@@ -162,7 +127,6 @@ fn s7_dual_stack_localhost_falls_back_to_ipv4_listener() {
             .expect("localhost must fall back across resolved addresses")
     );
     connection.close();
-    handle.join().expect("mock thread");
 }
 
 #[test]
@@ -190,17 +154,16 @@ fn s8_ensure_connected_completes_tls_handshake_without_token() {
 
 #[test]
 fn m1_non_map_response_tears_down_socket() {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind mock");
-    let port = listener.local_addr().expect("addr").port();
-    let handle = thread::spawn(move || {
-        let (mut stream, _) = listener.accept().expect("accept");
-        let _ = read_frame(&mut stream);
-        write_frame(&mut stream, &Value::from(42));
-    });
+    let server = Server::start();
+    let proxy = RealTcpProxy::start(
+        server.port,
+        Some(Arc::new(|_, _| ProxyAction::Reply(Value::from(42)))),
+        None,
+    );
 
     let connection = Connection::new(ConnectionOptions {
         host: "127.0.0.1".into(),
-        port,
+        port: proxy.port,
         ..Default::default()
     });
     let result = connection.ping();
@@ -210,68 +173,60 @@ fn m1_non_map_response_tears_down_socket() {
         "non-map response must tear down the socket"
     );
     connection.close();
-    handle.join().expect("mock thread");
 }
 
 #[test]
 fn m2_auth_verifies_req_id_and_skips_events_and_rejects_missing_req_id() {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind mock");
-    let port = listener.local_addr().expect("addr").port();
-    let handle = thread::spawn(move || {
-        // 1. Auth with mismatched reqId
-        let (mut s1, _) = listener.accept().expect("accept 1");
-        let _ = read_frame(&mut s1);
-        write_frame(
-            &mut s1,
-            &Value::Map(vec![
-                (Value::from("ok"), Value::from(true)),
-                (Value::from("reqId"), Value::from("wrong-auth-id")),
-            ]),
-        );
+    let server = Server::start();
+    let ping_responses = Arc::new(AtomicUsize::new(0));
+    let ping_resp_c = ping_responses.clone();
 
-        // 2. Event frame before valid Ping response
-        let (mut s2, _) = listener.accept().expect("accept 2");
-        let ping_req = read_frame(&mut s2);
-        let id = req_id(&ping_req);
-        write_frame(
-            &mut s2,
-            &Value::Map(vec![
-                (Value::from("type"), Value::from("event")),
-                (
-                    Value::from("event"),
-                    Value::Map(vec![(Value::from("eventType"), Value::from("completed"))]),
-                ),
-            ]),
-        );
-        write_frame(
-            &mut s2,
-            &Value::Map(vec![
-                (Value::from("ok"), Value::from(true)),
-                (Value::from("reqId"), Value::from(id)),
-                (
-                    Value::from("data"),
-                    Value::Map(vec![(Value::from("pong"), Value::from(true))]),
-                ),
-            ]),
-        );
-
-        // 3. Non-event frame missing reqId
-        let _ = read_frame(&mut s2);
-        write_frame(
-            &mut s2,
-            &Value::Map(vec![
-                (Value::from("ok"), Value::from(true)),
-                (
-                    Value::from("data"),
-                    Value::Map(vec![(Value::from("pong"), Value::from(true))]),
-                ),
-            ]),
-        );
-    });
+    let proxy = RealTcpProxy::start(
+        server.port,
+        Some(Arc::new(|cmd, _req| {
+            // 1. Auth with mismatched reqId
+            if cmd == "Auth" {
+                return ProxyAction::Reply(Value::Map(vec![
+                    (Value::from("ok"), Value::from(true)),
+                    (Value::from("reqId"), Value::from("wrong-auth-id")),
+                ]));
+            }
+            ProxyAction::Forward
+        })),
+        Some(Arc::new(move |resp| {
+            match ping_resp_c.fetch_add(1, Ordering::SeqCst) {
+                0 => {
+                    // 2. Event frame before valid real broker Ping response
+                    let mut raw = encode_framed(&Value::Map(vec![
+                        (Value::from("type"), Value::from("event")),
+                        (
+                            Value::from("event"),
+                            Value::Map(vec![(Value::from("eventType"), Value::from("completed"))]),
+                        ),
+                    ]));
+                    raw.extend_from_slice(&encode_framed(resp));
+                    ProxyAction::RawBytes(raw)
+                }
+                1 => {
+                    // 3. Non-event response missing reqId
+                    let stripped = Value::Map(
+                        resp.as_map()
+                            .cloned()
+                            .unwrap_or_default()
+                            .into_iter()
+                            .filter(|(k, _)| k.as_str() != Some("reqId"))
+                            .collect(),
+                    );
+                    ProxyAction::Reply(stripped)
+                }
+                _ => ProxyAction::Forward,
+            }
+        })),
+    );
 
     let auth_conn = Connection::new(ConnectionOptions {
         host: "127.0.0.1".into(),
-        port,
+        port: proxy.port,
         token: Some("secret".into()),
         ..Default::default()
     });
@@ -284,7 +239,7 @@ fn m2_auth_verifies_req_id_and_skips_events_and_rejects_missing_req_id() {
 
     let conn = Connection::new(ConnectionOptions {
         host: "127.0.0.1".into(),
-        port,
+        port: proxy.port,
         ..Default::default()
     });
     assert!(
@@ -297,7 +252,6 @@ fn m2_auth_verifies_req_id_and_skips_events_and_rejects_missing_req_id() {
     );
     assert!(!conn.is_connected());
     conn.close();
-    handle.join().expect("mock thread");
 }
 
 #[test]
@@ -428,22 +382,36 @@ fn m8_depth_cap_and_slow_drip_deadline_and_m1_preconnect_validation() {
     );
     conn.close();
 
-    // M8 incoming depth limit > 128 + slow-drip peer
-    let mock = TcpListener::bind(("127.0.0.1", 0)).expect("bind mock");
-    let mock_port = mock.local_addr().expect("addr").port();
-    let handle = thread::spawn(move || {
-        // 1. Deeply nested incoming msgpack (200 fixarrays + 0)
-        let (mut s1, _) = mock.accept().expect("accept deep");
-        let _ = read_frame(&mut s1);
-        let mut raw = vec![0x91_u8; 200];
-        raw.push(0x00);
-        let header = (raw.len() as u32).to_be_bytes();
-        let _ = s1.write_all(&header);
-        let _ = s1.write_all(&raw);
+    // M8 incoming depth limit > 128 via fault proxy in front of real broker
+    let server = Server::start();
+    let deep_proxy = RealTcpProxy::start(
+        server.port,
+        Some(Arc::new(|_, _| {
+            let mut raw = vec![0x91_u8; 200];
+            raw.push(0x00);
+            let mut framed = (raw.len() as u32).to_be_bytes().to_vec();
+            framed.extend_from_slice(&raw);
+            ProxyAction::RawBytes(framed)
+        })),
+        None,
+    );
+    let c1 = Connection::new(ConnectionOptions {
+        host: "127.0.0.1".into(),
+        port: deep_proxy.port,
+        command_timeout: Duration::from_secs(2),
+        ..Default::default()
+    });
+    assert!(matches!(c1.ping(), Err(Error::Serialization(_))));
+    assert!(!c1.is_connected());
+    c1.close();
 
-        // 2. Slow-drip peer: 1 byte every 35ms for a 40-byte frame (total > 1.4s vs 120ms timeout)
-        let (mut s2, _) = mock.accept().expect("accept slow");
-        let _ = read_frame(&mut s2);
+    // Category C slow-drip peer: drips 1 raw byte every 35ms for a 40-byte frame (> 1.4s vs 120ms timeout)
+    let drip_listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind slow-drip fault peer");
+    let drip_port = drip_listener.local_addr().expect("addr").port();
+    let drip_handle = thread::spawn(move || {
+        let (mut s2, _) = drip_listener.accept().expect("accept slow");
+        let mut req_buf = [0_u8; 64];
+        let _ = s2.read(&mut req_buf);
         let _ = s2.write_all(&40_u32.to_be_bytes());
         for _ in 0..40 {
             if s2.write_all(&[0x00]).is_err() {
@@ -453,19 +421,9 @@ fn m8_depth_cap_and_slow_drip_deadline_and_m1_preconnect_validation() {
         }
     });
 
-    let c1 = Connection::new(ConnectionOptions {
-        host: "127.0.0.1".into(),
-        port: mock_port,
-        command_timeout: Duration::from_secs(2),
-        ..Default::default()
-    });
-    assert!(matches!(c1.ping(), Err(Error::Serialization(_))));
-    assert!(!c1.is_connected());
-    c1.close();
-
     let c2 = Connection::new(ConnectionOptions {
         host: "127.0.0.1".into(),
-        port: mock_port,
+        port: drip_port,
         command_timeout: Duration::from_millis(120),
         ..Default::default()
     });
@@ -481,7 +439,7 @@ fn m8_depth_cap_and_slow_drip_deadline_and_m1_preconnect_validation() {
         "slow-drip timeout took too long: {elapsed:?}"
     );
     c2.close();
-    handle.join().expect("mock thread");
+    drip_handle.join().expect("slow-drip thread");
 }
 
 #[test]
@@ -623,21 +581,27 @@ fn skeptic_r1_failed_auth_keeps_generation_and_skips_connected_event() {
 
 #[test]
 fn skeptic_r1_concurrent_close_during_connect_leaves_no_socket() {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind slow auth");
-    let port = listener.local_addr().expect("addr").port();
+    let auth_server = Server::start_with_env(&[("AUTH_TOKENS", "secret")]);
     let (accepted_tx, accepted_rx) = std::sync::mpsc::channel();
-    let handle = thread::spawn(move || {
-        let (mut stream, _) = listener.accept().expect("accept");
-        let _ = accepted_tx.send(());
-        // Hold open until client closes during Auth or TLS
-        let mut buf = [0_u8; 64];
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-        while matches!(stream.read(&mut buf), Ok(n) if n > 0) {}
-    });
+    let accepted_slot = Arc::new(std::sync::Mutex::new(Some(accepted_tx)));
+    let accepted_p = accepted_slot.clone();
+    let auth_proxy = RealTcpProxy::start(
+        auth_server.port,
+        Some(Arc::new(move |cmd, _| {
+            if cmd == "Auth" {
+                if let Some(tx) = accepted_p.lock().unwrap_or_else(|p| p.into_inner()).take() {
+                    let _ = tx.send(());
+                }
+                return ProxyAction::Hold;
+            }
+            ProxyAction::Forward
+        })),
+        None,
+    );
 
     let connection = Connection::new(ConnectionOptions {
         host: "127.0.0.1".into(),
-        port,
+        port: auth_proxy.port,
         token: Some("secret".into()),
         connect_timeout: Duration::from_secs(2),
         command_timeout: Duration::from_secs(2),
@@ -648,7 +612,7 @@ fn skeptic_r1_concurrent_close_during_connect_leaves_no_socket() {
 
     accepted_rx
         .recv_timeout(Duration::from_secs(2))
-        .expect("server accepted connection");
+        .expect("proxy held Auth request");
     connection.close();
 
     let result = connect_thread.join().expect("connect thread");
@@ -658,7 +622,7 @@ fn skeptic_r1_concurrent_close_during_connect_leaves_no_socket() {
     );
     assert!(!connection.is_connected());
     assert_eq!(connection.generation(), -1);
-    handle.join().expect("server thread");
+    drop(auth_proxy);
 
     // Also test close() arriving DURING Socket::open (TLS handshake in flight, token: None)
     // before connect_locked installs close_handle/inner.socket.
@@ -718,66 +682,42 @@ fn skeptic_r1_concurrent_close_during_connect_leaves_no_socket() {
 
 #[test]
 fn m8_fake_64mib_header_eof_and_m3_m4_wire_fields() {
-    let mock = TcpListener::bind(("127.0.0.1", 0)).expect("bind eof mock");
-    let port = mock.local_addr().expect("addr").port();
-    let handle = thread::spawn(move || {
-        // M8: fake 64 MiB frame header followed by immediate EOF
-        let (mut s1, _) = mock.accept().expect("accept fake 64mib");
-        let _ = read_frame(&mut s1);
+    // M8 (Category C): fake 64 MiB frame length header followed by immediate EOF
+    let eof_listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind eof fault peer");
+    let eof_port = eof_listener.local_addr().expect("addr").port();
+    let eof_handle = thread::spawn(move || {
+        let (mut s1, _) = eof_listener.accept().expect("accept fake 64mib");
+        let mut buf = [0_u8; 64];
+        let _ = s1.read(&mut buf);
         let _ = s1.write_all(&(64_u32 * 1024 * 1024).to_be_bytes());
         drop(s1);
-
-        // M3 wire check: scheduler forwards priority, uniqueKey, dedup, skipMissedOnRestart, preventOverlap
-        let (mut s2, _) = mock.accept().expect("accept cron");
-        let cron_req = read_frame(&mut s2);
-        let id = req_id(&cron_req);
-        let cron_ok = field(&cron_req, "priority").and_then(Value::as_i64) == Some(5)
-            && field(&cron_req, "uniqueKey").and_then(Value::as_str) == Some("uk-1")
-            && field(&cron_req, "skipMissedOnRestart").and_then(Value::as_bool) == Some(false)
-            && field(&cron_req, "preventOverlap").and_then(Value::as_bool) == Some(false)
-            && field(&cron_req, "dedup").and_then(Value::as_map).is_some();
-        write_frame(
-            &mut s2,
-            &Value::Map(vec![
-                (Value::from("ok"), Value::from(true)),
-                (Value::from("reqId"), Value::from(id)),
-            ]),
-        );
-
-        // M4 wire check: PUSH forwards groupMaxSize
-        let push_req = read_frame(&mut s2);
-        let push_id = req_id(&push_req);
-        let push_ok = field(&push_req, "groupMaxSize").and_then(Value::as_u64) == Some(12);
-        write_frame(
-            &mut s2,
-            &Value::Map(vec![
-                (Value::from("ok"), Value::from(true)),
-                (Value::from("reqId"), Value::from(push_id)),
-                (Value::from("id"), Value::from("g-job-1")),
-            ]),
-        );
-        (cron_ok, push_ok)
     });
 
     let c = Connection::new(ConnectionOptions {
         host: "127.0.0.1".into(),
-        port,
+        port: eof_port,
         ..Default::default()
     });
     assert!(matches!(c.ping(), Err(Error::Connection(_))));
     c.close();
+    eof_handle.join().expect("eof fault thread");
 
+    // M3 & M4 wire checks against a real broker via transparent RealTcpProxy
+    let server = Server::start();
+    let proxy = RealTcpProxy::start(server.port, None, None);
+    let qname = unique("m3-m4-wire");
+    let sched_id = unique("sched-wire");
     let queue = Queue::new(
-        "m3-m4-wire",
+        qname,
         ConnectionOptions {
             host: "127.0.0.1".into(),
-            port,
+            port: proxy.port,
             ..Default::default()
         },
     );
     queue
         .upsert_job_scheduler(
-            "sched-wire",
+            &sched_id,
             SchedulerRepeat {
                 every_ms: Some(1_000),
                 skip_missed_on_restart: Some(false),
@@ -810,8 +750,25 @@ fn m8_fake_64mib_header_eof_and_m3_m4_wire_fields() {
             },
         )
         .expect("add grouped job");
+    let _ = queue.remove_job_scheduler(&sched_id);
+    queue.obliterate().expect("cleanup");
     queue.close();
-    let (cron_ok, push_ok) = handle.join().expect("mock thread");
+
+    let recorded = proxy.recorded_commands();
+    let cron_req = recorded
+        .iter()
+        .find(|cmd| frame_cmd(cmd) == "Cron")
+        .expect("recorded Cron frame");
+    let push_req = recorded
+        .iter()
+        .find(|cmd| frame_cmd(cmd) == "PUSH")
+        .expect("recorded PUSH frame");
+    let cron_ok = field(cron_req, "priority").and_then(Value::as_i64) == Some(5)
+        && field(cron_req, "uniqueKey").and_then(Value::as_str) == Some("uk-1")
+        && field(cron_req, "skipMissedOnRestart").and_then(Value::as_bool) == Some(false)
+        && field(cron_req, "preventOverlap").and_then(Value::as_bool) == Some(false)
+        && field(cron_req, "dedup").and_then(Value::as_map).is_some();
+    let push_ok = field(push_req, "groupMaxSize").and_then(Value::as_u64) == Some(12);
     assert!(cron_ok, "Cron command must forward M3 scheduler fields");
     assert!(push_ok, "PUSH command must forward groupMaxSize");
 }

@@ -6,6 +6,20 @@ import {
   pausePostgresEventStream,
   postgresManagerStore,
 } from './support/postgres-event-race';
+import { createPgError, wrapRealPgWithFaultProxy } from './support/real-pg-fault-proxy';
+
+function isProjectionLoadQuery(sqlText: string): boolean {
+  return (
+    sqlText.includes('SELECT * FROM bunqueue_jobs') &&
+    sqlText.includes('id = ANY(') &&
+    !sqlText.includes('FOR UPDATE')
+  );
+}
+
+function invalidateDirectQueueEpoch(broker: PostgresQueueManager, queue: string): void {
+  const state = broker as unknown as { directEvents: { onInvalidation(q: string): void } };
+  state.directEvents.onInvalidation(queue);
+}
 
 const postgresUrl = Bun.env.BUNQUEUE_TEST_POSTGRES_URL;
 const namespaces: string[] = [];
@@ -35,19 +49,33 @@ describe('PostgreSQL projection lifecycle regressions', () => {
       const broker = manager(value, 'push-refresh');
       try {
         await broker.waitUntilReady();
+        const parent = await broker.push('projection-parent', { data: { role: 'parent' } });
+        await pausePostgresEventStream(broker);
         const store = postgresManagerStore(broker);
-        const loadJobProjections = store.loadJobProjections.bind(store);
+        const originalSql = store.context.sql;
         let injected = false;
-        store.loadJobProjections = async (requests) => {
-          if (!injected) {
-            injected = true;
-            throw new Error('injected post-commit projection failure');
-          }
-          return await loadJobProjections(requests);
-        };
+        store.context.sql = wrapRealPgWithFaultProxy(originalSql, {
+          onQuery: (sqlText) => {
+            if (!injected && isProjectionLoadQuery(sqlText)) {
+              injected = true;
+              return {
+                throwError: createPgError('injected post-commit projection failure', '08006'),
+              };
+            }
+            return 'forward';
+          },
+        }).sql;
 
-        const job = await broker.push('projection', { data: { request: 'once' } });
-        store.loadJobProjections = loadJobProjections;
+        let job: Awaited<ReturnType<PostgresQueueManager['push']>>;
+        try {
+          job = await broker.push('projection', {
+            data: { request: 'once' },
+            parentId: parent.id,
+          });
+        } finally {
+          store.context.sql = originalSql;
+        }
+        expect(injected).toBe(true);
         const rows = await store.list('projection', { limit: 100, asc: true });
 
         expect(rows.map((row) => row.job.id)).toEqual([job.id]);
@@ -70,19 +98,32 @@ describe('PostgreSQL projection lifecycle regressions', () => {
         await broker.waitUntilReady();
         const job = await broker.push('projection', { data: {} });
         const claim = await broker.pullWithLock('projection', 'worker', 0, 60_000);
+        await pausePostgresEventStream(broker);
         const store = postgresManagerStore(broker);
-        const loadJobProjections = store.loadJobProjections.bind(store);
+        const originalSql = store.context.sql;
+        let invalidated = false;
         let injected = false;
-        store.loadJobProjections = async (requests) => {
-          if (!injected) {
-            injected = true;
-            throw new Error('injected ACK projection failure');
-          }
-          return await loadJobProjections(requests);
-        };
+        store.context.sql = wrapRealPgWithFaultProxy(originalSql, {
+          onQuery: (sqlText) => {
+            if (!invalidated && sqlText.includes('UPDATE bunqueue_jobs')) {
+              invalidated = true;
+              invalidateDirectQueueEpoch(broker, 'projection');
+              return 'forward';
+            }
+            if (!injected && isProjectionLoadQuery(sqlText)) {
+              injected = true;
+              return { throwError: createPgError('injected ACK projection failure', '08006') };
+            }
+            return 'forward';
+          },
+        }).sql;
 
-        await expect(broker.ack(job.id, { done: true }, claim.token!)).resolves.toBeUndefined();
-        store.loadJobProjections = loadJobProjections;
+        try {
+          await expect(broker.ack(job.id, { done: true }, claim.token!)).resolves.toBeUndefined();
+        } finally {
+          store.context.sql = originalSql;
+        }
+        expect(injected).toBe(true);
         expect((await store.getJob(job.id))?.state).toBe('completed');
         expect(await eventually(() => broker.getCompletedJobs().has(job.id))).toBe(true);
         expect(await eventually(() => store.health().ok)).toBe(true);

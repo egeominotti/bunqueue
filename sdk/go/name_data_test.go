@@ -6,19 +6,23 @@ import (
 )
 
 func TestNameDataWireSeparation(t *testing.T) {
-	reply, err := encodeFrame(map[string]any{"ok": true, "reqId": "go-1", "id": "job-1"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	connection, socket := scriptedConnectionWithBodies(t, reply)
-	queue := NewQueueWithConnection("named", connection)
+	proxy := startRealTCPProxy(t, shared.port, nil, nil)
+	queue := NewQueue(uniqueName("named"), Options{Host: "127.0.0.1", Port: proxy.port})
+	t.Cleanup(func() {
+		_ = queue.Obliterate()
+		queue.Close()
+	})
 	data := map[string]any{"name": "customer-visible", "to": "a@b.c"}
 
 	job, err := queue.Add("send-email", data, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	command := decodeWrittenCommand(t, socket)
+	cmds := proxy.Commands()
+	if len(cmds) == 0 {
+		t.Fatal("proxy captured no commands")
+	}
+	command := cmds[0]
 	if command["name"] != "send-email" || !reflect.DeepEqual(command["data"], data) {
 		t.Fatalf("PUSH name/data were not separate: %#v", command)
 	}
@@ -28,20 +32,24 @@ func TestNameDataWireSeparation(t *testing.T) {
 }
 
 func TestBulkAndJobReadersPreserveModernAndLegacyPayloads(t *testing.T) {
-	reply, err := encodeFrame(map[string]any{"ok": true, "reqId": "go-1", "ids": []any{"id-1", "id-2"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	connection, socket := scriptedConnectionWithBodies(t, reply)
-	queue := NewQueueWithConnection("named-bulk", connection)
-	_, err = queue.AddBulk([]BulkEntry{
+	proxy := startRealTCPProxy(t, shared.port, nil, nil)
+	queue := NewQueue(uniqueName("named-bulk"), Options{Host: "127.0.0.1", Port: proxy.port})
+	t.Cleanup(func() {
+		_ = queue.Obliterate()
+		queue.Close()
+	})
+	_, err := queue.AddBulk([]BulkEntry{
 		{Name: "object-job", Data: map[string]any{"name": "user-name", "value": 1}},
 		{Name: "scalar-job", Data: false},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	command := decodeWrittenCommand(t, socket)
+	cmds := proxy.Commands()
+	if len(cmds) == 0 {
+		t.Fatal("proxy captured no commands")
+	}
+	command := cmds[0]
 	jobs := asSlice(command["jobs"])
 	if asMap(jobs[0])["name"] != "object-job" || asMap(jobs[1])["data"] != false {
 		t.Fatalf("PUSHB name/data were not separate: %#v", jobs)
@@ -49,11 +57,11 @@ func TestBulkAndJobReadersPreserveModernAndLegacyPayloads(t *testing.T) {
 
 	modern := newJob(map[string]any{
 		"name": "modern-op", "data": map[string]any{"name": "user-name", "value": 1},
-	}, connection, "")
+	}, queue.Connection, "")
 	legacy := newJob(map[string]any{
 		"data": map[string]any{"name": "legacy-op", "value": 2},
-	}, connection, "")
-	scalar := newJob(map[string]any{"name": "scalar-op", "data": 42}, connection, "")
+	}, queue.Connection, "")
+	scalar := newJob(map[string]any{"name": "scalar-op", "data": 42}, queue.Connection, "")
 
 	if modern.Name() != "modern-op" || !reflect.DeepEqual(modern.Data(), modern.Raw["data"]) {
 		t.Fatalf("modern job changed user data: name=%q data=%#v", modern.Name(), modern.Data())

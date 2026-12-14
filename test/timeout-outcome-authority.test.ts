@@ -1,11 +1,14 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { QueueManager } from '../src/application/queueManager';
+import { TcpConnectionPool } from '../src/client/tcpPool';
 import { AckBatcher } from '../src/client/worker/ackBatcher';
 import { ignoredAckIndices, outcomeWasApplied } from '../src/client/worker/ackOutcome';
 import { FailureReason } from '../src/domain/types/dlq';
 import type { JobId } from '../src/domain/types/job';
+import { createTcpServer } from '../src/infrastructure/server/tcp';
 import { processingShardIndex } from '../src/shared/hash';
 import type { RWLock } from '../src/shared/lock';
+import { RealTcpFaultProxy } from './support/real-tcp-fault-proxy';
 
 interface ManagerInternals {
   readonly processingLocks: RWLock[];
@@ -187,6 +190,22 @@ describe('timeout outcome authority', () => {
   });
 
   test('the TCP ACK batcher resolves ignored and applied items without retrying', async () => {
+    manager = new QueueManager();
+    const server = createTcpServer(manager, { hostname: '127.0.0.1', port: 0 });
+    let sends = 0;
+    const proxy = new RealTcpFaultProxy({
+      upstreamPort: server.server.port,
+      onRequest(cmd) {
+        if (cmd === 'ACKB') sends++;
+        return 'forward';
+      },
+    });
+    const pool = new TcpConnectionPool({
+      host: '127.0.0.1',
+      port: proxy.port,
+      poolSize: 1,
+      pingInterval: 0,
+    });
     const batcher = new AckBatcher({
       batchSize: 2,
       interval: 1_000,
@@ -194,37 +213,80 @@ describe('timeout outcome authority', () => {
       maxRetries: 3,
       retryDelayMs: 1,
     });
-    let sends = 0;
-    batcher.setTcp({
-      send: async () => {
-        sends++;
-        return { ok: true, data: { ignoredIds: ['retired'], ignoredIndices: [0] } };
-      },
-    });
+    batcher.setTcp(pool);
 
-    const retired = batcher.queue('retired', { late: true }, 'old-token');
-    const current = batcher.queue('current', { accepted: true }, 'current-token');
+    try {
+      await pool.connect();
+      const retiredJob = await manager.push('timeout-tcp-batch', {
+        data: { n: 1 },
+        maxAttempts: 1,
+      });
+      const currentJob = await manager.push('timeout-tcp-batch', {
+        data: { n: 2 },
+        maxAttempts: 1,
+      });
+      const retiredDelivery = await manager.pullWithLock('timeout-tcp-batch', 'w1', 0, 30_000);
+      const currentDelivery = await manager.pullWithLock('timeout-tcp-batch', 'w1', 0, 30_000);
+      await manager.failWithReason(retiredJob.id, 'Job timeout exceeded', FailureReason.Timeout);
 
-    await expect(retired).resolves.toBe(false);
-    await expect(current).resolves.toBe(true);
-    expect(sends).toBe(1);
-    batcher.stop();
+      const retired = batcher.queue(
+        String(retiredJob.id),
+        { late: true },
+        retiredDelivery.token ?? undefined
+      );
+      const current = batcher.queue(
+        String(currentJob.id),
+        { accepted: true },
+        currentDelivery.token ?? undefined
+      );
+
+      await expect(retired).resolves.toBe(false);
+      await expect(current).resolves.toBe(true);
+      expect(sends).toBe(1);
+      expect(await manager.getJobState(retiredJob.id)).toBe('failed');
+      expect(await manager.getJobState(currentJob.id)).toBe('completed');
+    } finally {
+      batcher.stop();
+      pool.close();
+      proxy.stop();
+      server.stop();
+    }
   });
 
   test('duplicate IDs use ignored indices rather than suppressing the live generation', async () => {
-    const batcher = new AckBatcher({ batchSize: 2, interval: 1_000, embedded: false });
-    batcher.setTcp({
-      send: async () => ({
-        ok: true,
-        data: { ignoredIds: ['same'], ignoredIndices: [0] },
-      }),
+    manager = new QueueManager();
+    const server = createTcpServer(manager, { hostname: '127.0.0.1', port: 0 });
+    const pool = new TcpConnectionPool({
+      host: '127.0.0.1',
+      port: server.server.port,
+      poolSize: 1,
+      pingInterval: 0,
     });
+    const batcher = new AckBatcher({ batchSize: 2, interval: 1_000, embedded: false });
+    batcher.setTcp(pool);
 
-    const retired = batcher.queue('same', 'old', 'old-token');
-    const current = batcher.queue('same', 'new', 'new-token');
-    await expect(retired).resolves.toBe(false);
-    await expect(current).resolves.toBe(true);
-    batcher.stop();
+    try {
+      await pool.connect();
+      const sameJob = await manager.push('timeout-tcp-dup', {
+        data: {},
+        maxAttempts: 3,
+        backoff: 0,
+      });
+      const first = await manager.pullWithLock('timeout-tcp-dup', 'w1', 0, 30_000);
+      await manager.failWithReason(sameJob.id, 'first timeout', FailureReason.Timeout);
+      const second = await manager.pullWithLock('timeout-tcp-dup', 'w2', 0, 30_000);
+
+      const retired = batcher.queue(String(sameJob.id), 'old', first.token ?? undefined);
+      const current = batcher.queue(String(sameJob.id), 'new', second.token ?? undefined);
+      await expect(retired).resolves.toBe(false);
+      await expect(current).resolves.toBe(true);
+      expect(await manager.getJobState(sameJob.id)).toBe('completed');
+      expect(manager.getResult(sameJob.id)).toBe('new');
+    } finally {
+      batcher.stop();
+      pool.close();
+      server.stop();
+    }
   });
 
   test('malformed structured ACK evidence is rejected', () => {

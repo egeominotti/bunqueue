@@ -15,11 +15,21 @@ import { Connection } from '../src/connection.js';
 import { ConnectionPool } from '../src/connection-pool.js';
 import { CommandTimeoutError } from '../src/errors.js';
 import { Queue } from '../src/queue.js';
+import type { PulledJobsResponse } from '../src/responses.js';
 import { Worker } from '../src/worker.js';
 import type { WorkerOptions } from '../src/worker-types.js';
+import { getSharedBrokerPort, startRealTcpProxy, uniqueQueue } from './real-tcp-proxy.js';
 
 const asNumber = (value: unknown) => value as number;
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+async function waitFor(check: () => boolean, timeoutMs = 3000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!check()) {
+    if (Date.now() >= deadline) throw new Error('waitFor timed out');
+    await sleep(10);
+  }
+}
 
 /** Whether the in-flight gate admits a command when `inFlight` are pending. */
 function admits(conn: Connection, inFlight: number): boolean {
@@ -116,63 +126,75 @@ describe('0.2.2 compatibility: ConnectionPool and Queue', () => {
   });
 
   test('waitForJob: null is a zero hold and a numeric string its number', async () => {
-    const calls: unknown[][] = [];
-    const connection = {
-      async call(command: Record<string, unknown>, timeoutMs?: number) {
-        calls.push([command.timeout, timeoutMs]);
-        return { ok: true, completed: true, result: 'done' };
-      },
-    };
-    const queue = new Queue('wait', { connection: connection as unknown as Connection });
-    await queue.waitForJob('a', asNumber(null));
-    await queue.waitForJob('b', asNumber('5000'));
-    await queue.waitJobUntilFinished('c', undefined, asNumber(null));
-    expect(calls).toEqual([
-      [0, 5000],
-      [5000, 10_000],
-      [0, 5000],
-    ]);
+    const brokerPort = await getSharedBrokerPort();
+    const queueName = uniqueQueue('compat-wait');
+    const proxy = await startRealTcpProxy({ upstreamPort: brokerPort });
+    const setupQueue = new Queue(queueName, { host: '127.0.0.1', port: brokerPort });
+    const helperConn = new Connection({ host: '127.0.0.1', port: brokerPort });
+    const queue = new Queue(queueName, { host: '127.0.0.1', port: proxy.port });
+
+    try {
+      const created = await setupQueue.addBulk([
+        { name: 'a', data: { i: 1 } },
+        { name: 'b', data: { i: 2 } },
+        { name: 'c', data: { i: 3 } },
+      ]);
+      const pulled = await helperConn.call<PulledJobsResponse>({
+        cmd: 'PULLB',
+        queue: queueName,
+        count: 3,
+        owner: 'compat-wait-owner',
+        timeout: 2000,
+      });
+      await helperConn.call({
+        cmd: 'ACKB',
+        ids: (pulled.jobs ?? []).map((j) => String(j.id)),
+        tokens: pulled.tokens ?? [],
+        results: ['done', 'done', 'done'],
+      });
+
+      expect(await queue.waitForJob<string>(created[0].id, asNumber(null))).toBe('done');
+      expect(await queue.waitForJob<string>(created[1].id, asNumber('5000'))).toBe('done');
+      expect(
+        await queue.waitJobUntilFinished<string>(created[2].id, undefined, asNumber(null))
+      ).toBe('done');
+      expect(
+        proxy.commands.filter((c) => c.cmd === 'WaitJob').map((c) => c.payload.timeout)
+      ).toEqual([0, 5000, 0]);
+    } finally {
+      queue.close();
+      helperConn.close();
+      setupQueue.close();
+      await proxy.close();
+    }
   });
 });
 
 describe('0.2.2 compatibility: Worker', () => {
   const make = (opts: WorkerOptions) => new Worker('compat', async () => 'ok', opts);
 
-  /** An in-memory broker: the first PULLB hands out `jobs` jobs, then none. */
-  function stubBroker(worker: Worker, jobs: number) {
-    const commands: Array<Record<string, unknown>> = [];
-    let handed = false;
-    (worker.connection as unknown as { call: Connection['call'] }).call = (async (
-      command: Record<string, unknown>
-    ) => {
-      commands.push(command);
-      if (command.cmd !== 'PULLB') return { ok: true };
-      await sleep(2);
-      if (handed) return { ok: true, jobs: [], tokens: [] };
-      handed = true;
-      const ids = Array.from({ length: jobs }, (_, i) => `job-${i}`);
-      return { ok: true, jobs: ids.map((id) => ({ id, data: {} })), tokens: ids };
-    }) as Connection['call'];
-    return commands;
-  }
-
   test('numeric-string concurrency and pollTimeoutMs are read as numbers', async () => {
-    const worker = make({
+    const brokerPort = await getSharedBrokerPort();
+    const proxy = await startRealTcpProxy({ upstreamPort: brokerPort });
+    const worker = new Worker(uniqueQueue('compat-pull'), async () => 'ok', {
+      host: '127.0.0.1',
+      port: proxy.port,
       autorun: false,
       concurrency: asNumber('4'),
       pollTimeoutMs: asNumber('5000'),
     });
     expect(Number(worker.concurrency)).toBe(4);
     expect(worker.pollTimeoutMs).toBe(5000);
-    const commands = stubBroker(worker, 0);
     worker.run();
     try {
       await worker.waitUntilReady();
-      await sleep(20);
-      const pull = commands.find((command) => command.cmd === 'PULLB');
+      await waitFor(() => proxy.commands.some((c) => c.cmd === 'PULLB'));
+      const pull = proxy.commands.find((c) => c.cmd === 'PULLB')?.payload;
       expect(pull?.count).toBe(4);
+      expect(pull?.timeout).toBe(5000);
     } finally {
       await worker.close(true);
+      await proxy.close();
     }
   });
 
@@ -183,43 +205,66 @@ describe('0.2.2 compatibility: Worker', () => {
   });
 
   test('a non-number batchSize means 10 and a non-number heartbeat disables heartbeats', async () => {
-    const worker = make({
+    const brokerPort = await getSharedBrokerPort();
+    const proxy = await startRealTcpProxy({ upstreamPort: brokerPort });
+    const worker = new Worker(uniqueQueue('compat-hb'), async () => 'ok', {
+      host: '127.0.0.1',
+      port: proxy.port,
       autorun: false,
       pollTimeoutMs: 0,
       batchSize: asNumber('5'),
       heartbeatIntervalS: asNumber('0.01'),
     });
     expect(worker.batchSize).toBe(10);
-    const commands = stubBroker(worker, 0);
     worker.run();
     try {
       await worker.waitUntilReady();
       await sleep(60);
-      expect(commands.filter((command) => command.cmd === 'Heartbeat')).toHaveLength(0);
+      expect(proxy.commands.filter((c) => c.cmd === 'Heartbeat')).toHaveLength(0);
     } finally {
       await worker.close(true);
+      await proxy.close();
     }
   });
 
   test('ackBatch: maxSize 0 sends every ACK at once; a negative maxDelayMs flushes at once', async () => {
+    const brokerPort = await getSharedBrokerPort();
     for (const ackBatch of [
       { enabled: true, maxSize: 0, maxDelayMs: 10_000 },
       { enabled: true, maxSize: 50, maxDelayMs: -1 },
       { enabled: true, maxSize: 50, maxDelayMs: Number.NaN },
       { enabled: true, maxSize: asNumber('1'), maxDelayMs: asNumber('10000') },
     ]) {
-      const worker = make({ autorun: false, heartbeatIntervalS: 0, ackBatch });
-      const commands = stubBroker(worker, 2);
-      worker.run();
+      const queueName = uniqueQueue('compat-ackb');
+      const proxy = await startRealTcpProxy({ upstreamPort: brokerPort });
+      const queue = new Queue(queueName, { host: '127.0.0.1', port: brokerPort });
+      const worker = new Worker(queueName, async () => 'ok', {
+        host: '127.0.0.1',
+        port: proxy.port,
+        autorun: false,
+        heartbeatIntervalS: 0,
+        pollTimeoutMs: 50,
+        ackBatch,
+      });
       try {
+        const pushed = await queue.addBulk([
+          { name: 'j0', data: { i: 0 } },
+          { name: 'j1', data: { i: 1 } },
+        ]);
+        const ackedIds = () =>
+          proxy.commands
+            .filter((c) => c.cmd === 'ACKB')
+            .flatMap((c) => (c.payload.ids as string[]) ?? []);
+        const t0 = performance.now();
+        worker.run();
         await worker.waitUntilReady();
-        await sleep(40);
-        const acked = commands
-          .filter((command) => command.cmd === 'ACKB')
-          .flatMap((command) => command.ids as string[]);
-        expect(acked.sort()).toEqual(['job-0', 'job-1']);
+        await waitFor(() => ackedIds().length === 2, 1500);
+        expect(performance.now() - t0).toBeLessThan(1500);
+        expect(ackedIds().sort()).toEqual(pushed.map((j) => j.id).sort());
       } finally {
         await worker.close(true);
+        queue.close();
+        await proxy.close();
       }
     }
   });

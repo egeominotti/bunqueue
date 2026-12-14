@@ -4,50 +4,21 @@
  * Bun arms a `setInterval`/`setTimeout` above 2^31 - 1 ms after about 1 ms. The
  * broker heartbeat (lease / 3), expired-lease recovery (lease / 2), cron polling and
  * durable event polling (pollIntervalMs) therefore ran hundreds of times per second,
- * and a long event wait returned at once. No database is needed: the pool is lazy and
- * every maintenance call is intercepted before it reaches SQL.
+ * and a long event wait returned at once.
  */
-import { afterEach, describe, expect, test } from 'bun:test';
-import type { SQL } from 'bun';
+import { describe, expect, test } from 'bun:test';
+import { SQL } from 'bun';
 import type { PostgresContext } from '../src/infrastructure/persistence/postgres/context';
 import { PostgresEventStream } from '../src/infrastructure/persistence/postgres/events';
 import { PostgresQueueStoreRuntime } from '../src/infrastructure/persistence/postgres/runtime';
 import { resolvePostgresRuntimeConfig } from '../src/infrastructure/persistence/postgres/runtimeConfig';
+import { initializePostgresSchema } from '../src/infrastructure/persistence/postgres/schemaInitialization';
+import { cleanupPostgresNamespace } from './support/postgres-event-race';
+import { wrapRealPgWithFaultProxy } from './support/real-pg-fault-proxy';
 
-const unusedUrl = 'postgres://bunqueue:unused@127.0.0.1:1/never';
+const postgresUrl = Bun.env.BUNQUEUE_TEST_POSTGRES_URL;
 const BEYOND_TIMER_LIMIT_MS = 2 ** 31;
 const OBSERVATION_MS = 100;
-const cleanups: Array<() => Promise<unknown>> = [];
-
-afterEach(async () => {
-  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
-});
-
-interface MaintainableRuntime {
-  startMaintenance(): void;
-  stopMaintenance(): void;
-  runMaintenance(operation: () => Promise<unknown>, subsystem?: string): Promise<void>;
-}
-
-/** A context whose SQL answers the event stream's startup queries without a database. */
-function fakeEventContext(pollIntervalMs: number): PostgresContext {
-  const query = async (strings: TemplateStringsArray) =>
-    strings.join('').includes('latest_event_id')
-      ? [{ commit_seq: null, latest_event_id: null }]
-      : [];
-  const sql = Object.assign(query, {
-    listen: async () => ({ unlisten: async () => undefined }),
-  });
-  return {
-    sql: sql as unknown as SQL,
-    config: resolvePostgresRuntimeConfig({
-      url: unusedUrl,
-      namespace: 'timer-repro',
-      brokerId: 'timer-repro',
-      pollIntervalMs,
-    }),
-  };
-}
 
 function settledFlag(promise: Promise<unknown>): () => boolean {
   let settled = false;
@@ -58,64 +29,124 @@ function settledFlag(promise: Promise<unknown>): () => boolean {
 }
 
 describe('PostgreSQL runtime timers beyond the native limit', () => {
-  test('heartbeat, lease recovery and cron polling do not spin', async () => {
+  test.skipIf(!postgresUrl)('heartbeat, lease recovery and cron polling do not spin', async () => {
+    const namespace = `timer-repro-maint-${Date.now()}-${crypto.randomUUID()}`;
     const runtime = new PostgresQueueStoreRuntime({
-      url: unusedUrl,
-      namespace: 'timer-repro',
-      brokerId: 'timer-repro',
+      url: postgresUrl!,
+      namespace,
+      brokerId: `timer-repro-${crypto.randomUUID().slice(0, 8)}`,
       // heartbeat = lease / 3 and recovery = lease / 2 both exceed 2^31 - 1 ms.
       leaseDurationMs: 6_500_000_000,
       pollIntervalMs: BEYOND_TIMER_LIMIT_MS,
     });
-    const internals = runtime as unknown as MaintainableRuntime;
-    cleanups.push(() => runtime.context.sql.close({ timeout: 1 }));
-    const ticks: Record<string, number> = {};
-    internals.runMaintenance = async (_operation, subsystem = 'maintenance') => {
-      ticks[subsystem] = (ticks[subsystem] ?? 0) + 1;
-    };
+    const origSql = runtime.context.sql;
 
-    internals.startMaintenance();
-    cleanups.push(async () => internals.stopMaintenance());
-    await Bun.sleep(OBSERVATION_MS);
+    try {
+      await runtime.initialize();
+      // Let the initial LISTEN onConnect drain settle before observing periodic timers.
+      await Bun.sleep(25);
+      const { sql: observingSql, queries } = wrapRealPgWithFaultProxy(origSql);
+      runtime.context.sql = observingSql;
 
-    expect(ticks).toEqual({});
+      await Bun.sleep(OBSERVATION_MS);
+      expect(queries).toEqual([]);
+    } finally {
+      runtime.context.sql = origSql;
+      await runtime.close();
+      await cleanupPostgresNamespace(postgresUrl!, namespace);
+    }
   });
 
-  test('durable event polling does not spin', async () => {
-    const stream = new PostgresEventStream(fakeEventContext(BEYOND_TIMER_LIMIT_MS));
-    cleanups.push(() => stream.close());
-    await stream.start();
-    let drains = 0;
-    (stream as unknown as { drain(): Promise<void> }).drain = async () => {
-      drains++;
-    };
+  test.skipIf(!postgresUrl)('durable event polling does not spin', async () => {
+    const namespace = `timer-repro-events-${Date.now()}-${crypto.randomUUID()}`;
+    const realSql = new SQL(postgresUrl!, { max: 2 });
+    const config = resolvePostgresRuntimeConfig({
+      url: postgresUrl!,
+      namespace,
+      brokerId: `timer-events-${crypto.randomUUID().slice(0, 8)}`,
+      pollIntervalMs: BEYOND_TIMER_LIMIT_MS,
+    });
+    const ctx: PostgresContext = { sql: realSql, config };
+    let stream: PostgresEventStream | null = null;
 
-    await Bun.sleep(OBSERVATION_MS);
+    try {
+      await initializePostgresSchema(ctx);
+      const { sql: observingSql, queries } = wrapRealPgWithFaultProxy(realSql);
+      ctx.sql = observingSql;
+      stream = new PostgresEventStream(ctx);
+      await stream.start();
+      // Let the initial LISTEN onConnect drain settle before observing periodic pollTimer ticks.
+      await Bun.sleep(25);
+      queries.length = 0;
 
-    expect(drains).toBe(0);
+      await Bun.sleep(OBSERVATION_MS);
+      expect(queries).toEqual([]);
+    } finally {
+      await stream?.close();
+      await realSql.close({ timeout: 5 });
+      await cleanupPostgresNamespace(postgresUrl!, namespace);
+    }
   });
 
-  test('a wait longer than the native limit stays pending until woken', async () => {
-    const stream = new PostgresEventStream(fakeEventContext(250));
-    const settled = settledFlag(stream.wait('long-wait', BEYOND_TIMER_LIMIT_MS));
+  test.skipIf(!postgresUrl)(
+    'a wait longer than the native limit stays pending until woken',
+    async () => {
+      const namespace = `timer-repro-wait-${Date.now()}-${crypto.randomUUID()}`;
+      const realSql = new SQL(postgresUrl!, { max: 1 });
+      const ctx: PostgresContext = {
+        sql: realSql,
+        config: resolvePostgresRuntimeConfig({
+          url: postgresUrl!,
+          namespace,
+          brokerId: `timer-wait-${crypto.randomUUID().slice(0, 8)}`,
+          pollIntervalMs: 250,
+        }),
+      };
+      const stream = new PostgresEventStream(ctx);
 
-    await Bun.sleep(OBSERVATION_MS);
-    expect(settled()).toBe(false);
+      try {
+        const settled = settledFlag(stream.wait('long-wait', BEYOND_TIMER_LIMIT_MS));
 
-    await stream.close();
-    await Bun.sleep(0);
-    expect(settled()).toBe(true);
-  });
+        await Bun.sleep(OBSERVATION_MS);
+        expect(settled()).toBe(false);
 
-  test('a NaN wait returns at once instead of arming a 1 ms timer', async () => {
-    const stream = new PostgresEventStream(fakeEventContext(250));
-    cleanups.push(() => stream.close());
+        await stream.close();
+        await Bun.sleep(0);
+        expect(settled()).toBe(true);
+      } finally {
+        await stream.close();
+        await realSql.close({ timeout: 5 });
+      }
+    }
+  );
 
-    const first = await Promise.race([
-      stream.wait('nan-wait', Number.NaN).then(() => 'resolved'),
-      Promise.resolve().then(() => 'pending'),
-    ]);
+  test.skipIf(!postgresUrl)(
+    'a NaN wait returns at once instead of arming a 1 ms timer',
+    async () => {
+      const namespace = `timer-repro-nan-${Date.now()}-${crypto.randomUUID()}`;
+      const realSql = new SQL(postgresUrl!, { max: 1 });
+      const ctx: PostgresContext = {
+        sql: realSql,
+        config: resolvePostgresRuntimeConfig({
+          url: postgresUrl!,
+          namespace,
+          brokerId: `timer-nan-${crypto.randomUUID().slice(0, 8)}`,
+          pollIntervalMs: 250,
+        }),
+      };
+      const stream = new PostgresEventStream(ctx);
 
-    expect(first).toBe('resolved');
-  });
+      try {
+        const first = await Promise.race([
+          stream.wait('nan-wait', Number.NaN).then(() => 'resolved'),
+          Promise.resolve().then(() => 'pending'),
+        ]);
+
+        expect(first).toBe('resolved');
+      } finally {
+        await stream.close();
+        await realSql.close({ timeout: 5 });
+      }
+    }
+  );
 });

@@ -3,7 +3,8 @@
  * then ignored (the runtime only read WORKER_TIMEOUT_MS / LOCK_TIMEOUT_MS), so an
  * operator who set them in the file kept the env or default values without a word.
  * A malformed LOCK_TIMEOUT_MS / WORKER_* also surfaced as "Failed to initialize storage".
- * The PostgreSQL Cloud adapter hardcoded the 30 s worker freshness window.
+ * The PostgreSQL Cloud adapter worker freshness test runs against real PostgreSQL in
+ * `test/repro-postgres-config-runtime-timeouts.test.ts`.
  *
  * The file keys stay ignored, as 2.9.10 documented them (applying them would change a
  * running deployment on upgrade: a `lock: 5` meant as seconds became a 5 ms lock wait),
@@ -136,35 +137,4 @@ test('a malformed runtime env var prints one clean Fatal error line, not a stora
     output:
       'Fatal error: Invalid LOCK_TIMEOUT_MS: "abc" (expected a whole number of milliseconds >= 1)',
   });
-}, 15_000);
-
-test('the PostgreSQL Cloud adapter uses the configured worker freshness window', async () => {
-  const script = box.writeFile(
-    'pg-adapter.ts',
-    `
-import { PostgresCloudQueueAdapter } from ${JSON.stringify(join(REPO, 'src/infrastructure/cloud/queueAdapter/postgres.ts'))};
-const now = Date.now();
-const worker = (id: string, age: number) => ({
-  id, name: id, queues: ['q'], concurrency: 2, activeJobs: 0, processedJobs: 0, failedJobs: 0,
-  lastSeen: now - age, registeredAt: now - age,
-});
-const manager = {
-  readCloudSnapshotDurable: async () => ({
-    jobs: [], queueStates: [], counts: [], totals: [], results: [], logs: new Map(), crons: [],
-    workers: [worker('fresh', 1_000), worker('quiet', 45_000), worker('gone', 90_000)],
-  }),
-  getCloudProcessStats: () => ({}),
-};
-const source = await new PostgresCloudQueueAdapter(manager as never).readSnapshotSource();
-console.log(JSON.stringify(source.workerStats));
-`
-  );
-  const run = await runChild([script], {
-    cwd: box.dir,
-    env: { WORKER_TIMEOUT_MS: '60000' },
-    killAfterMs: 10_000,
-  });
-  const line = run.output.split('\n').find((item) => item.startsWith('{'));
-  expect(line, run.output).toBeDefined();
-  expect(JSON.parse(line!)).toMatchObject({ total: 3, active: 2, concurrencySlots: 4 });
 }, 15_000);

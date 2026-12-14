@@ -7,11 +7,15 @@
  * - Item #6a/6b: `buildPushPayload`/`buildBulkWireJob` repeat date normalization & `PUSHB` ids validation
  * - Item #7: `Worker.getNextJob()` forwards `this.opts.group` in embedded and TCP modes
  * - Item #14a: Broker-scoped DLQ and stall config caches (`dlq.ts`, `stall.ts`, `control.ts`)
+ *
+ * Zero-mock implementation: every TCP path runs against REAL QueueManager + REAL createTcpServer
+ * + REAL TcpConnectionPool (using RealTcpFaultProxy solely for wire-level fault injection).
  */
 
 import { EventEmitter } from 'node:events';
 import { afterEach, describe, expect, test } from 'bun:test';
-import { ConnectionClosedError, Queue, Worker, shutdownManager } from '../src/client';
+import { QueueManager } from '../src/application/queueManager';
+import { ConnectionClosedError, FlowProducer, Queue, Worker, shutdownManager } from '../src/client';
 import { getDeduplicationJobId, removeDeduplicationKey } from '../src/client/queue/deduplication';
 import * as dlqOps from '../src/client/queue/dlq';
 import {
@@ -39,10 +43,8 @@ import {
 } from '../src/client/worker/handlers/mutations';
 import { createGetStateHandler } from '../src/client/worker/handlers/queries';
 import { sendHeartbeat, type HeartbeatDeps } from '../src/client/worker/workerHeartbeat';
-import type { Job as InternalJob } from '../src/domain/types/job';
-import { FrameParser } from '../src/infrastructure/server/protocol';
-import { decodeMessagePack as unpack, encodeMessagePack as pack } from '../src/shared/msgpack';
-import type { Socket, TCPSocketListener } from 'bun';
+import { createTcpServer, type TcpServer } from '../src/infrastructure/server/tcp';
+import { RealTcpFaultProxy, type ProxyAction } from './support/real-tcp-fault-proxy';
 
 const cleanups: Array<() => void | Promise<void>> = [];
 
@@ -66,58 +68,50 @@ async function waitFor(condition: () => boolean, timeoutMs = 4_000): Promise<voi
   }
 }
 
-interface CustomBroker {
-  readonly port: number;
-  readonly commands: Array<Record<string, unknown>>;
-  stop(): void;
+interface RealBrokerFixture {
+  qm: QueueManager;
+  server: TcpServer;
+  proxy: RealTcpFaultProxy;
+  pool: TcpConnectionPool;
+  port: number;
 }
 
-function startCustomBroker(
-  responder: (cmd: Record<string, unknown>) => Record<string, unknown>
-): CustomBroker {
-  const commands: Array<Record<string, unknown>> = [];
-  const server: TCPSocketListener<{ parser: FrameParser }> = Bun.listen({
+function startBrokerFixture(
+  opts: {
+    authTokens?: string[];
+    onRequest?: (cmd: string, payload: Record<string, unknown>) => ProxyAction;
+  } = {}
+): RealBrokerFixture {
+  const qm = new QueueManager();
+  const server = createTcpServer(qm, {
     hostname: '127.0.0.1',
     port: 0,
-    socket: {
-      open(socket: Socket<{ parser: FrameParser }>) {
-        socket.data = { parser: new FrameParser() };
-      },
-      data(socket: Socket<{ parser: FrameParser }>, data) {
-        for (const frame of socket.data.parser.addData(new Uint8Array(data))) {
-          const payload = unpack(frame) as Record<string, unknown>;
-          commands.push(payload);
-          const reply = responder(payload);
-          socket.write(FrameParser.frame(pack({ reqId: payload.reqId, ...reply })));
-        }
-      },
-    },
+    ...(opts.authTokens ? { authTokens: opts.authTokens } : {}),
   });
-  const broker: CustomBroker = {
-    port: server.port,
-    commands,
-    stop: () => server.stop(true),
-  };
-  track(() => broker.stop());
-  return broker;
-}
-
-function mockTcp(
-  handler: (
-    cmd: Record<string, unknown>
-  ) => Record<string, unknown> | Promise<Record<string, unknown>>
-): TcpConnectionPool {
-  return {
-    send: async (cmd: Record<string, unknown>) => await handler(cmd),
-  } as unknown as TcpConnectionPool;
+  const proxy = new RealTcpFaultProxy({
+    upstreamPort: server.server.port,
+    onRequest: opts.onRequest ? (cmd, payload) => opts.onRequest!(cmd, payload) : undefined,
+  });
+  const pool = new TcpConnectionPool({
+    host: '127.0.0.1',
+    port: proxy.port,
+    poolSize: 1,
+    pingInterval: 0,
+  });
+  track(() => {
+    pool.close();
+    proxy.stop();
+    server.stop();
+    qm.shutdown();
+  });
+  return { qm, server, proxy, pool, port: proxy.port };
 }
 
 describe('Item #2: Worker Heartbeat and JobHeartbeat ok !== true handling', () => {
   test('startWorkerHeartbeat emits worker-heartbeat error when broker replies { ok: false }', async () => {
-    const broker = startCustomBroker((cmd) => {
-      if (cmd.cmd === 'Heartbeat') return { ok: false, error: 'Worker not found' };
-      if (cmd.cmd === 'PULL' || cmd.cmd === 'PULLB') return { ok: true, job: null, jobs: [] };
-      return { ok: true };
+    const broker = startBrokerFixture({
+      onRequest: (cmd) =>
+        cmd === 'Heartbeat' ? { reply: { ok: false, error: 'Worker not found' } } : 'forward',
     });
 
     const worker = new Worker('hb-reject-q', async () => 'ok', {
@@ -143,11 +137,25 @@ describe('Item #2: Worker Heartbeat and JobHeartbeat ok !== true handling', () =
     emitter.on('error', (err: Error & { context?: string }) => errors.push(err));
     emitter.on('locksRenewed', (payload) => renewed.push(payload));
 
+    let mode: 'empty' | 'probe-empty' = 'empty';
+    const broker = startBrokerFixture({
+      onRequest: (cmd) => {
+        if (mode === 'empty' && (cmd === 'JobHeartbeat' || cmd === 'JobHeartbeatB')) {
+          return { reply: {} };
+        }
+        if (mode === 'probe-empty') {
+          if (cmd === 'JobHeartbeatB') return { reply: { ok: true, data: { count: 1 } } };
+          if (cmd === 'JobHeartbeat') return { reply: {} };
+        }
+        return 'forward';
+      },
+    });
+
     // Single JobHeartbeat returning malformed `{}` (no ok: true)
     await sendHeartbeat({
       pulledJobIds: new Set(['j1']),
       jobTokens: new Map([['j1', 't1']]),
-      tcp: { send: async () => ({}) },
+      tcp: broker.pool,
       useLocks: true,
       emitter,
     } as HeartbeatDeps);
@@ -163,7 +171,7 @@ describe('Item #2: Worker Heartbeat and JobHeartbeat ok !== true handling', () =
         ['j1', 't1'],
         ['j2', 't2'],
       ]),
-      tcp: { send: async () => ({}) },
+      tcp: broker.pool,
       useLocks: true,
       emitter,
     } as HeartbeatDeps);
@@ -171,15 +179,14 @@ describe('Item #2: Worker Heartbeat and JobHeartbeat ok !== true handling', () =
     expect(errors[1].message).toContain('JobHeartbeatB failed');
 
     // Legacy fallback probe returning malformed `{}` (no ok: true)
+    mode = 'probe-empty';
     await sendHeartbeat({
       pulledJobIds: new Set(['j1', 'j2']),
       jobTokens: new Map([
         ['j1', 't1'],
         ['j2', 't2'],
       ]),
-      tcp: {
-        send: async (cmd) => (cmd.cmd === 'JobHeartbeatB' ? { ok: true, data: { count: 1 } } : {}),
-      },
+      tcp: broker.pool,
       useLocks: true,
       emitter,
     } as HeartbeatDeps);
@@ -211,13 +218,19 @@ describe('Item #3: AckBatcher receives resolved, clamped this.opts.batchSize', (
 });
 
 describe('Item #4: Silent { ok: false } swallowing & TypeError fixes across Queue/Worker/Job', () => {
-  const authDenied = () => ({ ok: false, error: 'Authentication required' });
-  const bareFailure = () => ({ ok: false });
+  function startAuthDeniedBroker(): RealBrokerFixture {
+    // Real server with authTokens rejects unauthenticated commands with 'Not authenticated'
+    return startBrokerFixture({ authTokens: ['required-secret'] });
+  }
+
+  function startBareFailureBroker(): RealBrokerFixture {
+    return startBrokerFixture({
+      onRequest: () => ({ reply: { ok: false } }),
+    });
+  }
 
   test('Worker.waitUntilReady throws when Ping returns { ok: false }', async () => {
-    const broker = startCustomBroker((cmd) =>
-      cmd.cmd === 'Ping' ? { ok: false, error: 'Authentication required' } : { ok: true }
-    );
+    const broker = startAuthDeniedBroker();
     const worker = new Worker('ready-err-q', async () => 'ok', {
       embedded: false,
       autorun: false,
@@ -226,145 +239,152 @@ describe('Item #4: Silent { ok: false } swallowing & TypeError fixes across Queu
     });
     track(() => worker.close(true));
 
-    await expect(worker.waitUntilReady()).rejects.toThrow('Authentication required');
+    await expect(worker.waitUntilReady()).rejects.toThrow('Not authenticated');
   });
 
   test('deduplication operations throw broker error instead of TypeError on { ok: false }', async () => {
-    const ctx = { name: 'q', embedded: false, tcp: mockTcp(authDenied) };
-    await expect(getDeduplicationJobId(ctx, 'k1')).rejects.toThrow('Authentication required');
-    await expect(removeDeduplicationKey(ctx, 'k1')).rejects.toThrow('Authentication required');
+    const broker = startAuthDeniedBroker();
+    const ctx = { name: 'q', embedded: false, tcp: broker.pool };
+    await expect(getDeduplicationJobId(ctx, 'k1')).rejects.toThrow('Not authenticated');
+    await expect(removeDeduplicationKey(ctx, 'k1')).rejects.toThrow('Not authenticated');
   });
 
   test('rateLimit operations throw broker error instead of TypeError or silent success', async () => {
-    const ctx = { name: 'q', embedded: false, tcp: mockTcp(authDenied) };
-    await expect(rateLimitOps.getGlobalConcurrency(ctx)).rejects.toThrow('Authentication required');
-    await expect(rateLimitOps.getGlobalRateLimit(ctx)).rejects.toThrow('Authentication required');
-    await expect(rateLimitOps.getRateLimitTtl(ctx)).rejects.toThrow('Authentication required');
-    await expect(rateLimitOps.isMaxed(ctx)).rejects.toThrow('Authentication required');
+    const broker = startAuthDeniedBroker();
+    const ctx = { name: 'q', embedded: false, tcp: broker.pool };
+    await expect(rateLimitOps.getGlobalConcurrency(ctx)).rejects.toThrow('Not authenticated');
+    await expect(rateLimitOps.getGlobalRateLimit(ctx)).rejects.toThrow('Not authenticated');
+    await expect(rateLimitOps.getRateLimitTtl(ctx)).rejects.toThrow('Not authenticated');
+    await expect(rateLimitOps.isMaxed(ctx)).rejects.toThrow('Not authenticated');
     await expect(rateLimitOps.setGlobalConcurrencyAsync(ctx, 5)).rejects.toThrow(
-      'Authentication required'
+      'Not authenticated'
     );
     await expect(rateLimitOps.removeGlobalConcurrencyAsync(ctx)).rejects.toThrow(
-      'Authentication required'
+      'Not authenticated'
     );
     await expect(rateLimitOps.setGlobalRateLimitAsync(ctx, 10, 1000)).rejects.toThrow(
-      'Authentication required'
+      'Not authenticated'
     );
-    await expect(rateLimitOps.removeGlobalRateLimitAsync(ctx)).rejects.toThrow(
-      'Authentication required'
-    );
-    await expect(rateLimitOps.rateLimit(ctx, 5000)).rejects.toThrow('Authentication required');
+    await expect(rateLimitOps.removeGlobalRateLimitAsync(ctx)).rejects.toThrow('Not authenticated');
+    await expect(rateLimitOps.rateLimit(ctx, 5000)).rejects.toThrow('Not authenticated');
   });
 
   test('DLQ async operations throw on { ok: false } and setDlqConfigAsync preserves cache on error', async () => {
-    const tcp = mockTcp(authDenied);
+    const broker = startAuthDeniedBroker();
+    const queue = new Queue('dlq-err-q', {
+      embedded: false,
+      connection: { host: '127.0.0.1', port: broker.port, poolSize: 1, pingInterval: 0 },
+    });
+    track(() => queue.close());
     const ctx = {
       name: 'dlq-err-q',
       embedded: false,
-      tcp,
-      getJobState: async () => 'failed' as const,
-      removeAsync: async () => {},
-      retryJob: async () => {},
-      getChildrenValues: async () => ({}),
+      tcp: broker.pool,
+      getJobState: (id: string) => queue.getJobState(id),
+      removeAsync: (id: string) => queue.removeAsync(id),
+      retryJob: (id: string) => queue.retryJob(id),
+      getChildrenValues: (id: string) => queue.getChildrenValues(id),
     };
 
     await expect(dlqOps.setDlqConfigAsync(ctx, { maxEntries: 777 })).rejects.toThrow(
-      'Authentication required'
+      'Not authenticated'
     );
     expect(dlqOps.getDlqConfig(ctx)).toEqual({});
 
-    await expect(dlqOps.getDlqConfigAsync(ctx)).rejects.toThrow('Authentication required');
-    await expect(dlqOps.getDlqAsync(ctx)).rejects.toThrow('Authentication required');
-    await expect(dlqOps.getDlqJobsAsync(ctx)).rejects.toThrow('Authentication required');
-    await expect(dlqOps.getDlqStatsAsync(ctx)).rejects.toThrow('Authentication required');
-    await expect(dlqOps.retryDlqAsync(ctx)).rejects.toThrow('Authentication required');
+    await expect(dlqOps.getDlqConfigAsync(ctx)).rejects.toThrow('Not authenticated');
+    await expect(dlqOps.getDlqAsync(ctx)).rejects.toThrow('Not authenticated');
+    await expect(dlqOps.getDlqJobsAsync(ctx)).rejects.toThrow('Not authenticated');
+    await expect(dlqOps.getDlqStatsAsync(ctx)).rejects.toThrow('Not authenticated');
+    await expect(dlqOps.retryDlqAsync(ctx)).rejects.toThrow('Not authenticated');
     await expect(dlqOps.retryDlqByFilterAsync(ctx, { reason: 'unknown' })).rejects.toThrow(
-      'Authentication required'
+      'Not authenticated'
     );
-    await expect(dlqOps.purgeDlqAsync(ctx)).rejects.toThrow('Authentication required');
-    await expect(dlqOps.retryCompletedAsync(ctx)).rejects.toThrow('Authentication required');
+    await expect(dlqOps.purgeDlqAsync(ctx)).rejects.toThrow('Not authenticated');
+    await expect(dlqOps.retryCompletedAsync(ctx)).rejects.toThrow('Not authenticated');
   });
 
   test('stall async operations throw on { ok: false } and setStallConfigAsync preserves cache on error', async () => {
-    const tcp = mockTcp(authDenied);
-    const ctx = { name: 'stall-err-q', embedded: false, tcp };
+    const broker = startAuthDeniedBroker();
+    const ctx = { name: 'stall-err-q', embedded: false, tcp: broker.pool };
 
     await expect(stallOps.setStallConfigAsync(ctx, { maxStalls: 99 })).rejects.toThrow(
-      'Authentication required'
+      'Not authenticated'
     );
     expect(stallOps.getStallConfig(ctx).maxStalls).toBe(3);
 
-    await expect(stallOps.getStallConfigAsync(ctx)).rejects.toThrow('Authentication required');
+    await expect(stallOps.getStallConfigAsync(ctx)).rejects.toThrow('Not authenticated');
   });
 
   test('counts, queryTcpPages (page 1 & page 2), management, and workers throw on { ok: false }', async () => {
+    const authBroker = startAuthDeniedBroker();
+    const queue = new Queue('ops-err-q', {
+      embedded: false,
+      connection: { host: '127.0.0.1', port: authBroker.port, poolSize: 1, pingInterval: 0 },
+    });
+    track(() => queue.close());
     const ctx = {
       name: 'ops-err-q',
       embedded: false,
-      tcp: mockTcp(authDenied),
-      getJobState: async () => 'waiting' as const,
-      removeAsync: async () => {},
-      retryJob: async () => {},
-      getChildrenValues: async () => ({}),
+      tcp: authBroker.pool,
+      getJobState: (id: string) => queue.getJobState(id),
+      removeAsync: (id: string) => queue.removeAsync(id),
+      retryJob: (id: string) => queue.retryJob(id),
+      getChildrenValues: (id: string) => queue.getChildrenValues(id),
     };
 
-    await expect(countOps.getJobCountsAsync(ctx)).rejects.toThrow('Authentication required');
-    await expect(countOps.countAsync(ctx)).rejects.toThrow('Authentication required');
-    await expect(countOps.getCountsPerPriorityAsync(ctx)).rejects.toThrow(
-      'Authentication required'
-    );
-    await expect(getJobsAsync(ctx)).rejects.toThrow('Authentication required');
+    await expect(countOps.getJobCountsAsync(ctx)).rejects.toThrow('Not authenticated');
+    await expect(countOps.countAsync(ctx)).rejects.toThrow('Not authenticated');
+    await expect(countOps.getCountsPerPriorityAsync(ctx)).rejects.toThrow('Not authenticated');
+    await expect(getJobsAsync(ctx)).rejects.toThrow('Not authenticated');
 
     // Page 2 failure during end: -1 pagination must also reject instead of returning []
     let pageCalls = 0;
-    const pagedCtx = {
-      ...ctx,
-      tcp: mockTcp(() => {
-        pageCalls++;
-        if (pageCalls === 1) {
-          return {
-            ok: true,
-            jobs: Array.from({ length: 1000 }, (_, i) => ({
-              id: `j-${i}`,
-              data: { name: 't' },
-              createdAt: 1,
-            })),
-          };
+    const compactPage1 = Array.from({ length: 1_000 }, (_, i) => ({
+      id: `j${i}`,
+      createdAt: 1,
+    }));
+    const pagedBroker = startBrokerFixture({
+      onRequest: (cmd) => {
+        if (cmd === 'GetJobs') {
+          pageCalls++;
+          if (pageCalls === 1) return { reply: { ok: true, jobs: compactPage1 } };
+          return { reply: { ok: false, error: 'Database offline' } };
         }
-        return { ok: false, error: 'Database offline' };
-      }),
-    };
-    await expect(getJobsAsync(pagedCtx, { end: -1 })).rejects.toThrow('Database offline');
+        return 'forward';
+      },
+    });
+    const pagedQueue = new Queue('ops-paged-q', {
+      embedded: false,
+      connection: { host: '127.0.0.1', port: pagedBroker.port, poolSize: 1, pingInterval: 0 },
+    });
+    track(() => pagedQueue.close());
+    await expect(pagedQueue.getJobsAsync({ end: -1 })).rejects.toThrow('Database offline');
 
-    await expect(mgmtOps.retryJobs(ctx, { state: 'failed' })).rejects.toThrow(
-      'Authentication required'
-    );
+    await expect(mgmtOps.retryJobs(ctx, { state: 'failed' })).rejects.toThrow('Not authenticated');
     await expect(mgmtOps.retryJobs(ctx, { state: 'completed' })).rejects.toThrow(
-      'Authentication required'
+      'Not authenticated'
     );
-    await expect(mgmtOps.cleanAsync(ctx, 0, 10)).rejects.toThrow('Authentication required');
-    await expect(mgmtOps.promoteJobs(ctx)).rejects.toThrow('Authentication required');
-    await expect(getWorkers(ctx)).rejects.toThrow('Authentication required');
+    await expect(mgmtOps.cleanAsync(ctx, 0, 10)).rejects.toThrow('Not authenticated');
+    await expect(mgmtOps.promoteJobs(ctx)).rejects.toThrow('Not authenticated');
+    await expect(getWorkers(ctx)).rejects.toThrow('Not authenticated');
   });
 
   test('scheduler: removeJobScheduler maps not-found to false, throws on auth/bare error; get* throw; upsert preserves null', async () => {
-    const notFoundCtx = {
-      name: 'sched-q',
-      embedded: false,
-      tcp: mockTcp(() => ({ ok: false, error: 'Cron job not found' })),
-    };
-    expect(await schedulerOps.removeJobScheduler(notFoundCtx, 'missing')).toBe(false);
+    // Real broker returns 'Cron job not found' for a missing scheduler
+    const openBroker = startBrokerFixture();
+    const openCtx = { name: 'sched-q', embedded: false, tcp: openBroker.pool };
+    expect(await schedulerOps.removeJobScheduler(openCtx, 'missing')).toBe(false);
 
-    const authCtx = { name: 'sched-q', embedded: false, tcp: mockTcp(authDenied) };
+    const authBroker = startAuthDeniedBroker();
+    const authCtx = { name: 'sched-q', embedded: false, tcp: authBroker.pool };
     await expect(schedulerOps.removeJobScheduler(authCtx, 's1')).rejects.toThrow(
-      'Authentication required'
+      'Not authenticated'
     );
-    await expect(schedulerOps.getJobScheduler(authCtx, 's1')).rejects.toThrow(
-      'Authentication required'
-    );
-    await expect(schedulerOps.getJobSchedulers(authCtx)).rejects.toThrow('Authentication required');
+    await expect(schedulerOps.getJobScheduler(authCtx, 's1')).rejects.toThrow('Not authenticated');
+    await expect(schedulerOps.getJobSchedulers(authCtx)).rejects.toThrow('Not authenticated');
 
-    const bareCtx = { name: 'sched-q', embedded: false, tcp: mockTcp(bareFailure) };
+    const bareBroker = startBareFailureBroker();
+    const bareCtx = { name: 'sched-q', embedded: false, tcp: bareBroker.pool };
     await expect(schedulerOps.removeJobScheduler(bareCtx, 's1')).rejects.toThrow(
       'CronDelete failed'
     );
@@ -373,9 +393,7 @@ describe('Item #4: Silent { ok: false } swallowing & TypeError fixes across Queu
   });
 
   test('manual.extendJobLocks throws on { ok: false }', async () => {
-    const broker = startCustomBroker((cmd) =>
-      cmd.cmd === 'ExtendLocks' ? { ok: false, error: 'Authentication required' } : { ok: true }
-    );
+    const broker = startAuthDeniedBroker();
     const worker = new Worker('ext-locks-err', null, {
       embedded: false,
       autorun: false,
@@ -385,90 +403,101 @@ describe('Item #4: Silent { ok: false } swallowing & TypeError fixes across Queu
     track(() => worker.close(true));
 
     await expect(worker.extendJobLocks(['j1'], ['tok1'], 5_000)).rejects.toThrow(
-      'Authentication required'
+      'Not authenticated'
     );
   });
 
   test('worker createGetStateHandler checks response.ok and maps processing/dlq states', async () => {
-    const authHandler = createGetStateHandler(false, mockTcp(authDenied));
-    await expect(authHandler('j1')).rejects.toThrow('Authentication required');
+    const authBroker = startAuthDeniedBroker();
+    const authHandler = createGetStateHandler(false, authBroker.pool);
+    await expect(authHandler('j1')).rejects.toThrow('Not authenticated');
 
-    const notFoundHandler = createGetStateHandler(
-      false,
-      mockTcp(() => ({ ok: false, error: 'Job not found' }))
-    );
-    expect(await notFoundHandler('j1')).toBe('unknown');
+    const notFoundBroker = startBrokerFixture({
+      onRequest: (cmd) =>
+        cmd === 'GetState' ? { reply: { ok: false, error: 'Job not found' } } : 'forward',
+    });
+    expect(await createGetStateHandler(false, notFoundBroker.pool)('j1')).toBe('unknown');
 
-    const processingHandler = createGetStateHandler(
-      false,
-      mockTcp(() => ({ ok: true, state: 'processing' }))
-    );
-    expect(await processingHandler('j1')).toBe('active');
+    const realBroker = startBrokerFixture();
+    const activeJob = await realBroker.qm.push('state-map-q', { data: { s: 'active' } });
+    await realBroker.qm.pull('state-map-q');
+    const failedJob = await realBroker.qm.push('state-map-q', {
+      data: { s: 'failed' },
+      maxAttempts: 1,
+    });
+    await realBroker.qm.pull('state-map-q');
+    await realBroker.qm.fail(failedJob.id, 'boom');
 
-    const dlqHandler = createGetStateHandler(
-      false,
-      mockTcp(() => ({ ok: true, state: 'dlq' }))
-    );
-    expect(await dlqHandler('j1')).toBe('failed');
+    const realHandler = createGetStateHandler(false, realBroker.pool);
+    expect(await realHandler(String(activeJob.id))).toBe('active');
+    expect(await realHandler(String(failedJob.id))).toBe('failed');
   });
 
   test('job-proxy/tcp, job-proxy/simple, jobMove, and worker mutations throw on auth or bare { ok: false } while preserving not-active/not-found', async () => {
-    const mkProxy = (tcp: TcpConnectionPool) =>
-      createJobProxy(
-        'j1',
-        'task',
-        {},
-        {
+    const mkContexts = (broker: RealBrokerFixture) => {
+      const queue = new Queue('q', {
+        embedded: false,
+        connection: { host: '127.0.0.1', port: broker.port, poolSize: 1, pingInterval: 0 },
+      });
+      track(() => queue.close());
+      const tcp = broker.pool;
+      const proxyJob = (id: string) =>
+        createJobProxy(
+          id,
+          'task',
+          {},
+          {
+            queueName: 'q',
+            tcp,
+            getJobState: (jid) => queue.getJobState(jid),
+            removeAsync: (jid) => queue.removeAsync(jid),
+            retryJob: (jid) => queue.retryJob(jid),
+            getChildrenValues: (jid) => queue.getChildrenValues(jid),
+          }
+        );
+      const simpleJob = (id: string) =>
+        createSimpleJob(id, 'task', {}, 1, {
           queueName: 'q',
+          embedded: false,
           tcp,
-          getJobState: async () => 'active',
-          removeAsync: async () => {},
-          retryJob: async () => {},
-          getChildrenValues: async () => ({}),
-        }
-      );
-    const mkSimple = (tcp: TcpConnectionPool) =>
-      createSimpleJob('j1', 'task', {}, 1, {
-        queueName: 'q',
+          getJobState: (jid) => queue.getJobState(jid),
+          removeAsync: (jid) => queue.removeAsync(jid),
+          retryJob: (jid) => queue.retryJob(jid),
+          getChildrenValues: (jid) => queue.getChildrenValues(jid),
+        });
+      const moveCtx = {
+        name: 'q',
         embedded: false,
         tcp,
-        getJobState: async () => 'active',
-        removeAsync: async () => {},
-        retryJob: async () => {},
-        getChildrenValues: async () => ({}),
-      });
-    const mkMoveCtx = (tcp: TcpConnectionPool) => ({
-      name: 'q',
-      embedded: false,
-      tcp,
-      getJobState: async () => 'active' as const,
-      getJobDependencies: async () => ({ processed: {}, unprocessed: [] }),
-    });
+        getJobState: (jid: string) => queue.getJobState(jid),
+        getJobDependencies: (jid: string) => queue.getJobDependencies(jid),
+      };
+      return { tcp, proxyJob, simpleJob, moveCtx };
+    };
 
-    for (const [label, responder, expected] of [
-      ['auth error', authDenied, 'Authentication required'],
-      ['bare ok:false', bareFailure, /failed/i],
+    for (const [label, broker, expected] of [
+      ['auth error', startAuthDeniedBroker(), 'Not authenticated'],
+      ['bare ok:false', startBareFailureBroker(), /failed/i],
     ] as const) {
-      const tcp = mockTcp(responder);
-      await expect(mkProxy(tcp).moveToWait(), `tcp.moveToWait ${label}`).rejects.toThrow(expected);
+      const { tcp, proxyJob, simpleJob, moveCtx } = mkContexts(broker);
+      await expect(proxyJob('j1').moveToWait(), `tcp.moveToWait ${label}`).rejects.toThrow(
+        expected
+      );
       await expect(
-        mkProxy(tcp).moveToWaitingChildren(),
+        proxyJob('j1').moveToWaitingChildren(),
         `tcp.moveToWaitingChildren ${label}`
       ).rejects.toThrow(expected);
-      await expect(mkSimple(tcp).moveToWait(), `simple.moveToWait ${label}`).rejects.toThrow(
+      await expect(simpleJob('j1').moveToWait(), `simple.moveToWait ${label}`).rejects.toThrow(
         expected
       );
       await expect(
-        mkSimple(tcp).moveToWaitingChildren(),
+        simpleJob('j1').moveToWaitingChildren(),
         `simple.moveToWaitingChildren ${label}`
       ).rejects.toThrow(expected);
-      await expect(moveJobToWait(mkMoveCtx(tcp), 'j1'), `jobMove.wait ${label}`).rejects.toThrow(
+      await expect(moveJobToWait(moveCtx, 'j1'), `jobMove.wait ${label}`).rejects.toThrow(expected);
+      await expect(moveJobToWaitingChildren(moveCtx, 'j1'), `jobMove.wc ${label}`).rejects.toThrow(
         expected
       );
-      await expect(
-        moveJobToWaitingChildren(mkMoveCtx(tcp), 'j1'),
-        `jobMove.wc ${label}`
-      ).rejects.toThrow(expected);
       await expect(
         createMoveToWaitHandler(false, tcp)('j1'),
         `worker.wait ${label}`
@@ -479,64 +508,99 @@ describe('Item #4: Silent { ok: false } swallowing & TypeError fixes across Queu
       ).rejects.toThrow(expected);
     }
 
-    // Preserve explicit non-error false contracts
-    const notActiveTcp = mockTcp((cmd) =>
-      cmd.cmd === 'MoveToWaitingChildren'
-        ? { ok: false, error: 'Job is not active' }
-        : { ok: false, error: "Cannot move job from state 'completed' to waiting" }
-    );
-    expect(await mkProxy(notActiveTcp).moveToWait()).toBe(false);
-    expect(await mkProxy(notActiveTcp).moveToWaitingChildren()).toBe(false);
-    expect(await moveJobToWait(mkMoveCtx(notActiveTcp), 'j1')).toBe(false);
-    expect(await moveJobToWaitingChildren(mkMoveCtx(notActiveTcp), 'j1')).toBe(false);
+    // Real completed job on real broker preserves explicit non-error false contracts
+    const realBroker = startBrokerFixture();
+    const completed = await realBroker.qm.push('q', { data: { done: true } });
+    await realBroker.qm.pull('q');
+    await realBroker.qm.ack(completed.id, 'ok');
+    const cid = String(completed.id);
+    const { proxyJob, moveCtx } = mkContexts(realBroker);
 
-    // Real broker JOB_NOT_DELAYED_ERROR ('Job not found or not delayed') resolves false
-    const notDelayedTcp = mockTcp(() => ({ ok: false, error: 'Job not found or not delayed' }));
-    expect(await mkProxy(notDelayedTcp).moveToWait()).toBe(false);
-    expect(await mkSimple(notDelayedTcp).moveToWait()).toBe(false);
-    expect(await moveJobToWait(mkMoveCtx(notDelayedTcp), 'j1')).toBe(false);
-    expect(await createMoveToWaitHandler(false, notDelayedTcp)('j1')).toBe(false);
+    expect(await proxyJob(cid).moveToWait()).toBe(false);
+    expect(await proxyJob(cid).moveToWaitingChildren()).toBe(false);
+    expect(await moveJobToWait(moveCtx, cid)).toBe(false);
+    expect(await moveJobToWaitingChildren(moveCtx, cid)).toBe(false);
+
+    // Wire-injected JOB_NOT_DELAYED_ERROR ('Job not found or not delayed') resolves false
+    const notDelayedBroker = startBrokerFixture({
+      onRequest: (cmd) =>
+        cmd === 'MoveToWait'
+          ? { reply: { ok: false, error: 'Job not found or not delayed' } }
+          : 'forward',
+    });
+    const nd = mkContexts(notDelayedBroker);
+    expect(await nd.proxyJob('j1').moveToWait()).toBe(false);
+    expect(await nd.simpleJob('j1').moveToWait()).toBe(false);
+    expect(await moveJobToWait(nd.moveCtx, 'j1')).toBe(false);
+    expect(await createMoveToWaitHandler(false, nd.tcp)('j1')).toBe(false);
   });
 
   test('job-proxy and worker dependency helpers throw on auth or bare { ok: false }', async () => {
-    const authTcp = mockTcp(authDenied);
-    await expect(computeDependencies('p1', 'q', authTcp)).rejects.toThrow(
-      'Authentication required'
+    const authBroker = startAuthDeniedBroker();
+    await expect(computeDependencies('p1', 'q', authBroker.pool)).rejects.toThrow(
+      'Not authenticated'
     );
-    await expect(computeSimpleDependencies('p1', 'q', false, authTcp)).rejects.toThrow(
-      'Authentication required'
-    );
-
-    const stateFailTcp = mockTcp((cmd) => {
-      if (cmd.cmd === 'GetJob') return { ok: true, job: { childrenIds: ['c1'] } };
-      return { ok: false, error: 'Authentication required' };
-    });
-    await expect(computeDependencies('p1', 'q', stateFailTcp)).rejects.toThrow(
-      'Authentication required'
-    );
-    await expect(computeSimpleDependencies('p1', 'q', false, stateFailTcp)).rejects.toThrow(
-      'Authentication required'
+    await expect(computeSimpleDependencies('p1', 'q', false, authBroker.pool)).rejects.toThrow(
+      'Not authenticated'
     );
 
-    const resultFailTcp = mockTcp((cmd) => {
-      if (cmd.cmd === 'GetJob') return { ok: true, job: { childrenIds: ['c1'] } };
-      if (cmd.cmd === 'GetState') return { ok: true, state: 'completed' };
-      return { ok: false };
+    // Real parent + child flow on real broker; proxy injects auth error on GetState
+    let failGetState = false;
+    let failGetResult = false;
+    const flowBroker = startBrokerFixture({
+      onRequest: (cmd) => {
+        if (failGetState && cmd === 'GetState') {
+          return { reply: { ok: false, error: 'Not authenticated' } };
+        }
+        if (failGetResult && cmd === 'GetResult') {
+          return { reply: { ok: false } };
+        }
+        return 'forward';
+      },
     });
-    await expect(computeDependencies('p1', 'q', resultFailTcp)).rejects.toThrow('GetResult failed');
-    await expect(computeSimpleDependencies('p1', 'q', false, resultFailTcp)).rejects.toThrow(
+    const producer = new FlowProducer({
+      embedded: false,
+      connection: { host: '127.0.0.1', port: flowBroker.port, poolSize: 1, pingInterval: 0 },
+    });
+    track(() => producer.close());
+    const flow = await producer.add({
+      name: 'parent',
+      queueName: 'q',
+      data: {},
+      children: [{ name: 'child', queueName: 'q', data: {} }],
+    });
+    const parentId = flow.job.id;
+    const childId = flow.children![0]!.job.id;
+    const parentInternal = (await flowBroker.qm.getJob(flow.job.id as never))!;
+
+    failGetState = true;
+    await expect(computeDependencies(parentId, 'q', flowBroker.pool)).rejects.toThrow(
+      'Not authenticated'
+    );
+    await expect(computeSimpleDependencies(parentId, 'q', false, flowBroker.pool)).rejects.toThrow(
+      'Not authenticated'
+    );
+
+    const workerDepHandler = createGetDependenciesHandler(false, flowBroker.pool, parentInternal);
+    await expect(workerDepHandler(parentId)).rejects.toThrow('Not authenticated');
+
+    // Complete real child, then inject bare { ok: false } on GetResult
+    failGetState = false;
+    const pulledChild = await flowBroker.qm.pull('q');
+    expect(String(pulledChild?.id)).toBe(childId);
+    await flowBroker.qm.ack(pulledChild!.id, { answer: 1 });
+
+    failGetResult = true;
+    await expect(computeDependencies(parentId, 'q', flowBroker.pool)).rejects.toThrow(
+      'GetResult failed'
+    );
+    await expect(computeSimpleDependencies(parentId, 'q', false, flowBroker.pool)).rejects.toThrow(
       'GetResult failed'
     );
 
-    const workerDepHandler = createGetDependenciesHandler(false, stateFailTcp, {
-      queue: 'q',
-      childrenIds: ['c1'],
-    } as unknown as InternalJob);
-    await expect(workerDepHandler('p1')).rejects.toThrow('Authentication required');
-
-    // Explicit Job not found on GetJob still resolves empty
-    const notFoundTcp = mockTcp(() => ({ ok: false, error: 'Job not found' }));
-    expect(await computeDependencies('missing', 'q', notFoundTcp)).toEqual({
+    // Real missing parent on real broker resolves empty
+    failGetResult = false;
+    expect(await computeDependencies('missing', 'q', flowBroker.pool)).toEqual({
       processed: {},
       unprocessed: [],
     });
@@ -620,26 +684,35 @@ describe('Items #6a & #6b: repeat date normalization and PUSHB ids validation', 
       { name: 'a', data: { n: 1 } },
       { name: 'b', data: { n: 2 } },
     ];
-    const makeCtx = (reply: Record<string, unknown>) =>
-      ({
-        name: 'bulk-q',
-        embedded: false,
-        tcp: mockTcp(() => reply),
-        opts: {},
-        getJobState: async () => 'waiting' as const,
-        removeAsync: async () => {},
-        retryJob: async () => {},
-        getChildrenValues: async () => ({}),
-      }) as unknown as Parameters<typeof addBulk>[0];
+    let reply: Record<string, unknown> = { ok: true };
+    const broker = startBrokerFixture({
+      onRequest: (cmd) => (cmd === 'PUSHB' ? { reply } : 'forward'),
+    });
+    const queue = new Queue('bulk-q', {
+      embedded: false,
+      connection: { host: '127.0.0.1', port: broker.port, poolSize: 1, pingInterval: 0 },
+    });
+    track(() => queue.close());
+    const ctx = {
+      name: 'bulk-q',
+      embedded: false,
+      tcp: broker.pool,
+      opts: {},
+      getJobState: (id: string) => queue.getJobState(id),
+      removeAsync: (id: string) => queue.removeAsync(id),
+      retryJob: (id: string) => queue.retryJob(id),
+      getChildrenValues: (id: string) => queue.getChildrenValues(id),
+    } as unknown as Parameters<typeof addBulk>[0];
 
-    await expect(addBulk(makeCtx({ ok: true }), jobs)).rejects.toThrow(/PUSHB|ids/i);
-    await expect(addBulk(makeCtx({ ok: true, ids: ['only-1'] }), jobs)).rejects.toThrow(
-      /PUSHB|ids/i
-    );
-    await expect(addBulk(makeCtx({ ok: true, ids: ['1', '2', '3'] }), jobs)).rejects.toThrow(
-      /PUSHB|ids/i
-    );
-    await expect(addBulk(makeCtx({ ok: true, ids: 'bad' }), jobs)).rejects.toThrow(/PUSHB|ids/i);
+    for (const badReply of [
+      { ok: true },
+      { ok: true, ids: ['only-1'] },
+      { ok: true, ids: ['1', '2', '3'] },
+      { ok: true, ids: 'bad' },
+    ]) {
+      reply = badReply;
+      await expect(addBulk(ctx, jobs)).rejects.toThrow(/PUSHB|ids/i);
+    }
   });
 });
 
@@ -671,9 +744,7 @@ describe('Item #7: Worker.getNextJob forwards this.opts.group in embedded and TC
   });
 
   test('TCP mode forwards group option in PULL command', async () => {
-    const broker = startCustomBroker((cmd) =>
-      cmd.cmd === 'PULL' ? { ok: true, job: null } : { ok: true }
-    );
+    const broker = startBrokerFixture();
     const worker = new Worker('manual-group-tcp', null, {
       embedded: false,
       autorun: false,
@@ -684,23 +755,31 @@ describe('Item #7: Worker.getNextJob forwards this.opts.group in embedded and TC
     track(() => worker.close(true));
 
     await worker.getNextJob();
-    const pull = broker.commands.find((c) => c.cmd === 'PULL');
+    const pull = broker.proxy.commands.find((c) => c.cmd === 'PULL')?.payload;
     expect(pull?.group).toEqual({ concurrency: 2, limit: { max: 5, duration: 1_000 } });
   });
 });
 
 describe('Item #14a: Broker-scoped DLQ and stall config caches', () => {
   test('same queue name on two distinct TCP brokers does not share DLQ or stall config cache', async () => {
-    const brokerA = startCustomBroker(() => ({ ok: true }));
-    const brokerB = startCustomBroker(() => ({ ok: true }));
+    const qmA = new QueueManager();
+    const serverA = createTcpServer(qmA, { hostname: '127.0.0.1', port: 0 });
+    const qmB = new QueueManager();
+    const serverB = createTcpServer(qmB, { hostname: '127.0.0.1', port: 0 });
+    track(() => {
+      serverA.stop();
+      qmA.shutdown();
+      serverB.stop();
+      qmB.shutdown();
+    });
 
     const queueA = new Queue('shared-orders', {
       embedded: false,
-      connection: { host: '127.0.0.1', port: brokerA.port, pingInterval: 0 },
+      connection: { host: '127.0.0.1', port: serverA.server.port, pingInterval: 0 },
     });
     const queueB = new Queue('shared-orders', {
       embedded: false,
-      connection: { host: '127.0.0.1', port: brokerB.port, pingInterval: 0 },
+      connection: { host: '127.0.0.1', port: serverB.server.port, pingInterval: 0 },
     });
     track(() => queueA.disconnect());
     track(() => queueB.disconnect());

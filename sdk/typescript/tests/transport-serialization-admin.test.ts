@@ -3,7 +3,7 @@
 import { describe, expect, test } from 'bun:test';
 import { runInNewContext } from 'node:vm';
 import { BrokerAdmin } from '../src/admin.js';
-import type { ConnectionLike } from '../src/connection-types.js';
+import { Connection } from '../src/connection.js';
 import {
   CommandError,
   ConnectionClosedError,
@@ -13,8 +13,10 @@ import {
   UnrecoverableError,
 } from '../src/errors.js';
 import { consoleLogger } from '../src/observability.js';
+import { Queue } from '../src/queue.js';
 import { serializeCommand } from '../src/serialization.js';
 import { ignoredAckIndices, terminalOutcomeWasApplied } from '../src/terminal-outcome.js';
+import { getSharedBrokerPort, startRealTcpProxy, uniqueQueue } from './real-tcp-proxy.js';
 
 describe('W2-8 serialization, errors, observability, terminal-outcome & BrokerAdmin', () => {
   test('array getters, DAG DoS, cross-realm, cause/brand, safe logger & outcomes', () => {
@@ -55,42 +57,62 @@ describe('W2-8 serialization, errors, observability, terminal-outcome & BrokerAd
   });
 
   test('BrokerAdmin dispatches all 22 v2.9.24 commands and respects ownership', async () => {
-    const cmds: string[] = [];
-    let closedBorrowed = false;
-    const mockRes = Object.assign(
-      { ok: true, data: { metrics: 'm', removed: true }, stats: {}, metrics: {}, queues: [] },
-      { crons: [], cron: { name: 'c' }, job: { id: '1' }, progress: 50 }
-    );
-    const mockConn: ConnectionLike = {
-      isConnected: true,
-      generation: 1,
-      connect: async () => {},
-      close: () => void (closedBorrowed = true),
-      ping: async () => (cmds.push('Ping'), true),
-      on: () => mockConn,
-      call: async <R = Record<string, unknown>>(c: { cmd: string }) => (
-        cmds.push(c.cmd),
-        mockRes as R
-      ),
-    };
-    const a = new BrokerAdmin(mockConn);
-    const noArg =
-      'ping hello getStats getMetrics getPrometheusMetrics getStorageStatus compactMemory listQueues listWorkers listCrons listWebhooks getDashboardOverview getDashboardQueues'.split(
-        ' '
-      ) as Array<keyof BrokerAdmin>;
-    for (const m of noArg) await (a[m] as () => Promise<unknown>)();
-    await Promise.all([
-      a.getCron('c'),
-      a.addCron({ name: 'c', queue: 'q', schedule: '* * * * *' }),
-      a.deleteCron('c'),
-      a.addWebhook({ url: 'https://example.com', events: ['job.completed'] }),
-      a.removeWebhook('w1'),
-      a.setWebhookEnabled('w1', false),
-      a.getDashboardQueue('q', { includeJobs: true }),
-      a.getJobByCustomId('cid'),
-    ]);
-    expect((await a.getProgress('1')).progress).toBe(50);
-    a.disconnect();
-    expect([closedBorrowed, cmds.length]).toEqual([false, 22]);
+    const brokerPort = await getSharedBrokerPort();
+    const proxy = await startRealTcpProxy({ upstreamPort: brokerPort });
+    const conn = new Connection({ host: '127.0.0.1', port: proxy.port });
+    const setupConn = new Connection({ host: '127.0.0.1', port: brokerPort });
+    const qName = uniqueQueue('admin-22');
+    const cronName = `cron-${Date.now().toString(36)}`;
+    const customId = `cid-${Date.now().toString(36)}`;
+    const setupQueue = new Queue(qName, { connection: setupConn });
+
+    try {
+      // Seed a real active job with customId and progress=50 on the real broker.
+      const seeded = await setupQueue.add('track', { x: 1 }, { jobId: customId });
+      const pulled = await setupConn.call<{ job: { id: string } | null; token?: string }>({
+        cmd: 'PULL',
+        queue: qName,
+        owner: 'admin-test',
+        timeout: 2000,
+      });
+      expect(pulled.job?.id).toBe(seeded.id);
+      await setupQueue.updateJobProgress(seeded.id, 50);
+
+      const a = new BrokerAdmin(conn);
+      const noArg =
+        'ping hello getStats getMetrics getPrometheusMetrics getStorageStatus compactMemory listQueues listWorkers listCrons listWebhooks getDashboardOverview getDashboardQueues'.split(
+          ' '
+        ) as Array<keyof BrokerAdmin>;
+      for (const m of noArg) await (a[m] as () => Promise<unknown>)();
+
+      await a.addCron({ name: cronName, queue: qName, schedule: '0 * * * *' });
+      expect((await a.getCron(cronName))?.name).toBe(cronName);
+      expect(await a.deleteCron(cronName)).toBe(true);
+
+      const createdHook = await a.addWebhook({
+        url: 'https://example.com/bunqueue-test-hook',
+        events: ['job.completed'],
+      });
+      const hookId = String(createdHook.webhookId);
+      expect(await a.setWebhookEnabled(hookId, false)).toBe(true);
+      expect(await a.removeWebhook(hookId)).toBe(true);
+
+      await a.getDashboardQueue(qName, { includeJobs: true });
+      expect((await a.getJobByCustomId(customId))?.id).toBe(seeded.id);
+      expect((await a.getProgress(seeded.id)).progress).toBe(50);
+
+      // Borrowed connection must remain open after BrokerAdmin.disconnect().
+      a.disconnect();
+      expect(conn.isClosed).toBe(false);
+      expect(proxy.commands.length).toBe(22);
+      expect(await conn.ping()).toBe(true);
+
+      await setupConn.call({ cmd: 'ACK', id: seeded.id, token: pulled.token });
+    } finally {
+      setupQueue.close();
+      setupConn.close();
+      conn.close();
+      await proxy.close();
+    }
   });
 });

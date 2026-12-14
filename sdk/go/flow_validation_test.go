@@ -1,7 +1,6 @@
 package bunqueue
 
 import (
-	"fmt"
 	"strings"
 	"testing"
 
@@ -9,21 +8,19 @@ import (
 )
 
 func TestFlowProducerRejectsOwnedTopologyBeforeIOProperty(t *testing.T) {
-	rapid.Check(t, func(t *rapid.T) {
+	proxy := startRealTCPProxy(t, shared.port, nil, nil)
+	producer := NewFlowProducer(Options{Port: proxy.port})
+	t.Cleanup(producer.Close)
+
+	rapid.Check(t, func(rt *rapid.T) {
 		option := rapid.SampledFrom([]string{
 			"parentId", "dependsOn", "childrenIds",
-		}).Draw(t, "option")
-		nullValue := rapid.Bool().Draw(t, "null-value")
-		chain := rapid.Bool().Draw(t, "chain")
+		}).Draw(rt, "option")
+		nullValue := rapid.Bool().Draw(rt, "null-value")
+		chain := rapid.Bool().Draw(rt, "chain")
 		var value any = []string{"user-link"}
 		if nullValue {
 			value = nil
-		}
-		calls := 0
-		producer := &FlowProducer{Connection: NewConnection(Options{})}
-		producer.call = func(map[string]any) (map[string]any, error) {
-			calls++
-			return nil, fmt.Errorf("broker I/O must not occur")
 		}
 		var err error
 		if chain {
@@ -36,49 +33,55 @@ func TestFlowProducerRejectsOwnedTopologyBeforeIOProperty(t *testing.T) {
 			})
 		}
 		if err == nil || !strings.Contains(err.Error(), "owned by FlowProducer") {
-			t.Fatalf("owned topology option %q was accepted: %v", option, err)
+			rt.Fatalf("owned topology option %q was accepted: %v", option, err)
 		}
-		if calls != 0 {
-			t.Fatalf("invalid topology performed %d broker calls", calls)
+		if n := len(proxy.Commands()); n != 0 {
+			rt.Fatalf("invalid topology performed %d broker calls", n)
 		}
 	})
 }
 
 func TestFlowProducerRejectsInvalidQueueBeforeIO(t *testing.T) {
+	proxy := startRealTCPProxy(t, shared.port, nil, nil)
+	producer := NewFlowProducer(Options{Port: proxy.port})
+	t.Cleanup(producer.Close)
+
 	for _, queue := range []string{"", "has space", "has/slash", strings.Repeat("q", 257), "queüe"} {
-		calls := 0
-		producer := &FlowProducer{Connection: NewConnection(Options{})}
-		producer.call = func(map[string]any) (map[string]any, error) {
-			calls++
-			return nil, fmt.Errorf("broker I/O must not occur")
-		}
 		_, err := producer.Add(FlowJob{Name: "job", QueueName: queue})
 		if err == nil || !strings.Contains(err.Error(), "queueName is invalid") {
 			t.Fatalf("invalid queue %q was accepted: %v", queue, err)
 		}
-		if calls != 0 {
-			t.Fatalf("invalid queue performed %d broker calls", calls)
+		if n := len(proxy.Commands()); n != 0 {
+			t.Fatalf("invalid queue performed %d broker calls", n)
 		}
 	}
 }
 
 func TestFlowCommitRejectsSnapshotFromAnotherQueue(t *testing.T) {
-	calls := 0
-	producer := &FlowProducer{Connection: NewConnection(Options{})}
-	producer.call = func(command map[string]any) (map[string]any, error) {
-		calls++
-		job := command["jobs"].([]map[string]any)[0]
-		raw := map[string]any{"id": job["id"], "queue": "wrong-queue"}
-		for key, value := range asMap(job["input"]) {
-			raw[key] = value
+	queueName := uniqueName("expected-queue")
+	proxy := startRealTCPProxy(t, shared.port, nil, func(resp map[string]any) proxyAction {
+		data, _ := resp["data"].(map[string]any)
+		jobs, _ := data["jobs"].([]any)
+		if len(jobs) > 0 {
+			if first, ok := jobs[0].(map[string]any); ok {
+				first["queue"] = "wrong-queue"
+			}
 		}
-		return map[string]any{"data": map[string]any{"jobs": []any{raw}}}, nil
-	}
-	_, err := producer.Add(FlowJob{Name: "job", QueueName: "expected-queue"})
+		return proxyAction{kind: proxyReply, reply: resp}
+	})
+	producer := NewFlowProducer(Options{Port: proxy.port})
+	t.Cleanup(func() {
+		producer.Close()
+		q := NewQueue(queueName, Options{Port: shared.port})
+		_ = q.Obliterate()
+		q.Close()
+	})
+
+	_, err := producer.Add(FlowJob{Name: "job", QueueName: queueName})
 	if err == nil || !strings.Contains(err.Error(), "do not match") {
 		t.Fatalf("snapshot with wrong queue was accepted: %v", err)
 	}
-	if calls != 1 {
-		t.Fatalf("commit used %d broker calls, want one", calls)
+	if n := len(proxy.Commands()); n != 1 {
+		t.Fatalf("commit used %d broker calls, want one", n)
 	}
 }

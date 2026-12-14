@@ -156,56 +156,81 @@ describe('Wave 1 stability: WaitJob abort and Cloud sender lifecycle', () => {
   });
 
   test('WsSender.stop clears onopen, ignores stale open callbacks, and cancels in-flight async commands', async () => {
+    const { encodeMessagePack } = await import('../src/shared/msgpack');
+    let activeServerWs: import('bun').ServerWebSocket<unknown> | null = null;
+    const wsServer = Bun.serve({
+      port: 0,
+      fetch(req, srv) {
+        if (srv.upgrade(req)) return;
+        return new Response('ok');
+      },
+      websocket: {
+        open(ws) {
+          activeServerWs = ws;
+        },
+        message() {},
+      },
+    });
+
+    const url = `http://127.0.0.1:${wsServer.port}`;
     const sender = new WsSender(
-      makeCloudConfig(`http://127.0.0.1:${server!.port}`, {
-        useWebSocket: true,
-        remoteCommands: true,
-      }),
+      makeCloudConfig(url, { useWebSocket: true, remoteCommands: true }),
       'test-inst'
     );
-    const receivedCommands: string[] = [];
-    sender.setCommandHandler((cmd) => {
-      receivedCommands.push(cmd.id);
-    });
-    const fakeWs = {
-      binaryType: 'arraybuffer',
-      onopen: null as (() => void) | null,
-      onmessage: null as ((event: { data: unknown }) => void) | null,
-      onclose: null as ((ev: { code: number; reason: string }) => void) | null,
-      onerror: null as (() => void) | null,
-      close() {},
-      send() {},
-    };
-
-    const origWebSocket = globalThis.WebSocket;
-    (globalThis as unknown as { WebSocket: unknown }).WebSocket = function MockWebSocket() {
-      return fakeWs;
-    };
+    const sender2 = new WsSender(
+      makeCloudConfig(url, { useWebSocket: true, remoteCommands: true }),
+      'test-inst'
+    );
 
     try {
-      const { encodeMessagePack } = await import('../src/shared/msgpack');
-      const compressedCmd = await Bun.zstdCompress(
-        encodeMessagePack({ type: 'command', id: 'cmd-after-stop', action: 'queue:list' })
-      );
-
+      // 1. Stopping immediately clears onopen on the real WebSocket and ignores stale open callbacks
       sender.connect();
-      const capturedOnOpen = fakeWs.onopen;
+      const rawWs = Reflect.get(sender, 'ws') as WebSocket;
+      const capturedOnOpen = rawWs.onopen;
       expect(typeof capturedOnOpen).toBe('function');
 
-      // Trigger async binary decode (zstdDecompress), then immediately stop() before decode settles
-      fakeWs.onmessage?.({ data: compressedCmd });
       sender.stop();
-      expect(fakeWs.onopen).toBeNull();
+      expect(rawWs.onopen).toBeNull();
 
-      // Even if a previously queued open event still fires, stopped sender stays disconnected
-      capturedOnOpen?.();
+      capturedOnOpen?.call(rawWs, new Event('open'));
+      expect(sender.isConnected()).toBe(false);
+      await Bun.sleep(30);
       expect(sender.isConnected()).toBe(false);
 
-      await Bun.sleep(20);
-      expect(receivedCommands).toEqual([]);
+      // 2. Real connected WebSocket delivers live zstd+msgpack command, then stop() drops post-stop commands
+      const receivedCommands: string[] = [];
+      sender2.setCommandHandler((cmd) => {
+        receivedCommands.push(cmd.id);
+      });
+      sender2.connect();
+      const connectDeadline = Date.now() + 2_000;
+      while ((!sender2.isConnected() || !activeServerWs) && Date.now() < connectDeadline) {
+        await Bun.sleep(10);
+      }
+      expect(sender2.isConnected()).toBe(true);
+
+      const liveCmd = await Bun.zstdCompress(
+        encodeMessagePack({ type: 'command', id: 'cmd-live', action: 'queue:list' })
+      );
+      activeServerWs!.send(liveCmd);
+      const liveDeadline = Date.now() + 2_000;
+      while (receivedCommands.length === 0 && Date.now() < liveDeadline) {
+        await Bun.sleep(10);
+      }
+      expect(receivedCommands).toEqual(['cmd-live']);
+
+      // Send a compressed command and stop immediately before async decode/dispatch settles
+      const postStopCmd = await Bun.zstdCompress(
+        encodeMessagePack({ type: 'command', id: 'cmd-after-stop', action: 'queue:list' })
+      );
+      activeServerWs!.send(postStopCmd);
+      sender2.stop();
+      await Bun.sleep(40);
+      expect(receivedCommands).toEqual(['cmd-live']);
     } finally {
-      (globalThis as unknown as { WebSocket: unknown }).WebSocket = origWebSocket;
       sender.stop();
+      sender2.stop();
+      wsServer.stop(true);
     }
   });
 

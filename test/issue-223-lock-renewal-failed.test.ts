@@ -10,11 +10,13 @@ import { EventEmitter } from 'node:events';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { QueueManager } from '../src/application/queueManager';
 import { Bunqueue, SandboxedWorker, TcpConnectionPool, Worker } from '../src/client';
 import { getSharedManager } from '../src/client/manager';
 import { sendHeartbeat, type HeartbeatDeps } from '../src/client/worker/workerHeartbeat';
-import type { TcpConnection } from '../src/client/worker/types';
 import { jobId } from '../src/domain/types/job';
+import { createTcpServer } from '../src/infrastructure/server/tcp';
+import { RealTcpFaultProxy } from './support/real-tcp-fault-proxy';
 import {
   type CoreE2eHarness,
   FAST_STALL_SWEEP,
@@ -131,126 +133,216 @@ describe('WorkerHeartbeat delivery-fenced lockRenewalFailed semantics (#223)', (
     );
     emitter.on('error', (err: Error) => errors.push(err));
 
-    // 1. Race: delivery finishes locally while single-job heartbeat is in flight -> NO emission
-    const pulled = new Set(['race-job']);
-    const tokens = new Map([['race-job', 'tok-race']]);
-    const sendRace: TcpConnection['send'] = async () => {
-      pulled.delete('race-job');
-      tokens.delete('race-job');
-      return { ok: false, error: 'Job not found or not active (or invalid token)' };
-    };
-    await sendHeartbeat({
-      pulledJobIds: pulled,
-      jobTokens: tokens,
-      tcp: { send: sendRace },
-      useLocks: true,
-      emitter,
-    } as HeartbeatDeps);
-    expect(failedEvents).toEqual([]);
-    expect(errors).toEqual([]);
-
-    // 2. Transient transport error -> emits error(context:'heartbeat'), NEVER lockRenewalFailed
-    const pulledNet = new Set(['net-job']);
-    const tokensNet = new Map([['net-job', 'tok-net']]);
-    await sendHeartbeat({
-      pulledJobIds: pulledNet,
-      jobTokens: tokensNet,
-      tcp: {
-        send: async () => {
-          throw new Error('ECONNRESET');
-        },
-      },
-      useLocks: true,
-      emitter,
-    } as HeartbeatDeps);
-    expect(failedEvents).toEqual([]);
-    expect(errors.length).toBe(1);
-    expect((errors[0] as Error & { context?: string }).context).toBe('heartbeat');
-
-    // 3. Older broker omits `stale` on JobHeartbeatB when count < ids.length -> fallback per-id probe
-    const pulledLegacy = new Set(['ok-job', 'lost-job']);
-    const tokensLegacy = new Map([
-      ['ok-job', 'tok-ok'],
-      ['lost-job', 'tok-lost'],
-    ]);
+    const qm = new QueueManager();
+    const server = createTcpServer(qm, { hostname: '127.0.0.1', port: 0 });
+    let phase:
+      | 'race'
+      | 'drop'
+      | 'legacy-strip'
+      | 'transient-single'
+      | 'transient-batch'
+      | 'transient-probe' = 'race';
+    let transientMsg = '';
     const commandsSeen: string[] = [];
-    const sendLegacy: TcpConnection['send'] = async (cmd) => {
-      commandsSeen.push(String(cmd.cmd));
-      if (cmd.cmd === 'JobHeartbeatB') {
-        return { ok: true, data: { ok: true, count: 1 } }; // older broker omits `stale`
-      }
-      if (cmd.cmd === 'JobHeartbeat') {
-        return cmd.id === 'ok-job'
-          ? { ok: true, data: { ok: true } }
-          : { ok: false, error: 'Job not found or not active (or invalid token)' };
-      }
-      return { ok: true };
-    };
-    await sendHeartbeat({
-      pulledJobIds: pulledLegacy,
-      jobTokens: tokensLegacy,
-      tcp: { send: sendLegacy },
-      useLocks: true,
-      emitter,
-    } as HeartbeatDeps);
-    expect(commandsSeen).toEqual(['JobHeartbeatB', 'JobHeartbeat', 'JobHeartbeat']);
-    expect(failedEvents).toEqual([['lost-job']]);
-    expect(renewedEvents).toEqual([{ count: 1, jobIds: ['ok-job'] }]);
-    expect(errors.length).toBe(1); // no spurious error added for lock loss
+    const stripStaleReqIds = new Set<unknown>();
+    let onRaceInFlight: (() => void) | null = null;
 
-    // 4. Transient broker/PG { ok: false } errors on single, batch, and probe MUST NOT emit lockRenewalFailed
-    for (const transientMsg of [
-      'Internal server error',
-      'PostgreSQL operation queue is saturated',
-      'Unauthorized',
-    ]) {
-      const prevErrCount = errors.length;
-      const prevFailCount = failedEvents.length;
+    const proxy = new RealTcpFaultProxy({
+      upstreamPort: server.server.port,
+      onRequest(cmd, payload) {
+        if (phase === 'legacy-strip') commandsSeen.push(cmd);
+        if (phase === 'race' && cmd === 'JobHeartbeat') {
+          onRaceInFlight?.();
+          return 'forward';
+        }
+        if (phase === 'drop' && cmd === 'JobHeartbeat') {
+          return 'drop';
+        }
+        if (phase === 'legacy-strip' && cmd === 'JobHeartbeatB') {
+          stripStaleReqIds.add(payload.reqId);
+          return 'forward';
+        }
+        if (phase === 'transient-single' && cmd === 'JobHeartbeat') {
+          return { reply: { ok: false, error: transientMsg } };
+        }
+        if (phase === 'transient-batch' && cmd === 'JobHeartbeatB') {
+          return { reply: { ok: false, error: transientMsg } };
+        }
+        if (phase === 'transient-probe') {
+          if (cmd === 'JobHeartbeatB') {
+            stripStaleReqIds.add(payload.reqId);
+            return 'forward';
+          }
+          if (cmd === 'JobHeartbeat') {
+            return { reply: { ok: false, error: transientMsg } };
+          }
+        }
+        return 'forward';
+      },
+      onResponse(payload) {
+        if (
+          stripStaleReqIds.delete(payload.reqId) &&
+          payload.ok === true &&
+          payload.data &&
+          typeof payload.data === 'object'
+        ) {
+          // Simulate an older broker protocol version that omits `stale` on JobHeartbeatB.
+          const data = payload.data as Record<string, unknown>;
+          return {
+            reply: {
+              ok: true,
+              reqId: payload.reqId,
+              data: { ok: true, count: data.count },
+            },
+          };
+        }
+        return 'forward';
+      },
+    });
+    const pool = new TcpConnectionPool({
+      host: '127.0.0.1',
+      port: proxy.port,
+      poolSize: 1,
+      pingInterval: 0,
+      autoReconnect: true,
+      reconnectDelay: 20,
+      maxReconnectDelay: 40,
+    });
+    const noReconnectPool = new TcpConnectionPool({
+      host: '127.0.0.1',
+      port: proxy.port,
+      poolSize: 1,
+      pingInterval: 0,
+      autoReconnect: false,
+    });
 
-      // Single JobHeartbeat transient broker refusal
+    try {
+      await pool.connect();
+      await noReconnectPool.connect();
+
+      // 1. Race: delivery finishes locally while single-job heartbeat is in flight -> NO emission
+      await qm.push('hb-unit-q', { data: { kind: 'race' } });
+      const racePulled = await qm.pullWithLock('hb-unit-q', 'w1', 0, 30_000);
+      const raceId = String(racePulled.job!.id);
+      const raceTok = racePulled.token!;
+      qm.removeLock(racePulled.job!.id); // Real broker will reject renewal with definitive lease loss
+      const pulled = new Set([raceId]);
+      const tokens = new Map([[raceId, raceTok]]);
+      phase = 'race';
+      onRaceInFlight = () => {
+        pulled.delete(raceId);
+        tokens.delete(raceId);
+      };
       await sendHeartbeat({
-        pulledJobIds: new Set(['t-single']),
-        jobTokens: new Map([['t-single', 'tok-s']]),
-        tcp: { send: async () => ({ ok: false, error: transientMsg }) },
+        pulledJobIds: pulled,
+        jobTokens: tokens,
+        tcp: pool,
         useLocks: true,
         emitter,
       } as HeartbeatDeps);
-      expect(failedEvents.length).toBe(prevFailCount);
-      expect(errors.length).toBe(prevErrCount + 1);
-      expect((errors.at(-1) as Error & { context?: string }).context).toBe('heartbeat');
+      onRaceInFlight = null;
+      expect(failedEvents).toEqual([]);
+      expect(errors).toEqual([]);
 
-      // Batch JobHeartbeatB transient broker refusal
+      // 2. Transient transport error -> emits error(context:'heartbeat'), NEVER lockRenewalFailed
+      await qm.push('hb-unit-q', { data: { kind: 'net' } });
+      const netPulled = await qm.pullWithLock('hb-unit-q', 'w1', 0, 30_000);
+      const netId = String(netPulled.job!.id);
+      phase = 'drop';
       await sendHeartbeat({
-        pulledJobIds: new Set(['t-b1', 't-b2']),
+        pulledJobIds: new Set([netId]),
+        jobTokens: new Map([[netId, netPulled.token!]]),
+        tcp: noReconnectPool,
+        useLocks: true,
+        emitter,
+      } as HeartbeatDeps);
+      expect(failedEvents).toEqual([]);
+      expect(errors.length).toBe(1);
+      expect((errors[0] as Error & { context?: string }).context).toBe('heartbeat');
+
+      // 3. Older broker omits `stale` on JobHeartbeatB when count < ids.length -> fallback per-id probe
+      await qm.push('hb-unit-q', { data: { kind: 'ok' } });
+      await qm.push('hb-unit-q', { data: { kind: 'lost' } });
+      const okPulled = await qm.pullWithLock('hb-unit-q', 'w1', 0, 30_000);
+      const lostPulled = await qm.pullWithLock('hb-unit-q', 'w1', 0, 30_000);
+      const okId = String(okPulled.job!.id);
+      const lostId = String(lostPulled.job!.id);
+      qm.removeLock(lostPulled.job!.id);
+      phase = 'legacy-strip';
+      await sendHeartbeat({
+        pulledJobIds: new Set([okId, lostId]),
         jobTokens: new Map([
-          ['t-b1', 'tok-1'],
-          ['t-b2', 'tok-2'],
+          [okId, okPulled.token!],
+          [lostId, lostPulled.token!],
         ]),
-        tcp: { send: async () => ({ ok: false, error: transientMsg }) },
+        tcp: pool,
         useLocks: true,
         emitter,
       } as HeartbeatDeps);
-      expect(failedEvents.length).toBe(prevFailCount);
-      expect(errors.length).toBe(prevErrCount + 2);
+      expect(commandsSeen).toEqual(['JobHeartbeatB', 'JobHeartbeat', 'JobHeartbeat']);
+      expect(failedEvents).toEqual([[lostId]]);
+      expect(renewedEvents).toEqual([{ count: 1, jobIds: [okId] }]);
+      expect(errors.length).toBe(1); // no spurious error added for lock loss
 
-      // Legacy per-ID probe receiving transient broker error
-      await sendHeartbeat({
-        pulledJobIds: new Set(['t-p1', 't-p2']),
-        jobTokens: new Map([
-          ['t-p1', 'tok-p1'],
-          ['t-p2', 'tok-p2'],
-        ]),
-        tcp: {
-          send: async (cmd) =>
-            cmd.cmd === 'JobHeartbeatB'
-              ? { ok: true, data: { ok: true, count: 1 } }
-              : { ok: false, error: transientMsg },
-        },
-        useLocks: true,
-        emitter,
-      } as HeartbeatDeps);
-      expect(failedEvents.length).toBe(prevFailCount);
-      expect(errors.length).toBe(prevErrCount + 3);
+      // 4. Transient broker/PG { ok: false } errors on single, batch, and probe MUST NOT emit lockRenewalFailed
+      for (const msg of [
+        'Internal server error',
+        'PostgreSQL operation queue is saturated',
+        'Unauthorized',
+      ]) {
+        transientMsg = msg;
+        const prevErrCount = errors.length;
+        const prevFailCount = failedEvents.length;
+
+        // Single JobHeartbeat transient broker refusal
+        phase = 'transient-single';
+        await sendHeartbeat({
+          pulledJobIds: new Set([okId]),
+          jobTokens: new Map([[okId, okPulled.token!]]),
+          tcp: pool,
+          useLocks: true,
+          emitter,
+        } as HeartbeatDeps);
+        expect(failedEvents.length).toBe(prevFailCount);
+        expect(errors.length).toBe(prevErrCount + 1);
+        expect((errors.at(-1) as Error & { context?: string }).context).toBe('heartbeat');
+
+        // Batch JobHeartbeatB transient broker refusal
+        phase = 'transient-batch';
+        await sendHeartbeat({
+          pulledJobIds: new Set([okId, lostId]),
+          jobTokens: new Map([
+            [okId, okPulled.token!],
+            [lostId, lostPulled.token!],
+          ]),
+          tcp: pool,
+          useLocks: true,
+          emitter,
+        } as HeartbeatDeps);
+        expect(failedEvents.length).toBe(prevFailCount);
+        expect(errors.length).toBe(prevErrCount + 2);
+
+        // Legacy per-ID probe receiving transient broker error
+        phase = 'transient-probe';
+        await sendHeartbeat({
+          pulledJobIds: new Set([okId, lostId]),
+          jobTokens: new Map([
+            [okId, okPulled.token!],
+            [lostId, lostPulled.token!],
+          ]),
+          tcp: pool,
+          useLocks: true,
+          emitter,
+        } as HeartbeatDeps);
+        expect(failedEvents.length).toBe(prevFailCount);
+        expect(errors.length).toBe(prevErrCount + 3);
+      }
+    } finally {
+      noReconnectPool.close();
+      pool.close();
+      proxy.stop();
+      server.stop();
+      qm.shutdown();
     }
   });
 

@@ -14,53 +14,110 @@
  *    timer ran after ~1 ms); it is 0 now instead of a throw. A non-numeric `maxSize`
  *    never flushed by size (`pending >= NaN`), so it is no size limit.
  */
-import { afterEach, describe, expect, spyOn, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { QueueManager } from '../src/application/queueManager';
 import { Worker } from '../src/client';
 import { resolveAutoBatchConfig } from '../src/client/queue/addBatcher';
-import { PullRefusedError } from '../src/client/worker/workerPull';
-import { SandboxedProbe, fakeBroker, until } from './sandboxed-timers-support';
-import { cleanup, closedPort } from './tcp-client-support';
+import { SandboxedWorker } from '../src/client/sandboxed';
+import { createTcpServer } from '../src/infrastructure/server/tcp';
 import { installFakeTimers, restoreTimers } from './shared-timers-support';
+import { RealTcpFaultProxy, type ProxyAction } from './support/real-tcp-fault-proxy';
 
 const ROOT = join(import.meta.dir, '..');
 const TRANSIENT = ['Rate limit exceeded', 'Internal server error', 'Lock acquisition timed out'];
-const workers: Worker[] = [];
-const probes: SandboxedProbe[] = [];
+const realSetTimeout = globalThis.setTimeout;
+const realNow = performance.now.bind(performance);
+
+let dir = '';
+let processor = '';
+const cleanups: Array<() => Promise<void> | void> = [];
+
+beforeAll(() => {
+  dir = mkdtempSync(join(tmpdir(), 'bunqueue-compat-quiet-'));
+  processor = join(dir, 'processor.ts');
+  writeFileSync(processor, 'export default async () => "ok";\n');
+});
 
 afterEach(async () => {
   restoreTimers();
-  for (const worker of workers.splice(0)) await worker.close(true);
-  for (const probe of probes.splice(0)) await probe.stop(true);
-  cleanup();
+  while (cleanups.length > 0) await cleanups.pop()!();
 });
 
-/** A TCP Worker whose PULL/PULLB replies are `refusal`; every other command succeeds. */
-function refusedWorker(refusal: string): { worker: Worker; pulls: () => number } {
+afterAll(() => {
+  rmSync(dir, { recursive: true, force: true });
+});
+
+async function until(check: () => boolean, label: string, timeoutMs = 3_000): Promise<void> {
+  const deadline = realNow() + timeoutMs;
+  while (!check()) {
+    if (realNow() > deadline) throw new Error(`timed out waiting for ${label}`);
+    await new Promise((resolve) => realSetTimeout(resolve, 2));
+  }
+}
+
+function captureConsoleError(): { lines: string[]; restore: () => void } {
+  const lines: string[] = [];
+  const original = console.error;
+  console.error = (...args: unknown[]) => {
+    lines.push(String(args[0]));
+  };
+  return {
+    lines,
+    restore: () => {
+      console.error = original;
+    },
+  };
+}
+
+function startProxyBroker(
+  onRequest: (cmd: string, payload: Record<string, unknown>) => ProxyAction
+) {
+  const manager = new QueueManager();
+  cleanups.push(() => manager.shutdown());
+  const server = createTcpServer(manager, { hostname: '127.0.0.1', port: 0 });
+  cleanups.push(() => server.stop());
+  const proxy = new RealTcpFaultProxy({
+    upstreamPort: server.server.port,
+    onRequest: (cmd, payload) => onRequest(cmd, payload),
+  });
+  cleanups.push(() => proxy.stop());
+  const connection = {
+    host: '127.0.0.1',
+    port: proxy.port,
+    poolSize: 1,
+    pingInterval: 0,
+    commandTimeout: Infinity,
+  };
+  return { manager, server, proxy, connection };
+}
+
+/** A real TCP Worker behind RealTcpFaultProxy whose PULL/PULLB replies are `refusal`. */
+async function refusedWorker(refusal: string): Promise<{ worker: Worker; pulls: () => number }> {
+  let pulls = 0;
+  const { connection } = startProxyBroker((cmd) => {
+    if (cmd !== 'PULL' && cmd !== 'PULLB') return 'forward';
+    pulls++;
+    return { reply: { ok: false, error: refusal } };
+  });
   const worker = new Worker('quiet-refusal', async () => 1, {
     embedded: false,
     autorun: false,
     heartbeatInterval: 0,
     skipStalledCheck: true,
-    connection: { host: '127.0.0.1', port: closedPort() },
+    connection,
   });
-  workers.push(worker);
-  let pulls = 0;
-  const pool = worker as unknown as { tcp: { send: (command: { cmd: string }) => unknown } };
-  pool.tcp.send = (command) => {
-    if (command.cmd !== 'PULL' && command.cmd !== 'PULLB') return Promise.resolve({ ok: true });
-    pulls++;
-    return Promise.resolve({ ok: false, error: refusal });
-  };
+  cleanups.push(() => worker.close(true));
+  await worker.waitUntilReady();
   return { worker, pulls: () => pulls };
 }
 
 describe('transient pull refusals stay silent, as on 2.9.10', () => {
   describe.each([0, 50])('with %i ms callback lateness', (lateness) => {
     test.each(TRANSIENT)('a Worker with an error listener hears nothing for %p', async (reason) => {
-      const { worker, pulls } = refusedWorker(reason);
+      const { worker, pulls } = await refusedWorker(reason);
       const errors: Error[] = [];
       worker.on('error', (error) => errors.push(error));
       const timers = installFakeTimers();
@@ -83,17 +140,16 @@ describe('transient pull refusals stay silent, as on 2.9.10', () => {
   });
 
   test('a permanent refusal still reaches the listener', async () => {
-    const { worker } = refusedWorker('Not authenticated');
+    const { worker } = await refusedWorker('Not authenticated');
     const errors: Array<Error & { context?: string }> = [];
     worker.on('error', (error) => errors.push(error));
     worker.run();
-    await Bun.sleep(150);
-    expect(errors.length).toBeGreaterThanOrEqual(1);
+    await until(() => errors.length >= 1, 'permanent refusal error event');
     expect(errors[0].context).toBe('pull');
   });
 
   test('getNextJob() reports no transient refusal to the listener', async () => {
-    const { worker } = refusedWorker('Rate limit exceeded');
+    const { worker } = await refusedWorker('Rate limit exceeded');
     const errors: Error[] = [];
     worker.on('error', (error) => errors.push(error));
     expect(await worker.getNextJob()).toBeUndefined();
@@ -101,62 +157,88 @@ describe('transient pull refusals stay silent, as on 2.9.10', () => {
   });
 
   test('a SandboxedWorker with an error listener hears nothing for a transient refusal', async () => {
-    const { calls, manager } = fakeBroker();
-    for (const reason of TRANSIENT) {
-      calls.script.push(new PullRefusedError('PULL', { ok: false, error: reason }));
-    }
-    const probe = new SandboxedProbe({ manager });
-    probes.push(probe);
+    let pulls = 0;
+    const { manager, connection } = startProxyBroker((cmd) => {
+      if (cmd === 'PULL' || cmd === 'PULLB') {
+        pulls++;
+        if (pulls <= TRANSIENT.length) {
+          return { reply: { ok: false, error: TRANSIENT[pulls - 1] } };
+        }
+      }
+      return 'forward';
+    });
+    await manager.push('quiet-sandboxed', { data: { n: 1 } });
+
+    const worker = new SandboxedWorker('quiet-sandboxed', {
+      processor,
+      connection,
+      pollInterval: 10,
+      heartbeatInterval: 0,
+      skipStalledCheck: true,
+    });
+    cleanups.push(() => worker.stop(true));
     const errors: Error[] = [];
-    probe.on('error', (error) => errors.push(error));
-    probe.addThread(false);
-    probe.runPullLoop();
-    await until(() => calls.pulls >= 4, 'a pull after the refusals', 3_000);
+    let completed = 0;
+    worker.on('error', (error) => errors.push(error));
+    worker.on('completed', () => completed++);
+    await worker.start();
+    await until(() => pulls >= 4 && completed === 1, 'pull and completion after refusals', 3_000);
     expect(errors).toEqual([]);
   });
 });
 
 describe('an error listener that throws', () => {
   test('getNextJob() still resolves undefined', async () => {
-    const { worker } = refusedWorker('Not authenticated');
+    const { worker } = await refusedWorker('Not authenticated');
     worker.on('error', () => {
       throw new Error('listener failed');
     });
-    const log = spyOn(console, 'error').mockImplementation(() => {});
+    const log = captureConsoleError();
     try {
       expect(await worker.getNextJob()).toBeUndefined();
-      const lines = log.mock.calls.map((call) => String(call[0]));
-      expect(lines.some((line) => line.includes('listener failed'))).toBe(true);
+      expect(log.lines.some((line) => line.includes('listener failed'))).toBe(true);
     } finally {
-      log.mockRestore();
+      log.restore();
     }
   });
 
   test('the pull loop raises no unhandled rejection and keeps backing off', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'bunqueue-throwing-listener-'));
+    const probeDir = mkdtempSync(join(tmpdir(), 'bunqueue-throwing-listener-'));
     try {
-      const probe = join(dir, 'probe.ts');
+      const probe = join(probeDir, 'probe.ts');
       writeFileSync(
         probe,
         `let unhandled = 0;
 process.on('unhandledRejection', () => void unhandled++);
 process.on('uncaughtException', () => void unhandled++);
+const { QueueManager } = await import(${JSON.stringify(join(ROOT, 'src/application/queueManager'))});
+const { createTcpServer } = await import(${JSON.stringify(join(ROOT, 'src/infrastructure/server/tcp'))});
 const { Worker } = await import(${JSON.stringify(join(ROOT, 'src/client'))});
+const { RealTcpFaultProxy } = await import(${JSON.stringify(join(ROOT, 'test/support/real-tcp-fault-proxy'))});
+const manager = new QueueManager();
+const server = createTcpServer(manager, { hostname: '127.0.0.1', port: 0 });
+let pulls = 0;
+const proxy = new RealTcpFaultProxy({
+  upstreamPort: server.server.port,
+  onRequest: (cmd) => {
+    if (cmd !== 'PULL' && cmd !== 'PULLB') return 'forward';
+    pulls++;
+    return { reply: { ok: false, error: 'Not authenticated' } };
+  },
+});
 const worker = new Worker('throwing-listener', async () => 1, {
   embedded: false, autorun: false, heartbeatInterval: 0, skipStalledCheck: true,
-  connection: { host: '127.0.0.1', port: 1 },
+  connection: { host: '127.0.0.1', port: proxy.port, poolSize: 1, pingInterval: 0 },
 });
-let pulls = 0;
-worker.tcp.send = (command) => {
-  if (command.cmd !== 'PULL' && command.cmd !== 'PULLB') return Promise.resolve({ ok: true });
-  pulls++;
-  return Promise.resolve({ ok: false, error: 'Not authenticated' });
-};
 worker.on('error', () => { throw new Error('listener failed'); });
+await worker.waitUntilReady();
 worker.run();
 await Bun.sleep(450);
 console.log(JSON.stringify({ pulls, unhandled }));
 await worker.close(true);
+proxy.stop();
+server.stop();
+manager.shutdown();
 process.exit(0);
 `
       );
@@ -177,7 +259,7 @@ process.exit(0);
       expect(result.pulls).toBeLessThanOrEqual(4);
       expect(stderr.split('\n').filter((line) => line.includes('listener failed'))).toHaveLength(1);
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      rmSync(probeDir, { recursive: true, force: true });
     }
   }, 20_000);
 });

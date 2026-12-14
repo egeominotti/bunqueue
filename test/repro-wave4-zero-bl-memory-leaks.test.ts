@@ -1,15 +1,14 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, setSystemTime, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { mkdtempSync, rmSync } from 'node:fs';
+import net from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { QueueManager } from '../src/application/queueManager';
-import { PostgresOperationGate } from '../src/application/postgres-queue-manager/operationGate';
-import { PostgresQueueManagerOperations } from '../src/application/postgres-queue-manager/operations';
 import { getDlqConfig, setDlqConfig } from '../src/client/queue/dlq';
 import { obliterate } from '../src/client/queue/operations/control';
 import { getStallConfig, setStallConfig } from '../src/client/queue/stall';
-import type { TcpConnectionPool } from '../src/client/tcpPool';
+import { TcpConnectionPool, closeAllSharedPools } from '../src/client/tcpPool';
 import { Worker } from '../src/client/worker/worker';
 import { WaiterManager } from '../src/domain/queue/waiterManager';
 import { jobId, type JobId } from '../src/domain/types/job';
@@ -22,6 +21,7 @@ import { SqliteStorage } from '../src/infrastructure/persistence/sqlite';
 import { SqliteTelemetryStore } from '../src/infrastructure/persistence/sqlite/telemetryStore';
 import { CronScheduler } from '../src/infrastructure/scheduler/cronScheduler';
 import { SocketWriteQueue } from '../src/infrastructure/server/socketWriteQueue';
+import { createTcpServer } from '../src/infrastructure/server/tcp';
 import { encodeFramedMessagePack as packFramedWithByteViews } from '../src/shared/msgpack';
 import { shardIndex } from '../src/shared/hash';
 
@@ -48,6 +48,7 @@ afterEach(() => {
   while (storages.length > 0) storages.pop()?.close();
   while (dbs.length > 0) dbs.pop()?.close();
   while (tempDirs.length > 0) rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  closeAllSharedPools();
 });
 
 describe('Wave 4 zero-business-logic memory leak and pinning hardening', () => {
@@ -111,47 +112,82 @@ describe('Wave 4 zero-business-logic memory leak and pinning hardening', () => {
     expect(totalWaiters).toBe(0);
   });
 
-  test('3. SocketWriteQueue detaches oversized msgpackr backing ArrayBuffers under backpressure and clears flushed slots', () => {
+  test('3. SocketWriteQueue detaches oversized msgpackr backing ArrayBuffers under real loopback backpressure and clears flushed slots', async () => {
     // Grow msgpackr's shared target buffer with one large 4 MiB frame.
     const bigFrame = packFramedWithByteViews({ cmd: 'PUSH', blob: 'X'.repeat(4 * 1024 * 1024) });
     expect(bigFrame.byteLength).toBeGreaterThan(4 * 1024 * 1024);
 
-    const queue = new SocketWriteQueue(64 * 1024 * 1024);
-    const stalledSocket = { write: () => 0 };
+    const peerHolder: { socket: net.Socket | null } = { socket: null };
+    let resolvePeer!: () => void;
+    const peerReady = new Promise<void>((resolve) => {
+      resolvePeer = resolve;
+    });
+    const server = net.createServer((sock) => {
+      peerHolder.socket = sock;
+      sock.pause();
+      sock.on('error', () => {});
+      resolvePeer();
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = (server.address() as net.AddressInfo).port;
+    const client = await Bun.connect({
+      hostname: '127.0.0.1',
+      port,
+      socket: { data() {}, drain() {} },
+    });
 
-    // Enqueue 25 tiny frames while socket is backpressured.
-    for (let i = 0; i < 25; i++) {
-      const tiny = packFramedWithByteViews({ ok: true, id: i });
-      expect(queue.write(stalledSocket, tiny)).toBe(true);
-    }
-
-    const pending = Reflect.get(queue, 'pending') as Uint8Array[];
-    const uniqueBuffers = new Set<ArrayBufferLike>();
-    let totalBackingBytes = 0;
-    for (const chunk of pending) {
-      if (!uniqueBuffers.has(chunk.buffer)) {
-        uniqueBuffers.add(chunk.buffer);
-        totalBackingBytes += chunk.buffer.byteLength;
+    try {
+      await peerReady;
+      const queue = new SocketWriteQueue(64 * 1024 * 1024);
+      // Fill the real loopback TCP kernel send buffer until a real short write triggers backpressure.
+      const fillChunk = new Uint8Array(4 * 1024 * 1024);
+      for (let i = 0; i < 32 && !queue.hasPending; i++) {
+        expect(queue.write(client, fillChunk)).toBe(true);
       }
+      expect(queue.hasPending).toBe(true);
+
+      const pending = Reflect.get(queue, 'pending') as Uint8Array[];
+      const backpressureStartIdx = pending.length;
+
+      // Enqueue 25 tiny frames while the real socket is backpressured.
+      for (let i = 0; i < 25; i++) {
+        const tiny = packFramedWithByteViews({ ok: true, id: i });
+        expect(queue.write(client, tiny)).toBe(true);
+      }
+
+      const tinyChunks = pending.slice(backpressureStartIdx);
+      expect(tinyChunks.length).toBe(25);
+      const uniqueBuffers = new Set<ArrayBufferLike>();
+      let tinyLogicalBytes = 0;
+      let totalBackingBytes = 0;
+      for (const chunk of tinyChunks) {
+        tinyLogicalBytes += chunk.byteLength;
+        if (!uniqueBuffers.has(chunk.buffer)) {
+          uniqueBuffers.add(chunk.buffer);
+          totalBackingBytes += chunk.buffer.byteLength;
+        }
+      }
+
+      // 25 tiny frames (~325 logical bytes) must NOT pin multi-megabyte msgpackr slab buffers.
+      expect(tinyLogicalBytes).toBeLessThan(2_048);
+      expect(totalBackingBytes).toBeLessThan(256 * 1024);
+
+      // Resume real peer so kernel drains and flush() clears every buffered slot.
+      peerHolder.socket!.resume();
+      peerHolder.socket!.on('data', () => {});
+      const deadline = Date.now() + 5_000;
+      while (queue.hasPending && Date.now() < deadline) {
+        expect(queue.flush(client)).toBe(true);
+        if (queue.hasPending) await Bun.sleep(10);
+      }
+      expect(queue.hasPending).toBe(false);
+      expect(queue.bytesQueued).toBe(0);
+      expect((Reflect.get(queue, 'pending') as Uint8Array[]).length).toBe(0);
+    } finally {
+      client.end();
+      peerHolder.socket?.destroy();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
     }
-
-    // 25 tiny frames (~500 logical bytes) must NOT pin multi-megabyte msgpackr slab buffers.
-    expect(queue.bytesQueued).toBeLessThan(2_048);
-    expect(totalBackingBytes).toBeLessThan(256 * 1024);
-
-    // Partial flush must not retain already-flushed chunk references in pending[0..head-1].
-    const drainedOnce = {
-      calls: 0,
-      write(data: Uint8Array) {
-        this.calls++;
-        return this.calls <= 5 ? data.byteLength : 0;
-      },
-    };
-    const firstChunkBefore = pending[0];
-    expect(queue.flush(drainedOnce)).toBe(true);
-    expect(Reflect.get(queue, 'head')).toBe(5);
-    expect(pending[0]).not.toBe(firstChunkBefore);
-    expect(pending[0].byteLength).toBe(0);
   });
 
   test('4. GroupScheduler secondary heaps compact stale tombstones during shard maintenance', async () => {
@@ -235,45 +271,54 @@ describe('Wave 4 zero-business-logic memory leak and pinning hardening', () => {
   });
 
   test('6. Client TCP DLQ and stall config caches are LRU-bounded and cleared on obliterate', () => {
-    const fakeTcp = {
-      send: async () => ({ ok: true }),
-    } as unknown as TcpConnectionPool;
+    const qm = trackManager(new QueueManager());
+    const server = createTcpServer(qm, { hostname: '127.0.0.1', port: 0 });
+    const realTcp = new TcpConnectionPool({
+      host: '127.0.0.1',
+      port: server.server.port,
+      poolSize: 1,
+      pingInterval: 0,
+    });
     const makeCtx = (name: string) => ({
       name,
       embedded: false,
-      tcp: fakeTcp,
-      onBackgroundError: undefined,
+      tcp: realTcp,
+      onBackgroundError: () => true,
     });
 
-    const prefix = `w4-tcp-cache-${Date.now()}`;
-    const total = 10_200;
-    for (let i = 0; i < total; i++) {
-      const ctx = makeCtx(`${prefix}-${i}`);
-      setDlqConfig(ctx, { maxAge: 1000 + i });
-      setStallConfig(ctx, { stallInterval: 2000 + i });
+    try {
+      const prefix = `w4-tcp-cache-${Date.now()}`;
+      const total = 10_200;
+      for (let i = 0; i < total; i++) {
+        const ctx = makeCtx(`${prefix}-${i}`);
+        setDlqConfig(ctx, { maxAge: 1000 + i });
+        setStallConfig(ctx, { stallInterval: 2000 + i });
+      }
+
+      // Oldest entry (index 0) must be evicted by LRU cap (<= 10_000).
+      expect(getDlqConfig(makeCtx(`${prefix}-0`))).toEqual({});
+      expect(getStallConfig(makeCtx(`${prefix}-0`)).stallInterval).toBe(30_000);
+
+      // Recent active entry remains cached with exact config.
+      const liveIdx = total - 2;
+      expect(getDlqConfig(makeCtx(`${prefix}-${liveIdx}`)).maxAge).toBe(1000 + liveIdx);
+      expect(getStallConfig(makeCtx(`${prefix}-${liveIdx}`)).stallInterval).toBe(2000 + liveIdx);
+
+      // Obliterating a queue clears its cached DLQ and stall config immediately.
+      const obIdx = total - 1;
+      const obName = `${prefix}-${obIdx}`;
+      obliterate(makeCtx(obName));
+      expect(getDlqConfig(makeCtx(obName))).toEqual({});
+      expect(getStallConfig(makeCtx(obName)).stallInterval).toBe(30_000);
+    } finally {
+      realTcp.close();
+      server.stop();
     }
-
-    // Oldest entry (index 0) must be evicted by LRU cap (<= 10_000).
-    expect(getDlqConfig(makeCtx(`${prefix}-0`))).toEqual({});
-    expect(getStallConfig(makeCtx(`${prefix}-0`)).stallInterval).toBe(30_000);
-
-    // Recent active entry remains cached with exact config.
-    const liveIdx = total - 2;
-    expect(getDlqConfig(makeCtx(`${prefix}-${liveIdx}`)).maxAge).toBe(1000 + liveIdx);
-    expect(getStallConfig(makeCtx(`${prefix}-${liveIdx}`)).stallInterval).toBe(2000 + liveIdx);
-
-    // Obliterating a queue clears its cached DLQ and stall config immediately.
-    const obIdx = total - 1;
-    const obName = `${prefix}-${obIdx}`;
-    obliterate({ name: obName, embedded: false, tcp: fakeTcp });
-    expect(getDlqConfig(makeCtx(obName))).toEqual({});
-    expect(getStallConfig(makeCtx(obName)).stallInterval).toBe(30_000);
   });
 
   test('7. Cloud snapshot analytics prunes disappeared queues from previousQueueTotals and previousQueueWaiting', () => {
-    const realNow = Date.now;
     let fakeNow = 1_700_000_000_000;
-    Date.now = () => fakeNow;
+    setSystemTime(new Date(fakeNow));
     try {
       const ephemeral = `cloud-ephem-${Math.random()}`;
       const live = `cloud-live-${Math.random()}`;
@@ -290,6 +335,7 @@ describe('Wave 4 zero-business-logic memory leak and pinning hardening', () => {
 
       // Snapshot 2 (+10s): ephemeral disappeared; live continues growing.
       fakeNow += 10_000;
+      setSystemTime(new Date(fakeNow));
       const tp2 = collectQueueThroughput([{ name: live, totalCompleted: 30, totalFailed: 0 }]);
       const vel2 = collectBacklogVelocity([{ name: live, waiting: 20 }]);
       expect(tp2[live]?.completePerSec).toBe(2);
@@ -298,6 +344,7 @@ describe('Wave 4 zero-business-logic memory leak and pinning hardening', () => {
       // Snapshot 3 (+10s): ephemeral recreated fresh with low counts.
       // Because it was pruned on Snapshot 2, Snapshot 3 must treat it as new (no stale negative delta).
       fakeNow += 10_000;
+      setSystemTime(new Date(fakeNow));
       const tp3 = collectQueueThroughput([
         { name: ephemeral, totalCompleted: 1, totalFailed: 0 },
         { name: live, totalCompleted: 50, totalFailed: 0 },
@@ -311,7 +358,7 @@ describe('Wave 4 zero-business-logic memory leak and pinning hardening', () => {
       expect(tp3[live]?.completePerSec).toBe(2);
       expect(vel3[live]?.deltaWaiting).toBe(5);
     } finally {
-      Date.now = realNow;
+      setSystemTime();
     }
   });
 
@@ -363,34 +410,6 @@ describe('Wave 4 zero-business-logic memory leak and pinning hardening', () => {
     }
     expect(store.countQueueEvents('sql-ephem-0')).toBe(2);
     expect(store.getMetricMeta('sql-ephem-0', 'completed')?.total_count).toBe(4);
-  });
-
-  test('9. PostgresQueueManagerOperations does not leak clientReleaseSessions on permanent release error or shutdown', async () => {
-    const stub = Object.create(PostgresQueueManagerOperations.prototype) as Record<string, unknown>;
-    stub.operations = new PostgresOperationGate(8, 32);
-    stub.clientReleaseSessions = new Map();
-    const j1 = jobId('pg-rel-1');
-    stub.clientJobs = new Map<string, Set<JobId>>([['ws-client-1', new Set([j1])]]);
-    stub.activeTokens = new Map<JobId, string>([[j1, 'tok-1']]);
-    stub.tokenFor = (id: JobId) => (stub.activeTokens as Map<JobId, string>).get(id) ?? null;
-    stub.unregisterClientJob = () => undefined;
-    stub.refreshJob = async () => undefined;
-    stub.postgresStore = {
-      releaseClientLease: async () => {
-        throw new Error('pg connection permanently lost');
-      },
-    };
-    const deferredTasks: Array<() => Promise<void>> = [];
-    stub.enqueueWrite = (fn: () => Promise<void>) => deferredTasks.push(fn);
-
-    const ops = stub as unknown as PostgresQueueManagerOperations;
-    expect(ops.forceReleaseClientJobs('ws-client-1')).toBe(1);
-    expect(deferredTasks).toHaveLength(1);
-    await deferredTasks[0]!().catch(() => undefined);
-
-    // After the final fallback forceReleaseClientJobs attempt finishes (even on error), the session must not stay orphaned.
-    const sessions = stub.clientReleaseSessions as Map<string, unknown>;
-    expect(sessions.size).toBe(0);
   });
 
   test('10. WorkerBuffer clears consumed delivery slots and resets pendingJobs array when drained', () => {

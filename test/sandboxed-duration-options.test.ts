@@ -15,9 +15,9 @@
  * native interval spins at ~1 ms) throw, naming the option and the value.
  */
 
-import { afterEach, describe, expect, test } from 'bun:test';
-import { SandboxedWorker } from '../src/client/sandboxed';
-import { SandboxedProbe, fakeBroker, type ProbeOptions } from './sandboxed-timers-support';
+import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
+import { QueueManager } from '../src/application/queueManager';
+import { SandboxedWorker, type SandboxedWorkerOptions } from '../src/client/sandboxed';
 
 type Option =
   | 'timeout'
@@ -28,22 +28,34 @@ type Option =
   | 'autoStartPollMs';
 
 const LONG = 3_000_000_000;
-const probes: SandboxedProbe[] = [];
+let manager: QueueManager;
+const workers: SandboxedWorker[] = [];
 
-afterEach(async () => {
-  for (const probe of probes.splice(0)) await probe.stop(true);
+beforeAll(() => {
+  manager = new QueueManager();
 });
 
-function create(option: Option, value: unknown): SandboxedProbe {
-  const { manager } = fakeBroker();
-  const probe = new SandboxedProbe({ manager, [option]: value } as ProbeOptions);
-  probes.push(probe);
-  return probe;
+afterEach(async () => {
+  for (const worker of workers.splice(0)) await worker.stop(true);
+});
+
+afterAll(() => {
+  manager.shutdown();
+});
+
+function create(option: Option, value: unknown): SandboxedWorker {
+  const worker = new SandboxedWorker('sandboxed-durations', {
+    manager,
+    processor: '/never-loaded.mjs',
+    [option]: value,
+  } as SandboxedWorkerOptions);
+  workers.push(worker);
+  return worker;
 }
 
-/** Every resolved duration, read through the protected runtime fields. */
-function durations(probe: SandboxedProbe): Record<Option, number> {
-  const fields = probe as unknown as {
+/** Every resolved duration, read from the real SandboxedWorker instance. */
+function durations(worker: SandboxedWorker): Record<Option, number> {
+  const fields = worker as unknown as {
     options: { timeout: number; pollInterval: number };
     heartbeatInterval: number;
     idleTimeout: number;
@@ -109,10 +121,12 @@ describe('SandboxedWorker duration options', () => {
   });
 
   test('the documented defaults are unchanged (embedded)', () => {
-    const { manager } = fakeBroker();
-    const probe = new SandboxedProbe({ manager });
-    probes.push(probe);
-    expect(durations(probe)).toEqual({
+    const worker = new SandboxedWorker('sandboxed-durations', {
+      manager,
+      processor: '/never-loaded.mjs',
+    });
+    workers.push(worker);
+    expect(durations(worker)).toEqual({
       timeout: 30_000,
       idleTimeout: 0,
       idleRecycleMs: 30_000,

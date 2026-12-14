@@ -13,6 +13,7 @@ import {
 } from '../src/infrastructure/persistence/postgres/schema';
 import { initializePostgresSchema } from '../src/infrastructure/persistence/postgres/schemaInitialization';
 import { cleanupPostgresNamespace, deferred } from './support/postgres-event-race';
+import { wrapRealPgWithFaultProxy } from './support/real-pg-fault-proxy';
 
 const postgresUrl = Bun.env.BUNQUEUE_TEST_POSTGRES_URL;
 const createdNamespaces: string[] = [];
@@ -34,66 +35,8 @@ afterAll(async () => {
   }
 });
 
-describe('PostgreSQL deferred metric commit partition isolation (unit)', () => {
-  test('defers both metric upserts and bucket pruning to COMMIT via bunqueue_metric_pending and ignores non-finite counts', async () => {
-    const calls: Array<{ sql: string; values: unknown[] }> = [];
-    const fakeTx = Object.assign(
-      async (strings: TemplateStringsArray, ...values: unknown[]) => {
-        calls.push({ sql: strings.join(' '), values });
-        return [];
-      },
-      { array: (values: unknown) => values }
-    ) as unknown as TransactionSQL;
-
-    const ctx = {
-      sql: fakeTx as unknown as SQL,
-      config: {
-        url: 'postgres://unused',
-        namespace: 'unit-metric-deferred',
-        brokerId: 'unit-broker',
-        maxMetricDataPoints: 100,
-      },
-    } as unknown as PostgresContext;
-
-    await recordPostgresMetricAdditions(
-      fakeTx,
-      ctx,
-      'completed',
-      [
-        { queue: 'hot-q', count: 3 },
-        { queue: 'bad-nan', count: Number.NaN },
-        { queue: 'bad-inf', count: Number.POSITIVE_INFINITY },
-        { queue: 'bad-zero', count: 0 },
-      ],
-      180_000
-    );
-    await recordPostgresMetricAdditions(
-      fakeTx,
-      ctx,
-      'completed',
-      [{ queue: 'hot-q', count: 2 }],
-      180_500
-    );
-
-    expect(calls).toHaveLength(2);
-    const joined = calls.map((call) => call.sql).join('\n');
-    expect(joined).toContain('INSERT INTO bunqueue_metric_pending');
-    expect(joined).toContain('prune_before');
-    expect(joined).not.toContain('DELETE FROM bunqueue_metric_buckets');
-    expect(joined).not.toContain('INSERT INTO bunqueue_metric_buckets');
-    expect(joined).not.toContain('INSERT INTO bunqueue_metric_totals');
-
-    // First call passes finite prune cutoff (minute 3 - 100 + 1 = -96); second same-minute call passes null.
-    const firstArrays = calls[0].values.filter(Array.isArray);
-    expect(firstArrays[0]).toEqual(['hot-q']);
-    expect(firstArrays[1]).toEqual([3]);
-    expect(firstArrays[2]).toEqual([-96]);
-
-    const secondArrays = calls[1].values.filter(Array.isArray);
-    expect(secondArrays[0]).toEqual(['hot-q']);
-    expect(secondArrays[1]).toEqual([2]);
-    expect(secondArrays[2]).toEqual([null]);
-
+describe('PostgreSQL deferred metric commit schema & staging', () => {
+  test('schema declares bunqueue_metric_pending with DEFERRABLE INITIALLY DEFERRED constraint trigger and SKIP LOCKED', () => {
     expect(POSTGRES_SCHEMA_VERSION).toBeGreaterThanOrEqual(23);
     expect(POSTGRES_SCHEMA).toContain('CREATE TABLE IF NOT EXISTS bunqueue_metric_pending');
     expect(POSTGRES_SCHEMA).toContain('prune_before BIGINT');
@@ -101,6 +44,123 @@ describe('PostgreSQL deferred metric commit partition isolation (unit)', () => {
     expect(POSTGRES_SCHEMA).toContain('DEFERRABLE INITIALLY DEFERRED');
     expect(POSTGRES_SCHEMA).toContain('FOR UPDATE OF bucket SKIP LOCKED');
   });
+
+  test.skipIf(!postgresUrl)(
+    'defers both metric upserts and bucket pruning to COMMIT via bunqueue_metric_pending and ignores non-finite counts',
+    async () => {
+      const namespace = makeNamespace('staging-and-prune');
+      const store = new PostgresQueueStore({
+        url: postgresUrl!,
+        namespace,
+        brokerId: 'broker-staging',
+        maxMetricDataPoints: 100,
+        poolSize: 2,
+      });
+      try {
+        await store.initialize();
+        const metricCallQueries: string[] = [];
+        let recording = false;
+        const { sql: faultSql } = wrapRealPgWithFaultProxy(store.context.sql, {
+          onQuery: (sqlText) => {
+            if (recording) metricCallQueries.push(sqlText);
+            return 'forward';
+          },
+        });
+        const faultCtx: PostgresContext = { ...store.context, sql: faultSql };
+
+        await faultSql.begin(async (tx) => {
+          recording = true;
+          await recordPostgresMetricAdditions(
+            tx,
+            faultCtx,
+            'completed',
+            [
+              { queue: 'hot-q', count: 3 },
+              { queue: 'bad-nan', count: Number.NaN },
+              { queue: 'bad-inf', count: Number.POSITIVE_INFINITY },
+              { queue: 'bad-zero', count: 0 },
+            ],
+            180_000
+          );
+          recording = false;
+
+          // First call passes finite prune cutoff (minute 3 - 100 + 1 = -96) and ignores invalid counts.
+          const pendingAfterFirst = await tx<
+            Array<{
+              queue: string;
+              delta_count: number;
+              prune_before: number | string | bigint | null;
+            }>
+          >`
+            SELECT queue, delta_count, prune_before
+            FROM bunqueue_metric_pending
+            WHERE namespace = ${namespace}
+            ORDER BY queue
+          `;
+          expect(pendingAfterFirst).toHaveLength(1);
+          expect(pendingAfterFirst[0].queue).toBe('hot-q');
+          expect(pendingAfterFirst[0].delta_count).toBe(3);
+          expect(Number(pendingAfterFirst[0].prune_before)).toBe(-96);
+
+          // Totals & buckets must NOT be mutated until COMMIT.
+          const totalsBeforeCommit = await tx<Array<{ total_count: number | string | bigint }>>`
+            SELECT total_count FROM bunqueue_metric_totals
+            WHERE namespace = ${namespace} AND queue = 'hot-q'
+          `;
+          expect(totalsBeforeCommit).toHaveLength(0);
+
+          recording = true;
+          await recordPostgresMetricAdditions(
+            tx,
+            faultCtx,
+            'completed',
+            [{ queue: 'hot-q', count: 2 }],
+            180_500
+          );
+          recording = false;
+
+          // Same-minute second call coalesces into delta_count=5 while keeping prune_before=-96 (2nd call passes NULL).
+          const pendingAfterSecond = await tx<
+            Array<{
+              queue: string;
+              delta_count: number;
+              prune_before: number | string | bigint | null;
+            }>
+          >`
+            SELECT queue, delta_count, prune_before
+            FROM bunqueue_metric_pending
+            WHERE namespace = ${namespace}
+            ORDER BY queue
+          `;
+          expect(pendingAfterSecond).toHaveLength(1);
+          expect(pendingAfterSecond[0].delta_count).toBe(5);
+          expect(Number(pendingAfterSecond[0].prune_before)).toBe(-96);
+        });
+
+        expect(metricCallQueries).toHaveLength(2);
+        const joined = metricCallQueries.join('\n');
+        expect(joined).toContain('INSERT INTO bunqueue_metric_pending');
+        expect(joined).toContain('prune_before');
+        expect(joined).not.toContain('DELETE FROM bunqueue_metric_buckets');
+        expect(joined).not.toContain('INSERT INTO bunqueue_metric_buckets');
+        expect(joined).not.toContain('INSERT INTO bunqueue_metric_totals');
+
+        // After COMMIT, deferred constraint trigger flushed totals & buckets and cleared pending rows.
+        const metrics = await store.getQueueMetrics('hot-q', 'completed');
+        expect(metrics.meta.count).toBe(5);
+        expect(metrics.data).toEqual([5]);
+        const [remainingPending] = await store.context.sql<
+          Array<{ count: number | string | bigint }>
+        >`
+          SELECT COUNT(*) AS count FROM bunqueue_metric_pending WHERE namespace = ${namespace}
+        `;
+        expect(Number(remainingPending.count)).toBe(0);
+      } finally {
+        await store.close();
+      }
+    },
+    15_000
+  );
 });
 
 describe('PostgreSQL deferred metric commit partition isolation (real PG)', () => {

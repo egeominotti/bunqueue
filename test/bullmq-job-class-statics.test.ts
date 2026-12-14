@@ -4,7 +4,9 @@
  * `create`, `createBulk`, `addJobLog`) and `instanceof Job` across all job factories.
  */
 import { afterEach, describe, expect, test } from 'bun:test';
-import { Job } from '../src/client';
+import { QueueManager } from '../src/application/queueManager';
+import { Job, Queue } from '../src/client';
+import { createTcpServer } from '../src/infrastructure/server/tcp';
 import {
   type CoreE2eHarness,
   MODES,
@@ -12,6 +14,7 @@ import {
   startHarness,
   waitForState,
 } from './docs-guide-support';
+import { RealTcpFaultProxy } from './support/real-tcp-fault-proxy';
 
 let harness: CoreE2eHarness | null = null;
 
@@ -164,25 +167,35 @@ for (const mode of MODES) {
       expect(await rehydratedDedup.removeDeduplicationKey()).toBe(true);
       await expect(rehydratedDedup.waitUntilFinished(undefined, 25)).rejects.toThrow();
 
-      // updateProgress error-order & NaN normalization
-      const fakeFailingQueue = {
-        name: 'fake',
-        updateJobProgress: async () => {
-          throw new Error('progress rejected');
-        },
-      };
-      const errJob = new Job(fakeFailingQueue, 't', {}, {}, 'id-1');
-      errJob.progress = 10;
-      await expect(errJob.updateProgress(77)).rejects.toThrow('progress rejected');
-      expect(errJob.progress).toBe(10);
+      // updateProgress error-order & NaN normalization against real TCP broker + RealTcpFaultProxy
+      const progressQm = new QueueManager();
+      const progressServer = createTcpServer(progressQm, { hostname: '127.0.0.1', port: 0 });
+      const progressProxy = new RealTcpFaultProxy({
+        upstreamPort: progressServer.server.port,
+        onRequest: (cmd) =>
+          cmd === 'Progress' ? { reply: { ok: false, error: 'progress rejected' } } : 'forward',
+      });
+      const failingQueue = new Queue('job-progress-fail-q', {
+        embedded: false,
+        connection: { host: '127.0.0.1', port: progressProxy.port, poolSize: 1 },
+        autoBatch: { enabled: false },
+      });
+      try {
+        const addedForFail = await failingQueue.add('t', {});
+        const errJob = Job.fromJSON(failingQueue, addedForFail.asJSON());
+        errJob.progress = 10;
+        await expect(errJob.updateProgress(77)).rejects.toThrow('progress rejected');
+        expect(errJob.progress).toBe(10);
+      } finally {
+        await failingQueue.close();
+        progressProxy.stop();
+        progressServer.stop();
+        progressQm.shutdown();
+      }
 
-      const nanJob = new Job(
-        { name: 'fake', updateJobProgress: async () => {} },
-        't',
-        {},
-        {},
-        'id-2'
-      );
+      const nanTarget = await queue.add('rehydrate', { msg: 'nan-progress' }, { durable: true });
+      const nanJob = Job.fromJSON(queue, nanTarget.asJSON());
+      nanJob.progress = 42;
       await nanJob.updateProgress(Number.NaN);
       expect(nanJob.progress).toBe(0);
 

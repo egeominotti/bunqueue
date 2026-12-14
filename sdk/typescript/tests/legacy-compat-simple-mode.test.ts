@@ -16,12 +16,21 @@ import { WorkerCircuitBreaker } from '../src/bunqueue/circuit-breaker.js';
 import { RateGate } from '../src/bunqueue/rate-gate.js';
 import { calculateBackoff, executeWithRetry } from '../src/bunqueue/retry.js';
 import type { BunqueueOptions } from '../src/bunqueue/types.js';
-import type { Queue } from '../src/queue.js';
-import type { WorkerBase } from '../src/worker-base.js';
+import { Queue } from '../src/queue.js';
+import { Worker } from '../src/worker.js';
+import { getSharedBrokerPort, startRealTcpProxy, uniqueQueue } from './real-tcp-proxy.js';
 
 const boom = new Error('boom');
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const loose = (value: unknown) => value as never;
+
+async function waitUntil(check: () => boolean, timeoutMs = 4000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!check()) {
+    if (Date.now() >= deadline) throw new Error('waitUntil timed out');
+    await sleep(15);
+  }
+}
 
 async function app(extra: Record<string, unknown>) {
   const options = { processor: async () => 'ok', autorun: false, ...extra };
@@ -126,61 +135,97 @@ describe('0.2.2 compatibility: retry', () => {
 });
 
 describe('0.2.2 compatibility: breaker, aging and rate gate', () => {
-  function fakeWorker() {
-    const worker = { pause() {}, resume() {}, isPaused: () => false };
-    return worker as unknown as WorkerBase;
+  function realWorker() {
+    return new Worker(uniqueQueue('compat-cb'), async () => 'ok', { autorun: false });
   }
 
-  test('threshold 0 opens on the first failure; NaN never opens; a string counts', () => {
-    const run = (threshold: unknown, failures: number) => {
-      const breaker = new WorkerCircuitBreaker({ threshold: loose(threshold) }, fakeWorker());
-      for (let i = 0; i < failures; i++) breaker.onFailure();
-      const state = breaker.currentState;
-      breaker.destroy();
-      return state;
+  test('threshold 0 opens on the first failure; NaN never opens; a string counts', async () => {
+    const run = async (threshold: unknown, failures: number) => {
+      const worker = realWorker();
+      const breaker = new WorkerCircuitBreaker({ threshold: loose(threshold) }, worker);
+      try {
+        for (let i = 0; i < failures; i++) breaker.onFailure();
+        return breaker.currentState;
+      } finally {
+        breaker.destroy();
+        await worker.close(true);
+      }
     };
-    expect(run(0, 1)).toBe('open');
-    expect(run(Number.NaN, 50)).toBe('closed');
-    expect([run('2', 1), run('2', 2)]).toEqual(['closed', 'open']);
+    expect(await run(0, 1)).toBe('open');
+    expect(await run(Number.NaN, 50)).toBe('closed');
+    expect([await run('2', 1), await run('2', 2)]).toEqual(['closed', 'open']);
   });
 
   test('a negative or NaN resetTimeout half-opens at once', async () => {
     for (const resetTimeout of [-1, Number.NaN]) {
-      const breaker = new WorkerCircuitBreaker({ threshold: 1, resetTimeout }, fakeWorker());
-      breaker.onFailure();
-      await sleep(20);
-      expect(breaker.currentState).toBe('half-open');
-      breaker.destroy();
+      const worker = realWorker();
+      const breaker = new WorkerCircuitBreaker({ threshold: 1, resetTimeout }, worker);
+      try {
+        breaker.onFailure();
+        await sleep(20);
+        expect(breaker.currentState).toBe('half-open');
+      } finally {
+        breaker.destroy();
+        await worker.close(true);
+      }
     }
   });
 
   test('aging: boost 0 and maxScan 0 run a no-op tick; boost Infinity caps at maxPriority', async () => {
-    const changes: number[] = [];
-    const ends: unknown[] = [];
-    const queue = {
-      getJobs: async (opts: { state: string; end: unknown }) => {
-        ends.push(opts.end);
-        return opts.state === 'waiting' ? [{ id: 'a', timestamp: 0, priority: 5 }] : [];
-      },
-      changeJobPriority: async (_id: string, opts: { priority: number }) => {
-        changes.push(opts.priority);
-      },
-    } as unknown as Queue;
-    const zero = new PriorityAger({ interval: 5, boost: 0, maxScan: 0, minAge: -1 }, queue);
-    zero.start();
-    await sleep(12);
-    zero.destroy();
-    expect(ends.slice(0, 2)).toEqual([0, 0]);
-    expect(changes[0]).toBe(5);
-    changes.length = 0;
-    const capped = new PriorityAger(
-      { interval: 5, boost: Infinity, maxPriority: loose('50') },
-      queue
-    );
-    capped.start();
-    await sleep(12);
-    capped.destroy();
-    expect(changes[0]).toBe(50);
+    const brokerPort = await getSharedBrokerPort();
+    const proxy = await startRealTcpProxy({ upstreamPort: brokerPort });
+    const queue = new Queue(uniqueQueue('compat-age'), { host: '127.0.0.1', port: proxy.port });
+    try {
+      const job = await queue.add('a', {}, { priority: 5 });
+
+      const markZero = proxy.commands.length;
+      const zero = new PriorityAger({ interval: 10, boost: 0, maxScan: 0, minAge: -1 }, queue);
+      zero.start();
+      await waitUntil(
+        () => proxy.commands.slice(markZero).filter((c) => c.cmd === 'GetJobs').length >= 2
+      );
+      zero.destroy();
+      const zeroLimits = proxy.commands
+        .slice(markZero)
+        .filter((c) => c.cmd === 'GetJobs')
+        .slice(0, 2)
+        .map((c) => c.payload.limit);
+      expect(zeroLimits).toEqual([0, 0]);
+      expect((await queue.getJob(job.id))?.priority).toBe(5);
+
+      const markBoostZero = proxy.commands.length;
+      const boostZero = new PriorityAger(
+        { interval: 10, boost: 0, maxScan: 10, minAge: -1 },
+        queue
+      );
+      boostZero.start();
+      await waitUntil(() =>
+        proxy.commands.slice(markBoostZero).some((c) => c.cmd === 'ChangePriority')
+      );
+      boostZero.destroy();
+      expect(
+        proxy.commands.slice(markBoostZero).find((c) => c.cmd === 'ChangePriority')?.payload
+          .priority
+      ).toBe(5);
+      expect((await queue.getJob(job.id))?.priority).toBe(5);
+
+      const markCap = proxy.commands.length;
+      const capped = new PriorityAger(
+        { interval: 10, boost: Infinity, maxPriority: loose('50'), minAge: 0 },
+        queue
+      );
+      capped.start();
+      await waitUntil(() =>
+        proxy.commands
+          .slice(markCap)
+          .some((c) => c.cmd === 'ChangePriority' && c.payload.priority === 50)
+      );
+      capped.destroy();
+      expect((await queue.getJob(job.id))?.priority).toBe(50);
+    } finally {
+      queue.close();
+      await proxy.close();
+    }
   });
 
   test('rate gate: a fractional, infinite or string max and a zero window admit as 0.2.2', async () => {

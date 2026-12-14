@@ -25,7 +25,7 @@ import { createJob } from '../src/domain/job/create';
 import { jobId } from '../src/domain/types/job';
 import { handleCommand as handleCloud } from '../src/infrastructure/cloud/commandHandler';
 import { JOB_COMMANDS } from '../src/infrastructure/cloud/commands/jobs';
-import type { CloudQueueAdapter } from '../src/infrastructure/cloud/queueAdapter/types';
+import { LocalCloudQueueAdapter } from '../src/infrastructure/cloud/queueAdapter/local';
 import { mapCloudCommandJob } from '../src/infrastructure/cloud/commands/jobMapper';
 import { mapSnapshotJobs } from '../src/infrastructure/cloud/snapshotHelpers';
 import { handleCommand as handleTcp } from '../src/infrastructure/server/handler';
@@ -301,23 +301,28 @@ describe('job:clearLogs validates keepLogs before any adapter runs', () => {
     expect(queueManager.getLogs(id)).toHaveLength(0);
   });
 
-  test('the PostgreSQL path (an adapter that bypasses QueueManager.clearLogs) is guarded too', async () => {
+  test('the command handler validates keepLogs before delegating to the adapter', async () => {
+    const queueManager = manager();
+    const id = await withLogs(queueManager);
     const calls: unknown[] = [];
-    const adapter = {
-      clearLogs: async (_id: unknown, keepLogs?: number) => {
+    class ObservingCloudAdapter extends LocalCloudQueueAdapter {
+      override clearLogs(targetId: typeof id, keepLogs?: number): Promise<void> {
         calls.push(keepLogs);
-      },
-    } as unknown as CloudQueueAdapter;
+        return super.clearLogs(targetId, keepLogs);
+      }
+    }
+    const adapter = new ObservingCloudAdapter(queueManager);
     const handler = JOB_COMMANDS['job:clearLogs']!;
     await expect(
       handler(adapter, {
         type: 'command',
         id: 'x',
         action: 'job:clearLogs',
-        jobId: '1',
+        jobId: String(id),
         keepLogs: Number.NaN,
       })
     ).rejects.toThrow('keepLogs must be a number');
     expect(calls).toEqual([]);
+    expect(queueManager.getLogs(id)).toHaveLength(5);
   });
 });

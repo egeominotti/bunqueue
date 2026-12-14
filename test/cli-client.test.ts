@@ -1,53 +1,86 @@
 /**
  * CLI Client Tests
- * Tests for src/cli/client.ts: sendCommand, connect, frame parsing,
- * timeout logic, socket handlers, and command routing.
+ * Tests real src/cli/client.ts (`executeCommand`, `clientTimeoutFor`, `ClientOptions`),
+ * real `src/cli/commandRouter.ts` (`buildCommand`), and `FrameParser` against a REAL
+ * `createTcpServer` + `QueueManager` (with `RealTcpFaultProxy` for wire faults).
  */
 
-import { describe, test, expect } from 'bun:test';
-import { decodeMessagePack as unpack, encodeMessagePack as pack } from '../src/shared/msgpack';
+import { afterEach, describe, expect, test } from 'bun:test';
+import { QueueManager } from '../src/application/queueManager';
+import { clientTimeoutFor, type ClientOptions } from '../src/cli/client';
+import { buildCommand } from '../src/cli/commandRouter';
 import { FrameParser, FrameSizeError } from '../src/infrastructure/server/protocol';
+import { createTcpServer, type TcpServer } from '../src/infrastructure/server/tcp';
+import { decodeMessagePack as unpack, encodeMessagePack as pack } from '../src/shared/msgpack';
+import { RealTcpFaultProxy, type ProxyAction } from './support/real-tcp-fault-proxy';
 
-/** SocketData shape matching client.ts */
-type SocketData = {
-  frameParser: FrameParser;
-  resolve: ((value: Record<string, unknown>) => void) | null;
-  reject: ((error: Error) => void) | null;
-};
+const cleanups: Array<() => void> = [];
 
-/** Mock socket matching the interface sendCommand expects */
-function createMockSocket() {
-  const data: SocketData = { frameParser: new FrameParser(), resolve: null, reject: null };
-  const written: Uint8Array[] = [];
-  return { socket: { write: (d: Uint8Array) => written.push(d), data }, written };
+afterEach(() => {
+  while (cleanups.length > 0) {
+    cleanups.pop()!();
+  }
+});
+
+function startRealServer(opts: { authTokens?: string[] } = {}): {
+  qm: QueueManager;
+  server: TcpServer;
+  port: number;
+} {
+  const qm = new QueueManager();
+  const server = createTcpServer(qm, {
+    hostname: '127.0.0.1',
+    port: 0,
+    ...(opts.authTokens ? { authTokens: opts.authTokens } : {}),
+  });
+  cleanups.push(() => {
+    server.stop();
+    qm.shutdown();
+  });
+  return { qm, server, port: server.server.port };
 }
 
-/** Reimplementation of sendCommand (not exported) for testing the pattern */
-function sendCommand(
-  socket: { write: (d: Uint8Array) => void; data: SocketData },
-  command: Record<string, unknown>,
-  timeoutMs = 30000
-): Promise<Record<string, unknown>> {
-  return new Promise((resolve, reject) => {
-    const tid = setTimeout(() => {
-      socket.data.resolve = null;
-      socket.data.reject = null;
-      reject(new Error('Command timeout'));
-    }, timeoutMs);
-    socket.data.resolve = (v) => {
-      clearTimeout(tid);
-      resolve(v);
-    };
-    socket.data.reject = (e) => {
-      clearTimeout(tid);
-      reject(e);
-    };
-    socket.write(FrameParser.frame(pack(command)));
+function startProxy(
+  upstreamPort: number,
+  onRequest?: (cmd: string, payload: Record<string, unknown>) => ProxyAction
+): RealTcpFaultProxy {
+  const proxy = new RealTcpFaultProxy({
+    upstreamPort,
+    onRequest: onRequest ? (cmd, payload) => onRequest(cmd, payload) : undefined,
   });
+  cleanups.push(() => proxy.stop());
+  return proxy;
+}
+
+const CLI_RUNNER_CODE = `
+import { executeCommand } from './src/cli/client';
+const { command, args, options } = JSON.parse(process.argv[1]);
+await executeCommand(command, args, options);
+`;
+
+async function runExecuteCommand(
+  command: string,
+  args: string[],
+  options: ClientOptions
+): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+  const proc = Bun.spawn(
+    [process.execPath, '-e', CLI_RUNNER_CODE, JSON.stringify({ command, args, options })],
+    {
+      cwd: process.cwd(),
+      stdout: 'pipe',
+      stderr: 'pipe',
+    }
+  );
+  const [exitCode, stdout, stderr] = await Promise.all([
+    proc.exited,
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+  ]);
+  return { exitCode, stdout, stderr };
 }
 
 // ---------------------------------------------------------------------------
-describe('CLI Client - FrameParser framing for sendCommand', () => {
+describe('CLI Client - FrameParser framing', () => {
   test('frame produces valid length-prefixed frame', () => {
     const payload = pack({ cmd: 'Ping' });
     const framed = FrameParser.frame(payload);
@@ -91,174 +124,25 @@ describe('CLI Client - FrameParser framing for sendCommand', () => {
 });
 
 // ---------------------------------------------------------------------------
-describe('CLI Client - sendCommand behavior', () => {
-  test('writes framed msgpack to socket and resolves', async () => {
-    const { socket, written } = createMockSocket();
-    const promise = sendCommand(socket, { cmd: 'Ping' });
-    expect(written.length).toBe(1);
-    const frames = new FrameParser().addData(written[0]);
-    expect((unpack(frames[0]) as Record<string, unknown>).cmd).toBe('Ping');
-    socket.data.resolve!({ ok: true });
-    expect((await promise).ok).toBe(true);
+describe('CLI Client - clientTimeoutFor', () => {
+  test('uses base 30s for non-long-poll commands even when job timeout is larger', () => {
+    expect(clientTimeoutFor({ cmd: 'Ping' })).toBe(30_000);
+    expect(clientTimeoutFor({ cmd: 'PUSH', queue: 'q', data: {}, timeout: 120_000 })).toBe(30_000);
   });
 
-  test('resolves with full response payload', async () => {
-    const { socket } = createMockSocket();
-    const promise = sendCommand(socket, { cmd: 'Stats' });
-    socket.data.resolve!({ ok: true, stats: { waiting: 5 } });
-    const result = await promise;
-    expect(result.stats).toEqual({ waiting: 5 });
-  });
-
-  test('rejects when reject callback is invoked', async () => {
-    const { socket } = createMockSocket();
-    const promise = sendCommand(socket, { cmd: 'PULL', queue: 'test' });
-    socket.data.reject!(new Error('Connection closed'));
-    await expect(promise).rejects.toThrow('Connection closed');
-  });
-
-  test('times out and nulls callbacks', async () => {
-    const { socket } = createMockSocket();
-    const promise = sendCommand(socket, { cmd: 'Ping' }, 50);
-    await expect(promise).rejects.toThrow('Command timeout');
-    expect(socket.data.resolve).toBeNull();
-    expect(socket.data.reject).toBeNull();
-  });
-
-  test('clears timeout on resolve (no double-fire)', async () => {
-    const { socket } = createMockSocket();
-    const promise = sendCommand(socket, { cmd: 'Ping' }, 100);
-    socket.data.resolve!({ ok: true });
-    expect((await promise).ok).toBe(true);
-    await new Promise((r) => setTimeout(r, 150));
-  });
-
-  test('clears timeout on rejection (no double-fire)', async () => {
-    const { socket } = createMockSocket();
-    const promise = sendCommand(socket, { cmd: 'Ping' }, 100);
-    socket.data.reject!(new Error('server error'));
-    await expect(promise).rejects.toThrow('server error');
-    await new Promise((r) => setTimeout(r, 150));
-  });
-});
-
-// ---------------------------------------------------------------------------
-describe('CLI Client - socket handler simulation', () => {
-  test('data handler resolves on valid framed msgpack', () => {
-    const sd: SocketData = { frameParser: new FrameParser(), resolve: null, reject: null };
-    let resolved: Record<string, unknown> | null = null;
-    sd.resolve = (v) => {
-      resolved = v;
-    };
-    const frames = sd.frameParser.addData(
-      new Uint8Array(FrameParser.frame(pack({ ok: true, id: '42' })))
+  test('adds 10s network buffer for long-poll PULL and WaitJob commands', () => {
+    expect(clientTimeoutFor({ cmd: 'PULL', queue: 'q', timeout: 5_000 })).toBe(30_000);
+    expect(clientTimeoutFor({ cmd: 'PULL', queue: 'q', timeout: 45_000 })).toBe(55_000);
+    expect(clientTimeoutFor({ cmd: 'WaitJob', id: 'j1' })).toBe(40_000);
+    expect(clientTimeoutFor({ cmd: 'WaitJob', id: 'j1', timeout: 60_000 })).toBe(70_000);
+    expect(clientTimeoutFor({ cmd: 'WaitJob', id: 'j1', timeout: 2 ** 31 + 1000 })).toBe(
+      2 ** 31 + 11_000
     );
-    for (const f of frames) {
-      if (sd.resolve) {
-        sd.resolve(unpack(f) as Record<string, unknown>);
-        sd.resolve = null;
-        sd.reject = null;
-      }
-    }
-    expect(resolved).not.toBeNull();
-    expect(resolved!.id).toBe('42');
-  });
-
-  test('data handler rejects on FrameSizeError', () => {
-    const sd: SocketData = { frameParser: new FrameParser(64), resolve: null, reject: null };
-    let err: Error | null = null;
-    sd.reject = (e) => {
-      err = e;
-    };
-    try {
-      sd.frameParser.addData(new Uint8Array([0, 0, 1, 0]));
-    } catch (e) {
-      if (e instanceof FrameSizeError && sd.reject) {
-        sd.reject(new Error(`Frame too large: ${e.requestedSize} exceeds ${e.maxSize}`));
-        sd.resolve = null;
-        sd.reject = null;
-      }
-    }
-    expect(err!.message).toContain('Frame too large');
-  });
-
-  test('close handler rejects pending command', () => {
-    const sd: SocketData = { frameParser: new FrameParser(), resolve: null, reject: null };
-    let err: Error | null = null;
-    sd.reject = (e) => {
-      err = e;
-    };
-    if (sd.reject) sd.reject(new Error('Connection closed'));
-    expect(err!.message).toBe('Connection closed');
-  });
-
-  test('close handler is safe when no pending command', () => {
-    const sd: SocketData = { frameParser: new FrameParser(), resolve: null, reject: null };
-    if (sd.reject) sd.reject(new Error('Connection closed'));
-    expect(sd.reject).toBeNull();
   });
 });
 
 // ---------------------------------------------------------------------------
-describe('CLI Client - connect failures', () => {
-  test('rejects on invalid port via Bun.connect', async () => {
-    const promise = new Promise((resolve, reject) => {
-      const tid = setTimeout(() => reject(new Error('Connection timeout')), 1000);
-      void Bun.connect({
-        hostname: 'localhost',
-        port: 1,
-        socket: {
-          data() {},
-          open() {
-            clearTimeout(tid);
-            resolve(true);
-          },
-          close() {},
-          error(_s, e) {
-            reject(new Error(`Connection error: ${e.message}`));
-          },
-          connectError(_s, e) {
-            clearTimeout(tid);
-            reject(new Error(`Failed: ${e.message}`));
-          },
-        },
-      });
-    });
-    await expect(promise).rejects.toThrow();
-  });
-
-  test('connection timeout pattern rejects correctly', async () => {
-    const promise = new Promise((_resolve, reject) => {
-      const connected = false;
-      setTimeout(() => {
-        if (!connected) reject(new Error('Connection timeout'));
-      }, 100);
-    });
-    await expect(promise).rejects.toThrow('Connection timeout');
-  });
-});
-
-// ---------------------------------------------------------------------------
-describe('CLI Client - buildCommand routing', () => {
-  async function buildCommand(command: string, args: string[]) {
-    const { buildCoreCommand } = await import('../src/cli/commands/core');
-    const { buildMonitorCommand } = await import('../src/cli/commands/monitor');
-    switch (command) {
-      case 'push':
-      case 'pull':
-      case 'ack':
-      case 'fail':
-        return buildCoreCommand(command, args);
-      case 'stats':
-      case 'metrics':
-      case 'health':
-      case 'ping':
-        return buildMonitorCommand(command);
-      default:
-        return null;
-    }
-  }
-
+describe('CLI Client - real buildCommand routing', () => {
   test('routes core commands correctly', async () => {
     expect((await buildCommand('push', ['q1', '{"a":1}']))!.cmd).toBe('PUSH');
     expect((await buildCommand('pull', ['q1']))!.cmd).toBe('PULL');
@@ -280,9 +164,148 @@ describe('CLI Client - buildCommand routing', () => {
 });
 
 // ---------------------------------------------------------------------------
+describe('CLI Client - real executeCommand against real createTcpServer', () => {
+  test('executes ping, push, and stats against real server and outputs JSON', async () => {
+    const { qm, port } = startRealServer();
+    const opts: ClientOptions = { host: '127.0.0.1', port, json: true };
+
+    const ping = await runExecuteCommand('ping', [], opts);
+    expect(ping.exitCode).toBe(0);
+    expect(JSON.parse(ping.stdout)).toMatchObject({ ok: true });
+
+    const push = await runExecuteCommand('push', ['cli-q', '{"hello":"world"}'], opts);
+    expect(push.exitCode).toBe(0);
+    const pushed = JSON.parse(push.stdout) as { ok: boolean; id: string };
+    expect(pushed.ok).toBe(true);
+    expect(typeof pushed.id).toBe('string');
+    expect(qm.getStats().waiting).toBe(1);
+
+    const stats = await runExecuteCommand('stats', [], opts);
+    expect(stats.exitCode).toBe(0);
+    expect(JSON.parse(stats.stdout)).toMatchObject({ ok: true, stats: { waiting: 1 } });
+  });
+
+  test('authenticates with valid token and rejects invalid token', async () => {
+    const { port } = startRealServer({ authTokens: ['cli-secret-token'] });
+
+    const ok = await runExecuteCommand('ping', [], {
+      host: '127.0.0.1',
+      port,
+      token: 'cli-secret-token',
+      json: true,
+    });
+    expect(ok.exitCode).toBe(0);
+    expect(JSON.parse(ok.stdout)).toMatchObject({ ok: true });
+
+    const bad = await runExecuteCommand('ping', [], {
+      host: '127.0.0.1',
+      port,
+      token: 'wrong-token',
+      json: true,
+    });
+    expect(bad.exitCode).toBe(1);
+    expect(bad.stderr).toContain('Authentication failed');
+  });
+
+  test('exits 1 for WaitJob timeout and missing GetState, and warns on worker register', async () => {
+    const { qm, port } = startRealServer();
+    const job = await qm.push('cli-wait-q', { data: { n: 1 } });
+
+    const waitRes = await runExecuteCommand('job', ['wait', String(job.id), '--timeout', '60'], {
+      host: '127.0.0.1',
+      port,
+      json: true,
+    });
+    expect(waitRes.exitCode).toBe(1);
+    expect(waitRes.stderr).toContain('Job not completed within timeout');
+
+    const missingState = await runExecuteCommand('job', ['state', 'no-such-job'], {
+      host: '127.0.0.1',
+      port,
+      json: true,
+    });
+    expect(missingState.exitCode).toBe(1);
+    expect(missingState.stderr).toContain('Job not found');
+
+    const reg = await runExecuteCommand(
+      'worker',
+      ['register', 'cli-w1', '--queues', 'cli-wait-q'],
+      {
+        host: '127.0.0.1',
+        port,
+        json: false,
+      }
+    );
+    expect(reg.exitCode).toBe(0);
+    expect(reg.stderr).toContain('worker registration is transient');
+  });
+
+  test('handles unknown command (exit 1), parse CommandError (exit 2), and refused port (exit 1)', async () => {
+    const unknown = await runExecuteCommand('nonexistent', [], {
+      host: '127.0.0.1',
+      port: 1,
+      json: true,
+    });
+    expect(unknown.exitCode).toBe(1);
+    expect(unknown.stderr).toContain('Unknown command: nonexistent');
+
+    const badArgs = await runExecuteCommand('push', [], {
+      host: '127.0.0.1',
+      port: 1,
+      json: true,
+    });
+    expect(badArgs.exitCode).toBe(2);
+
+    const refused = await runExecuteCommand('ping', [], {
+      host: '127.0.0.1',
+      port: 1,
+      json: true,
+    });
+    expect(refused.exitCode).toBe(1);
+    expect(refused.stderr).toContain('Failed to connect');
+  });
+
+  test('surfaces wire-level faults via RealTcpFaultProxy (oversized frame, bad msgpack, abrupt close)', async () => {
+    const { port } = startRealServer();
+
+    const oversizedProxy = startProxy(port, () => ({
+      rawBytes: new Uint8Array([0x7f, 0xff, 0xff, 0xff]),
+    }));
+    const oversized = await runExecuteCommand('ping', [], {
+      host: '127.0.0.1',
+      port: oversizedProxy.port,
+      json: false,
+    });
+    expect(oversized.exitCode).toBe(1);
+    expect(oversized.stderr).toContain('Frame too large');
+    expect(oversized.stderr).toContain('--tls');
+
+    const invalidMsgpackProxy = startProxy(port, () => ({
+      rawBytes: FrameParser.frame(new Uint8Array([0xc1])),
+    }));
+    const invalid = await runExecuteCommand('ping', [], {
+      host: '127.0.0.1',
+      port: invalidMsgpackProxy.port,
+      json: true,
+    });
+    expect(invalid.exitCode).toBe(1);
+    expect(invalid.stderr).toContain('Invalid response from server');
+
+    const dropProxy = startProxy(port, () => 'drop');
+    const dropped = await runExecuteCommand('ping', [], {
+      host: '127.0.0.1',
+      port: dropProxy.port,
+      json: true,
+    });
+    expect(dropped.exitCode).toBe(1);
+    expect(dropped.stderr).toContain('Connection closed');
+  });
+});
+
+// ---------------------------------------------------------------------------
 describe('CLI Client - ClientOptions interface', () => {
   test('accepts minimal required fields with token optional', () => {
-    const opts: import('../src/cli/client').ClientOptions = {
+    const opts: ClientOptions = {
       host: 'localhost',
       port: 6789,
       json: false,
@@ -294,7 +317,7 @@ describe('CLI Client - ClientOptions interface', () => {
   });
 
   test('accepts all fields including token', () => {
-    const opts: import('../src/cli/client').ClientOptions = {
+    const opts: ClientOptions = {
       host: '127.0.0.1',
       port: 7000,
       json: true,

@@ -36,7 +36,10 @@ Mandatory pre-commit and pre-push procedure:
 3. Verify async and external-call error handling, database behavior, shared
    state races, input validation, return-value handling, type safety, and
    idempotency where applicable.
-4. Verify regression tests exist for new or fixed behavior.
+4. Verify regression tests exist for new or fixed behavior and enforce the
+   Zero-Mock Policy (docs/testing.md#zero-mock-testing-policy): FAIL any change
+   that introduces mocked/stubbed bunqueue components, scripted fake brokers,
+   third-party mocking frameworks, or bun:test mock() imports.
 5. Run the repository's typecheck and applicable validation commands, or state
    precisely why a command cannot be run.
 6. Emit the final verdict. A FAIL blocks commit and push. A CONDITIONAL verdict

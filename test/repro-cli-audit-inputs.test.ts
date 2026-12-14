@@ -1,11 +1,62 @@
 import { expect, test } from 'bun:test';
+import { Database } from 'bun:sqlite';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { buildCommand } from '../src/cli/commandRouter';
 import { parseGlobalOptions } from '../src/cli/globalOptions';
 import { executeBackupCommand } from '../src/cli/commands/backup';
-import { S3BackupManager } from '../src/infrastructure/backup';
 import { QueueManager } from '../src/application/queueManager';
 import { createTcpServer } from '../src/infrastructure/server/tcp';
 import { runCliRaw } from './cli-invariants/runtimeHarness';
+import { startLocalS3Server } from './support/real-s3-server';
+
+async function withRealS3BackupEnv<T>(
+  keys: readonly string[],
+  run: (ctx: { s3: ReturnType<typeof startLocalS3Server>; targetDbPath: string }) => Promise<T>
+): Promise<T> {
+  const dir = mkdtempSync(join(tmpdir(), 'bunqueue-cli-audit-s3-'));
+  const seedPath = join(dir, 'seed.db');
+  const seedDb = new Database(seedPath);
+  seedDb.run('CREATE TABLE audit_marker (id INTEGER PRIMARY KEY)');
+  seedDb.run('INSERT INTO audit_marker VALUES (1)');
+  seedDb.close();
+  const dbBytes = new Uint8Array(readFileSync(seedPath));
+  rmSync(seedPath, { force: true });
+
+  const s3 = startLocalS3Server('cli-audit-backups');
+  for (const key of keys) s3.putObject(key, dbBytes);
+
+  const targetDbPath = join(dir, 'target.db');
+  const envKeys = [
+    'BUNQUEUE_DATA_PATH',
+    'BUNQUEUE_STORAGE_DRIVER',
+    'S3_ENDPOINT',
+    'S3_BUCKET',
+    'S3_ACCESS_KEY_ID',
+    'S3_SECRET_ACCESS_KEY',
+    'S3_REGION',
+  ] as const;
+  const saved = Object.fromEntries(envKeys.map((k) => [k, process.env[k]]));
+  process.env.BUNQUEUE_DATA_PATH = targetDbPath;
+  process.env.BUNQUEUE_STORAGE_DRIVER = 'sqlite';
+  process.env.S3_ENDPOINT = s3.endpoint;
+  process.env.S3_BUCKET = s3.bucket;
+  process.env.S3_ACCESS_KEY_ID = 'test-access-key';
+  process.env.S3_SECRET_ACCESS_KEY = 'test-secret-key';
+  process.env.S3_REGION = 'us-east-1';
+
+  try {
+    return await run({ s3, targetDbPath });
+  } finally {
+    await s3.stop();
+    for (const k of envKeys) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+    }
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
 
 test('CLI: explicit false cannot enable deletion or reverse scheduling order', async () => {
   let command: Record<string, unknown> | null;
@@ -28,22 +79,12 @@ test('CLI: explicit false cannot enable deletion or reverse scheduling order', a
 });
 
 test('CLI: force=false must preserve the restore confirmation requirement', async () => {
-  // The restore crosses the S3/filesystem boundary, so replace that operation only.
-  const originalValidate = S3BackupManager.prototype.validate;
-  const originalRestore = S3BackupManager.prototype.restore;
-  const originalDataPath = process.env.BUNQUEUE_DATA_PATH;
-  S3BackupManager.prototype.validate = () => ({ valid: true, errors: [] });
-  S3BackupManager.prototype.restore = async (key: string) => ({ success: true, key, duration: 0 });
-  process.env.BUNQUEUE_DATA_PATH = '/tmp/audit-never-created.db';
-  try {
+  await withRealS3BackupEnv(['audit-fixture'], async ({ s3, targetDbPath }) => {
     const result = await executeBackupCommand(['restore', 'audit-fixture', '--force=false']);
     expect(result.success).toBe(false);
-  } finally {
-    S3BackupManager.prototype.validate = originalValidate;
-    S3BackupManager.prototype.restore = originalRestore;
-    if (originalDataPath === undefined) delete process.env.BUNQUEUE_DATA_PATH;
-    else process.env.BUNQUEUE_DATA_PATH = originalDataPath;
-  }
+    expect(s3.requests).toEqual([]);
+    expect(existsSync(targetDbPath)).toBe(false);
+  });
 });
 
 for (const state of ['prioritized', 'paused', 'waiting-children']) {
@@ -101,49 +142,40 @@ test('CLI: boolean options remain opaque when protected as positional data', asy
 });
 
 test('CLI: restore only crosses the destructive boundary for an enabled force flag', async () => {
-  const validate = S3BackupManager.prototype.validate;
-  const restore = S3BackupManager.prototype.restore;
-  const dataPath = process.env.BUNQUEUE_DATA_PATH;
-  const restoredKeys: string[] = [];
-  S3BackupManager.prototype.validate = () => ({ valid: true, errors: [] });
-  S3BackupManager.prototype.restore = async (key: string) => {
-    restoredKeys.push(key);
-    return { success: true, key, duration: 0 };
-  };
-  process.env.BUNQUEUE_DATA_PATH = '/tmp/audit-never-created.db';
-  try {
+  await withRealS3BackupEnv(['fixture'], async ({ s3, targetDbPath }) => {
+    const restoredGets = () =>
+      s3.requests.filter((r) => r.method === 'GET' && r.key === 'fixture').map((r) => r.key);
+
     for (const flag of ['--force=false', '-f=false']) {
       expect((await executeBackupCommand(['restore', 'fixture', flag])).success).toBe(false);
-      expect(restoredKeys).toEqual([]);
+      expect(restoredGets()).toEqual([]);
     }
     for (const value of ['', 'FALSE', '0', 'yes']) {
       await expect(
         executeBackupCommand(['restore', 'fixture', `--force=${value}`])
       ).rejects.toThrow(/boolean/i);
-      expect(restoredKeys).toEqual([]);
+      expect(restoredGets()).toEqual([]);
     }
     await expect(executeBackupCommand(['restore', 'fixture', '--force', 'false'])).rejects.toThrow(
       /=true|=false/
     );
-    expect(restoredKeys).toEqual([]);
+    expect(restoredGets()).toEqual([]);
     for (const args of [
       ['--force', 'false'],
       ['-f', 'false'],
       ['fixture', '-ffalse'],
     ]) {
       await expect(executeBackupCommand(['restore', ...args])).rejects.toThrow(/=true|=false/);
-      expect(restoredKeys).toEqual([]);
+      expect(restoredGets()).toEqual([]);
     }
+    expect(existsSync(targetDbPath)).toBe(false);
+
     for (const flag of ['--force', '-f', '--force=true', '-f=true']) {
       expect((await executeBackupCommand(['restore', 'fixture', flag])).success).toBe(true);
     }
-    expect(restoredKeys).toEqual(['fixture', 'fixture', 'fixture', 'fixture']);
-  } finally {
-    S3BackupManager.prototype.validate = validate;
-    S3BackupManager.prototype.restore = restore;
-    if (dataPath === undefined) delete process.env.BUNQUEUE_DATA_PATH;
-    else process.env.BUNQUEUE_DATA_PATH = dataPath;
-  }
+    expect(restoredGets()).toEqual(['fixture', 'fixture', 'fixture', 'fixture']);
+    expect(existsSync(targetDbPath)).toBe(true);
+  });
 });
 
 test('CLI: all eight listing states select the expected real broker jobs', async () => {

@@ -6,17 +6,15 @@
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { QueueManager } from '../src/application/queueManager';
 import { createJob, jobId } from '../src/domain/types/job';
 import { SqliteStorage } from '../src/infrastructure/persistence/sqlite';
 
-type Statement = { run: (...args: unknown[]) => unknown };
 type Internals = {
   db: Database;
-  statements: Map<string, Statement>;
 };
 
 const directories: string[] = [];
@@ -33,21 +31,20 @@ function tempPath(): string {
   return join(directory, 'queue.db');
 }
 
-/** Record, for every call of the named statements, whether a transaction was open. */
-function recordTransactions(storage: SqliteStorage, names: string[]): Record<string, boolean[]> {
-  const internals = storage as unknown as Internals;
-  const seen: Record<string, boolean[]> = {};
-  for (const name of names) {
-    const real = internals.statements.get(name)!;
-    seen[name] = [];
-    internals.statements.set(name, {
-      run(...args: unknown[]) {
-        seen[name].push(internals.db.inTransaction);
-        return real.run(...args);
-      },
-    });
+/** Count committed transactions in a SQLite WAL file (frames whose dbSize header field > 0). */
+function countWalCommits(dbPath: string): number {
+  const walPath = `${dbPath}-wal`;
+  if (!existsSync(walPath)) return 0;
+  const raw = readFileSync(walPath);
+  if (raw.byteLength < 32) return 0;
+  const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
+  const pageSize = view.getUint32(8, false);
+  const frameSize = 24 + pageSize;
+  let commits = 0;
+  for (let offset = 32; offset + frameSize <= raw.byteLength; offset += frameSize) {
+    if (view.getUint32(offset + 4, false) > 0) commits++;
   }
-  return seen;
+  return commits;
 }
 
 function resultCount(storage: SqliteStorage): number {
@@ -57,9 +54,7 @@ function resultCount(storage: SqliteStorage): number {
 }
 
 type ManagerInternals = {
-  storage: SqliteStorage & {
-    commitCompletionWrites: SqliteStorage['commitCompletionWrites'];
-  };
+  storage: SqliteStorage;
   jobIndex: Map<unknown, { type: string }>;
   completedJobs: { has(id: unknown): boolean };
   jobResults: { has(id: unknown): boolean };
@@ -68,7 +63,8 @@ type ManagerInternals = {
 
 /**
  * Run one 6-job result-bearing batch ACK and snapshot every observable outcome. With
- * `scalar`, commitCompletionWrites is disabled, which is exactly the 2.9.11 loop.
+ * `scalar`, a keep-all BullMQ retention policy (`removeOnComplete: -1`) routes through
+ * the scalar storeResult()/markCompleted() loop without stubbing any storage method.
  */
 async function ackScenario(
   scalar: boolean,
@@ -92,7 +88,6 @@ async function ackScenario(
     );
     const jobs = await manager.pullBatch('scenario', ids.length);
     jobs.sort((a, b) => (String(a.id) < String(b.id) ? -1 : 1));
-    if (scalar) internals.storage.commitCompletionWrites = () => undefined;
     prepare(internals, (internals.storage as unknown as Internals).db);
     const capture = (...args: unknown[]) => lines.push(args.map(String).join(' ').slice(0, 40));
     console.error = capture;
@@ -102,7 +97,11 @@ async function ackScenario(
     let threw: string | null = null;
     try {
       await manager.ackBatchWithResults(
-        jobs.map((job, index) => ({ id: job.id, result: { index, pad: 'x'.repeat(3000) } }))
+        jobs.map((job, index) => ({
+          id: job.id,
+          result: { index, pad: 'x'.repeat(3000) },
+          ...(scalar ? { removeOnComplete: -1 } : {}),
+        }))
       );
     } catch (error) {
       threw = (error as Error).message.slice(0, 40);
@@ -170,8 +169,10 @@ describe('result-bearing batch ACK matches the scalar loop under real failures',
 
 describe('result-bearing batch ACK persistence', () => {
   test('writes every result and completion inside one transaction', async () => {
-    const manager = new QueueManager({ dataPath: tempPath() });
+    const path = tempPath();
+    const manager = new QueueManager({ dataPath: path });
     const storage = (manager as unknown as { storage: SqliteStorage }).storage;
+    const db = (storage as unknown as Internals).db;
     try {
       const ids = await manager.pushBatch(
         'result-batch',
@@ -179,14 +180,34 @@ describe('result-bearing batch ACK persistence', () => {
       );
       const pulled = await manager.pullBatch('result-batch', ids.length);
       expect(pulled).toHaveLength(8);
-      const seen = recordTransactions(storage, ['insertResult', 'completeJob']);
+      // Track exact SQLite statement executions via real triggers and measure WAL commit frames.
+      db.run('CREATE TEMP TABLE _ack_write_log (kind TEXT NOT NULL)');
+      db.run(`CREATE TEMP TRIGGER _log_result_insert AFTER INSERT ON job_results
+        BEGIN INSERT INTO _ack_write_log VALUES ('insertResult'); END`);
+      db.run(`CREATE TEMP TRIGGER _log_job_complete AFTER UPDATE OF state ON jobs
+        WHEN NEW.state = 'completed'
+        BEGIN INSERT INTO _ack_write_log VALUES ('completeJob'); END`);
+      db.run('PRAGMA wal_checkpoint(TRUNCATE)');
+      expect(countWalCommits(path)).toBe(0);
+
       await manager.ackBatchWithResults(
         pulled.map((job, index) => ({ id: job.id, result: index === 3 ? undefined : { index } }))
       );
 
-      expect(seen.insertResult).toEqual(Array(7).fill(true));
-      expect(seen.completeJob).toEqual(Array(8).fill(true));
-      expect((storage as unknown as Internals).db.inTransaction).toBe(false);
+      const counts = Object.fromEntries(
+        db
+          .query<{ kind: string; n: number }, []>(
+            'SELECT kind, COUNT(*) AS n FROM _ack_write_log GROUP BY kind'
+          )
+          .all()
+          .map((row) => [row.kind, row.n])
+      );
+      expect(counts).toEqual({ insertResult: 7, completeJob: 8 });
+      // 7 result inserts + 8 job updates committed in 1 transaction (+ at most 1 for telemetry).
+      const walCommits = countWalCommits(path);
+      expect(walCommits).toBeGreaterThanOrEqual(1);
+      expect(walCommits).toBeLessThanOrEqual(2);
+      expect(db.inTransaction).toBe(false);
       for (const job of pulled) {
         expect(storage.getJobStateRaw(job.id)).toBe('completed');
         const index = (job.data as { index: number }).index;
@@ -204,14 +225,12 @@ describe('result-bearing batch ACK persistence', () => {
     try {
       for (const id of ids) storage.insertJobImmediate(createJob(id, 'q', { data: {} }));
       for (const id of ids) storage.markActive(id, Date.now(), []);
-      const real = internals.statements.get('insertResult')!;
-      let calls = 0;
-      internals.statements.set('insertResult', {
-        run(...args: unknown[]) {
-          if (++calls === 2) throw new Error('injected');
-          return real.run(...args);
-        },
-      });
+      internals.db.run(`CREATE TEMP TRIGGER fail_second_result
+        BEFORE INSERT ON job_results
+        WHEN NEW.job_id = 'prefix-1'
+        BEGIN
+          SELECT RAISE(ABORT, 'injected');
+        END`);
       const outcome = storage.commitCompletionWrites([
         { kind: 'result', jobId: ids[0], result: { n: 0 } },
         { kind: 'complete', jobId: ids[0], completedAt: 1, timeline: [] },

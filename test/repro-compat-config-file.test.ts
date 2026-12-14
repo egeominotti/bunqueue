@@ -22,6 +22,7 @@
  */
 
 import { describe, expect, test } from 'bun:test';
+import { QueueManager } from '../src/application/queueManager';
 import {
   resolveBackupConfig,
   resolveServerConfig,
@@ -29,6 +30,7 @@ import {
 } from '../src/config/resolve';
 import type { Command } from '../src/domain/types/command';
 import { handleCommand } from '../src/infrastructure/server/handler';
+import type { HandlerContext } from '../src/infrastructure/server/types';
 import { outcome } from './config-test-support';
 
 type Env = Record<string, string | undefined>;
@@ -225,21 +227,27 @@ describe('auth tokens', () => {
   });
 
   test('the Auth command compares both sides trimmed and never accepts a blank token', async () => {
-    const auth = async (token: unknown, configured: string) => {
-      const ctx = {
-        queueManager: { emitDashboardEvent() {} },
-        authTokens: new Set([configured]),
-        authenticated: false,
+    const queueManager = new QueueManager();
+    try {
+      const auth = async (token: unknown, configured: string) => {
+        const ctx: HandlerContext = {
+          queueManager,
+          authTokens: new Set([configured]),
+          authenticated: false,
+          clientId: 'compat-auth',
+        };
+        const response = await handleCommand({ cmd: 'Auth', token } as Command, ctx);
+        return response.ok === true && ctx.authenticated;
       };
-      const response = await handleCommand({ cmd: 'Auth', token } as Command, ctx as never);
-      return response.ok === true && ctx.authenticated;
-    };
-    expect(await auth('s3cret\n', 's3cret')).toBe(true);
-    expect(await auth(' s3cret ', 's3cret\n')).toBe(true);
-    expect(await auth('s3cret', 's3cret')).toBe(true);
-    expect(await auth('other', 's3cret')).toBe(false);
-    expect(await auth('', 's3cret')).toBe(false);
-    expect(await auth(' \n', 's3cret')).toBe(false);
-    expect(await auth(42, 's3cret')).toBe(false);
+      expect(await auth('s3cret\n', 's3cret')).toBe(true);
+      expect(await auth(' s3cret ', 's3cret\n')).toBe(true);
+      expect(await auth('s3cret', 's3cret')).toBe(true);
+      expect(await auth('other', 's3cret')).toBe(false);
+      expect(await auth('', 's3cret')).toBe(false);
+      expect(await auth(' \n', 's3cret')).toBe(false);
+      expect(await auth(42, 's3cret')).toBe(false);
+    } finally {
+      queueManager.shutdown();
+    }
   });
 });

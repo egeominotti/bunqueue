@@ -10,10 +10,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { QueueManager } from '../src/application/queueManager';
 import { SqliteStorage } from '../src/infrastructure/persistence/sqlite';
-import {
-  WriteBuffer,
-  type BatchInsertManager,
-} from '../src/infrastructure/persistence/sqliteBatch';
+import { BatchInsertManager, WriteBuffer } from '../src/infrastructure/persistence/sqliteBatch';
+import { migrateSqliteDatabase } from '../src/infrastructure/persistence/sqliteMigration';
 import {
   isCorruptDependsOn,
   pack,
@@ -32,6 +30,8 @@ describe('Wave 3 Stability: SQLite persistence and serialization', () => {
   const dirs: string[] = [];
   const storages: SqliteStorage[] = [];
   const managers: QueueManager[] = [];
+  const dbs: Database[] = [];
+  const buffers: WriteBuffer[] = [];
 
   function tempDb(): string {
     const dir = mkdtempSync(join(tmpdir(), 'bq-w3-sqlite-'));
@@ -40,8 +40,20 @@ describe('Wave 3 Stability: SQLite persistence and serialization', () => {
   }
 
   afterEach(() => {
+    while (buffers.length > 0) buffers.pop()?.stop();
     while (managers.length > 0) managers.pop()?.shutdown();
-    while (storages.length > 0) storages.pop()?.close();
+    while (storages.length > 0) {
+      const storage = storages.pop()!;
+      if (!storage.isClosed) {
+        try {
+          (storage as unknown as { db: Database }).db.run('PRAGMA query_only = OFF');
+        } catch {
+          // Ignore if already closed.
+        }
+        storage.close();
+      }
+    }
+    while (dbs.length > 0) dbs.pop()?.close(true);
     while (dirs.length > 0) rmSync(dirs.pop()!, { recursive: true, force: true });
   });
 
@@ -52,32 +64,24 @@ describe('Wave 3 Stability: SQLite persistence and serialization', () => {
       writeBufferFlushMs: 60_000,
     });
     storages.push(storage);
-    const internal = storage as unknown as {
-      statements: Map<string, { run: (...args: unknown[]) => unknown }>;
-      dependencyCompletionStore: { commit: (...args: unknown[]) => unknown };
-    };
-    const failOnce = (stmtName: string, fn: () => void) => {
-      const orig = internal.statements.get(stmtName)!;
-      internal.statements.set(stmtName, {
-        run: () => {
-          throw new Error('SQLITE_FULL: database or disk is full');
-        },
-      });
+    const db = (storage as unknown as { db: Database }).db;
+    const failWithReadOnlySqlite = (fn: () => void) => {
+      db.run('PRAGMA query_only = ON');
       try {
-        expect(fn).toThrow('SQLITE_FULL');
+        expect(fn).toThrow(/readonly/i);
       } finally {
-        internal.statements.set(stmtName, orig);
+        db.run('PRAGMA query_only = OFF');
       }
     };
 
     const jDel = makeJob('w3-del-1');
     storage.insertJob(jDel);
-    failOnce('deleteJob', () => storage.deleteJob(jDel.id));
+    failWithReadOnlySqlite(() => storage.deleteJob(jDel.id));
     expect(storage.getBufferedJob(jDel.id)?.id).toBe(jDel.id);
 
     const jFail = makeJob('w3-fail-1');
     storage.insertJob(jFail);
-    failOnce('insertDlq', () =>
+    failWithReadOnlySqlite(() =>
       storage.commitFailedJob(
         jFail.id,
         createDlqEntry(jFail, FailureReason.ExplicitFail, null),
@@ -88,52 +92,53 @@ describe('Wave 3 Stability: SQLite persistence and serialization', () => {
 
     const jRequeue = makeJob('w3-requeue-1');
     storage.insertJob(jRequeue);
-    failOnce('deleteDlqEntry', () => storage.requeueDlqJob(jRequeue));
+    failWithReadOnlySqlite(() => storage.requeueDlqJob(jRequeue));
     expect(storage.getBufferedJob(jRequeue.id)?.id).toBe(jRequeue.id);
 
     const jPurge = makeJob('w3-purge-1');
     storage.insertJob(jPurge);
-    failOnce('deleteDlqEntryForQueue', () =>
+    failWithReadOnlySqlite(() =>
       storage.purgeDlqEntries(jPurge.queue, [jPurge.id], [jPurge.id], false)
     );
     expect(storage.getBufferedJob(jPurge.id)?.id).toBe(jPurge.id);
 
     const jRem = makeJob('w3-rem-1');
     storage.insertJob(jRem);
-    const origCommit = internal.dependencyCompletionStore.commit;
-    internal.dependencyCompletionStore.commit = () => {
-      throw new Error('SQLITE_FULL: database or disk is full');
-    };
-    try {
-      expect(() => storage.commitRemovedCompletion(jRem, 100, false)).toThrow('SQLITE_FULL');
-    } finally {
-      internal.dependencyCompletionStore.commit = origCommit;
-    }
+    failWithReadOnlySqlite(() => storage.commitRemovedCompletion(jRem, 100, false));
     expect(storage.getBufferedJob(jRem.id)?.id).toBe(jRem.id);
+
+    // Once SQLite accepts writes again, all 5 surviving buffered jobs flush cleanly.
+    expect(storage.flushWriteBuffer()).toBe(5);
+    for (const job of [jDel, jFail, jRequeue, jPurge, jRem]) {
+      expect(storage.getJob(job.id)?.id).toBe(job.id);
+    }
   });
 
   test('W3-02: WriteBuffer.stopGracefully clears backoffTimer when final flush fails', async () => {
-    const mockBatch = {
-      insertJobsBatch: (jobs: Job[]) => ({
-        transient: [...jobs],
-        conflicts: [],
-        error: new Error('SQLITE_BUSY'),
-      }),
-    } as unknown as BatchInsertManager;
+    const dbPath = tempDb();
+    const db = new Database(dbPath, { create: true });
+    dbs.push(db);
+    migrateSqliteDatabase(db, dbPath);
+    db.run('PRAGMA query_only = ON');
 
+    const batchManager = new BatchInsertManager(db);
     const lost: Job[] = [];
     const buffer = new WriteBuffer(
-      mockBatch,
+      batchManager,
       100,
       60_000,
       () => {},
       (jobs) => lost.push(...jobs)
     );
+    buffers.push(buffer);
     buffer.add(makeJob('w3-graceful-1'));
 
     expect(await buffer.stopGracefully(5000)).toBe(0);
     expect(lost.length).toBe(1);
     expect((buffer as unknown as { backoffTimer: unknown }).backoffTimer).toBeNull();
+    expect(db.query<{ count: number }, []>('SELECT COUNT(*) AS count FROM jobs').get()?.count).toBe(
+      0
+    );
   });
 
   test('W3-03: updateForRetry flushes buffered inserts and clears started_at while keeping state waiting', async () => {
@@ -192,21 +197,15 @@ describe('Wave 3 Stability: SQLite persistence and serialization', () => {
       writeBufferFlushMs: 60_000,
     });
     storages.push(backoffStorage);
-    const backoffInternal = backoffStorage as unknown as {
-      batchManager: { insertJobsBatch: (jobs: Job[]) => unknown };
-    };
-    const origBatch = backoffInternal.batchManager.insertJobsBatch.bind(
-      backoffInternal.batchManager
-    );
-    backoffInternal.batchManager.insertJobsBatch = (jobs: Job[]) => ({
-      transient: [...jobs],
-      conflicts: [],
-      error: new Error('SQLITE_BUSY'),
-    });
-    const triggerJob = makeJob('w3-retry-backoff-trigger', 'retry-buf');
-    backoffStorage.insertJob(triggerJob);
-    expect(() => backoffStorage.flushWriteBuffer()).toThrow();
-    backoffInternal.batchManager.insertJobsBatch = origBatch;
+    const backoffDb = (backoffStorage as unknown as { db: Database }).db;
+    backoffDb.run('PRAGMA query_only = ON');
+    try {
+      const triggerJob = makeJob('w3-retry-backoff-trigger', 'retry-buf');
+      backoffStorage.insertJob(triggerJob);
+      expect(() => backoffStorage.flushWriteBuffer()).toThrow();
+    } finally {
+      backoffDb.run('PRAGMA query_only = OFF');
+    }
 
     const backoffJob = makeJob('w3-retry-backoff-1', 'retry-buf');
     backoffJob.startedAt = Date.now() - 1000;
@@ -265,27 +264,38 @@ describe('Wave 3 Stability: SQLite persistence and serialization', () => {
       }
     }
 
+    // Seed a migrated DELETE-mode database, then hold a real SQLite SHARED
+    // read lock so `PRAGMA journal_mode = WAL` genuinely fails with SQLITE_BUSY
+    // while subsequent PRAGMAs (cache_size, temp_store, busy_timeout) still apply.
     const pragmaPath = tempDb();
-    const seenPragmas: string[] = [];
-    const origRun = Database.prototype.run;
-    Database.prototype.run = function patchedRun(this: Database, sql: string, ...args: unknown[]) {
-      if (typeof sql === 'string' && sql.trimStart().startsWith('PRAGMA')) {
-        seenPragmas.push(sql.trim());
-        if (sql.includes('synchronous')) {
-          throw new Error('simulated PRAGMA failure');
-        }
-      }
-      return origRun.apply(this, [sql, ...args] as Parameters<Database['run']>);
-    } as Database['run'];
+    const seed = new Database(pragmaPath, { create: true });
+    migrateSqliteDatabase(seed, pragmaPath);
+    seed.close(true);
+
+    const lockReader = new Database(pragmaPath);
+    dbs.push(lockReader);
+    lockReader.run('BEGIN');
+    lockReader.query('SELECT version FROM migrations LIMIT 1').get();
     try {
       const isolated = new SqliteStorage({ path: pragmaPath });
       storages.push(isolated);
+      const isolatedDb = (isolated as unknown as { db: Database }).db;
+      expect(
+        isolatedDb.query<{ journal_mode: string }, []>('PRAGMA journal_mode').get()?.journal_mode
+      ).toBe('delete');
+      expect(
+        isolatedDb.query<{ cache_size: number }, []>('PRAGMA cache_size').get()?.cache_size
+      ).toBe(-64000);
+      expect(
+        isolatedDb.query<{ temp_store: number }, []>('PRAGMA temp_store').get()?.temp_store
+      ).toBe(2);
+      expect(isolatedDb.query<{ timeout: number }, []>('PRAGMA busy_timeout').get()?.timeout).toBe(
+        5000
+      );
     } finally {
-      Database.prototype.run = origRun;
+      lockReader.run('COMMIT');
     }
-    expect(seenPragmas.some((stmt) => stmt.includes('temp_store'))).toBe(true);
-    expect(seenPragmas.some((stmt) => stmt.includes('cache_size'))).toBe(true);
-  });
+  }, 15_000);
 
   test('W3-05: getJobs returns empty array for invalid, reversed, non-positive or NaN bounds on SQLite', async () => {
     const qm = new QueueManager({ dataPath: tempDb() });

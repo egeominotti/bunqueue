@@ -1,17 +1,24 @@
-"""Broker-free unit tests for Worker and Simple Mode capability tag routing.
+"""Real-broker tests for Worker and Simple Mode capability tag routing.
 
 Runs with pytest or standalone: ``python tests/test_worker_pull_tags.py``.
 """
 
 from __future__ import annotations
 
+import os
 import sys
-from typing import Any, Dict, List
+import threading
+import traceback
+from typing import Any, List
 
 import msgpack
-from worker_fakes import ScriptedConnection, make_worker, run_module
 
-import bunqueue.simple.app as simple_app_mod
+_SDK_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if _SDK_ROOT not in sys.path:
+    sys.path.insert(0, _SDK_ROOT)
+
+from tests.real_tcp_proxy import RealTcpProxy, shared_server, unique_queue
+
 from bunqueue import Bunqueue, Worker
 from bunqueue.wire import _js_safe
 from bunqueue.worker_options import (
@@ -59,47 +66,76 @@ def _assert_raises(exc_type: type, fn: Any, label: Any) -> None:
 
 def test_default_none_and_empty_tags_omit_wire_key() -> None:
     """Default, None, [], and () tags normalize to None and omit PULLB.tags."""
-    for kwargs in ({}, {"tags": None}, {"tags": []}, {"tags": ()}):
-        conn = ScriptedConnection([None])
-        worker = make_worker(conn, **kwargs)
-        assert worker._tags is None, kwargs
-        assert worker.tags is None, kwargs
-        assert worker._poll_once() is False
-        sent = conn.sent("PULLB")
-        assert len(sent) == 1
-        assert "tags" not in sent[0], sent[0]
+    srv = shared_server()
+    with RealTcpProxy(srv.port) as proxy:
+        for kwargs in ({}, {"tags": None}, {"tags": []}, {"tags": ()}):
+            qname = unique_queue("tags-none")
+            worker = Worker(
+                qname,
+                lambda _j: None,
+                host="127.0.0.1",
+                port=proxy.port,
+                poll_timeout_ms=0,
+                heartbeat_interval_s=0,
+                autorun=False,
+                **kwargs,
+            )
+            try:
+                assert worker._tags is None, kwargs
+                assert worker.tags is None, kwargs
+                before = len(proxy.commands)
+                assert worker._poll_once() is False
+                sent = [c for c in proxy.commands[before:] if c.get("cmd") == "PULLB"]
+                assert len(sent) == 1
+                assert "tags" not in sent[0], sent[0]
+            finally:
+                worker.close(timeout=2.0)
 
 
 def test_deduplication_order_and_pullb_serialization() -> None:
     """Tags deduplicate preserving insertion order, resist mutation, and serialize cleanly."""
+    srv = shared_server()
     source = ["gpu:h100", "region:eu", "gpu:h100", _TagStr("model:llama3"), "region:eu"]
-    conn = ScriptedConnection([None])
-    worker = make_worker(
-        conn,
-        tags=source,
-        min_wait_ms=250,
-        min_waiting=2,
-        group={"id": "g1"},
-    )
-    source.append("mutated-after-init")
-    assert worker._tags == ("gpu:h100", "region:eu", "model:llama3")
-    assert all(type(tag) is str for tag in worker._tags)
-    exposed = worker.tags
-    assert exposed == ["gpu:h100", "region:eu", "model:llama3"]
-    assert exposed is not None
-    exposed.append("mutated-exposed")
-    assert worker.tags == ["gpu:h100", "region:eu", "model:llama3"]
+    with RealTcpProxy(srv.port) as proxy:
+        qname = unique_queue("tags-dedup")
+        worker = Worker(
+            qname,
+            lambda _j: None,
+            host="127.0.0.1",
+            port=proxy.port,
+            poll_timeout_ms=0,
+            heartbeat_interval_s=0,
+            autorun=False,
+            tags=source,
+            min_wait_ms=250,
+            min_waiting=2,
+            group={"id": "g1"},
+        )
+        try:
+            source.append("mutated-after-init")
+            assert worker._tags == ("gpu:h100", "region:eu", "model:llama3")
+            assert all(type(tag) is str for tag in worker._tags)
+            exposed = worker.tags
+            assert exposed == ["gpu:h100", "region:eu", "model:llama3"]
+            assert exposed is not None
+            exposed.append("mutated-exposed")
+            assert worker.tags == ["gpu:h100", "region:eu", "model:llama3"]
 
-    assert worker._poll_once() is False
-    cmd = conn.sent("PULLB")[0]
-    assert cmd["tags"] == ["gpu:h100", "region:eu", "model:llama3"]
-    assert type(cmd["tags"]) is list
-    assert cmd["minWaitMs"] == 250
-    assert cmd["minWaiting"] == 2
-    assert cmd["group"] == {"id": "g1"}
-    packed = msgpack.packb(_js_safe(cmd), use_bin_type=True)
-    decoded = msgpack.unpackb(packed, raw=False)
-    assert decoded["tags"] == ["gpu:h100", "region:eu", "model:llama3"]
+            before = len(proxy.commands)
+            assert worker._poll_once() is False
+            sent = [c for c in proxy.commands[before:] if c.get("cmd") == "PULLB"]
+            assert len(sent) == 1
+            cmd = sent[0]
+            assert cmd["tags"] == ["gpu:h100", "region:eu", "model:llama3"]
+            assert type(cmd["tags"]) is list
+            assert cmd["minWaitMs"] == 250
+            assert cmd["minWaiting"] == 2
+            assert cmd["group"] == {"id": "g1"}
+            packed = msgpack.packb(_js_safe(cmd), use_bin_type=True)
+            decoded = msgpack.unpackb(packed, raw=False)
+            assert decoded["tags"] == ["gpu:h100", "region:eu", "model:llama3"]
+        finally:
+            worker.close(timeout=2.0)
 
 
 def test_resolve_pull_tags_boundaries_and_tuple_input() -> None:
@@ -127,7 +163,6 @@ def test_worker_rejects_invalid_tags() -> None:
             lambda v=bad: Worker("q", lambda _j: None, autorun=False, tags=v),
             f"Worker(tags={bad!r})",
         )
-    # Generators are non-sequence iterables and must be rejected with TypeError.
     _assert_raises(
         TypeError,
         lambda: resolve_pull_tags(t for t in ["gpu:h100"]),
@@ -149,91 +184,85 @@ def test_worker_rejects_invalid_tags() -> None:
 
 def test_simple_mode_forwards_and_validates_tags() -> None:
     """Bunqueue Simple Mode validates tags upfront and forwards them cleanly to Worker."""
-    created_queues: List[str] = []
-    captured_worker_kwargs: List[Dict[str, Any]] = []
+    srv = shared_server()
+    with RealTcpProxy(srv.port) as proxy:
+        cases = [
+            ({}, None, None),
+            ({"tags": ["gpu:h100", "region:eu", "gpu:h100"]}, ("gpu:h100", "region:eu"), ["gpu:h100", "region:eu"]),
+            ({"tags": ("gpu:h100", "region:eu", "gpu:h100")}, ("gpu:h100", "region:eu"), ["gpu:h100", "region:eu"]),
+            ({"tags": []}, None, None),
+        ]
+        for kwargs, exp_tuple, exp_list in cases:
+            app = Bunqueue(
+                unique_queue("tags-simple"),
+                host="127.0.0.1",
+                port=proxy.port,
+                processor=lambda _j: "ok",
+                poll_timeout_ms=0,
+                heartbeat_interval_s=0,
+                autorun=False,
+                **kwargs,
+            )
+            try:
+                assert app.worker._tags == exp_tuple
+                assert app.worker.tags == exp_list
+                before = len(proxy.commands)
+                assert app.worker._poll_once() is False
+                sent = [c for c in proxy.commands[before:] if c.get("cmd") == "PULLB"]
+                assert len(sent) == 1
+                if exp_list is None:
+                    assert "tags" not in sent[0], sent[0]
+                else:
+                    assert sent[0].get("tags") == exp_list, sent[0]
+            finally:
+                app.close(timeout=2.0)
 
-    class SpyQueue:
-        def __init__(self, name: str, **_kw: Any) -> None:
-            self.name = name
-            created_queues.append(name)
-
-        def close(self) -> None:
-            pass
-
-    class SpyWorker:
-        def __init__(self, _name: str, _proc: Any, **kw: Any) -> None:
-            captured_worker_kwargs.append(kw)
-
-        def start(self) -> None:
-            pass
-
-        def on(self, *_a: Any) -> None:
-            pass
-
-        def close(self, **_kw: Any) -> bool:
-            return True
-
-    real_queue, real_worker = simple_app_mod.Queue, simple_app_mod.Worker
-    simple_app_mod.Queue = SpyQueue  # type: ignore[assignment,misc]
-    simple_app_mod.Worker = SpyWorker  # type: ignore[assignment,misc]
-    try:
-        app_default = Bunqueue("q0", processor=lambda _j: "ok", autorun=False)
-        app_default.close()
-        app_tagged = Bunqueue(
-            "q1",
-            processor=lambda _j: "ok",
-            autorun=False,
-            tags=["gpu:h100", "region:eu", "gpu:h100"],
-        )
-        app_tagged.close()
-        app_empty = Bunqueue("q2", processor=lambda _j: "ok", autorun=False, tags=[])
-        app_empty.close()
-
-        assert captured_worker_kwargs[0]["tags"] is None
-        assert captured_worker_kwargs[1]["tags"] == ["gpu:h100", "region:eu", "gpu:h100"]
-        assert captured_worker_kwargs[2]["tags"] == []
-
-        before_queues = len(created_queues)
-        before_workers = len(captured_worker_kwargs)
+        before_cmds = len(proxy.commands)
+        threads_before = threading.active_count()
         for bad in TAG_CONTAINER_TYPE_ERRORS + TAG_ITEM_TYPE_ERRORS:
             _assert_raises(
                 TypeError,
-                lambda v=bad: Bunqueue("bad", processor=lambda _j: None, autorun=False, tags=v),
+                lambda v=bad: Bunqueue(
+                    unique_queue("tags-bad"),
+                    host="127.0.0.1",
+                    port=proxy.port,
+                    processor=lambda _j: None,
+                    autorun=False,
+                    tags=v,
+                ),
                 f"Bunqueue(tags={bad!r})",
             )
         for bad in TAG_VALUE_ERRORS:
             _assert_raises(
                 ValueError,
-                lambda v=bad: Bunqueue("bad", processor=lambda _j: None, autorun=False, tags=v),
+                lambda v=bad: Bunqueue(
+                    unique_queue("tags-bad"),
+                    host="127.0.0.1",
+                    port=proxy.port,
+                    processor=lambda _j: None,
+                    autorun=False,
+                    tags=v,
+                ),
                 f"Bunqueue(tags={bad!r})",
             )
-        assert len(created_queues) == before_queues
-        assert len(captured_worker_kwargs) == before_workers
-    finally:
-        simple_app_mod.Queue = real_queue  # type: ignore[assignment,misc]
-        simple_app_mod.Worker = real_worker  # type: ignore[assignment,misc]
+        assert len(proxy.commands) == before_cmds
+        assert threading.active_count() <= threads_before
 
-    app = Bunqueue(
-        "q-real",
-        processor=lambda _j: "ok",
-        autorun=False,
-        tags=("gpu:h100", "region:eu", "gpu:h100"),
-    )
-    try:
-        assert app.worker._tags == ("gpu:h100", "region:eu")
-        assert app.worker.tags == ["gpu:h100", "region:eu"]
-    finally:
-        app.close(timeout=2)
 
-    app_empty_real = Bunqueue("q-empty", processor=lambda _j: "ok", autorun=False, tags=[])
-    try:
-        assert app_empty_real.worker._tags is None
-        assert app_empty_real.worker.tags is None
-    finally:
-        app_empty_real.close(timeout=2)
+def _run_standalone() -> int:
+    tests = [(n, fn) for n, fn in sorted(globals().items()) if n.startswith("test_")]
+    failed = 0
+    for name, fn in tests:
+        try:
+            fn()
+            print(f"PASS {name}")
+        except Exception:  # noqa: BLE001
+            failed += 1
+            print(f"FAIL {name}")
+            traceback.print_exc()
+    print(f"\n{len(tests) - failed}/{len(tests)} passed")
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":
-    total, failed = run_module(sys.modules[__name__])
-    print(f"\n{total - failed}/{total} passed")
-    sys.exit(1 if failed else 0)
+    sys.exit(_run_standalone())

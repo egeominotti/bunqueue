@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Testing
 
+- **Zero-mock Go SDK test suite (`sdk/go/real_tcp_proxy_test.go`):** Eliminated `scriptedConn`, `scriptedConnection`, `fakeBroker`, `startFakeBroker`, `writeFakeFrame`, `FlowProducer.call` test overrides, and scripted `net.Pipe()` MsgPack responders across `18` Go SDK test files, running all unit, property, and race-detector suites against real spawned `bunqueue` brokers with transparent `startRealTCPProxy` wire fault injection.
 - The e2e test server binds `127.0.0.1` and is ready only when the process is
   alive and both of its listeners answer (TCP, then HTTP `/healthz`). If it
   exits on a port another process took between `freePort()` and its bind, the

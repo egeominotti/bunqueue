@@ -32,6 +32,7 @@ Claude Code rules and workflow; details in linked references. `AGENTS.md` has th
 - **State files authorize nothing**: A work item, a progress note or a handoff never authorizes a commit, push, version bump, release or publication; only the user's explicit request does.
 - **Bug reports**: "When I report a bug, don't start by trying to fix it. Instead, start by writing a test that reproduces the bug. Then, have subagents try to fix the bug and prove it with a passing test."
 - **Verify findings before reporting**: never report an unverified theory as a bug, missing index, or bottleneck; confirm exact `file:line`, real callers, migrations, intentional security/concurrency invariants, and raw error logs first.
+- **Zero mocks (real code only)**: never mock bunqueue components (`QueueManager`, `TcpClient`, `Connection`, `Queue`, `Worker`, `Job`, `Storage`, SQLite/PG, `S3Client`) or use `mock()`/`mock.module()`; test real code ([docs/testing.md](docs/testing.md#zero-mock-testing-policy)).
 - **ENGLISH ONLY**: keep all repository content in English, including source
   comments, tests, technical documentation, user documentation and agent
   configuration.
@@ -94,13 +95,7 @@ weaken an invariant; add failing `test/repro-model-*.test.ts` for engine bugs; r
 before handoff (and before commit after more SDK edits): all official SDK native
 tests and conformance checks in containers (`test:sandbox` is also required).
 
-**MANDATORY — extended full-surface profiling**: every full profiling campaign MUST
-cover ALL bunqueue features and APIs (Core Queue/Worker, SQLite WAL & PG 17-19,
-Workflows, HTTP/SSE/WS/Dashboard/Prometheus, SandboxedWorker/Simple Mode, Crons,
-AgentJournal, MCP HTTP, TLS/SIGHUP/Unix socket) AND all 4 official SDKs + every SDK
-function (TS Bun/Node/Deno/Workerd, Python `cProfile`, Go `pprof`, Rust `--release`):
-[bunqueue-profiling](.agents/skills/bunqueue-profiling/SKILL.md),
-[docs/agents/debugging.md](docs/agents/debugging.md).
+**MANDATORY — full-surface profiling**: cover ALL bunqueue features (Core, SQLite & PG 17-19, Workflows, HTTP/SSE/WS/Dashboard, SandboxedWorker, Crons, AgentJournal, MCP, TLS/Unix) & all 4 SDKs: [bunqueue-profiling](.agents/skills/bunqueue-profiling/SKILL.md), [docs/agents/debugging.md](docs/agents/debugging.md).
 
 **Test isolation** ([docs/testing.md](docs/testing.md#agent-test-rules)):
 never use OrbStack Machines or macOS virtualization for Linux validation (macOS

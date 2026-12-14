@@ -10,7 +10,7 @@
  * - NoFalseLockRenewalFailedDuringSettling (stale heartbeat during in-flight ACK never emits false lockRenewalFailed)
  */
 
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -630,7 +630,6 @@ describe('SandboxedWorker Phase 2: broker registration, flow children RPC, and s
 
     const lost: string[] = [];
     const completed: string[] = [];
-    let ackCalled = false;
     worker.on('lockRenewalFailed', (ids) => lost.push(...ids));
     worker.on('completed', (j) => completed.push(j.id));
 
@@ -638,18 +637,18 @@ describe('SandboxedWorker Phase 2: broker registration, flow children RPC, and s
     customManager.updateProgress = (async (
       ...args: Parameters<typeof customManager.updateProgress>
     ) => {
+      // Reclaim the real lease on customManager while IPC drain is running so the
+      // worker's real jobHeartbeat() call genuinely fails lock renewal.
+      const lock = customManager.getLockInfo(args[0]);
+      if (lock) {
+        customManager.releaseLock(args[0], lock.token);
+        customManager.createLock(args[0], 'reclaimed-by-other-worker', 60_000);
+      }
       await Bun.sleep(120);
       return origUpdateProgress(...args);
     }) as typeof customManager.updateProgress;
 
-    customManager.jobHeartbeatBatch = (() => 0) as typeof customManager.jobHeartbeatBatch;
-    customManager.jobHeartbeat = (() => false) as typeof customManager.jobHeartbeat;
-
-    const origAck = customManager.ack.bind(customManager);
-    customManager.ack = (async (...args: Parameters<typeof customManager.ack>) => {
-      ackCalled = true;
-      return origAck(...args);
-    }) as typeof customManager.ack;
+    const ackSpy = spyOn(customManager, 'ack');
 
     try {
       await worker.start();
@@ -657,8 +656,9 @@ describe('SandboxedWorker Phase 2: broker registration, flow children RPC, and s
       await waitUntil(() => lost.includes(String(job.id)), 'lockRenewalFailed emitted', 10_000);
       await Bun.sleep(160);
       expect(completed).toEqual([]);
-      expect(ackCalled).toBe(false);
+      expect(ackSpy).not.toHaveBeenCalled();
     } finally {
+      ackSpy.mockRestore();
       await worker.stop(true);
       customManager.shutdown();
     }

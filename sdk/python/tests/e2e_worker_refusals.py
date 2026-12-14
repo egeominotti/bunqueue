@@ -16,8 +16,7 @@ import time
 import traceback
 from typing import Callable, List, Tuple
 
-from harness import Server, unique_name, wait_until
-from worker_fakes import LogCapture, run_blocking
+from harness import LogCapture, Server, run_blocking, unique_name, wait_until
 
 from bunqueue import AuthError, CommandError, Queue, Worker
 

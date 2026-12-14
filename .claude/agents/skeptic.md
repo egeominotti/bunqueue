@@ -50,5 +50,6 @@ When invoked before commit or push, execute this checklist:
    - Verify idempotency where required (webhooks, retries, cron jobs)
 3. Verify tests exist for new behavior (or explicitly demand e2e run)
 4. Run `bun run typecheck` and `bun run format:check` (Bun-native `bun check` / `bun fmt`; in `sdk/typescript` run `bun run check`) and report errors (pre-existing vs new). FAIL any change that adds `tsc --noEmit`, ESLint, Prettier, Biome, oxlint, oxfmt or another type-check/lint/format library, or lint-suppression comments
-5. Emit final Verdict — PASS / CONDITIONAL / FAIL
-6. Block commit/push if Verdict = FAIL unless user explicitly overrides
+5. Enforce the Zero-Mock Policy (`docs/testing.md#zero-mock-testing-policy`): FAIL any change that introduces fake/stubbed bunqueue components (`QueueManager`, `TcpClient`, `Connection`, `Queue`, `Worker`, `Job`, `Storage`, SQLite/PG, `S3Client`, scripted fake brokers), third-party mocking frameworks, or `mock()` from `bun:test`
+6. Emit final Verdict — PASS / CONDITIONAL / FAIL
+7. Block commit/push if Verdict = FAIL unless user explicitly overrides

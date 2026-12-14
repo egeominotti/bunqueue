@@ -15,19 +15,20 @@ import { Database } from 'bun:sqlite';
 import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { S3Client } from 'bun';
 import type { S3BackupConfig } from '../src/infrastructure/backup/s3BackupConfig';
-import { DEFAULTS } from '../src/infrastructure/backup/s3BackupConfig';
 import { gzipAsync, sha256 } from '../src/infrastructure/backup/s3BackupIo';
 import { restoreBackup } from '../src/infrastructure/backup/s3BackupOperations';
+import { startLocalS3Server, type LocalS3Server } from './support/real-s3-server';
 
 const HEADER_ERROR = 'Restored data is not a valid SQLite database';
 const KEY = 'backups/bunqueue-header-guard.db';
 
 let dir = '';
 let databasePath = '';
+let s3Server: LocalS3Server;
 
 beforeEach(() => {
+  s3Server = startLocalS3Server();
   dir = mkdtempSync(join(tmpdir(), 'bunqueue-restore-header-'));
   databasePath = join(dir, 'live.db');
   const db = new Database(databasePath);
@@ -36,40 +37,20 @@ beforeEach(() => {
   db.close();
 });
 
-afterEach(() => {
+afterEach(async () => {
+  await s3Server.stop();
   rmSync(dir, { recursive: true, force: true });
 });
 
-/** An in-memory S3 client holding `objects` (key -> bytes). */
-function s3With(objects: Record<string, Uint8Array>): S3Client {
-  return {
-    file(key: string) {
-      return {
-        exists: async () => key in objects,
-        arrayBuffer: async () => {
-          const bytes = objects[key];
-          if (!bytes) throw new Error(`Not found: ${key}`);
-          return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-        },
-        json: async () => JSON.parse(new TextDecoder().decode(objects[key])),
-      };
-    },
-  } as unknown as S3Client;
+function seedS3(objects: Record<string, Uint8Array>): void {
+  s3Server.objects.clear();
+  for (const [key, bytes] of Object.entries(objects)) {
+    s3Server.putObject(key, bytes);
+  }
 }
 
 function config(): S3BackupConfig {
-  return {
-    enabled: true,
-    accessKeyId: 'test-key',
-    secretAccessKey: 'test-secret',
-    bucket: 'test-bucket',
-    region: 'us-east-1',
-    intervalMs: DEFAULTS.intervalMs,
-    retention: DEFAULTS.retention,
-    prefix: DEFAULTS.prefix,
-    databasePath,
-    timeoutMs: 5_000,
-  };
+  return s3Server.createConfig(databasePath, { timeoutMs: 5_000 });
 }
 
 /** A current-format backup pair (gzip payload + metadata that matches it). */
@@ -118,15 +99,16 @@ describe('restoreBackup SQLite header guard', () => {
   });
 
   test('an empty legacy payload is refused and the live database is kept', async () => {
-    const result = await restoreBackup(KEY, config(), s3With({ [KEY]: new Uint8Array(0) }));
+    seedS3({ [KEY]: new Uint8Array(0) });
+    const result = await restoreBackup(KEY, config(), s3Server.createClient());
     expect(result).toEqual({ success: false, error: HEADER_ERROR });
     expect(liveRows()).toEqual(['kept-1', 'kept-2']);
     expect(strayFiles()).toEqual([]);
   });
 
   test('an empty current-format payload with matching metadata is refused', async () => {
-    const objects = await currentFormat(new Uint8Array(0));
-    const result = await restoreBackup(KEY, config(), s3With(objects));
+    seedS3(await currentFormat(new Uint8Array(0)));
+    const result = await restoreBackup(KEY, config(), s3Server.createClient());
     expect(result).toEqual({ success: false, error: HEADER_ERROR });
     expect(liveRows()).toEqual(['kept-1', 'kept-2']);
     expect(strayFiles()).toEqual([]);
@@ -134,7 +116,8 @@ describe('restoreBackup SQLite header guard', () => {
 
   test('a payload that does not start with the header is refused by the guard', async () => {
     const payload = new TextEncoder().encode('not a database, just text\n');
-    const result = await restoreBackup(KEY, config(), s3With(await currentFormat(payload)));
+    seedS3(await currentFormat(payload));
+    const result = await restoreBackup(KEY, config(), s3Server.createClient());
     expect(result).toEqual({ success: false, error: HEADER_ERROR });
     expect(liveRows()).toEqual(['kept-1', 'kept-2']);
   });
@@ -148,7 +131,8 @@ describe('restoreBackup SQLite header guard', () => {
     const payload = new Uint8Array(await Bun.file(sourcePath).arrayBuffer());
     rmSync(sourcePath);
 
-    const result = await restoreBackup(KEY, config(), s3With(await currentFormat(payload)));
+    seedS3(await currentFormat(payload));
+    const result = await restoreBackup(KEY, config(), s3Server.createClient());
     expect(result.success).toBe(true);
     expect(liveRows()).toEqual(['restored']);
   });

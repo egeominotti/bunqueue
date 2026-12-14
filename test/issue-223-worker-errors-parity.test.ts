@@ -7,16 +7,17 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { EventEmitter } from 'node:events';
 import { runInNewContext } from 'node:vm';
+import { QueueManager } from '../src/application/queueManager';
 import {
   FlowProducer,
   RateLimitError,
+  TcpConnectionPool,
   WaitingChildrenError,
   WaitingError,
   Worker,
 } from '../src/client';
 import { handleJobFailure } from '../src/client/worker/processorOutcome';
-import type { Job as InternalJob } from '../src/domain/types/job';
-import { jobId } from '../src/domain/types/job';
+import { createTcpServer } from '../src/infrastructure/server/tcp';
 import {
   type CoreE2eHarness,
   MODES,
@@ -204,39 +205,54 @@ for (const mode of MODES) {
 
 describe('handleJobFailure TCP WaitingChildrenError error reporting', () => {
   test('emits move-to-waiting-children error when broker refuses MoveToWaitingChildren', async () => {
-    const emitter = new EventEmitter();
-    const errors: Array<Error & { context?: string; jobId?: string }> = [];
-    emitter.on('error', (err) => errors.push(err as Error & { context?: string; jobId?: string }));
-    const id = jobId('wc-tcp-err-1');
-    const internalJob = {
-      id,
-      queue: 'q-wc',
-      name: 'park',
-      data: {},
-      attempts: 0,
-      maxAttempts: 3,
-      stackTraceLimit: 10,
-    } as unknown as InternalJob;
+    const qm = new QueueManager();
+    const server = createTcpServer(qm, {
+      hostname: '127.0.0.1',
+      port: 0,
+      authTokens: ['secret-token'],
+    });
+    const unauthPool = new TcpConnectionPool({
+      host: '127.0.0.1',
+      port: server.server.port,
+      poolSize: 1,
+      pingInterval: 0,
+    });
 
-    await handleJobFailure(
-      internalJob,
-      new WaitingChildrenError(),
-      {
-        embedded: false,
-        tcp: {
-          send: async () => ({ ok: false, error: 'Unauthorized' }),
-        },
-        emitter,
-      } as unknown as Parameters<typeof handleJobFailure>[2],
-      {
-        job: { id: String(id) } as Parameters<typeof handleJobFailure>[3]['job'],
-        jobIdStr: String(id),
-        token: 'tok-1',
-      }
-    );
+    try {
+      await qm.push('q-wc', { data: { park: true } });
+      const pulled = await qm.pullWithLock('q-wc', 'w-wc', 0, 30_000);
+      const internalJob = pulled.job!;
+      const idStr = String(internalJob.id);
 
-    expect(errors.length).toBe(1);
-    expect(errors[0].context).toBe('move-to-waiting-children');
-    expect(errors[0].jobId).toBe(String(id));
+      const emitter = new EventEmitter();
+      const errors: Array<Error & { context?: string; jobId?: string }> = [];
+      emitter.on('error', (err) =>
+        errors.push(err as Error & { context?: string; jobId?: string })
+      );
+
+      await handleJobFailure(
+        internalJob,
+        new WaitingChildrenError(),
+        {
+          embedded: false,
+          tcp: unauthPool,
+          emitter,
+        } as unknown as Parameters<typeof handleJobFailure>[2],
+        {
+          job: { id: idStr } as Parameters<typeof handleJobFailure>[3]['job'],
+          jobIdStr: idStr,
+          token: pulled.token,
+        }
+      );
+
+      expect(errors.length).toBe(1);
+      expect(errors[0].context).toBe('move-to-waiting-children');
+      expect(errors[0].jobId).toBe(idStr);
+      expect(errors[0].message).toContain('Not authenticated');
+    } finally {
+      unauthPool.close();
+      server.stop();
+      qm.shutdown();
+    }
   });
 });

@@ -19,6 +19,7 @@ import msgpack
 from bunqueue import Connection, ConnectionClosedError
 from bunqueue.transport import decode_frame, shutdown_socket
 from bunqueue.wire import _build_ssl_context
+from tests.harness import Server
 
 
 def _raises(exc_type: Any, fn: Any, match: str = "") -> None:
@@ -29,10 +30,6 @@ def _raises(exc_type: Any, fn: Any, match: str = "") -> None:
             raise AssertionError(f"{match!r} not in {str(exc)!r}") from exc
         return
     raise AssertionError(f"expected {exc_type}")
-
-
-def _pack(payload: bytes) -> bytes:
-    return struct.pack(">I", len(payload)) + payload
 
 
 def _make_self_signed_cert(tmp_dir: str) -> tuple[str, str]:
@@ -102,78 +99,27 @@ def test_concurrent_tls_read_write_stress_and_clean_teardown() -> None:
         return
     with tempfile.TemporaryDirectory() as tmp:
         cert, key = _make_self_signed_cert(tmp)
-        srv_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        srv_ctx.load_cert_chain(certfile=cert, keyfile=key)
-        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        listener.bind(("127.0.0.1", 0))
-        listener.listen(4)
-        port = listener.getsockname()[1]
-        stop_srv = threading.Event()
-
-        def tls_echo_server() -> None:
-            while not stop_srv.is_set():
-                listener.settimeout(0.2)
-                try:
-                    raw_peer, _ = listener.accept()
-                except TimeoutError:
-                    continue
-                except OSError:
-                    return
-                try:
-                    peer = srv_ctx.wrap_socket(raw_peer, server_side=True)
-                except OSError:
-                    raw_peer.close()
-                    continue
-                buf = bytearray()
-                try:
-                    while True:
-                        chunk = peer.recv(65536)
-                        if not chunk:
-                            break
-                        buf.extend(chunk)
-                        while len(buf) >= 4:
-                            (n,) = struct.unpack_from(">I", buf)
-                            if len(buf) < 4 + n:
-                                break
-                            req = msgpack.unpackb(bytes(buf[4 : 4 + n]), raw=False)
-                            del buf[: 4 + n]
-                            rep = msgpack.packb(
-                                {"ok": True, "reqId": req["reqId"], "echo": req.get("seq")},
-                                use_bin_type=True,
-                            )
-                            peer.sendall(_pack(rep))
-                except OSError:
-                    pass
-                finally:
-                    peer.close()
-
-        t_srv = threading.Thread(target=tls_echo_server, daemon=True)
-        t_srv.start()
+        srv = Server(extra_env={"TLS_CERT_FILE": cert, "TLS_KEY_FILE": key}).start()
         crashes: List[BaseException] = []
         prev_hook = threading.excepthook
         threading.excepthook = lambda args: crashes.append(args.exc_value)
         conn = Connection(
-            host="127.0.0.1", port=port, tls={"ca_file": cert}, command_timeout=5.0
+            host="127.0.0.1", port=srv.port, tls={"ca_file": cert}, command_timeout=5.0
         )
         try:
             conn.connect()
             with ThreadPoolExecutor(max_workers=8) as pool:
-                futs = [
-                    pool.submit(conn.call, {"cmd": "Ping", "seq": i, "pad": "x" * 2048})
-                    for i in range(120)
-                ]
+                futs = [pool.submit(conn.call, {"cmd": "Ping"}) for _ in range(120)]
                 results = [f.result(timeout=10) for f in futs]
-            assert sorted(r["echo"] for r in results) == list(range(120))
+            assert len(results) == 120
+            assert all(r.get("ok") is True and r.get("data", {}).get("pong") is True for r in results)
             conn.close()
             time.sleep(0.05)
             assert not crashes, f"reader/TLS thread crashed: {crashes}"
         finally:
             threading.excepthook = prev_hook
-            stop_srv.set()
             conn.close()
-            listener.close()
-            t_srv.join(3)
+            srv.stop()
 
 
 def test_malformed_zero_nil_nonmap_and_amplification_frames_tear_down() -> None:

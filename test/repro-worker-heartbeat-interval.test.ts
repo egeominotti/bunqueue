@@ -7,11 +7,12 @@
  * at about 870 per second. NaN and negative values disabled heartbeats; they still do,
  * as 2.9.10's `> 0` guard read them (test/repro-compat-client-worker.test.ts).
  */
-import { afterEach, describe, expect, test } from 'bun:test';
-import { Worker, shutdownManager } from '../src/client';
+import { afterEach, describe, expect, spyOn, test } from 'bun:test';
+import { Worker, shutdownManager, type WorkerOptions } from '../src/client';
 import { getSharedManager } from '../src/client/manager';
 import { MAX_TIMER_DELAY_MS } from '../src/shared/timers';
 import { MODES, closeHarness, startHarness, type CoreE2eHarness } from './docs-guide-support';
+import { RealTcpFaultProxy } from './support/real-tcp-fault-proxy';
 
 /** About 34.7 days: above the 2^31 - 1 ms that one native timer accepts. */
 const BEYOND_TIMER_LIMIT = 3_000_000_000;
@@ -47,42 +48,49 @@ function recordInvalidTimerDelays(): unknown[] {
   return invalid;
 }
 
-interface HeartbeatCounts {
-  worker: number;
-  job: number;
+interface HeartbeatObserver {
+  workerOptions: WorkerOptions;
+  snapshot(): { worker: number; job: number };
 }
 
-/** Count registration and per-job heartbeats that reach the broker. */
-function countHeartbeats(active: CoreE2eHarness, worker: Worker): HeartbeatCounts {
-  const counts: HeartbeatCounts = { worker: 0, job: 0 };
+/** Observe registration and per-job heartbeats reaching the real broker without monkey-patching pool.send. */
+function observeHeartbeats(active: CoreE2eHarness, overrides: WorkerOptions): HeartbeatObserver {
+  const baseOptions = active.workerOptions(overrides);
   if (active.mode === 'embedded') {
     const manager = getSharedManager(active.dataPath);
-    const workers = manager.workerManager;
-    const workerHeartbeat = workers.heartbeat;
-    const jobHeartbeat = manager.jobHeartbeat;
-    workers.heartbeat = (...args: Parameters<typeof workerHeartbeat>) => {
-      counts.worker++;
-      return workerHeartbeat.apply(workers, args);
-    };
-    manager.jobHeartbeat = (...args: Parameters<typeof jobHeartbeat>) => {
-      counts.job++;
-      return jobHeartbeat.apply(manager, args);
-    };
+    const workerSpy = spyOn(manager.workerManager, 'heartbeat');
+    const jobSpy = spyOn(manager, 'jobHeartbeat');
+    const batchSpy = spyOn(manager, 'jobHeartbeatBatch');
     restores.push(() => {
-      workers.heartbeat = workerHeartbeat;
-      manager.jobHeartbeat = jobHeartbeat;
+      workerSpy.mockRestore();
+      jobSpy.mockRestore();
+      batchSpy.mockRestore();
     });
-    return counts;
+    return {
+      workerOptions: baseOptions,
+      snapshot: () => ({
+        worker: workerSpy.mock.calls.length,
+        job: jobSpy.mock.calls.length + batchSpy.mock.calls.length,
+      }),
+    };
   }
-  const pool = (worker as unknown as { tcp: { send: (cmd: Record<string, unknown>) => unknown } })
-    .tcp;
-  const send = pool.send.bind(pool);
-  pool.send = (cmd: Record<string, unknown>, ...rest: unknown[]) => {
-    if (cmd.cmd === 'Heartbeat') counts.worker++;
-    if (cmd.cmd === 'JobHeartbeat' || cmd.cmd === 'JobHeartbeatB') counts.job++;
-    return (send as (...all: unknown[]) => unknown)(cmd, ...rest);
+  const connection = baseOptions.connection;
+  if (!connection || typeof connection.port !== 'number') {
+    throw new Error('Expected TCP connection port from CoreE2eHarness');
+  }
+  const proxy = new RealTcpFaultProxy({ upstreamPort: connection.port });
+  active.addCleanup(() => proxy.stop());
+  return {
+    workerOptions: {
+      ...baseOptions,
+      connection: { ...connection, port: proxy.port },
+    },
+    snapshot: () => ({
+      worker: proxy.commands.filter((cmd) => cmd.cmd === 'Heartbeat').length,
+      job: proxy.commands.filter((cmd) => cmd.cmd === 'JobHeartbeat' || cmd.cmd === 'JobHeartbeatB')
+        .length,
+    }),
   };
-  return counts;
 }
 
 for (const mode of MODES) {
@@ -92,6 +100,10 @@ for (const mode of MODES) {
       const queue = harness.queue('long-interval');
       const started = Promise.withResolvers<undefined>();
       const release = Promise.withResolvers<undefined>();
+      const observer = observeHeartbeats(harness, {
+        heartbeatInterval: BEYOND_TIMER_LIMIT,
+        autorun: false,
+      });
       const worker = new Worker(
         queue.name,
         async () => {
@@ -99,20 +111,19 @@ for (const mode of MODES) {
           await release.promise;
           return 'done';
         },
-        harness.workerOptions({ heartbeatInterval: BEYOND_TIMER_LIMIT, autorun: false })
+        observer.workerOptions
       );
       harness.addCleanup(async () => {
         release.resolve(undefined);
         await worker.close(true);
       });
-      const counts = countHeartbeats(harness, worker);
       const invalid = recordInvalidTimerDelays();
 
       worker.run();
       await queue.add('held', {});
       await started.promise;
       await Bun.sleep(60);
-      const seen = { invalidDelays: [...invalid], ...counts };
+      const seen = { invalidDelays: [...invalid], ...observer.snapshot() };
       release.resolve(undefined);
 
       expect(seen).toEqual({ invalidDelays: [], worker: 0, job: 0 });
@@ -123,6 +134,10 @@ for (const mode of MODES) {
       const queue = harness.queue('short-interval');
       const started = Promise.withResolvers<undefined>();
       const release = Promise.withResolvers<undefined>();
+      const observer = observeHeartbeats(harness, {
+        heartbeatInterval: 15,
+        autorun: false,
+      });
       const worker = new Worker(
         queue.name,
         async () => {
@@ -130,19 +145,18 @@ for (const mode of MODES) {
           await release.promise;
           return 'done';
         },
-        harness.workerOptions({ heartbeatInterval: 15, autorun: false })
+        observer.workerOptions
       );
       harness.addCleanup(async () => {
         release.resolve(undefined);
         await worker.close(true);
       });
-      const counts = countHeartbeats(harness, worker);
 
       worker.run();
       await queue.add('held', {});
       await started.promise;
       await Bun.sleep(100);
-      const seen = { ...counts };
+      const seen = observer.snapshot();
       release.resolve(undefined);
 
       expect(seen.worker).toBeGreaterThanOrEqual(2);

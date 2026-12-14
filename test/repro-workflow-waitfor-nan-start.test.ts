@@ -22,7 +22,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { shutdownManager } from '../src/client';
-import type { Queue } from '../src/client/queue/queue';
+import { Queue } from '../src/client/queue/queue';
 import { Engine, Workflow } from '../src/client/workflow';
 import {
   resetClock,
@@ -109,17 +109,17 @@ describe('REPRO: a waitFor whose persisted start time is not a number', () => {
   }, 20_000);
 
   test('scheduleTimeoutCheck with a NaN delay re-checks at once instead of throwing', async () => {
+    shutdownManager();
+    const queue = new Queue(`wf-nan-start-${crypto.randomUUID()}`, { embedded: true });
+    cleanups.push(() => {
+      queue.close();
+      shutdownManager();
+    });
     const sim = simulatedClock(7);
     setClock(sim);
-    const added: unknown[] = [];
     const timers = new Map<string, TimerHandle>();
     const deps = {
-      queue: {
-        add: (_name: string, data: unknown) => {
-          added.push(data);
-          return Promise.resolve({ id: 'job' });
-        },
-      } as unknown as Queue,
+      queue,
       timers,
       assertActive: () => {},
       isActive: () => true,
@@ -128,8 +128,10 @@ describe('REPRO: a waitFor whose persisted start time is not a number', () => {
     expect(() => scheduleTimeoutCheck(deps, 'exec-1', 'nan-gate', 0, NaN)).not.toThrow();
     expect(timers.has('exec-1')).toBe(true);
     expect(sim.advance(0)).toBe(1);
-    expect(added).toEqual([{ executionId: 'exec-1', workflowName: 'nan-gate', nodeIndex: 0 }]);
-    await Bun.sleep(0);
+    await until(() => queue.getWaiting().length === 1 && !timers.has('exec-1'), 2_000);
+    expect(queue.getWaiting().map((job) => job.data)).toEqual([
+      { executionId: 'exec-1', workflowName: 'nan-gate', nodeIndex: 0 },
+    ]);
     expect(timers.has('exec-1')).toBe(false);
   });
 });

@@ -5,51 +5,55 @@
 
 import { describe, test, expect, afterEach } from 'bun:test';
 import type { TCPSocketListener } from 'bun';
+import { QueueManager } from '../src/application/queueManager';
+import { Queue, shutdownManager } from '../src/client';
 import { TcpClient } from '../src/client/tcp/client';
 import { createConnection } from '../src/client/tcp/connection';
+import { TcpConnectionPool } from '../src/client/tcpPool';
 import { AckBatcher } from '../src/client/worker/ackBatcher';
 import { BatchAccumulator } from '../src/client/bunqueue/batch';
-import { FrameParser } from '../src/infrastructure/server/protocol';
-import { decodeMessagePack, encodeMessagePack } from '../src/shared/msgpack';
-import type { FlowJobData, Job } from '../src/client/types';
+import { createTcpServer, type TcpServer } from '../src/infrastructure/server/tcp';
+import type { Job } from '../src/client/types';
+import { RealTcpFaultProxy } from './support/real-tcp-fault-proxy';
 
 function raceTimeout<T>(promise: Promise<T>, ms: number): Promise<T | 'TIMEOUT'> {
   return Promise.race([promise, Bun.sleep(ms).then(() => 'TIMEOUT' as const)]);
 }
 
 describe('Wave 4 Stability: TCP client, AckBatcher and BatchAccumulator', () => {
-  const servers: Array<TCPSocketListener<unknown>> = [];
-  const clients: TcpClient[] = [];
+  const rawListeners: Array<TCPSocketListener<unknown>> = [];
+  const proxies: RealTcpFaultProxy[] = [];
+  const servers: TcpServer[] = [];
+  const managers: QueueManager[] = [];
+  const clients: Array<{ close(): void }> = [];
 
   afterEach(() => {
     while (clients.length > 0) clients.pop()?.close();
-    while (servers.length > 0) servers.pop()?.stop(true);
+    while (proxies.length > 0) proxies.pop()?.stop();
+    while (rawListeners.length > 0) rawListeners.pop()?.stop(true);
+    while (servers.length > 0) servers.pop()?.stop();
+    while (managers.length > 0) managers.pop()?.shutdown();
+    shutdownManager();
   });
 
-  test('W4-01: concurrent TcpClient.connect() waiters reject when the active connect or auth attempt fails', async () => {
-    const parser = new FrameParser();
-    const server = Bun.listen({
+  function startRealBroker(authTokens?: string[]): { qm: QueueManager; server: TcpServer } {
+    const qm = new QueueManager();
+    const server = createTcpServer(qm, {
       hostname: '127.0.0.1',
       port: 0,
-      socket: {
-        data(socket, data) {
-          for (const frame of parser.addData(data)) {
-            const cmd = decodeMessagePack<Record<string, unknown>>(frame);
-            const reply = encodeMessagePack({
-              ok: false,
-              reqId: cmd.reqId,
-              error: 'Invalid token',
-            });
-            socket.write(FrameParser.frame(reply));
-          }
-        },
-      },
+      ...(authTokens ? { authTokens } : {}),
     });
+    managers.push(qm);
     servers.push(server);
+    return { qm, server };
+  }
+
+  test('W4-01: concurrent TcpClient.connect() waiters reject when the active connect or auth attempt fails', async () => {
+    const { server } = startRealBroker(['correct-secret']);
 
     const client = new TcpClient({
       host: '127.0.0.1',
-      port: server.port,
+      port: server.server.port,
       token: 'wrong-secret',
       autoReconnect: false,
       connectTimeout: 2000,
@@ -74,29 +78,11 @@ describe('Wave 4 Stability: TCP client, AckBatcher and BatchAccumulator', () => 
   });
 
   test('W4-02: TcpClient isolates encode/write throws in processQueue and sendDirect without stalling queued commands', async () => {
-    const server = Bun.listen({
-      hostname: '127.0.0.1',
-      port: 0,
-      socket: {
-        open(socket) {
-          (socket as unknown as { data: FrameParser }).data = new FrameParser();
-        },
-        data(socket, data) {
-          const parser = (socket as unknown as { data: FrameParser }).data;
-          for (const frame of parser.addData(data)) {
-            const cmd = decodeMessagePack<Record<string, unknown>>(frame);
-            socket.write(
-              FrameParser.frame(encodeMessagePack({ ok: true, reqId: cmd.reqId, cmd: cmd.cmd }))
-            );
-          }
-        },
-      },
-    });
-    servers.push(server);
+    const { server } = startRealBroker();
 
     const client = new TcpClient({
       host: '127.0.0.1',
-      port: server.port,
+      port: server.server.port,
       autoReconnect: false,
       commandTimeout: 1000,
     });
@@ -115,7 +101,6 @@ describe('Wave 4 Stability: TCP client, AckBatcher and BatchAccumulator', () => 
     const internal = client as unknown as {
       connected: boolean;
       connecting: boolean;
-      socket: { write: (data: Uint8Array | string) => void } | null;
       processQueue: () => void;
       sendDirect: (cmd: Record<string, unknown>) => Promise<Record<string, unknown>>;
     };
@@ -134,39 +119,51 @@ describe('Wave 4 Stability: TCP client, AckBatcher and BatchAccumulator', () => 
     expect((healthyRes as Record<string, unknown>).ok).toBe(true);
     expect(client.getInFlightCount()).toBe(0);
 
+    // Fast-path send() must also isolate an encode throw without leaking inFlight.
+    await expect(client.send({ cmd: 'PUSH', queue: 'q', data: poisonPayload })).rejects.toThrow(
+      'encode-boom'
+    );
+    expect(client.getInFlightCount()).toBe(0);
+
     // sendDirect must reject its returned promise rather than throwing synchronously with leaked inFlight.
     const directPromise = internal.sendDirect({ cmd: 'Auth', data: poisonPayload });
     await expect(directPromise).rejects.toThrow('encode-boom');
     expect(client.getInFlightCount()).toBe(0);
 
-    // A socket.write throw in processQueue must also isolate the failing command and continue draining.
-    const origWrite = internal.socket!.write;
-    let writeCount = 0;
-    internal.socket!.write = (data) => {
-      if (++writeCount === 1) throw new Error('write-boom');
-      return origWrite(data);
-    };
-    internal.connected = false;
-    internal.connecting = true;
-    const writeFailPromise = client.send({ cmd: 'Ping' });
-    const afterWriteFailPromise = client.send({ cmd: 'Ping' });
-    internal.connecting = false;
-    internal.connected = true;
-    try {
-      expect(() => internal.processQueue()).not.toThrow();
-    } finally {
-      internal.socket!.write = origWrite;
-    }
-    await expect(writeFailPromise).rejects.toThrow('write-boom');
-    const afterWriteRes = await raceTimeout(afterWriteFailPromise, 1000);
-    expect((afterWriteRes as Record<string, unknown>).ok).toBe(true);
-    expect(client.getInFlightCount()).toBe(0);
+    // Abrupt peer termination via RealTcpFaultProxy must reject the in-flight command,
+    // leave zero leaked inFlight entries, and allow subsequent commands to succeed after reconnect.
+    let pingCount = 0;
+    const proxy = new RealTcpFaultProxy({
+      upstreamPort: server.server.port,
+      onRequest: (cmd) => (cmd === 'Ping' && ++pingCount === 1 ? 'drop' : 'forward'),
+    });
+    proxies.push(proxy);
+    const dropClient = new TcpClient({
+      host: '127.0.0.1',
+      port: proxy.port,
+      autoReconnect: true,
+      reconnectDelay: 20,
+      pingInterval: 0,
+      commandTimeout: 1000,
+    });
+    dropClient.on('error', () => {});
+    clients.push(dropClient);
+    await dropClient.connect();
+
+    await expect(dropClient.send({ cmd: 'Ping' })).rejects.toThrow(/Connection (lost|closed)/i);
+    expect(dropClient.getInFlightCount()).toBe(0);
+
+    const recovered = await raceTimeout(dropClient.send({ cmd: 'Ping' }), 2000);
+    expect(recovered).not.toBe('TIMEOUT');
+    expect((recovered as Record<string, unknown>).ok).toBe(true);
+    expect(dropClient.getInFlightCount()).toBe(0);
   });
 
   test('W4-03: client createConnection terminates the desynced socket on FrameSizeError', async () => {
     const oversizedHeader = Buffer.alloc(12);
     oversizedHeader.writeUInt32BE(100_000_000, 0);
 
+    // Category C wire-fault listener: emits an oversized 100 MB frame header on open.
     const server = Bun.listen({
       hostname: '127.0.0.1',
       port: 0,
@@ -179,7 +176,7 @@ describe('Wave 4 Stability: TCP client, AckBatcher and BatchAccumulator', () => 
         },
       },
     });
-    servers.push(server);
+    rawListeners.push(server);
 
     const errors: Error[] = [];
     let resolveClose!: () => void;
@@ -205,13 +202,22 @@ describe('Wave 4 Stability: TCP client, AckBatcher and BatchAccumulator', () => 
   });
 
   test('W4-05: AckBatcher.queue() after stop() rejects immediately without arming ackTimer or queueing items', async () => {
+    const { server } = startRealBroker();
+    const pool = new TcpConnectionPool({
+      host: '127.0.0.1',
+      port: server.server.port,
+      poolSize: 1,
+      pingInterval: 0,
+    });
+    clients.push(pool);
+
     const batcher = new AckBatcher({
       batchSize: 100,
       interval: 60_000,
       embedded: false,
       maxRetries: 0,
     });
-    batcher.setTcp({ send: async () => ({ ok: true }) });
+    batcher.setTcp(pool);
     batcher.stop();
 
     let queuedCallbackFired = false;
@@ -234,25 +240,33 @@ describe('Wave 4 Stability: TCP client, AckBatcher and BatchAccumulator', () => 
   });
 
   test('W4-09: BatchAccumulator.flush() rejects all entries on sync throw and handles non-array results without hanging', async () => {
-    const fakeJob = (id: string) =>
-      ({ id, name: 'j', data: { id } }) as unknown as Job<FlowJobData>;
+    const queue = new Queue<{ tag: string }>('w4-batch-acc', { embedded: true });
+    clients.push(queue);
+    const makeRealJob = (tag: string): Promise<Job<{ tag: string }>> => queue.add('j', { tag });
 
-    const syncThrowAcc = new BatchAccumulator<unknown, string>({
+    const [b1, b2, n1Job, n2Job, g1Job, g2Job] = await Promise.all([
+      makeRealJob('b1'),
+      makeRealJob('b2'),
+      makeRealJob('n1'),
+      makeRealJob('n2'),
+      makeRealJob('g1'),
+      makeRealJob('g2'),
+    ]);
+
+    const syncThrowAcc = new BatchAccumulator<{ tag: string }, string>({
       size: 2,
       timeout: 500,
       processor: (() => {
         throw new Error('sync-batch-boom');
-      }) as unknown as (jobs: Job<unknown>[]) => Promise<string[]>,
+      }) as unknown as (jobs: Job<{ tag: string }>[]) => Promise<string[]>,
     });
     const syncRun = syncThrowAcc.buildProcessor();
-    const p1 = Promise.resolve(
-      syncRun(fakeJob('b1'), { signal: new AbortController().signal })
-    ).then(
+    const p1 = Promise.resolve(syncRun(b1, { signal: new AbortController().signal })).then(
       () => 'OK',
       (e: Error) => `ERR:${e.message}`
     );
     const p2 = Promise.resolve()
-      .then(() => syncRun(fakeJob('b2'), { signal: new AbortController().signal }))
+      .then(() => syncRun(b2, { signal: new AbortController().signal }))
       .then(
         () => 'OK',
         (e: Error) => `ERR:${e.message}`
@@ -260,19 +274,21 @@ describe('Wave 4 Stability: TCP client, AckBatcher and BatchAccumulator', () => 
     const syncOutcomes = await raceTimeout(Promise.all([p1, p2]), 500);
     expect(syncOutcomes).toEqual(['ERR:sync-batch-boom', 'ERR:sync-batch-boom']);
 
-    const nonArrayAcc = new BatchAccumulator<unknown, unknown>({
+    const nonArrayAcc = new BatchAccumulator<{ tag: string }, unknown>({
       size: 2,
       timeout: 500,
-      processor: (async () => undefined) as unknown as (jobs: Job<unknown>[]) => Promise<unknown[]>,
+      processor: (async () => undefined) as unknown as (
+        jobs: Job<{ tag: string }>[]
+      ) => Promise<unknown[]>,
     });
     const nonArrayRun = nonArrayAcc.buildProcessor();
-    const n1 = nonArrayRun(fakeJob('n1'), { signal: new AbortController().signal });
-    const n2 = nonArrayRun(fakeJob('n2'), { signal: new AbortController().signal });
+    const n1 = nonArrayRun(n1Job, { signal: new AbortController().signal });
+    const n2 = nonArrayRun(n2Job, { signal: new AbortController().signal });
     const nonArrayOutcomes = await raceTimeout(Promise.all([n1, n2]), 500);
     expect(nonArrayOutcomes).toEqual([undefined, undefined]);
 
     // A throwing element getter inside results must reject all batch entries cleanly.
-    const getterAcc = new BatchAccumulator<unknown, unknown>({
+    const getterAcc = new BatchAccumulator<{ tag: string }, unknown>({
       size: 2,
       timeout: 500,
       processor: async () => {
@@ -287,15 +303,11 @@ describe('Wave 4 Stability: TCP client, AckBatcher and BatchAccumulator', () => 
       },
     });
     const getterRun = getterAcc.buildProcessor();
-    const g1 = Promise.resolve(
-      getterRun(fakeJob('g1'), { signal: new AbortController().signal })
-    ).then(
+    const g1 = Promise.resolve(getterRun(g1Job, { signal: new AbortController().signal })).then(
       () => 'OK',
       (e: Error) => `ERR:${e.message}`
     );
-    const g2 = Promise.resolve(
-      getterRun(fakeJob('g2'), { signal: new AbortController().signal })
-    ).then(
+    const g2 = Promise.resolve(getterRun(g2Job, { signal: new AbortController().signal })).then(
       () => 'OK',
       (e: Error) => `ERR:${e.message}`
     );

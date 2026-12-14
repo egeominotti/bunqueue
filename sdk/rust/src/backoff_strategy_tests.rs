@@ -1,44 +1,14 @@
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rmpv::Value;
 
 use crate::flow_plan::plan_tree;
+use crate::real_test_broker::{RealBroker, RealTcpProxy, frame_cmd, unique_queue};
 use crate::wire::get;
-use crate::worker_keep_jobs_tests::spawn_mock_server;
-use crate::worker_pool_tests::{mock_field, mock_ok_reply};
 use crate::{
-    Backoff, ConnectionOptions, Error, FlowJob, JobOptions, ProcessError, TelemetryCallback,
+    Backoff, ConnectionOptions, Error, FlowJob, JobOptions, ProcessError, Queue, TelemetryCallback,
     TelemetryEvent, Worker, WorkerOptions,
 };
-
-fn pullb_job_reply(rid: String, job: Value, token: &str) -> Value {
-    Value::Map(vec![
-        (Value::from("ok"), Value::from(true)),
-        (Value::from("reqId"), Value::from(rid)),
-        (Value::from("jobs"), Value::Array(vec![job])),
-        (
-            Value::from("tokens"),
-            Value::Array(vec![Value::from(token)]),
-        ),
-    ])
-}
-
-fn job_with_backoff(id: &str, attempts: i64, max_attempts: i64, kind: Option<&str>) -> Value {
-    let mut entries = vec![
-        (Value::from("id"), Value::from(id)),
-        (Value::from("name"), Value::from(id)),
-        (Value::from("attempts"), Value::from(attempts)),
-        (Value::from("maxAttempts"), Value::from(max_attempts)),
-    ];
-    if let Some(kind) = kind {
-        entries.push((
-            Value::from("backoffConfig"),
-            Value::Map(vec![(Value::from("type"), Value::from(kind))]),
-        ));
-    }
-    Value::Map(entries)
-}
 
 #[test]
 fn backoff_custom_validation_helpers_and_wire_encoding() {
@@ -160,47 +130,17 @@ type StrategyCall = (String, i64, String);
 
 #[test]
 fn worker_backoff_strategy_handles_delay_zero_abort_fallbacks_and_bypasses() {
-    let cases = vec![
-        ("pos", 1, 4, Some("linear"), false),
-        ("zero", 0, 3, Some("zero"), false),
-        ("abort", 0, 3, Some("abort"), false),
-        ("neg", 0, 3, Some("bad-neg"), false),
-        ("panic", 0, 3, Some("boom"), false),
-        ("fixed", 0, 3, Some("fixed"), false),
-        ("exp", 0, 3, Some("exponential"), false),
-        ("final", 2, 3, Some("linear"), false),
-        ("unrec", 0, 3, Some("linear"), true),
-    ];
-    let round = Arc::new(AtomicUsize::new(0));
-    let fails: Arc<Mutex<Vec<FailRecord>>> = Arc::new(Mutex::new(Vec::new()));
-    let (round_s, fails_s) = (round.clone(), fails.clone());
-    let cases_s = cases.clone();
-
-    let (port, stop, server) = spawn_mock_server(move |cmd, rid, req| match cmd {
-        "PULLB" => {
-            let idx = round_s.fetch_add(1, Ordering::SeqCst);
-            let (id, attempts, max_attempts, kind, _) = cases_s[idx];
-            pullb_job_reply(
-                rid,
-                job_with_backoff(id, attempts, max_attempts, kind),
-                &format!("tok-{idx}"),
-            )
-        }
-        "FAIL" => {
-            let id = mock_field(req, "id")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_owned();
-            let retry_delay = mock_field(req, "retryDelay").and_then(Value::as_i64);
-            let unrecoverable = mock_field(req, "unrecoverable").and_then(Value::as_bool);
-            fails_s
-                .lock()
-                .unwrap()
-                .push((id, retry_delay, unrecoverable));
-            mock_ok_reply(rid)
-        }
-        _ => mock_ok_reply(rid),
-    });
+    let broker = RealBroker::start();
+    let proxy = RealTcpProxy::start(broker.port, None, None);
+    let qname = unique_queue("backoff-strategy-wire");
+    let queue = Queue::new(
+        qname.clone(),
+        ConnectionOptions {
+            host: "127.0.0.1".into(),
+            port: broker.port,
+            ..Default::default()
+        },
+    );
 
     let calls: Arc<Mutex<Vec<StrategyCall>>> = Arc::new(Mutex::new(Vec::new()));
     let calls_cb = calls.clone();
@@ -215,9 +155,9 @@ fn worker_backoff_strategy_handles_delay_zero_abort_fallbacks_and_bypasses() {
     });
 
     let worker = Worker::new(
-        "backoff-strategy-wire",
+        qname,
         |job| {
-            if job.id() == "unrec" {
+            if job.name() == "unrec" {
                 Err(ProcessError::unrecoverable("fatal"))
             } else {
                 Err(ProcessError::retryable("transient"))
@@ -226,13 +166,13 @@ fn worker_backoff_strategy_handles_delay_zero_abort_fallbacks_and_bypasses() {
         WorkerOptions {
             connection: ConnectionOptions {
                 host: "127.0.0.1".into(),
-                port,
+                port: proxy.port,
                 telemetry: Some(telemetry),
                 ..Default::default()
             },
             concurrency: 1,
             batch_size: 1,
-            poll_timeout_ms: 10,
+            poll_timeout_ms: 50,
             heartbeat_interval: None,
             ..Default::default()
         }
@@ -243,7 +183,13 @@ fn worker_backoff_strategy_handles_delay_zero_abort_fallbacks_and_bypasses() {
                 .unwrap()
                 .push((job.id(), attempts, kind.to_owned()));
             match kind {
-                "linear" => attempts * 150,
+                "linear" => {
+                    if attempts == 1 {
+                        0
+                    } else {
+                        attempts * 150
+                    }
+                }
                 "zero" => 0,
                 "abort" => -1,
                 "bad-neg" => -5,
@@ -253,36 +199,194 @@ fn worker_backoff_strategy_handles_delay_zero_abort_fallbacks_and_bypasses() {
         }),
     );
 
-    for _ in 0..cases.len() {
-        assert_eq!(worker.run_once().expect("run_once"), 1);
-    }
+    // 1. "pos": attempt 1 retries immediately (0ms), attempt 2 returns 2 * 150 = 300ms delay.
+    let pos = queue
+        .add(
+            "pos",
+            Value::Nil,
+            JobOptions {
+                attempts: Some(4),
+                backoff: Some(Backoff::custom("linear")),
+                ..Default::default()
+            },
+        )
+        .expect("enqueue pos");
+    assert_eq!(worker.run_once().expect("pos attempt 1"), 1);
+    assert_eq!(worker.run_once().expect("pos attempt 2"), 1);
+    assert_eq!(queue.get_state(&pos.id()).expect("pos state"), "delayed");
+    queue.obliterate().expect("clean pos");
+
+    // 2. "zero": returns 0ms retry delay.
+    let zero = queue
+        .add(
+            "zero",
+            Value::Nil,
+            JobOptions {
+                attempts: Some(3),
+                backoff: Some(Backoff::custom("zero")),
+                ..Default::default()
+            },
+        )
+        .expect("enqueue zero");
+    assert_eq!(worker.run_once().expect("zero"), 1);
+    queue.obliterate().expect("clean zero");
+
+    // 3. "abort": strategy returns -1 -> unrecoverable FAIL -> broker moves to failed.
+    let abort = queue
+        .add(
+            "abort",
+            Value::Nil,
+            JobOptions {
+                attempts: Some(3),
+                backoff: Some(Backoff::custom("abort")),
+                ..Default::default()
+            },
+        )
+        .expect("enqueue abort");
+    assert_eq!(worker.run_once().expect("abort"), 1);
+    assert_eq!(queue.get_state(&abort.id()).expect("abort state"), "failed");
+    queue.obliterate().expect("clean abort");
+
+    // 4. "neg": invalid negative delay -> telemetry error + broker fallback.
+    let neg = queue
+        .add(
+            "neg",
+            Value::Nil,
+            JobOptions {
+                attempts: Some(3),
+                backoff: Some(Backoff::custom("bad-neg")),
+                ..Default::default()
+            },
+        )
+        .expect("enqueue neg");
+    assert_eq!(worker.run_once().expect("neg"), 1);
+    queue.obliterate().expect("clean neg");
+
+    // 5. "panic": strategy panics -> caught, telemetry error + broker fallback.
+    let panic_job = queue
+        .add(
+            "panic",
+            Value::Nil,
+            JobOptions {
+                attempts: Some(3),
+                backoff: Some(Backoff::custom("boom")),
+                ..Default::default()
+            },
+        )
+        .expect("enqueue panic");
+    assert_eq!(worker.run_once().expect("panic"), 1);
+    queue.obliterate().expect("clean panic");
+
+    // 6. "fixed": built-in fixed backoff bypasses custom strategy.
+    let fixed = queue
+        .add(
+            "fixed",
+            Value::Nil,
+            JobOptions {
+                attempts: Some(3),
+                backoff: Some(Backoff::fixed(100)),
+                ..Default::default()
+            },
+        )
+        .expect("enqueue fixed");
+    assert_eq!(worker.run_once().expect("fixed"), 1);
+    queue.obliterate().expect("clean fixed");
+
+    // 7. "exp": built-in exponential backoff bypasses custom strategy.
+    let exp = queue
+        .add(
+            "exp",
+            Value::Nil,
+            JobOptions {
+                attempts: Some(3),
+                backoff: Some(Backoff::exponential(100)),
+                ..Default::default()
+            },
+        )
+        .expect("enqueue exp");
+    assert_eq!(worker.run_once().expect("exp"), 1);
+    queue.obliterate().expect("clean exp");
+
+    // 8. "final": last attempt (attempts=1) bypasses custom strategy.
+    let final_job = queue
+        .add(
+            "final",
+            Value::Nil,
+            JobOptions {
+                attempts: Some(1),
+                backoff: Some(Backoff::custom("linear")),
+                ..Default::default()
+            },
+        )
+        .expect("enqueue final");
+    assert_eq!(worker.run_once().expect("final"), 1);
+    assert_eq!(
+        queue.get_state(&final_job.id()).expect("final state"),
+        "failed"
+    );
+    queue.obliterate().expect("clean final");
+
+    // 9. "unrec": ProcessError::unrecoverable bypasses custom strategy.
+    let unrec = queue
+        .add(
+            "unrec",
+            Value::Nil,
+            JobOptions {
+                attempts: Some(3),
+                backoff: Some(Backoff::custom("linear")),
+                ..Default::default()
+            },
+        )
+        .expect("enqueue unrec");
+    assert_eq!(worker.run_once().expect("unrec"), 1);
+    assert_eq!(queue.get_state(&unrec.id()).expect("unrec state"), "failed");
+
     worker.close();
-    stop.store(true, Ordering::Release);
-    server.join().expect("mock server");
+
+    let fails: Vec<FailRecord> = proxy
+        .recorded_commands()
+        .iter()
+        .filter(|cmd| frame_cmd(cmd) == "FAIL")
+        .map(|cmd| {
+            let map = cmd.as_map().unwrap();
+            let id = get(map, "id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let retry_delay = get(map, "retryDelay").and_then(Value::as_i64);
+            let unrecoverable = get(map, "unrecoverable").and_then(Value::as_bool);
+            (id, retry_delay, unrecoverable)
+        })
+        .collect();
 
     assert_eq!(
-        *fails.lock().unwrap(),
+        fails,
         vec![
-            ("pos".into(), Some(300), Some(false)),
-            ("zero".into(), Some(0), Some(false)),
-            ("abort".into(), None, Some(true)),
-            ("neg".into(), None, Some(false)),
-            ("panic".into(), None, Some(false)),
-            ("fixed".into(), None, Some(false)),
-            ("exp".into(), None, Some(false)),
-            ("final".into(), None, Some(false)),
-            ("unrec".into(), None, Some(true)),
+            (pos.id(), Some(0), Some(false)),
+            (pos.id(), Some(300), Some(false)),
+            (zero.id(), Some(0), Some(false)),
+            (abort.id(), None, Some(true)),
+            (neg.id(), None, Some(false)),
+            (panic_job.id(), None, Some(false)),
+            (fixed.id(), None, Some(false)),
+            (exp.id(), None, Some(false)),
+            (final_job.id(), None, Some(false)),
+            (unrec.id(), None, Some(true)),
         ]
     );
     assert_eq!(
         *calls.lock().unwrap(),
         vec![
-            ("pos".into(), 2, "linear".into()),
-            ("zero".into(), 1, "zero".into()),
-            ("abort".into(), 1, "abort".into()),
-            ("neg".into(), 1, "bad-neg".into()),
-            ("panic".into(), 1, "boom".into()),
+            (pos.id(), 1, "linear".into()),
+            (pos.id(), 2, "linear".into()),
+            (zero.id(), 1, "zero".into()),
+            (abort.id(), 1, "abort".into()),
+            (neg.id(), 1, "bad-neg".into()),
+            (panic_job.id(), 1, "boom".into()),
         ]
     );
     assert_eq!(telemetry_errors.lock().unwrap().len(), 2);
+
+    queue.obliterate().expect("cleanup queue");
+    queue.close();
 }

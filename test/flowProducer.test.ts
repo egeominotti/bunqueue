@@ -4,34 +4,69 @@
  */
 
 import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
+import { QueueManager } from '../src/application/queueManager';
 import { Queue, Worker, FlowProducer } from '../src/client';
 import type { FlowJob, JobNode } from '../src/client';
 import { shutdownManager } from '../src/client';
+import { closeAllSharedPools } from '../src/client/tcpPool';
+import { createTcpServer } from '../src/infrastructure/server/tcp';
 
 describe('FlowProducer shutdown', () => {
-  test('a teardown failure is captured once by the stable closing promise', async () => {
-    const flow = new FlowProducer({ embedded: true });
-    let closeCalls = 0;
-    const internals = flow as unknown as {
-      tcp: { close(): void } | null;
-      useSharedPool: boolean;
-      closing: Promise<void> | null;
-    };
-    internals.tcp = {
-      close() {
-        closeCalls++;
-        throw new Error('synthetic teardown failure');
-      },
-    };
-    internals.useSharedPool = false;
+  test('close() and disconnect() share a single idempotent closing promise and tear down a dedicated TCP pool', async () => {
+    const qm = new QueueManager();
+    const server = createTcpServer(qm, { hostname: '127.0.0.1', port: 0 });
+    const flow = new FlowProducer({
+      embedded: false,
+      connection: { host: '127.0.0.1', port: server.server.port, poolSize: 1, pingInterval: 0 },
+    });
+    try {
+      await flow.waitUntilReady();
+      expect(server.getConnectionCount()).toBe(1);
+      expect(flow.getHealth()?.connectedCount).toBe(1);
 
-    const first = flow.close();
-    const second = flow.disconnect();
+      const first = flow.close();
+      const second = flow.disconnect();
 
-    expect(second).toBe(first);
-    expect(internals.closing).toBe(first);
-    await expect(first).rejects.toThrow('synthetic teardown failure');
-    expect(closeCalls).toBe(1);
+      expect(second).toBe(first);
+      expect(flow.closing).toBe(first);
+      await first;
+      expect(flow.close()).toBe(first);
+      expect(flow.getHealth()?.connectedCount).toBe(0);
+      await expect(flow.waitUntilReady()).rejects.toThrow('Connection pool is closed');
+    } finally {
+      await flow.close();
+      server.stop();
+      qm.shutdown();
+    }
+  });
+
+  test('shared TCP pool stays open until the last FlowProducer closes', async () => {
+    const qm = new QueueManager();
+    const server = createTcpServer(qm, { hostname: '127.0.0.1', port: 0 });
+    const connection = { host: '127.0.0.1', port: server.server.port, pingInterval: 0 };
+    const flowA = new FlowProducer({ embedded: false, connection });
+    const flowB = new FlowProducer({ embedded: false, connection });
+    try {
+      await flowA.waitUntilReady();
+      await flowB.waitUntilReady();
+
+      const closeA = flowA.close();
+      expect(flowA.disconnect()).toBe(closeA);
+      await closeA;
+
+      // Second producer keeps the shared pool alive until it closes too.
+      await flowB.waitUntilReady();
+      const closeB = flowB.disconnect();
+      expect(flowB.close()).toBe(closeB);
+      await closeB;
+      await expect(flowB.waitUntilReady()).rejects.toThrow('Connection pool is closed');
+    } finally {
+      await flowA.close();
+      await flowB.close();
+      closeAllSharedPools();
+      server.stop();
+      qm.shutdown();
+    }
   });
 });
 

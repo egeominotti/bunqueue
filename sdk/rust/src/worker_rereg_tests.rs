@@ -1,127 +1,60 @@
-use std::io::{Read, Write};
-use std::net::TcpListener;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use rmpv::{Value, decode::read_value, encode::write_value};
+use rmpv::Value;
 
-use crate::{ConnectionOptions, TelemetryCallback, TelemetryEvent};
-
-fn mock_rpc(stream: &mut std::net::TcpStream) -> Option<(String, String)> {
-    let mut hdr = [0_u8; 4];
-    stream.read_exact(&mut hdr).ok()?;
-    let mut body = vec![0_u8; u32::from_be_bytes(hdr) as usize];
-    stream.read_exact(&mut body).ok()?;
-    let val = read_value(&mut body.as_slice()).ok()?;
-    let map = val.as_map()?;
-    let cmd = map
-        .iter()
-        .find(|(k, _)| k.as_str() == Some("cmd"))
-        .and_then(|(_, v)| v.as_str())
-        .unwrap_or("")
-        .to_owned();
-    let id = map
-        .iter()
-        .find(|(k, _)| k.as_str() == Some("reqId"))
-        .and_then(|(_, v)| v.as_str())
-        .unwrap_or("")
-        .to_owned();
-    Some((cmd, id))
-}
-
-fn mock_reply(stream: &mut std::net::TcpStream, value: &Value) {
-    let mut body = Vec::new();
-    write_value(&mut body, value).expect("encode");
-    let mut frame = Vec::with_capacity(4 + body.len());
-    frame.extend_from_slice(&(body.len() as u32).to_be_bytes());
-    frame.extend_from_slice(&body);
-    let _ = stream.write_all(&frame);
-    let _ = stream.flush();
-}
+use crate::real_test_broker::{ProxyAction, RealBroker, RealTcpProxy, unique_queue};
+use crate::{ConnectionOptions, JobOptions, Queue, TelemetryCallback, TelemetryEvent};
 
 #[test]
 fn force_reregister_failure_keeps_leased_batch_and_register_lock_serializes() {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind mock");
-    let port = listener.local_addr().expect("addr").port();
-    listener.set_nonblocking(true).expect("nb");
-    let stop = Arc::new(AtomicBool::new(false));
+    let broker = RealBroker::start();
+    let qname = unique_queue("rereg-keep");
+    let queue = Queue::new(
+        qname.clone(),
+        ConnectionOptions {
+            host: "127.0.0.1".into(),
+            port: broker.port,
+            ..Default::default()
+        },
+    );
+    let j1 = queue
+        .add("keep-1", Value::Nil, JobOptions::default())
+        .expect("enqueue keep-1");
+    let j2 = queue
+        .add("keep-2", Value::Nil, JobOptions::default())
+        .expect("enqueue keep-2");
+
     let reg_calls = Arc::new(AtomicUsize::new(0));
     let acks = Arc::new(AtomicUsize::new(0));
-    let (stop_s, reg_s, acks_s) = (stop.clone(), reg_calls.clone(), acks.clone());
-    let server = thread::spawn(move || {
-        let mut conns = Vec::new();
-        while !stop_s.load(Ordering::Acquire) {
-            match listener.accept() {
-                Ok((mut stream, _)) => {
-                    let _ = stream.set_nonblocking(false);
-                    let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
-                    let (reg_s, acks_s) = (reg_s.clone(), acks_s.clone());
-                    conns.push(thread::spawn(move || {
-                        while let Some((cmd, id)) = mock_rpc(&mut stream) {
-                            let resp = match cmd.as_str() {
-                                "RegisterWorker" => {
-                                    let n = reg_s.fetch_add(1, Ordering::SeqCst);
-                                    if n < 2 {
-                                        if n == 0 {
-                                            thread::sleep(Duration::from_millis(25));
-                                        }
-                                        Value::Map(vec![
-                                            (Value::from("ok"), Value::from(true)),
-                                            (Value::from("reqId"), Value::from(id)),
-                                            (Value::from("data"), Value::Map(Vec::new())),
-                                        ])
-                                    } else {
-                                        Value::Map(vec![
-                                            (Value::from("ok"), Value::from(false)),
-                                            (Value::from("reqId"), Value::from(id)),
-                                            (Value::from("error"), Value::from("rereg fail")),
-                                        ])
-                                    }
-                                }
-                                "PULLB" => Value::Map(vec![
-                                    (Value::from("ok"), Value::from(true)),
-                                    (Value::from("reqId"), Value::from(id)),
-                                    (
-                                        Value::from("jobs"),
-                                        Value::Array(vec![Value::Map(vec![
-                                            (Value::from("id"), Value::from("j-keep")),
-                                            (Value::from("name"), Value::from("keep")),
-                                        ])]),
-                                    ),
-                                    (
-                                        Value::from("tokens"),
-                                        Value::Array(vec![Value::from("tok-keep")]),
-                                    ),
-                                ]),
-                                "ACK" => {
-                                    acks_s.fetch_add(1, Ordering::SeqCst);
-                                    Value::Map(vec![
-                                        (Value::from("ok"), Value::from(true)),
-                                        (Value::from("reqId"), Value::from(id)),
-                                    ])
-                                }
-                                "UnregisterWorker" => Value::Map(vec![
-                                    (Value::from("ok"), Value::from(true)),
-                                    (Value::from("reqId"), Value::from(id)),
-                                ]),
-                                _ => break,
-                            };
-                            mock_reply(&mut stream, &resp);
-                        }
-                    }));
+    let (reg_p, acks_p) = (reg_calls.clone(), acks.clone());
+
+    let proxy = RealTcpProxy::start(
+        broker.port,
+        Some(Arc::new(move |cmd, _req| match cmd {
+            "RegisterWorker" => {
+                let n = reg_p.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    ProxyAction::Delay(Duration::from_millis(25))
+                } else if n == 1 {
+                    ProxyAction::Forward
+                } else {
+                    ProxyAction::Reply(Value::Map(vec![
+                        (Value::from("ok"), Value::from(false)),
+                        (Value::from("error"), Value::from("rereg fail")),
+                    ]))
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    thread::sleep(Duration::from_millis(10));
-                }
-                Err(_) => break,
             }
-        }
-        for c in conns {
-            let _ = c.join();
-        }
-    });
+            "ACK" => {
+                acks_p.fetch_add(1, Ordering::SeqCst);
+                ProxyAction::Forward
+            }
+            _ => ProxyAction::Forward,
+        })),
+        None,
+    );
 
     let sync_slot: Arc<Mutex<Option<Arc<crate::worker_state::WorkerSync>>>> =
         Arc::new(Mutex::new(None));
@@ -149,12 +82,12 @@ fn force_reregister_failure_keeps_leased_batch_and_register_lock_serializes() {
         _ => {}
     });
     let worker = crate::Worker::new(
-        "rereg-keep",
+        qname,
         |_| Ok(Value::from("ok")),
         crate::WorkerOptions {
             connection: ConnectionOptions {
                 host: "127.0.0.1".into(),
-                port,
+                port: proxy.port,
                 telemetry: Some(telemetry),
                 ..Default::default()
             },
@@ -193,9 +126,11 @@ fn force_reregister_failure_keeps_leased_batch_and_register_lock_serializes() {
     assert_eq!(acks.load(Ordering::SeqCst), 2);
     assert_eq!(rereg_errors.load(Ordering::SeqCst), 1);
     assert_eq!(worker.sync.registered_generation(), -1);
+    assert_eq!(queue.get_state(&j1.id()).expect("j1 state"), "completed");
+    assert_eq!(queue.get_state(&j2.id()).expect("j2 state"), "completed");
 
     *sync_slot.lock().unwrap() = None;
     worker.close();
-    stop.store(true, Ordering::Release);
-    server.join().expect("mock server");
+    queue.obliterate().expect("cleanup queue");
+    queue.close();
 }

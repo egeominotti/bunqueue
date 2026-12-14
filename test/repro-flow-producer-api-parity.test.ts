@@ -1,58 +1,46 @@
 import { afterEach, describe, expect, test } from 'bun:test';
+import { QueueManager } from '../src/application/queueManager';
 import { FlowProducer, Queue, shutdownManager } from '../src/client';
-import { closeAllSharedPools, type TcpConnectionPool } from '../src/client/tcpPool';
+import { closeAllSharedPools } from '../src/client/tcpPool';
+import { createTcpServer, type TcpServer } from '../src/infrastructure/server/tcp';
+import { RealTcpFaultProxy, type ProxyAction } from './support/real-tcp-fault-proxy';
 
-function snapshotsFor(command: Record<string, unknown>): Record<string, unknown>[] {
-  return (command.jobs as Array<{ id: string; queue: string; input: object }>).map(
-    ({ id, queue, input }) => ({
-      id,
-      queue,
-      ...(input as object),
-      createdAt: 1,
-      runAt: 1,
-      startedAt: null,
-      completedAt: null,
-      attempts: 0,
-      maxAttempts: 3,
-      backoff: 1_000,
-      backoffConfig: null,
-      ttl: null,
-      timeout: null,
-      uniqueKey: null,
-      customId: null,
-      dependsOn: [],
-      parentId: null,
-      childrenIds: [],
-      tags: [],
-      lifo: false,
-      groupId: null,
-      progress: 0,
-      progressMessage: null,
-      removeOnComplete: false,
-      removeOnFail: false,
-      repeat: null,
-      lastHeartbeat: 1,
-      stallTimeout: null,
-      stallCount: 0,
-      stackTraceLimit: 10,
-      keepLogs: null,
-      sizeLimit: null,
-      failParentOnFailure: false,
-      removeDependencyOnFailure: false,
-      continueParentOnFailure: false,
-      ignoreDependencyOnFailure: false,
-      deduplicationTtl: null,
-      deduplicationExtend: false,
-      deduplicationReplace: false,
-      debounceId: null,
-      debounceTtl: null,
-      timeline: [],
-      stacktrace: null,
-    })
-  );
+interface BrokerFixture {
+  qm: QueueManager;
+  server: TcpServer;
+  proxy: RealTcpFaultProxy;
+  close(): void;
+}
+
+const fixtures: BrokerFixture[] = [];
+
+function startBrokerFixture(
+  onRequest?: (cmd: string, payload: Record<string, unknown>) => ProxyAction
+): BrokerFixture {
+  const qm = new QueueManager();
+  const server = createTcpServer(qm, { hostname: '127.0.0.1', port: 0 });
+  const proxy = new RealTcpFaultProxy({
+    upstreamPort: server.server.port,
+    onRequest: onRequest ? (cmd, payload) => onRequest(cmd, payload) : undefined,
+  });
+  const fixture: BrokerFixture = {
+    qm,
+    server,
+    proxy,
+    close() {
+      proxy.stop();
+      server.stop();
+      qm.shutdown();
+    },
+  };
+  fixtures.push(fixture);
+  return fixture;
 }
 
 afterEach(() => {
+  while (fixtures.length > 0) {
+    fixtures.pop()!.close();
+  }
   shutdownManager();
   closeAllSharedPools();
 });
@@ -106,48 +94,35 @@ describe('FlowProducer API parity', () => {
   });
 
   test('TCP add sends one atomic flow command and no parent back-patch', async () => {
+    const { qm, proxy } = startBrokerFixture();
     const producer = new FlowProducer({
       embedded: false,
-      connection: { host: '127.0.0.1', port: 56_790, poolSize: 1 },
+      connection: { host: '127.0.0.1', port: proxy.port, poolSize: 1, pingInterval: 0 },
     });
-    const commands: Record<string, unknown>[] = [];
-    const fakePool = {
-      async send(command: Record<string, unknown>) {
-        commands.push(command);
-        return { ok: true, data: { jobs: snapshotsFor(command) } };
-      },
-      close() {},
-    } as unknown as TcpConnectionPool;
-    Object.defineProperty(producer, 'tcp', { value: fakePool });
 
     try {
-      await producer.add({
+      const tree = await producer.add({
         name: 'parent',
         queueName: 'tcp-flow-parent',
         data: {},
         children: [{ name: 'child', queueName: 'tcp-flow-child', data: {} }],
       });
-      expect(commands.map((command) => command.cmd)).toEqual(['PUSHF']);
+      expect(proxy.commands.map((command) => command.cmd)).toEqual(['PUSHF']);
+      expect(qm.getStats().waiting).toBe(1);
+      expect(tree.children).toHaveLength(1);
     } finally {
       await producer.close();
     }
   });
 
   test('TCP job methods surface broker errors instead of reporting success', async () => {
+    const { proxy } = startBrokerFixture((cmd) =>
+      cmd === 'PUSHF' ? 'forward' : { reply: { ok: false, error: `rejected ${cmd}` } }
+    );
     const producer = new FlowProducer({
       embedded: false,
-      connection: { host: '127.0.0.1', port: 56_791, poolSize: 1 },
+      connection: { host: '127.0.0.1', port: proxy.port, poolSize: 1, pingInterval: 0 },
     });
-    const fakePool = {
-      async send(command: Record<string, unknown>) {
-        if (command.cmd === 'PUSHF') {
-          return { ok: true, data: { jobs: snapshotsFor(command) } };
-        }
-        return { ok: false, error: `rejected ${String(command.cmd)}` };
-      },
-      close() {},
-    } as unknown as TcpConnectionPool;
-    Object.defineProperty(producer, 'tcp', { value: fakePool });
 
     try {
       await expect(producer.waitUntilReady()).rejects.toThrow('rejected Ping');
@@ -165,22 +140,11 @@ describe('FlowProducer API parity', () => {
   });
 
   test('TCP object progress uses the numeric wire field and serialized message', async () => {
+    const { qm, proxy } = startBrokerFixture();
     const producer = new FlowProducer({
       embedded: false,
-      connection: { host: '127.0.0.1', port: 56_792, poolSize: 1 },
+      connection: { host: '127.0.0.1', port: proxy.port, poolSize: 1, pingInterval: 0 },
     });
-    const commands: Record<string, unknown>[] = [];
-    const fakePool = {
-      async send(command: Record<string, unknown>) {
-        commands.push(command);
-        if (command.cmd === 'PUSHF') {
-          return { ok: true, data: { jobs: snapshotsFor(command) } };
-        }
-        return { ok: true };
-      },
-      close() {},
-    } as unknown as TcpConnectionPool;
-    Object.defineProperty(producer, 'tcp', { value: fakePool });
 
     try {
       const node = await producer.add({
@@ -188,8 +152,9 @@ describe('FlowProducer API parity', () => {
         queueName: 'tcp-flow-progress',
         data: {},
       });
+      await qm.pull('tcp-flow-progress');
       await node.job.updateProgress({ phase: 'indexing', completed: 4 });
-      expect(commands.at(-1)).toMatchObject({
+      expect(proxy.commands.at(-1)?.payload).toMatchObject({
         cmd: 'Progress',
         id: node.job.id,
         progress: 0,

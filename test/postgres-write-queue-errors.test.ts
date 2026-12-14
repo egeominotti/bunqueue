@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, test } from 'bun:test';
+import type { SQL } from 'bun';
 import { PostgresQueueManager } from '../src/application/postgresQueueManager';
 import { PostgresDeferredWriteQueue } from '../src/application/postgres-queue-manager/deferredWrites';
 import {
@@ -6,6 +7,7 @@ import {
   deferred,
   postgresManagerStore,
 } from './support/postgres-event-race';
+import { createPgError, wrapRealPgWithFaultProxy } from './support/real-pg-fault-proxy';
 
 const postgresUrl = Bun.env.BUNQUEUE_TEST_POSTGRES_URL;
 const namespaces: string[] = [];
@@ -61,16 +63,24 @@ describe('PostgreSQL deferred write errors', () => {
         postgres: { url: postgresUrl!, namespace, brokerId: 'write-errors' },
       });
 
+      let origSql: SQL | null = null;
+
       try {
         await manager.waitUntilReady();
         const store = postgresManagerStore(manager);
-        const originalSaveWorker = store.saveWorker;
+        origSql = store.context.sql;
         let calls = 0;
-        store.saveWorker = async (worker) => {
-          calls++;
-          if (calls === 1) throw new Error('synthetic first write failure');
-          await originalSaveWorker(worker);
-        };
+        store.context.sql = wrapRealPgWithFaultProxy(origSql, {
+          onQuery: (sqlText) => {
+            if (sqlText.includes('INSERT INTO bunqueue_workers')) {
+              calls++;
+              if (calls === 1) {
+                return { throwError: createPgError('synthetic first write failure', '08006') };
+              }
+            }
+            return 'forward';
+          },
+        }).sql;
 
         manager.registerWorker('first', ['queue'], 1, { workerId: 'first-worker' });
         manager.registerWorker('second', ['queue'], 1, { workerId: 'second-worker' });
@@ -82,6 +92,7 @@ describe('PostgreSQL deferred write errors', () => {
         expect((await store.listWorkers()).map((worker) => worker.id)).toEqual(['second-worker']);
         await expect(manager.flushPostgresWrites()).resolves.toBeUndefined();
       } finally {
+        if (origSql) postgresManagerStore(manager).context.sql = origSql;
         await manager.shutdownPostgres();
       }
     }
@@ -94,16 +105,24 @@ describe('PostgreSQL deferred write errors', () => {
       postgres: { url: postgresUrl!, namespace, brokerId: 'write-order' },
     });
 
+    let origSql: SQL | null = null;
+
     try {
       await manager.waitUntilReady();
       const store = postgresManagerStore(manager);
-      const originalSaveWorker = store.saveWorker;
+      origSql = store.context.sql;
       let calls = 0;
-      store.saveWorker = async (worker) => {
-        calls++;
-        if (calls <= 2) throw new Error(`synthetic ordered failure ${calls}`);
-        await originalSaveWorker(worker);
-      };
+      store.context.sql = wrapRealPgWithFaultProxy(origSql, {
+        onQuery: (sqlText) => {
+          if (sqlText.includes('INSERT INTO bunqueue_workers')) {
+            calls++;
+            if (calls <= 2) {
+              return { throwError: createPgError(`synthetic ordered failure ${calls}`, '08006') };
+            }
+          }
+          return 'forward';
+        },
+      }).sql;
 
       manager.registerWorker('first', ['queue'], 1, { workerId: 'first-worker' });
       manager.registerWorker('second', ['queue'], 1, { workerId: 'second-worker' });
@@ -125,6 +144,7 @@ describe('PostgreSQL deferred write errors', () => {
       expect((await store.listWorkers()).map((worker) => worker.id)).toEqual(['third-worker']);
       await expect(manager.flushPostgresWrites()).resolves.toBeUndefined();
     } finally {
+      if (origSql) postgresManagerStore(manager).context.sql = origSql;
       await manager.shutdownPostgres();
     }
   });
@@ -138,22 +158,33 @@ describe('PostgreSQL deferred write errors', () => {
         postgres: { url: postgresUrl!, namespace, brokerId: 'write-shutdown' },
       });
       let closed = false;
+      let origSql: SQL | null = null;
 
       try {
         await manager.waitUntilReady();
         const store = postgresManagerStore(manager);
-        const originalSaveWorker = store.saveWorker;
+        origSql = store.context.sql;
         const originalClose = store.close.bind(store);
         let calls = 0;
         let secondSaved = false;
-        store.saveWorker = async (worker) => {
-          calls++;
-          if (calls === 1) throw new Error('synthetic shutdown write failure');
-          await originalSaveWorker(worker);
-          secondSaved = true;
-        };
+        store.context.sql = wrapRealPgWithFaultProxy(origSql, {
+          onQuery: (sqlText) => {
+            if (sqlText.includes('INSERT INTO bunqueue_workers')) {
+              calls++;
+              if (calls === 1) {
+                return { throwError: createPgError('synthetic shutdown write failure', '08006') };
+              }
+            }
+            return 'forward';
+          },
+        }).sql;
         store.close = async () => {
           try {
+            if (!closed) {
+              secondSaved = (await store.listWorkers()).some(
+                (worker) => worker.id === 'second-worker'
+              );
+            }
             await originalClose();
           } finally {
             closed = true;
@@ -171,6 +202,7 @@ describe('PostgreSQL deferred write errors', () => {
         expect(closed).toBe(true);
         await expect(manager.shutdownPostgres()).resolves.toBeUndefined();
       } finally {
+        if (origSql) postgresManagerStore(manager).context.sql = origSql;
         await Promise.allSettled([manager.shutdownPostgres()]);
       }
     }

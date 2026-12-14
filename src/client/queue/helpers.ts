@@ -74,20 +74,11 @@ export function toDomainDlqConfig(config: Record<string, unknown>): Partial<Doma
   return config;
 }
 
-const mockTcpScopeIds = new WeakMap<object, number>();
-let nextMockTcpScopeId = 1;
-
-/** Scope a client-side TCP queue cache key by broker endpoint (or mock instance). */
+/** Scope a client-side TCP queue cache key by broker endpoint. */
 export function tcpQueueCacheKey(tcp: TcpConnectionPool | null, queue: string): string {
   if (!tcp) return `none\0${queue}`;
   const endpoint = getPoolEndpointKey(tcp);
-  if (endpoint !== null) return `${endpoint}\0${queue}`;
-  let id = mockTcpScopeIds.get(tcp);
-  if (id === undefined) {
-    id = nextMockTcpScopeId++;
-    mockTcpScopeIds.set(tcp, id);
-  }
-  return `mock:${id}\0${queue}`;
+  return `${endpoint ?? 'unknown'}\0${queue}`;
 }
 
 /** Delete cached entries for a queue on one broker (or across all scopes when `tcp` is omitted). */

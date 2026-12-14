@@ -25,6 +25,7 @@ import {
 import { PostgresStorageHealthTracker } from '../src/infrastructure/persistence/postgres/storageHealth';
 import type { ResolvedPostgresStorageConfig } from '../src/infrastructure/persistence/postgres/types';
 import { cleanupPostgresNamespace, deferred } from './support/postgres-event-race';
+import { wrapRealPgWithFaultProxy } from './support/real-pg-fault-proxy';
 
 const postgresUrl = Bun.env.BUNQUEUE_TEST_POSTGRES_URL;
 const namespaces: string[] = [];
@@ -32,128 +33,223 @@ const namespaces: string[] = [];
 interface DrainableStreamInternal {
   drain(): Promise<void>;
   readonly retentionQueues: Set<string>;
+  subscription: { unlisten(): Promise<void> } | null;
+  pollTimer: { clear(): void } | null;
 }
 
-function createSlowProgressSql(queryDelayMs: number, trimDeletedRows: boolean): SQL {
-  const exec = async (strings: TemplateStringsArray): Promise<unknown[]> => {
-    const sqlText = strings.join(' ');
-    await Bun.sleep(queryDelayMs);
-    if (sqlText.includes('pg_try_advisory_xact_lock')) return [{ acquired: true }];
-    if (sqlText.includes('RETURNING state.retained_count')) {
-      return [{ retained_count: trimDeletedRows ? 20 : 0 }];
-    }
-    if (sqlText.includes('DELETE FROM bunqueue_events')) {
-      return trimDeletedRows ? [{ id: 1, commit_seq: 1 }] : [];
-    }
-    return [];
-  };
-  const tx = Object.assign(exec, {
-    array: (values: unknown[]) => values,
-    notify: async () => {
-      await Bun.sleep(queryDelayMs);
-    },
-  });
-  return Object.assign(exec, {
-    begin: async <T>(cb: (transaction: typeof tx) => Promise<T>): Promise<T> => {
-      await Bun.sleep(queryDelayMs);
-      return await cb(tx);
-    },
-    close: async () => undefined,
-  }) as unknown as SQL;
+async function pauseStoreEventStream(store: PostgresQueueStore): Promise<DrainableStreamInternal> {
+  const stream = store.events as unknown as DrainableStreamInternal;
+  stream.pollTimer?.clear();
+  stream.pollTimer = null;
+  await stream.subscription?.unlisten();
+  stream.subscription = null;
+  await stream.drain();
+  return stream;
 }
 
-describe('PostgreSQL event-stream progress liveness under elevated WAN latency (unit)', () => {
-  test('multi-queue convergeEventRetention + drain making steady SQL progress does not falsely degrade health', async () => {
-    const store = new PostgresQueueStore({
-      url: 'postgres://unused:unused@127.0.0.1:1/unused',
-      namespace: 'repro-drain-progress-multi-queue',
-      brokerId: 'repro-drain-b1',
-      leaseDurationMs: 1_000,
-      statementTimeoutMs: 1_000,
-      maxQueueEvents: 5,
-    });
-    // Replace pool with a healthy WAN-latency stub: each SQL RTT takes 220ms (< 1000ms stall),
-    // but 4 queues x 4 RTTs + watermark/journal scans total > 3500ms (> 1000ms stallThresholdMs).
-    store.context.sql = createSlowProgressSql(220, false);
+function isEventDrainQuery(sqlText: string): boolean {
+  return (
+    sqlText.includes('pg_try_advisory_xact_lock') ||
+    sqlText.includes('bunqueue_event_retention') ||
+    sqlText.includes('bunqueue_event_prune_watermarks') ||
+    sqlText.includes('bunqueue_event_commits') ||
+    sqlText.includes('bunqueue_events')
+  );
+}
 
-    const stream = store.events as unknown as DrainableStreamInternal;
-    for (const q of ['q1', 'q2', 'q3', 'q4']) stream.retentionQueues.add(q);
+describe('PostgreSQL event-stream progress liveness under elevated WAN latency', () => {
+  afterAll(async () => {
+    if (!postgresUrl) return;
+    for (const ns of namespaces) await cleanupPostgresNamespace(postgresUrl, ns);
+  }, 30_000);
 
-    const observedErrors: string[] = [];
-    const poll = setInterval(() => {
-      const h = store.health();
-      if (!h.ok && h.error) observedErrors.push(h.error);
-    }, 50);
+  test.skipIf(!postgresUrl)(
+    'multi-queue convergeEventRetention + drain making steady SQL progress does not falsely degrade health',
+    async () => {
+      const ns = `repro-drain-progress-multi-${Date.now()}-${crypto.randomUUID()}`;
+      namespaces.push(ns);
+      const store = new PostgresQueueStore({
+        url: postgresUrl!,
+        namespace: ns,
+        brokerId: 'repro-drain-b1',
+        leaseDurationMs: 1_000,
+        statementTimeoutMs: 1_000,
+        maxQueueEvents: 5,
+        pollIntervalMs: 60_000,
+      });
+      let origSql: SQL | null = null;
+      const observedErrors: string[] = [];
+      let poll: ReturnType<typeof setInterval> | null = null;
+      try {
+        await store.initialize();
+        const stream = await pauseStoreEventStream(store);
+        origSql = store.context.sql;
+        // Inject 180ms per-query WAN latency (< 1000ms stallThresholdMs), while 4 queues +
+        // watermark/journal scans total > 2000ms (> 1000ms stallThresholdMs) against real PG.
+        store.context.sql = wrapRealPgWithFaultProxy(origSql, {
+          onBegin: async () => {
+            await Bun.sleep(180);
+            return 'forward' as const;
+          },
+          onQuery: async (sqlText) => {
+            if (isEventDrainQuery(sqlText)) await Bun.sleep(180);
+            return 'forward' as const;
+          },
+        }).sql;
 
-    try {
-      await stream.drain();
-      expect(observedErrors).toEqual([]);
-      expect(store.health().ok).toBe(true);
-    } finally {
-      clearInterval(poll);
-      await store.events.close();
-    }
-  });
+        for (const q of ['q1', 'q2', 'q3', 'q4']) stream.retentionQueues.add(q);
+        poll = setInterval(() => {
+          const h = store.health();
+          if (!h.ok && h.error) observedErrors.push(h.error);
+        }, 50);
 
-  test('single-queue multi-statement retention trim making steady SQL progress does not falsely degrade health', async () => {
-    const store = new PostgresQueueStore({
-      url: 'postgres://unused:unused@127.0.0.1:1/unused',
-      namespace: 'repro-drain-progress-single-tx',
-      brokerId: 'repro-drain-b2',
-      leaseDurationMs: 1_000,
-      statementTimeoutMs: 1_000,
-      maxQueueEvents: 5,
-    });
-    // One queue pruning excess events runs ~10 sequential SQL round-trips inside one tx:
-    // at 180ms/RTT that spans ~1.8s (> 1000ms stallThresholdMs) while every query completes quickly.
-    store.context.sql = createSlowProgressSql(180, true);
+        const startedAt = performance.now();
+        await stream.drain();
+        const elapsedMs = performance.now() - startedAt;
+        expect(elapsedMs).toBeGreaterThan(1_100);
+        expect(observedErrors).toEqual([]);
+        expect(store.health().ok).toBe(true);
+      } finally {
+        if (poll) clearInterval(poll);
+        if (origSql) store.context.sql = origSql;
+        await store.close();
+      }
+    },
+    20_000
+  );
 
-    const stream = store.events as unknown as DrainableStreamInternal;
-    stream.retentionQueues.add('hot-queue');
+  test.skipIf(!postgresUrl)(
+    'single-queue multi-statement retention trim making steady SQL progress does not falsely degrade health',
+    async () => {
+      const ns = `repro-drain-progress-single-${Date.now()}-${crypto.randomUUID()}`;
+      namespaces.push(ns);
+      const store = new PostgresQueueStore({
+        url: postgresUrl!,
+        namespace: ns,
+        brokerId: 'repro-drain-b2',
+        leaseDurationMs: 1_000,
+        statementTimeoutMs: 1_000,
+        maxQueueEvents: 5,
+        pollIntervalMs: 60_000,
+      });
+      const blocker = new SQL(postgresUrl!, { max: 1 });
+      const retentionLock = postgresAdvisoryLockName('event-retention', ns, 'hot-queue');
+      let lockHeld = false;
+      let origSql: SQL | null = null;
+      const observedErrors: string[] = [];
+      let poll: ReturnType<typeof setInterval> | null = null;
+      try {
+        await store.initialize();
+        const stream = await pauseStoreEventStream(store);
 
-    const observedErrors: string[] = [];
-    const poll = setInterval(() => {
-      const h = store.health();
-      if (!h.ok && h.error) observedErrors.push(h.error);
-    }, 50);
+        // Hold the queue's event-retention lock while inserting 15 events so inline prune skips,
+        // leaving real excess events in PG for stream.drain() to trim in one multi-statement tx.
+        await blocker`SELECT pg_advisory_lock(hashtextextended(${retentionLock}, 0))`;
+        lockHeld = true;
+        await store.insertMany(
+          Array.from({ length: 15 }, (_, i) =>
+            createJob(jobId(`hot-ev-${i}`), 'hot-queue', { data: { i } })
+          )
+        );
+        await blocker`SELECT pg_advisory_unlock(hashtextextended(${retentionLock}, 0))`;
+        lockHeld = false;
 
-    try {
-      await stream.drain();
-      expect(observedErrors).toEqual([]);
-      expect(store.health().ok).toBe(true);
-    } finally {
-      clearInterval(poll);
-      await store.events.close();
-    }
-  });
+        origSql = store.context.sql;
+        store.context.sql = wrapRealPgWithFaultProxy(origSql, {
+          onBegin: async () => {
+            await Bun.sleep(180);
+            return 'forward' as const;
+          },
+          onQuery: async (sqlText) => {
+            if (isEventDrainQuery(sqlText)) await Bun.sleep(180);
+            return 'forward' as const;
+          },
+        }).sql;
 
-  test('a genuinely hung/blackholed SQL query still trips the exact stallThresholdMs bound', async () => {
-    const store = new PostgresQueueStore({
-      url: 'postgres://unused:unused@127.0.0.1:1/unused',
-      namespace: 'repro-drain-blackhole',
-      brokerId: 'repro-drain-b3',
-      leaseDurationMs: 1_000,
-      statementTimeoutMs: 1_000,
-    });
-    const gate = deferred<unknown[]>();
-    store.context.sql = Object.assign(async () => await gate.promise, {
-      close: async () => undefined,
-    }) as unknown as SQL;
+        stream.retentionQueues.add('hot-queue');
+        poll = setInterval(() => {
+          const h = store.health();
+          if (!h.ok && h.error) observedErrors.push(h.error);
+        }, 50);
 
-    const stream = store.events as unknown as DrainableStreamInternal;
-    const drainPromise = stream.drain();
-    try {
-      await Bun.sleep(1_100);
-      const stalled = store.health();
-      expect(stalled.ok).toBe(false);
-      expect(stalled.error).toContain('PostgreSQL event stream stalled for');
-    } finally {
-      gate.resolve([]);
-      await drainPromise;
-      await store.events.close();
-    }
-    expect(store.health().ok).toBe(true);
-  });
+        const startedAt = performance.now();
+        await stream.drain();
+        const elapsedMs = performance.now() - startedAt;
+        expect(elapsedMs).toBeGreaterThan(1_100);
+        expect(observedErrors).toEqual([]);
+        expect(store.health().ok).toBe(true);
+
+        const [remaining] = await origSql<Array<{ count: number }>>`
+          SELECT COUNT(*)::int AS count FROM bunqueue_events
+          WHERE namespace = ${ns} AND queue = 'hot-queue'
+        `;
+        expect(remaining.count).toBeLessThanOrEqual(5);
+      } finally {
+        if (poll) clearInterval(poll);
+        if (origSql) store.context.sql = origSql;
+        if (lockHeld) {
+          await blocker`SELECT pg_advisory_unlock(hashtextextended(${retentionLock}, 0))`.catch(
+            () => undefined
+          );
+        }
+        await Promise.allSettled([store.close(), blocker.close({ timeout: 5 })]);
+      }
+    },
+    20_000
+  );
+
+  test.skipIf(!postgresUrl)(
+    'a genuinely hung/blackholed SQL query still trips the exact stallThresholdMs bound',
+    async () => {
+      const ns = `repro-drain-blackhole-${Date.now()}-${crypto.randomUUID()}`;
+      namespaces.push(ns);
+      const store = new PostgresQueueStore({
+        url: postgresUrl!,
+        namespace: ns,
+        brokerId: 'repro-drain-b3',
+        leaseDurationMs: 1_000,
+        statementTimeoutMs: 1_000,
+        pollIntervalMs: 60_000,
+      });
+      const gate = deferred<void>();
+      let origSql: SQL | null = null;
+      let drainPromise: Promise<void> | null = null;
+      try {
+        await store.initialize();
+        const stream = await pauseStoreEventStream(store);
+        origSql = store.context.sql;
+        let hungOnce = false;
+        store.context.sql = wrapRealPgWithFaultProxy(origSql, {
+          onQuery: (sqlText) => {
+            if (!hungOnce && isEventDrainQuery(sqlText)) {
+              hungOnce = true;
+              return { beforeWait: gate.promise };
+            }
+            return 'forward';
+          },
+        }).sql;
+
+        drainPromise = stream.drain();
+        await Bun.sleep(1_150);
+        expect(hungOnce).toBe(true);
+        const stalled = store.health();
+        expect(stalled.ok).toBe(false);
+        expect(stalled.error).toContain('PostgreSQL event stream stalled for');
+
+        store.context.sql = origSql;
+        gate.resolve();
+        await drainPromise;
+        drainPromise = null;
+        expect(store.health().ok).toBe(true);
+      } finally {
+        if (origSql) store.context.sql = origSql;
+        gate.resolve();
+        await drainPromise?.catch(() => undefined);
+        await store.close();
+      }
+    },
+    20_000
+  );
 
   test('touchFlight is a no-op when no flight is active and refreshes an active flight without creating duplicates', () => {
     const tracker = new PostgresStorageHealthTracker({
@@ -212,15 +308,10 @@ async function waitUntil(predicate: () => Promise<boolean> | boolean, timeoutMs 
   return false;
 }
 
-describe.if(Boolean(postgresUrl))(
-  'PostgreSQL completion-retention peer lock isolation and batched pruning (real PG)',
-  () => {
-    afterAll(async () => {
-      if (!postgresUrl) return;
-      for (const ns of namespaces) await cleanupPostgresNamespace(postgresUrl, ns);
-    });
-
-    test('healthy peer never degrades or hits 55P03 lock timeout when another broker holds completion-retention lock', async () => {
+describe('PostgreSQL completion-retention peer lock isolation and batched pruning (real PG)', () => {
+  test.skipIf(!postgresUrl)(
+    'healthy peer never degrades or hits 55P03 lock timeout when another broker holds completion-retention lock',
+    async () => {
       const namespace = `repro-pg-comp-lock-${Date.now()}-${crypto.randomUUID()}`;
       namespaces.push(namespace);
       const queue = 'comp-lock-q';
@@ -316,9 +407,13 @@ describe.if(Boolean(postgresUrl))(
         }
         await Promise.allSettled([seeder.close(), peer.close(), blocker.close({ timeout: 5 })]);
       }
-    }, 15_000);
+    },
+    15_000
+  );
 
-    test('multi-queue completion pruning batches event writes into bounded SQL round-trips while preserving every pruned event', async () => {
+  test.skipIf(!postgresUrl)(
+    'multi-queue completion pruning batches event writes into bounded SQL round-trips while preserving every pruned event',
+    async () => {
       const namespace = `repro-pg-comp-batch-${Date.now()}-${crypto.randomUUID()}`;
       namespaces.push(namespace);
       const store = new PostgresQueueStore({
@@ -347,31 +442,8 @@ describe.if(Boolean(postgresUrl))(
           VALUES (${namespace}, 'job-keeper', 'keeper-q', ${now + 10_000}, NULL)
         `;
 
-        let txQueries = 0;
         const baseSql = store.context.sql;
-        const instrumentedSql = Object.assign(
-          (strings: TemplateStringsArray, ...values: unknown[]) => baseSql(strings, ...values),
-          {
-            array: baseSql.array.bind(baseSql),
-            begin: <T>(cb: (tx: unknown) => Promise<T>) =>
-              baseSql.begin(async (realTx) => {
-                const wrappedTx = Object.assign(
-                  (strings: TemplateStringsArray, ...values: unknown[]) => {
-                    txQueries++;
-                    return realTx(strings, ...values);
-                  },
-                  {
-                    array: realTx.array.bind(realTx),
-                    notify: (channel: string, payload: string) => {
-                      txQueries++;
-                      return realTx.notify(channel, payload);
-                    },
-                  }
-                );
-                return await cb(wrappedTx);
-              }),
-          }
-        ) as unknown as SQL;
+        const { sql: instrumentedSql, queries } = wrapRealPgWithFaultProxy(baseSql);
 
         const removed = await prunePostgresCompletionTombstones({
           ...store.context,
@@ -380,7 +452,7 @@ describe.if(Boolean(postgresUrl))(
         expect(removed).toBe(24);
         // Unbatched code calls recordPostgresEvent() per queue (12 queues x ~5-6 queries + 6 = 66-78 RTTs).
         // Batched completion pruning must complete in bounded SQL statements (<= 30 for 12 queues).
-        expect(txQueries).toBeLessThanOrEqual(30);
+        expect(queries.length).toBeLessThanOrEqual(30);
 
         const events = await baseSql<Array<{ queue: string; event_type: string }>>`
           SELECT queue, event_type FROM bunqueue_events
@@ -391,6 +463,7 @@ describe.if(Boolean(postgresUrl))(
       } finally {
         await store.close();
       }
-    }, 15_000);
-  }
-);
+    },
+    15_000
+  );
+});

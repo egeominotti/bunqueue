@@ -1,11 +1,10 @@
 /**
  * The PostgreSQL legacy flow-parent repair pass backs off after passes with errors
  * (60 s, doubling, capped at one hour) and keeps a database error that interrupts a
- * slice recorded until a pass completes cleanly. These run without a server: the
- * context's `sql` is a stand-in that fails or returns an empty edge page.
+ * slice recorded until a pass completes cleanly.
  */
 import { describe, expect, test } from 'bun:test';
-import type { PostgresContext } from '../src/infrastructure/persistence/postgres/context';
+import { PostgresQueueStore } from '../src/infrastructure/persistence/postgres';
 import {
   POSTGRES_FLOW_FAILURE_REPAIR_MAX_RETRY_MS,
   POSTGRES_FLOW_FAILURE_REPAIR_RETRY_MS,
@@ -13,15 +12,10 @@ import {
   postgresFlowFailureRepairRetryMs,
   repairPostgresMissingFlowFailures,
 } from '../src/infrastructure/persistence/postgres/flowFailureRepair';
+import { cleanupPostgresNamespace } from './support/postgres-event-race';
+import { createPgError, wrapRealPgWithFaultProxy } from './support/real-pg-fault-proxy';
 
-/** A context whose queries fail while `failing.value` is true, else return no rows. */
-function fakeContext(failing: { value: boolean }): PostgresContext {
-  const sql = async (): Promise<unknown[]> => {
-    if (failing.value) throw new Error('connection refused');
-    return [];
-  };
-  return { config: { namespace: 'backoff-test' }, sql } as unknown as PostgresContext;
-}
+const postgresUrl = Bun.env.BUNQUEUE_TEST_POSTGRES_URL;
 
 describe('PostgreSQL flow failure repair backoff', () => {
   test('the retry wait doubles after each failed pass and is capped at one hour', () => {
@@ -35,18 +29,56 @@ describe('PostgreSQL flow failure repair backoff', () => {
     expect(postgresFlowFailureRepairRetryMs(0)).toBe(POSTGRES_FLOW_FAILURE_REPAIR_RETRY_MS);
   });
 
-  test('a database error mid-pass stays recorded until a pass completes cleanly', async () => {
-    const failing = { value: true };
-    const ctx = fakeContext(failing);
-    await expect(repairPostgresMissingFlowFailures(ctx)).rejects.toThrow('connection refused');
+  test.skipIf(!postgresUrl)(
+    'a database error mid-pass stays recorded until a pass completes cleanly',
+    async () => {
+      const namespace = `flow-repair-backoff-${Date.now()}-${crypto.randomUUID()}`;
+      const store = new PostgresQueueStore({
+        url: postgresUrl!,
+        namespace,
+        brokerId: `backoff-${crypto.randomUUID().slice(0, 8)}`,
+        poolSize: 2,
+        pollIntervalMs: 60_000,
+      });
+      const origSql = store.context.sql;
+      const failing = { value: false };
 
-    // The database is back: the pass reaches its last edge, but it was not clean,
-    // so the retry is scheduled and the outage stays reported.
-    failing.value = false;
-    await expect(repairPostgresMissingFlowFailures(ctx)).rejects.toThrow('connection refused');
-    const wait = postgresFlowFailureRepairDelay(ctx);
-    expect(wait).not.toBeNull();
-    expect(wait!).toBeGreaterThan(POSTGRES_FLOW_FAILURE_REPAIR_RETRY_MS - 1_000);
-    expect(wait!).toBeLessThanOrEqual(POSTGRES_FLOW_FAILURE_REPAIR_RETRY_MS);
-  });
+      try {
+        await store.initialize();
+        // Use a fresh PostgresContext (new WeakMap pass entry) backed by the real SQL pool.
+        const { sql } = wrapRealPgWithFaultProxy(origSql, {
+          onQuery: () =>
+            failing.value
+              ? {
+                  throwError: createPgError(
+                    'connection refused',
+                    'ERR_POSTGRES_CONNECTION_REFUSED'
+                  ),
+                }
+              : 'forward',
+        });
+        const repairCtx = { ...store.context, sql };
+
+        failing.value = true;
+        await expect(repairPostgresMissingFlowFailures(repairCtx)).rejects.toThrow(
+          'connection refused'
+        );
+
+        // The database is back: the real edgePage query reaches its last edge, but the pass
+        // was not clean, so the retry is scheduled and the outage stays reported.
+        failing.value = false;
+        await expect(repairPostgresMissingFlowFailures(repairCtx)).rejects.toThrow(
+          'connection refused'
+        );
+        const wait = postgresFlowFailureRepairDelay(repairCtx);
+        expect(wait).not.toBeNull();
+        expect(wait!).toBeGreaterThan(POSTGRES_FLOW_FAILURE_REPAIR_RETRY_MS - 1_000);
+        expect(wait!).toBeLessThanOrEqual(POSTGRES_FLOW_FAILURE_REPAIR_RETRY_MS);
+      } finally {
+        store.context.sql = origSql;
+        await store.close();
+        await cleanupPostgresNamespace(postgresUrl!, namespace);
+      }
+    }
+  );
 });

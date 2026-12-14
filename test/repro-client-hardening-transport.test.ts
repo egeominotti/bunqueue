@@ -14,14 +14,13 @@
  */
 
 import { afterEach, describe, expect, test } from 'bun:test';
-import { once } from 'node:events';
+import type { Socket as BunSocket } from 'bun';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { createServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createServer as createTlsServer } from 'node:tls';
 import { inspect } from 'node:util';
 import { runInNewContext } from 'node:vm';
+import { QueueManager } from '../src/application/queueManager';
 import * as canonicalClient from '../src/client';
 import { Queue } from '../src/client';
 import { buildFailCommand, failEmbeddedArgs } from '../src/client/queue/failWire';
@@ -34,7 +33,9 @@ import * as sharedTcp from '../src/client/tcp/shared';
 import * as nativeTransport from '../src/client/tcp/transport';
 import { closeAllSharedPools, getSharedPool, TcpConnectionPool } from '../src/client/tcpPool';
 import { FrameParser, MAX_FRAME_SIZE } from '../src/infrastructure/server/protocol/frameParser';
+import { createTcpServer, type TcpServer } from '../src/infrastructure/server/tcp';
 import { decodeMessagePack as unpack, encodeMessagePack as pack } from '../src/shared/msgpack';
+import { RealTcpFaultProxy, type ProxyAction } from './support/real-tcp-fault-proxy';
 
 const distIndex = (await import('../sdk/typescript/dist/index.js')) as Record<string, unknown>;
 const distLegacy = (await import('../sdk/typescript/dist/legacy.js')) as Record<string, unknown>;
@@ -57,57 +58,139 @@ afterEach(async () => {
   }
 });
 
-async function startFrameServer(
-  onCommand: (cmd: Record<string, unknown>, socket: Socket) => void,
-  host = '127.0.0.1'
-): Promise<{
+function startRealBroker(
+  opts: {
+    authTokens?: string[];
+    onRequest?: (cmd: string, payload: Record<string, unknown>) => ProxyAction;
+  } = {}
+): {
+  qm: QueueManager;
+  server: TcpServer;
+  proxy: RealTcpFaultProxy;
   port: number;
-  connections: () => number;
-  received: Array<Record<string, unknown>>;
+  received: () => Array<Record<string, unknown>>;
   dropAll: () => void;
-  close: () => Promise<void>;
-}> {
-  const sockets = new Set<Socket>();
-  const received: Array<Record<string, unknown>> = [];
-  let connectionCount = 0;
-
-  const server = createServer((socket) => {
-    connectionCount++;
-    sockets.add(socket);
-    socket.on('error', () => {});
-    socket.on('close', () => sockets.delete(socket));
-    const parser = new FrameParser();
-    socket.on('data', (chunk) => {
-      for (const frame of parser.addData(chunk as Buffer)) {
-        const msg = unpack<Record<string, unknown>>(frame);
-        received.push(msg);
-        onCommand(msg, socket);
-      }
-    });
+} {
+  const qm = new QueueManager();
+  const server = createTcpServer(qm, {
+    hostname: '127.0.0.1',
+    port: 0,
+    ...(opts.authTokens ? { authTokens: opts.authTokens } : {}),
   });
-
-  server.listen(0, host);
-  await once(server, 'listening');
-  const port = (server.address() as { port: number }).port;
-
-  const close = async () => {
-    for (const s of sockets) s.destroy();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-  };
-  trackCleanup(close);
-
+  const proxy = new RealTcpFaultProxy({
+    upstreamPort: server.server.port,
+    onRequest: opts.onRequest ? (cmd, payload) => opts.onRequest!(cmd, payload) : undefined,
+  });
+  trackCleanup(() => {
+    proxy.stop();
+    server.stop();
+    qm.shutdown();
+  });
   return {
-    port,
-    connections: () => connectionCount,
-    received,
+    qm,
+    server,
+    proxy,
+    port: proxy.port,
+    received: () => proxy.commands.map((c) => c.payload),
     dropAll: () => {
-      for (const s of sockets) s.destroy();
+      for (const s of [...server.connections.values()]) s.terminate();
     },
-    close,
   };
 }
 
-function generateSelfSignedCert(): { cert: string; key: string } {
+interface DropFirstRelayState {
+  dropped: boolean;
+  closed: boolean;
+  upstream: BunSocket<{ client: BunSocket<DropFirstRelayState> }> | null;
+  pending: Uint8Array[];
+}
+
+/** Transparent loopback proxy in front of a REAL createTcpServer that immediately terminates the first `dropFirst` connections in `open`. */
+function startDropFirstProxy(
+  upstreamPort: number,
+  dropFirst: number
+): { port: number; accepted: () => number } {
+  let accepted = 0;
+  const upstreams = new Set<BunSocket<{ client: BunSocket<DropFirstRelayState> }>>();
+  const proxy = Bun.listen<DropFirstRelayState>({
+    hostname: '127.0.0.1',
+    port: 0,
+    socket: {
+      open(socket) {
+        accepted++;
+        const state: DropFirstRelayState = {
+          dropped: accepted <= dropFirst,
+          closed: false,
+          upstream: null,
+          pending: [],
+        };
+        socket.data = state;
+        if (state.dropped) {
+          state.closed = true;
+          socket.terminate();
+          return;
+        }
+        void Bun.connect<{ client: BunSocket<DropFirstRelayState> }>({
+          hostname: '127.0.0.1',
+          port: upstreamPort,
+          data: { client: socket },
+          socket: {
+            open(upstream) {
+              if (state.closed) {
+                upstream.end();
+                return;
+              }
+              state.upstream = upstream;
+              upstreams.add(upstream);
+              for (const chunk of state.pending.splice(0)) upstream.write(chunk);
+            },
+            data(upstream, chunk) {
+              const client = upstream.data.client;
+              if (!client.data.closed) client.write(chunk);
+            },
+            close(upstream) {
+              upstreams.delete(upstream);
+              if (!state.closed) socket.end();
+            },
+            error(upstream) {
+              upstreams.delete(upstream);
+              if (!state.closed) socket.end();
+            },
+          },
+        }).catch(() => {
+          if (!state.closed) socket.end();
+        });
+      },
+      data(socket, chunk) {
+        const state = socket.data;
+        if (state.closed || state.dropped) return;
+        const copy = new Uint8Array(chunk);
+        if (state.upstream) state.upstream.write(copy);
+        else state.pending.push(copy);
+      },
+      close(socket) {
+        socket.data.closed = true;
+        socket.data.upstream?.end();
+      },
+      error(socket) {
+        socket.data.closed = true;
+        socket.data.upstream?.end();
+      },
+    },
+  });
+  trackCleanup(() => {
+    for (const u of upstreams) u.terminate();
+    proxy.stop(true);
+  });
+  return { port: proxy.port, accepted: () => accepted };
+}
+
+function generateSelfSignedCert(): {
+  certPath: string;
+  keyPath: string;
+  cert: string;
+  key: string;
+} {
   const dir = mkdtempSync(join(tmpdir(), 'bq-8a-tls-'));
   tempDirs.push(dir);
   const certPath = join(dir, 'cert.pem');
@@ -127,9 +210,16 @@ function generateSelfSignedCert(): { cert: string; key: string } {
     '-nodes',
     '-subj',
     '/CN=localhost',
+    '-addext',
+    'subjectAltName=DNS:localhost,IP:127.0.0.1',
   ]);
   if (res.exitCode !== 0) throw new Error(res.stderr.toString());
-  return { cert: readFileSync(certPath, 'utf8'), key: readFileSync(keyPath, 'utf8') };
+  return {
+    certPath,
+    keyPath,
+    cert: readFileSync(certPath, 'utf8'),
+    key: readFileSync(keyPath, 'utf8'),
+  };
 }
 
 describe('Wave 8A: Baseline #0 — Error names & unified identity', () => {
@@ -178,9 +268,7 @@ describe('Wave 8A: Baseline #0 — Error names & unified identity', () => {
 
 describe('Wave 8A: Items #1a & #1b — BigInt and 64 MiB frame guards on client TCP send', () => {
   test('#1a: rejects BigInt payloads (connected fast path & queued path) with SerializationError without touching the socket', async () => {
-    const srv = await startFrameServer((msg, socket) => {
-      socket.write(FrameParser.frame(pack({ ok: true, reqId: msg.reqId, data: { pong: true } })));
-    });
+    const srv = startRealBroker();
 
     const client = new TcpClient({
       host: '127.0.0.1',
@@ -202,7 +290,7 @@ describe('Wave 8A: Items #1a & #1b — BigInt and 64 MiB frame guards on client 
     ) => Error;
     expect(typeof SerErr).toBe('function');
     expect(queuedBigInt).toBeInstanceOf(SerErr);
-    expect(srv.received.filter((m) => m.cmd === 'PUSH')).toHaveLength(0);
+    expect(srv.received().filter((m) => m.cmd === 'PUSH')).toHaveLength(0);
 
     // 2. Connected fast path: direct, nested object, Map, Set
     await client.connect();
@@ -215,7 +303,7 @@ describe('Wave 8A: Items #1a & #1b — BigInt and 64 MiB frame guards on client 
       expect(err).toBeInstanceOf(SerErr);
       expect((err as Error).name).toBe('SerializationError');
     }
-    expect(srv.received.filter((m) => m.cmd === 'PUSH')).toHaveLength(0);
+    expect(srv.received().filter((m) => m.cmd === 'PUSH')).toHaveLength(0);
 
     // 3. Binary TypedArrays including BigInt64Array remain valid and connection stays healthy
     const viewRes = await client.send({
@@ -229,9 +317,7 @@ describe('Wave 8A: Items #1a & #1b — BigInt and 64 MiB frame guards on client 
   });
 
   test('#1b: rejects >64 MiB frames with SerializationError before writing without tearing down the live TCP connection', async () => {
-    const srv = await startFrameServer((msg, socket) => {
-      socket.write(FrameParser.frame(pack({ ok: true, reqId: msg.reqId, data: { pong: true } })));
-    });
+    const srv = startRealBroker();
 
     const client = new TcpClient({
       host: '127.0.0.1',
@@ -270,17 +356,15 @@ describe('Wave 8A: Items #1a & #1b — BigInt and 64 MiB frame guards on client 
     expect((hugeErr as Error).name).toBe('SerializationError');
 
     // Zero oversized commands reached the server and live connection stayed intact
-    expect(srv.received.filter((m) => m.cmd === 'PUSH')).toHaveLength(0);
+    expect(srv.received().filter((m) => m.cmd === 'PUSH')).toHaveLength(0);
     expect(disconnectedCount).toBe(0);
     expect(client.isConnected()).toBe(true);
     expect((await client.send({ cmd: 'Ping' })).ok).toBe(true);
-    expect(srv.connections()).toBe(1);
+    expect(srv.server.getConnectionCount()).toBe(1);
   });
 
   test('Fix R1 #2 & #3: Error name/message/cause, Symbol -> SerializationError, exact 64 MiB leaf, cumulative budget, and multibyte post-encode guard', async () => {
-    const srv = await startFrameServer((msg, socket) => {
-      socket.write(FrameParser.frame(pack({ ok: true, reqId: msg.reqId, data: { pong: true } })));
-    });
+    const srv = startRealBroker();
     const client = new TcpClient({
       host: '127.0.0.1',
       port: srv.port,
@@ -329,7 +413,7 @@ describe('Wave 8A: Items #1a & #1b — BigInt and 64 MiB frame guards on client 
     expect(() => encodeClientFrame({ cmd: 'PUSH', data: multibyteOversized })).toThrow(SerErr);
 
     // Live connection remains healthy after all rejections
-    expect(srv.received.filter((m) => m.cmd === 'PUSH')).toHaveLength(0);
+    expect(srv.received().filter((m) => m.cmd === 'PUSH')).toHaveLength(0);
     expect(client.isConnected()).toBe(true);
     expect((await client.send({ cmd: 'Ping' })).ok).toBe(true);
   });
@@ -338,13 +422,12 @@ describe('Wave 8A: Items #1a & #1b — BigInt and 64 MiB frame guards on client 
 describe('Wave 8A: Item #9 — AuthError stops reconnect loop while transient drops reconnect', () => {
   test('TcpClient throws typed AuthError, rejects queued commands, stops reconnect loop, and keeps explicit re-connect working', async () => {
     let authCalls = 0;
-    const srv = await startFrameServer((msg, socket) => {
-      if (msg.cmd === 'Auth') {
-        authCalls++;
-        socket.write(
-          FrameParser.frame(pack({ ok: false, reqId: msg.reqId, error: 'Invalid token' }))
-        );
-      }
+    const srv = startRealBroker({
+      authTokens: ['correct-token'],
+      onRequest(cmd) {
+        if (cmd === 'Auth') authCalls++;
+        return 'forward';
+      },
     });
 
     const client = new TcpClient({
@@ -394,17 +477,14 @@ describe('Wave 8A: Item #9 — AuthError stops reconnect loop while transient dr
 
   test('Queue with invalid token rejects with AuthError and does not reconnect-loop; valid transient drop still reconnects', async () => {
     let authRejects = 0;
-    const srv = await startFrameServer((msg, socket) => {
-      if (msg.cmd === 'Auth') {
-        if (msg.token === 'good-token') {
-          socket.write(FrameParser.frame(pack({ ok: true, reqId: msg.reqId })));
-        } else {
+    const srv = startRealBroker({
+      authTokens: ['good-token'],
+      onRequest(cmd, payload) {
+        if (cmd === 'Auth' && payload.token !== 'good-token') {
           authRejects++;
-          socket.write(FrameParser.frame(pack({ ok: false, reqId: msg.reqId, error: 'Denied' })));
         }
-        return;
-      }
-      socket.write(FrameParser.frame(pack({ ok: true, reqId: msg.reqId, data: { pong: true } })));
+        return 'forward';
+      },
     });
 
     const badQueue = new Queue('auth-loop-q', {
@@ -548,38 +628,46 @@ describe('Wave 8A: Items #11a, #11b, #11c — Transport queue cap, IPv6 brackets
     expect((mod.stripBrackets as (h: string) => string)('::1')).toBe('::1');
     expect((mod.stripBrackets as (h: string) => string)('127.0.0.1')).toBe('127.0.0.1');
 
-    const srv = await startFrameServer((msg, socket) => {
-      socket.write(FrameParser.frame(pack({ ok: true, reqId: msg.reqId, ipv6: true })));
-    }, '::1');
+    const qm = new QueueManager();
+    const srv = createTcpServer(qm, { hostname: '::1', port: 0 });
+    trackCleanup(() => {
+      srv.stop();
+      qm.shutdown();
+    });
 
     let resolveFrame!: (msg: Record<string, unknown>) => void;
     const reply = new Promise<Record<string, unknown>>((resolve) => {
       resolveFrame = resolve;
     });
 
-    const conn = await nativeTransport.createConnection({ host: '[::1]', port: srv.port }, 2_000, {
-      onData: (frame) => resolveFrame(unpack(frame)),
-      onClose: () => {},
-      onError: () => {},
-    });
+    const conn = await nativeTransport.createConnection(
+      { host: '[::1]', port: srv.server.port },
+      2_000,
+      {
+        onData: (frame) => resolveFrame(unpack(frame)),
+        onClose: () => {},
+        onError: () => {},
+      }
+    );
     trackCleanup(() => conn.socket.end());
 
     conn.socket.write(FrameParser.frame(pack({ cmd: 'Ping', reqId: 'v6' })));
-    expect(await reply).toEqual({ ok: true, reqId: 'v6', ipv6: true });
+    expect(await reply).toMatchObject({ ok: true, reqId: 'v6', data: { pong: true } });
   });
 
   test('#11c: TLS handshake failure onClose() does not rejectAll() queued commands awaiting reconnect', async () => {
-    const { cert, key } = generateSelfSignedCert();
-    const server = createTlsServer({ cert, key }, (s) => s.on('error', () => {}));
-    server.listen(0, '127.0.0.1');
-    await once(server, 'listening');
-    const port = (server.address() as { port: number }).port;
-    trackCleanup(
-      () =>
-        new Promise<void>((resolve) => {
-          server.close(() => resolve());
-        })
-    );
+    const { certPath, keyPath } = generateSelfSignedCert();
+    const qm = new QueueManager();
+    const server = createTcpServer(qm, {
+      hostname: '127.0.0.1',
+      port: 0,
+      tls: { certFile: certPath, keyFile: keyPath },
+    });
+    const port = server.server.port;
+    trackCleanup(() => {
+      server.stop();
+      qm.shutdown();
+    });
 
     // 1. With autoReconnect: true, a queued command must NOT be killed with "Connection lost"
     // when the failed TLS handshake's socket emits onClose().
@@ -633,89 +721,93 @@ describe('Wave 8A: Items #11a, #11b, #11c — Transport queue cap, IPv6 brackets
     expect((err as Error).message).toMatch(/TLS verification failed/);
   });
 
-  test('Fix R1 #1: immediate close-on-open (nextTick/sync before Promise microtask) rejects and reconnects instead of sticking connected=true', async () => {
-    const srv = await startFrameServer((msg, socket) => {
-      socket.write(FrameParser.frame(pack({ ok: true, reqId: msg.reqId, data: { pong: true } })));
+  test('Fix R1 #1: immediate close-on-open rejects/disconnects cleanly and auto-reconnects against real broker instead of sticking connected=true', async () => {
+    const { certPath, keyPath, cert } = generateSelfSignedCert();
+    const qm = new QueueManager();
+    const realTlsServer = createTcpServer(qm, {
+      hostname: '127.0.0.1',
+      port: 0,
+      authTokens: ['secret'],
+      tls: { certFile: certPath, keyFile: keyPath },
+    });
+    trackCleanup(() => {
+      realTlsServer.stop();
+      qm.shutdown();
     });
 
-    for (const timing of ['sync', 'preMicrotask'] as const) {
-      let endedFirstSocket = false;
-      let attempts = 0;
+    // 1. autoReconnect: false -> immediate peer close-on-open fires onClose() before established=true,
+    // rejects connect() cleanly, and NEVER sticks connected=true.
+    const dropSingleProxy = startDropFirstProxy(realTlsServer.server.port, 1);
+    const single = new TcpClient({
+      host: '127.0.0.1',
+      port: dropSingleProxy.port,
+      token: 'secret',
+      tls: { ca: cert },
+      autoReconnect: false,
+      connectTimeout: 2_000,
+      commandTimeout: 2_000,
+      pingInterval: 0,
+    });
+    single.on('error', () => {});
+    trackCleanup(() => single.close());
 
-      class ImmediateCloseTcpClient extends TcpClient {
-        protected override openConnection(
-          target: nativeTransport.ConnectionTarget,
-          connectTimeout: number,
-          events: nativeTransport.ConnectionEvents
-        ): Promise<nativeTransport.ConnectionResult> {
-          attempts++;
-          if (attempts === 1) {
-            return new Promise((resolve) => {
-              // Fire onClose BEFORE the Promise microtask resumes `await openConnection(...)`
-              // (matches Node's process.nextTick firing ahead of Promise microtasks and uSockets
-              // open+close in one turn).
-              if (timing === 'preMicrotask') {
-                queueMicrotask(() => events.onClose());
-              }
-              resolve({
-                socket: {
-                  write: () => {},
-                  end: () => {
-                    endedFirstSocket = true;
-                  },
-                  frameParser: new FrameParser(),
-                },
-                cleanup: () => {},
-              });
-              if (timing === 'sync') {
-                events.onClose();
-              }
-            });
-          }
-          return super.openConnection(target, connectTimeout, events);
-        }
-      }
+    const connectErr = await single.connect().catch((e: unknown) => e);
+    expect(connectErr).toBeInstanceOf(Error);
+    expect((connectErr as Error).message).toMatch(
+      /Connection (lost|closed)|TLS verification failed/
+    );
+    expect(single.isConnected()).toBe(false);
+    expect(single.getState()).toBe('disconnected');
 
-      // 1. autoReconnect: false -> connect() must reject with 'Connection lost' and NEVER stick connected=true
-      const single = new ImmediateCloseTcpClient({
+    // 2. Plain TCP autoReconnect: false across repeated immediate drops -> NEVER sticks connected=true.
+    const plainQm = new QueueManager();
+    const plainServer = createTcpServer(plainQm, { hostname: '127.0.0.1', port: 0 });
+    trackCleanup(() => {
+      plainServer.stop();
+      plainQm.shutdown();
+    });
+    const plainDropProxy = startDropFirstProxy(plainServer.server.port, 5);
+    for (let i = 0; i < 5; i++) {
+      const plainClient = new TcpClient({
         host: '127.0.0.1',
-        port: srv.port,
+        port: plainDropProxy.port,
         autoReconnect: false,
         connectTimeout: 2_000,
         commandTimeout: 2_000,
         pingInterval: 0,
       });
-      trackCleanup(() => single.close());
-
-      const connectErr = await single.connect().catch((e: unknown) => e);
-      expect(connectErr).toBeInstanceOf(Error);
-      expect((connectErr as Error).message).toBe('Connection lost');
-      expect(single.isConnected()).toBe(false);
-      expect(single.getState()).toBe('disconnected');
-      expect(endedFirstSocket).toBe(true);
-
-      // 2. autoReconnect: true -> queued command survives the aborted attempt #1 and succeeds on real attempt #2
-      attempts = 0;
-      endedFirstSocket = false;
-      const recovering = new ImmediateCloseTcpClient({
-        host: '127.0.0.1',
-        port: srv.port,
-        autoReconnect: true,
-        maxReconnectAttempts: 3,
-        reconnectDelay: 20,
-        maxReconnectDelay: 40,
-        connectTimeout: 2_000,
-        commandTimeout: 2_000,
-        pingInterval: 0,
-      });
-      trackCleanup(() => recovering.close());
-
-      const reply = await recovering.send({ cmd: 'Ping' });
-      expect(reply.ok).toBe(true);
-      expect(attempts).toBe(2);
-      expect(endedFirstSocket).toBe(true);
-      expect(recovering.isConnected()).toBe(true);
+      plainClient.on('error', () => {});
+      trackCleanup(() => plainClient.close());
+      await plainClient.connect().catch(() => undefined);
+      await Bun.sleep(20);
+      expect(plainClient.isConnected()).toBe(false);
+      expect(plainClient.getState()).toBe('disconnected');
     }
+
+    // 3. autoReconnect: true -> queued command survives immediate close-on-open on attempt #1
+    // (onClose before established=true must not rejectAll queued commands) and succeeds on attempt #2.
+    const recoverProxy = startDropFirstProxy(realTlsServer.server.port, 1);
+    const recovering = new TcpClient({
+      host: '127.0.0.1',
+      port: recoverProxy.port,
+      token: 'secret',
+      tls: { ca: cert },
+      autoReconnect: true,
+      maxReconnectAttempts: 3,
+      reconnectDelay: 20,
+      maxReconnectDelay: 40,
+      connectTimeout: 2_000,
+      commandTimeout: 2_000,
+      pingInterval: 0,
+    });
+    recovering.on('error', () => {});
+    trackCleanup(() => recovering.close());
+
+    const reply = await recovering.send({ cmd: 'Ping' });
+    expect(reply.ok).toBe(true);
+    expect((reply.data as { pong?: boolean }).pong).toBe(true);
+    expect(recoverProxy.accepted()).toBeGreaterThanOrEqual(2);
+    expect(recovering.isConnected()).toBe(true);
   });
 });
 

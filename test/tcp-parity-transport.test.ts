@@ -1,54 +1,41 @@
 import { describe, expect, test } from 'bun:test';
-import { createServer, type Socket } from 'node:net';
-import { createServer as createTlsServer } from 'node:tls';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
+import { QueueManager } from '../src/application/queueManager';
 import { decodeMessagePack as unpack, encodeMessagePack as pack } from '../src/shared/msgpack';
 import { FrameParser } from '../src/infrastructure/server/protocol/frameParser';
+import { createTcpServer } from '../src/infrastructure/server/tcp';
 import { createConnection as nativeConnection } from '../src/client/tcp/transport';
 import {
   createConnection,
   tlsRequiresVerification,
 } from '../sdk/typescript/src/canonical-transport/transport';
+import { RealTcpFaultProxy, frameMessagePack } from './support/real-tcp-fault-proxy';
 
 describe('portable canonical TCP transport', () => {
   test.each([
     ['native', nativeConnection],
     ['portable', createConnection],
   ] as const)(
-    '%s preserves correlated errors and unsolicited events through fragmented frames',
+    '%s preserves correlated errors and unsolicited events through coalesced wire frames',
     async (_name, connect) => {
-      const sockets = new Set<Socket>();
-      const server = createServer((socket) => {
-        sockets.add(socket);
-        socket.on('close', () => sockets.delete(socket));
-        const parser = new FrameParser();
-        socket.on('data', (data) => {
-          for (const payload of parser.addData(data as Buffer)) {
-            const command = unpack<{ reqId?: string }>(payload);
-            const response = FrameParser.frame(
-              pack({ ok: false, reqId: command.reqId, error: 'denied' })
-            );
-            socket.write(response.subarray(0, 2));
-            socket.write(
-              Buffer.concat([
-                response.subarray(2),
-                FrameParser.frame(
-                  pack({
-                    type: 'event',
-                    event: { eventType: 'waiting', queue: 'q', jobId: '1', timestamp: 1 },
-                  })
-                ),
-              ])
-            );
-          }
-        });
+      const qm = new QueueManager();
+      const server = createTcpServer(qm, { hostname: '127.0.0.1', port: 0 });
+      const proxy = new RealTcpFaultProxy({
+        upstreamPort: server.server.port,
+        onResponse: (payload) => ({
+          rawBytes: Buffer.concat([
+            frameMessagePack({ ok: false, reqId: payload.reqId, error: 'denied' }),
+            frameMessagePack({
+              type: 'event',
+              event: { eventType: 'waiting', queue: 'q', jobId: '1', timestamp: 1 },
+            }),
+          ]),
+        }),
       });
-      server.listen(0, '127.0.0.1');
-      await once(server, 'listening');
-      const port = (server.address() as { port: number }).port;
       const frames: Record<string, unknown>[] = [];
       let resolveFrames!: () => void;
       const received = new Promise<void>((resolve) => {
@@ -56,7 +43,7 @@ describe('portable canonical TCP transport', () => {
       });
       let connection: Awaited<ReturnType<typeof createConnection>> | undefined;
       try {
-        connection = await connect({ host: '127.0.0.1', port }, 1000, {
+        connection = await connect({ host: '127.0.0.1', port: proxy.port }, 1000, {
           onData: (frame) => {
             frames.push(unpack(frame));
             if (frames.length === 2) resolveFrames();
@@ -70,11 +57,12 @@ describe('portable canonical TCP transport', () => {
         await received;
         expect(frames[0]).toEqual({ ok: false, reqId: '7', error: 'denied' });
         expect(frames[1].type).toBe('event');
+        expect(proxy.commands.map((c) => c.cmd)).toEqual(['Ping']);
       } finally {
         connection?.socket.end();
-        for (const socket of sockets) socket.destroy();
-        server.close();
-        await once(server, 'close');
+        proxy.stop();
+        server.stop();
+        qm.shutdown();
       }
     }
   );
@@ -140,12 +128,13 @@ describe('portable canonical TCP transport', () => {
         '/CN=localhost',
       ]);
       if (generated.exitCode !== 0) throw new Error(generated.stderr.toString());
-      const server = createTlsServer({ cert: readFileSync(cert), key: readFileSync(key) }, (s) =>
-        s.on('error', () => {})
-      );
-      server.listen(0, '127.0.0.1');
-      await once(server, 'listening');
-      const port = (server.address() as { port: number }).port;
+      const qm = new QueueManager();
+      const server = createTcpServer(qm, {
+        hostname: '127.0.0.1',
+        port: 0,
+        tls: { certFile: cert, keyFile: key },
+      });
+      const port = server.server.port;
       const events: string[] = [];
       let reportClose!: () => void;
       const reported = new Promise<void>((resolve) => {
@@ -168,26 +157,22 @@ describe('portable canonical TCP transport', () => {
         await Bun.sleep(50);
         expect(events).toEqual(['close']);
       } finally {
-        server.close();
+        server.stop();
+        qm.shutdown();
         rmSync(directory, { recursive: true, force: true });
       }
     }
   );
 
   test('rejects oversized frames and closes the peer connection', async () => {
-    const sockets = new Set<Socket>();
-    const server = createServer((socket) => {
-      sockets.add(socket);
-      socket.on('close', () => sockets.delete(socket));
-      socket.on('data', () => {
-        const header = Buffer.alloc(4);
-        header.writeUInt32BE(64 * 1024 * 1024 + 1);
-        socket.write(header);
-      });
+    const qm = new QueueManager();
+    const server = createTcpServer(qm, { hostname: '127.0.0.1', port: 0 });
+    const header = Buffer.alloc(4);
+    header.writeUInt32BE(64 * 1024 * 1024 + 1);
+    const proxy = new RealTcpFaultProxy({
+      upstreamPort: server.server.port,
+      onResponse: () => ({ rawBytes: header }),
     });
-    server.listen(0, '127.0.0.1');
-    await once(server, 'listening');
-    const port = (server.address() as { port: number }).port;
     let error: Error | undefined;
     let resolveClosed!: () => void;
     const closed = new Promise<void>((resolve) => {
@@ -195,7 +180,7 @@ describe('portable canonical TCP transport', () => {
     });
     let connection: Awaited<ReturnType<typeof createConnection>> | undefined;
     try {
-      connection = await createConnection({ host: '127.0.0.1', port }, 1000, {
+      connection = await createConnection({ host: '127.0.0.1', port: proxy.port }, 1000, {
         onData: () => {
           throw new Error('Oversized frame was accepted');
         },
@@ -204,14 +189,14 @@ describe('portable canonical TCP transport', () => {
           error = reason;
         },
       });
-      connection.socket.write('request');
+      connection.socket.write(FrameParser.frame(pack({ cmd: 'Ping', reqId: 'ov1' })));
       await closed;
       expect(error?.message).toBe('Frame too large: 67108865 bytes exceeds maximum 67108864');
     } finally {
       connection?.socket.end();
-      for (const socket of sockets) socket.destroy();
-      server.close();
-      await once(server, 'close');
+      proxy.stop();
+      server.stop();
+      qm.shutdown();
     }
   });
 });

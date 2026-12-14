@@ -1,24 +1,46 @@
 import { afterEach, describe, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { shutdownManager } from '../src/client/manager';
 import { Engine, Workflow } from '../src/client/workflow';
-import { executeWorkflowNode } from '../src/client/workflow/executorNodes';
 import { executeDoUntil, executeForEach } from '../src/client/workflow/loops';
 import { executeStepWithRetry, runWithTimeout } from '../src/client/workflow/runner';
+import { WorkflowStore } from '../src/client/workflow/store';
 import type {
   Execution,
   ForEachDefinition,
   LoopDefinition,
   StepContext,
   StepDefinition,
-  WorkflowNode,
 } from '../src/client/workflow/types';
 import { waitForWorkflowState } from './workflowTestUtils';
 
 let engine: Engine | undefined;
+const stores: WorkflowStore[] = [];
+const tempDirs: string[] = [];
 
 afterEach(async () => {
   await engine?.close(true);
   engine = undefined;
+  while (stores.length > 0) stores.pop()?.close();
+  shutdownManager();
+  while (tempDirs.length > 0) rmSync(tempDirs.pop()!, { recursive: true, force: true });
 });
+
+function createTempDbPath(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), `bq-wf-safety-${prefix}-`));
+  tempDirs.push(dir);
+  return join(dir, 'wf.db');
+}
+
+function createPersistedExecution(id: string): { store: WorkflowStore; execution: Execution } {
+  const store = new WorkflowStore(createTempDbPath(id));
+  stores.push(store);
+  const execution = runningExecution(id);
+  store.save(execution);
+  return { store, execution };
+}
 
 describe('workflow production safety invariants', () => {
   test.each(['__charge', 'sub:charge', '__proto__'])(
@@ -161,30 +183,60 @@ describe('workflow production safety invariants', () => {
   }, 15_000);
 
   test('branch selection is journaled and not re-evaluated on node re-entry', async () => {
+    const dataPath = createTempDbPath('branch-journal');
     let conditionCalls = 0;
-    const workflow = new Workflow('branch-journal')
-      .branch(() => {
-        conditionCalls++;
-        return conditionCalls === 1 ? 'first' : 'second';
-      })
-      .path('first', (path) => path.step('first-step', () => 'first', { retry: 1 }))
-      .path('second', (path) => path.step('second-step', () => 'second', { retry: 1 }));
-    const node = workflow.nodes[0] as WorkflowNode;
-    const execution = runningExecution('branch-journal');
-    const deps = nodeExecutionDeps();
+    let enteredSecondStep!: () => void;
+    const secondStepEntered = new Promise<void>((resolve) => {
+      enteredSecondStep = resolve;
+    });
 
-    await executeWorkflowNode(deps, execution, node, 0, workflow);
-    await executeWorkflowNode(deps, execution, node, 0, workflow);
+    const makeWorkflow = (interruptSecondStep: boolean) =>
+      new Workflow('branch-journal')
+        .branch(() => {
+          conditionCalls++;
+          return conditionCalls === 1 ? 'first' : 'second';
+        })
+        .path('first', (path) =>
+          path
+            .step('first-step', () => 'first', { retry: 1 })
+            .step(
+              'second-in-first',
+              async () => {
+                if (interruptSecondStep) {
+                  enteredSecondStep();
+                  await new Promise(() => {});
+                }
+                return 'finished';
+              },
+              { retry: 2 }
+            )
+        )
+        .path('second', (path) => path.step('second-step', () => 'second', { retry: 1 }));
 
+    shutdownManager();
+    const firstEngine = new Engine({ embedded: true, dataPath });
+    firstEngine.register(makeWorkflow(true));
+    const run = await firstEngine.start('branch-journal', {});
+    await secondStepEntered;
+    await firstEngine.close(true);
+    shutdownManager();
+
+    engine = new Engine({ embedded: true, dataPath });
+    engine.register(makeWorkflow(false));
+    await engine.recover();
+    const execution = await waitForWorkflowState(engine, run.id, 'completed', 5_000);
+
+    expect(execution?.state).toBe('completed');
     expect(conditionCalls).toBe(1);
-    expect(execution.steps['first-step']?.result).toBe('first');
-    expect(execution.steps['second-step']).toBeUndefined();
-  });
+    expect(execution?.steps['first-step']?.result).toBe('first');
+    expect(execution?.steps['second-in-first']?.result).toBe('finished');
+    expect(execution?.steps['second-step']).toBeUndefined();
+  }, 15_000);
 
   test('forEach item extraction is journaled across node re-entry', async () => {
     let extractorCalls = 0;
     let handlerCalls = 0;
-    const execution = runningExecution('foreach-journal');
+    const { store, execution } = createPersistedExecution('foreach-journal');
     const definition: ForEachDefinition = {
       items: () => {
         extractorCalls++;
@@ -202,8 +254,9 @@ describe('workflow production safety invariants', () => {
       maxIterations: 10,
     };
 
-    await executeForEach(definition, execution, null, () => undefined);
-    await executeForEach(definition, execution, null, () => undefined);
+    await executeForEach(definition, execution, null, (exec) => store.update(exec));
+    const persisted = store.get(execution.id)!;
+    await executeForEach(definition, persisted, null, (exec) => store.update(exec));
 
     expect(extractorCalls).toBe(1);
     expect(handlerCalls).toBe(2);
@@ -212,7 +265,7 @@ describe('workflow production safety invariants', () => {
   test('loop conditions are journaled across node re-entry', async () => {
     let conditionCalls = 0;
     let handlerCalls = 0;
-    const execution = runningExecution('loop-journal');
+    const { store, execution } = createPersistedExecution('loop-journal');
     const definition: LoopDefinition = {
       condition: () => {
         conditionCalls++;
@@ -232,8 +285,9 @@ describe('workflow production safety invariants', () => {
       maxIterations: 10,
     };
 
-    await executeDoUntil(definition, execution, null, () => undefined);
-    await executeDoUntil(definition, execution, null, () => undefined);
+    await executeDoUntil(definition, execution, null, (exec) => store.update(exec));
+    const persisted = store.get(execution.id)!;
+    await executeDoUntil(definition, persisted, null, (exec) => store.update(exec));
 
     expect(conditionCalls).toBe(1);
     expect(handlerCalls).toBe(1);
@@ -241,8 +295,7 @@ describe('workflow production safety invariants', () => {
 
   test('retry budget is cumulative across re-entry', async () => {
     let calls = 0;
-    const execution = runningExecution('retry-reentry');
-    const context = stepContext(execution);
+    const { store, execution } = createPersistedExecution('retry-reentry');
     const definition: StepDefinition = {
       name: 'charge',
       handler: async () => {
@@ -254,14 +307,15 @@ describe('workflow production safety invariants', () => {
     };
 
     for (let entry = 0; entry < 2; entry++) {
-      await executeStepWithRetry(definition, context, execution, {
+      const current = store.get(execution.id)!;
+      await executeStepWithRetry(definition, stepContext(current), current, {
         emitter: null,
-        updateFn: () => undefined,
+        updateFn: (exec) => store.update(exec),
       }).catch(() => undefined);
     }
 
     expect(calls).toBe(1);
-    expect(execution.steps.charge?.attempts).toBe(1);
+    expect(store.get(execution.id)?.steps.charge?.attempts).toBe(1);
   });
 
   test('step timeouts above the platform timer ceiling do not fire immediately', async () => {
@@ -285,7 +339,7 @@ describe('workflow production safety invariants', () => {
   });
 
   test('a timed-out step aborts cooperative handler work', async () => {
-    const execution = runningExecution('cooperative-timeout');
+    const { store, execution } = createPersistedExecution('cooperative-timeout');
     let observedSignal: AbortSignal | undefined;
     const definition: StepDefinition = {
       name: 'bounded-side-effect',
@@ -303,7 +357,7 @@ describe('workflow production safety invariants', () => {
     await expect(
       executeStepWithRetry(definition, stepContext(execution), execution, {
         emitter: null,
-        updateFn: () => undefined,
+        updateFn: (exec) => store.update(exec),
       })
     ).rejects.toThrow('timed out');
     expect(observedSignal?.aborted).toBe(true);
@@ -332,31 +386,4 @@ function stepContext(execution: Execution): StepContext {
     executionId: execution.id,
     idempotencyKey: 'stable-key',
   };
-}
-
-function nodeExecutionDeps() {
-  return {
-    store: {
-      update() {
-        return undefined;
-      },
-      get() {
-        return null;
-      },
-    },
-    emitter: null,
-    updateFn() {
-      return undefined;
-    },
-    async advance() {
-      return undefined;
-    },
-    async start() {
-      throw new Error('not used');
-    },
-    assertActive() {
-      return undefined;
-    },
-    waitFor: {},
-  } as never;
 }

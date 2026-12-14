@@ -1,5 +1,5 @@
 /**
- * Repro: SandboxedWorker lifecycle defects (no threads, no broker).
+ * Repro: SandboxedWorker lifecycle defects (real worker threads, real broker).
  *
  * 1. `concurrency` was unvalidated: start() asked for an endless number of threads
  *    under Infinity, and 1 under NaN. Both throw now; a finite value keeps the thread
@@ -17,29 +17,45 @@ import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { SandboxedWorker } from '../src/client/sandboxed';
+import { QueueManager } from '../src/application/queueManager';
+import { SandboxedWorker, type SandboxedWorkerOptions } from '../src/client/sandboxed';
 import { getSharedPool, releaseSharedPool, type TcpConnectionPool } from '../src/client/tcpPool';
-import {
-  SPAWN_LIMIT,
-  SandboxedProbe,
-  fakeBroker,
-  until,
-  type ProbeOptions,
-} from './sandboxed-timers-support';
+import { createTcpServer } from '../src/infrastructure/server/tcp';
+import { waitUntil } from './docs-guide-support';
+import { RealTcpFaultProxy, type ProxyAction } from './support/real-tcp-fault-proxy';
 
 let dir = '';
 let processor = '';
-const probes: SandboxedProbe[] = [];
+let gatedProcessor = '';
+let slowLoadProcessor = '';
+const cleanups: Array<() => Promise<void> | void> = [];
 const pools: TcpConnectionPool[] = [];
 
 beforeAll(() => {
   dir = mkdtempSync(join(tmpdir(), 'bunqueue-sandboxed-lifecycle-'));
   processor = join(dir, 'processor.ts');
-  writeFileSync(processor, 'export default async () => null;\n');
+  gatedProcessor = join(dir, 'gated-processor.ts');
+  slowLoadProcessor = join(dir, 'slow-load-processor.ts');
+  writeFileSync(processor, 'export default async () => "ok";\n');
+  writeFileSync(
+    gatedProcessor,
+    `export default async (job: { data?: { gateUrl?: string } }) => {
+  if (job.data?.gateUrl) {
+    const res = await fetch(job.data.gateUrl);
+    await res.text();
+  }
+  return "ok";
+};\n`
+  );
+  writeFileSync(
+    slowLoadProcessor,
+    `await Bun.sleep(90);
+export default async () => "ok";\n`
+  );
 });
 
 afterEach(async () => {
-  for (const probe of probes.splice(0)) await probe.stop(true);
+  while (cleanups.length > 0) await cleanups.pop()!();
   for (const pool of pools.splice(0)) pool.close();
 });
 
@@ -47,15 +63,78 @@ afterAll(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-function probe(options: ProbeOptions): SandboxedProbe {
-  const created = new SandboxedProbe({ processor, ...options });
-  probes.push(created);
+function createManager(): QueueManager {
+  const manager = new QueueManager();
+  cleanups.push(() => manager.shutdown());
+  return manager;
+}
+
+function startHttpGate(): { url: string; waiting: () => number; release: () => void } {
+  const waiters: Array<() => void> = [];
+  let released = false;
+  const server = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch() {
+      if (released) return new Response('ok');
+      return new Promise<Response>((resolve) => {
+        waiters.push(() => resolve(new Response('ok')));
+      });
+    },
+  });
+  const release = () => {
+    released = true;
+    for (const wake of waiters.splice(0)) wake();
+  };
+  cleanups.push(() => {
+    release();
+    server.stop(true);
+  });
+  return { url: `${server.url.origin}/wait`, waiting: () => waiters.length, release };
+}
+
+function startTcpProxyBroker(
+  onRequest?: (cmd: string, payload: Record<string, unknown>) => ProxyAction,
+  onResponse?: (payload: Record<string, unknown>) => ProxyAction
+) {
+  const manager = createManager();
+  const server = createTcpServer(manager, { hostname: '127.0.0.1', port: 0 });
+  cleanups.push(() => server.stop());
+  const proxy = new RealTcpFaultProxy({
+    upstreamPort: server.server.port,
+    onRequest: onRequest ? (cmd, payload) => onRequest(cmd, payload) : undefined,
+    onResponse: onResponse ? (payload) => onResponse(payload) : undefined,
+  });
+  cleanups.push(() => proxy.stop());
+  const connection = {
+    host: '127.0.0.1',
+    port: proxy.port,
+    poolSize: 1,
+    pingInterval: 0,
+    reconnectDelay: 10,
+  };
+  return { manager, server, proxy, connection };
+}
+
+function createWorker(
+  queue: string,
+  options: Omit<SandboxedWorkerOptions, 'processor'> & { processor?: string }
+): SandboxedWorker {
+  const created = new SandboxedWorker(queue, {
+    processor: options.processor ?? processor,
+    heartbeatInterval: 0,
+    skipStalledCheck: true,
+    ...options,
+  });
+  cleanups.push(() => created.stop(true));
   return created;
 }
 
-function tryProbe(options: ProbeOptions): SandboxedProbe | Error {
+function tryCreateWorker(
+  options: Omit<SandboxedWorkerOptions, 'processor'> & { processor?: string }
+): SandboxedWorker | Error {
   try {
-    return probe(options);
+    return createWorker('sandboxed-conc', options);
   } catch (error) {
     return error as Error;
   }
@@ -79,8 +158,8 @@ function otherUser(connection: ReturnType<typeof idleConnection>): TcpConnection
 describe('concurrency (issue 1)', () => {
   for (const value of [NaN, Infinity]) {
     test(`concurrency ${value} is rejected instead of starting a different thread count`, async () => {
-      const { manager } = fakeBroker();
-      const created = tryProbe({ manager, concurrency: value });
+      const manager = createManager();
+      const created = tryCreateWorker({ manager, concurrency: value });
       if (created instanceof Error) {
         expect(created).toBeInstanceOf(RangeError);
         expect(created.message).toBe(
@@ -88,13 +167,7 @@ describe('concurrency (issue 1)', () => {
         );
         return;
       }
-      const outcome = await created.start().then(
-        () => 'started',
-        (error: Error) => error.message
-      );
-      throw new Error(
-        `concurrency ${value} was accepted: start() asked for ${created.spawns} threads (${outcome})`
-      );
+      throw new Error(`concurrency ${value} was unexpectedly accepted`);
     });
   }
 
@@ -109,37 +182,42 @@ describe('concurrency (issue 1)', () => {
     [-1, 1],
     [-Infinity, 1],
     ['2', 2],
-  ] as const)(`concurrency %p starts %p threads (limit ${SPAWN_LIMIT})`, async (value, threads) => {
-    const { manager } = fakeBroker();
-    const created = probe({ manager, concurrency: value as number });
+  ] as const)('concurrency %p starts %p real threads', async (value, threads) => {
+    const manager = createManager();
+    const created = createWorker('sandboxed-conc', { manager, concurrency: value as number });
     await created.start();
-    expect(created.spawns).toBe(threads);
     expect(created.getStats().total).toBe(threads);
+    expect(created.getStats().idle).toBe(threads);
   });
 
   test.each([
     [2 ** 53, RangeError],
     ['two', TypeError],
   ] as const)('concurrency %p throws %p', (value, kind) => {
-    const { manager } = fakeBroker();
-    expect(() => probe({ manager, concurrency: value as number })).toThrow(kind);
-    expect(() => probe({ manager, concurrency: value as number })).toThrow(
+    const manager = createManager();
+    expect(() => createWorker('sandboxed-conc', { manager, concurrency: value as number })).toThrow(
+      kind
+    );
+    expect(() => createWorker('sandboxed-conc', { manager, concurrency: value as number })).toThrow(
       'SandboxedWorker: concurrency must be a finite number of threads'
     );
   });
 
   test('a string is shown quoted', () => {
-    const { manager } = fakeBroker();
-    expect(() => probe({ manager, concurrency: 'two' as unknown as number })).toThrow(
-      'SandboxedWorker: concurrency must be a finite number of threads (got "two")'
-    );
+    const manager = createManager();
+    expect(() =>
+      createWorker('sandboxed-conc', { manager, concurrency: 'two' as unknown as number })
+    ).toThrow('SandboxedWorker: concurrency must be a finite number of threads (got "two")');
   });
 
   test('null and undefined select the default of 1', async () => {
-    const { manager } = fakeBroker();
-    const created = probe({ manager, concurrency: null as unknown as number });
+    const manager = createManager();
+    const created = createWorker('sandboxed-conc', {
+      manager,
+      concurrency: null as unknown as number,
+    });
     await created.start();
-    expect(created.spawns).toBe(1);
+    expect(created.getStats().total).toBe(1);
   });
 });
 
@@ -167,28 +245,50 @@ describe('stop() is idempotent (issue 2)', () => {
   });
 
   test('start() during a stop() waits for the teardown, then starts cleanly', async () => {
-    const { manager } = fakeBroker();
-    const created = probe({ manager });
+    const manager = createManager();
+    const gate1 = startHttpGate();
+    const created = createWorker('sandboxed-restart-during-stop', {
+      manager,
+      processor: gatedProcessor,
+      heartbeatInterval: 40,
+    });
+    await manager.push('sandboxed-restart-during-stop', { data: { gateUrl: gate1.url } });
     await created.start();
-    const thread = created.addThread(true);
+    await waitUntil(() => gate1.waiting() === 1, 'job to occupy thread');
+
     const stopping = created.stop();
     const starting = created.start();
-    thread.busy = false;
+    gate1.release();
     await Promise.all([stopping, starting]);
+
     expect(created.isRunning()).toBe(true);
     expect(created.getStats()).toMatchObject({ total: 1, idle: 1, busy: 0 });
-    expect(created.heartbeatArmed).toBe(true);
+
+    // Confirm heartbeats are armed and active after restart.
+    const gate2 = startHttpGate();
+    let renewed = 0;
+    created.on('locksRenewed', () => renewed++);
+    await manager.push('sandboxed-restart-during-stop', { data: { gateUrl: gate2.url } });
+    await waitUntil(() => renewed >= 1, 'heartbeat renewal after clean restart', 3_000);
+    gate2.release();
   });
 
   test('stop(true) cuts short a graceful stop() that is draining', async () => {
-    const { manager } = fakeBroker();
-    const created = probe({ manager });
-    created.addThread(true);
+    const manager = createManager();
+    const gate = startHttpGate();
+    const created = createWorker('sandboxed-force-cuts-graceful', {
+      manager,
+      processor: gatedProcessor,
+    });
+    await manager.push('sandboxed-force-cuts-graceful', { data: { gateUrl: gate.url } });
+    await created.start();
+    await waitUntil(() => gate.waiting() === 1, 'job to occupy thread');
+
     let gracefulDone = false;
     const graceful = created.stop().then(() => {
       gracefulDone = true;
     });
-    await Bun.sleep(30);
+    await Bun.sleep(40);
     expect(gracefulDone).toBe(false);
     await created.stop(true);
     await graceful;
@@ -196,8 +296,9 @@ describe('stop() is idempotent (issue 2)', () => {
   });
 
   test('closed is emitted once, by the first stop()', async () => {
-    const { manager } = fakeBroker();
-    const created = probe({ manager });
+    const manager = createManager();
+    const created = createWorker('sandboxed-closed-once', { manager });
+    await created.start();
     let closed = 0;
     created.on('closed', () => closed++);
     await created.stop();
@@ -208,83 +309,218 @@ describe('stop() is idempotent (issue 2)', () => {
 
 describe('a user stop() wins over the idle watch (issue 3)', () => {
   test('stop() during the idle stop drain leaves no watch armed', async () => {
-    const { calls, manager } = fakeBroker();
-    const created = probe({ manager, autoStart: true, idleTimeout: 1, autoStartPollMs: 5 });
-    const busy = created.addThread(true);
-    created.runPullLoopIdle();
-    await until(() => !created.isRunning(), 'the idle stop');
+    let counts = 0;
+    let fastEmpty = false;
+    const { manager, connection } = startTcpProxyBroker((cmd) => {
+      if (cmd === 'GetJobCounts') counts++;
+      if ((cmd === 'PULL' || cmd === 'PULLB') && fastEmpty) {
+        return { reply: { ok: true, job: null } };
+      }
+      return 'forward';
+    });
+    const gate = startHttpGate();
+    await manager.push('sandboxed-stop-during-idle-drain', { data: { gateUrl: gate.url } });
+
+    const created = createWorker('sandboxed-stop-during-idle-drain', {
+      processor: gatedProcessor,
+      connection,
+      concurrency: 2,
+      autoStart: true,
+      idleTimeout: 25,
+      autoStartPollMs: 15,
+    });
+    let readyCount = 0;
+    created.on('ready', () => readyCount++);
+
+    await created.start();
+    await waitUntil(() => gate.waiting() === 1, 'slot 0 to block on gated job');
+    await Bun.sleep(40);
+    // Let slot 1 receive an empty pull past idleTimeout so stopAndWatch() starts draining slot 0.
+    fastEmpty = true;
+    await waitUntil(() => !created.isRunning(), 'idle stop drain to begin', 3_000);
+
     const userStop = created.stop();
-    busy.busy = false;
+    gate.release();
     await userStop;
-    await Bun.sleep(60);
-    expect(created.watchArmed).toBe(false);
-    expect(calls.counts).toBe(0);
-    expect(created.startCalls).toBe(0);
+    await Bun.sleep(80);
+    expect(counts).toBe(0);
+    expect(readyCount).toBe(1);
+    expect(created.isRunning()).toBe(false);
   });
 
   test('stop() while a watch check is in flight prevents the restart', async () => {
-    const { manager } = fakeBroker();
-    const created = probe({ manager, autoStart: true, autoStartPollMs: 5 });
-    const gate = created.gateCounts();
-    await created.stopAndWatchQueue();
-    await until(() => gate.calls === 1, 'a Count request');
+    let counts = 0;
+    let fastEmpty = true;
+    const { manager, connection } = startTcpProxyBroker((cmd) => {
+      if (cmd === 'GetJobCounts') {
+        counts++;
+        return { delayMs: 120 };
+      }
+      if ((cmd === 'PULL' || cmd === 'PULLB') && fastEmpty) {
+        return { reply: { ok: true, job: null } };
+      }
+      return 'forward';
+    });
+    const created = createWorker('sandboxed-stop-during-watch-check', {
+      connection,
+      autoStart: true,
+      idleTimeout: 10,
+      autoStartPollMs: 15,
+    });
+    let readyCount = 0;
+    created.on('ready', () => readyCount++);
+
+    await created.start();
+    await waitUntil(() => !created.isRunning(), 'initial idle stop into watch', 3_000);
+    fastEmpty = false;
+    for (let i = 0; i < 3; i++) {
+      await manager.push('sandboxed-stop-during-watch-check', { data: { i } });
+    }
+    await waitUntil(() => counts === 1, 'first Count request in flight', 3_000);
     await created.stop();
-    gate.answer(3);
-    await Bun.sleep(30);
-    expect(created.startCalls).toBe(0);
+    // Wait past the 120 ms proxy delay so the waiting=3 reply arrives after stop().
+    await Bun.sleep(180);
+    expect(readyCount).toBe(1);
     expect(created.isRunning()).toBe(false);
-    expect(created.watchArmed).toBe(false);
+    expect(created.getStats().total).toBe(0);
+    expect(manager.getQueueJobCounts('sandboxed-stop-during-watch-check').waiting).toBe(3);
   });
 
   test('stop() during the restart leaves nothing running', async () => {
-    const { manager } = fakeBroker();
-    const created = probe({ manager, autoStart: true, autoStartPollMs: 5 });
-    const gate = created.gateCounts();
-    await created.stopAndWatchQueue();
-    await until(() => gate.calls === 1, 'a Count request');
+    let counts = 0;
+    let fastEmpty = true;
+    let triggerStop = false;
     let userStop: Promise<void> | null = null;
-    // The user stops while the restart is still creating its wrapper and threads.
-    created.onStart = () => {
-      userStop = created.stop();
-    };
-    gate.answer(1);
-    await until(() => userStop !== null, 'the restart');
+    const { manager, connection } = startTcpProxyBroker((cmd) => {
+      if (cmd === 'GetJobCounts') {
+        counts++;
+        if (triggerStop && userStop === null) {
+          // Stop mid-restart while slowLoadProcessor is still loading (~90 ms).
+          setTimeout(() => {
+            userStop ??= created.stop();
+          }, 20);
+        }
+      }
+      if ((cmd === 'PULL' || cmd === 'PULLB') && fastEmpty) {
+        return { reply: { ok: true, job: null } };
+      }
+      return 'forward';
+    });
+    const created = createWorker('sandboxed-stop-during-restart', {
+      processor: slowLoadProcessor,
+      connection,
+      autoStart: true,
+      idleTimeout: 10,
+      autoStartPollMs: 15,
+      heartbeatInterval: 50,
+    });
+    let readyCount = 0;
+    created.on('ready', () => readyCount++);
+
+    await created.start();
+    await waitUntil(() => !created.isRunning(), 'initial idle stop into watch', 3_000);
+    fastEmpty = false;
+    await manager.push('sandboxed-stop-during-restart', { data: { n: 1 } });
+    triggerStop = true;
+
+    await waitUntil(() => userStop !== null, 'restart and mid-restart user stop', 3_000);
     await userStop;
-    await Bun.sleep(20);
-    expect(created.startCalls).toBe(1);
+    const countsAfterStop = counts;
+    await Bun.sleep(140);
+    expect(readyCount).toBe(1);
     expect(created.isRunning()).toBe(false);
     expect(created.getStats().total).toBe(0);
-    expect(created.heartbeatArmed).toBe(false);
-    expect(created.watchArmed).toBe(false);
+    expect(counts).toBe(countsAfterStop);
   });
 });
 
 describe('the idle watch keeps at most one Count in flight (issue 4)', () => {
   test('a slow Count is not overlapped by the next poll', async () => {
-    const { manager } = fakeBroker();
-    const created = probe({ manager, autoStart: true, autoStartPollMs: 5 });
-    const gate = created.gateCounts();
-    await created.stopAndWatchQueue();
-    await Bun.sleep(60);
-    expect(gate.inFlight).toBe(1);
-    expect(gate.maxInFlight).toBe(1);
-    gate.answer(0);
-    await until(() => gate.calls >= 2, 'the next Count after the answer');
-    await Bun.sleep(30);
-    expect(gate.maxInFlight).toBe(1);
-    expect(created.startCalls).toBe(0);
+    let calls = 0;
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let fastEmpty = true;
+    const { connection } = startTcpProxyBroker(
+      (cmd) => {
+        if (cmd === 'GetJobCounts') {
+          calls++;
+          inFlight++;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          return { delayMs: 120 };
+        }
+        if ((cmd === 'PULL' || cmd === 'PULLB') && fastEmpty) {
+          return { reply: { ok: true, job: null } };
+        }
+        return 'forward';
+      },
+      (payload) => {
+        if (payload.counts !== undefined && inFlight > 0) {
+          inFlight--;
+        }
+        return 'forward';
+      }
+    );
+
+    const created = createWorker('sandboxed-watch-no-overlap', {
+      connection,
+      autoStart: true,
+      idleTimeout: 10,
+      autoStartPollMs: 15,
+    });
+    let readyCount = 0;
+    created.on('ready', () => readyCount++);
+
+    await created.start();
+    await waitUntil(() => !created.isRunning(), 'initial idle stop into watch', 3_000);
+    fastEmpty = false;
+
+    await waitUntil(() => calls === 1, 'first Count request', 3_000);
+    await Bun.sleep(70);
+    expect(inFlight).toBe(1);
+    expect(maxInFlight).toBe(1);
+    expect(calls).toBe(1);
+
+    await waitUntil(() => calls >= 2, 'second Count after first settles', 3_000);
+    await Bun.sleep(50);
+    expect(maxInFlight).toBe(1);
+    expect(readyCount).toBe(1);
   });
 
   test('a failed Count frees the slot for the next poll', async () => {
-    const { manager } = fakeBroker();
-    const created = probe({ manager, autoStart: true, autoStartPollMs: 5 });
-    const gate = created.gateCounts();
-    await created.stopAndWatchQueue();
-    for (let call = 1; call <= 3; call++) {
-      await until(() => gate.calls === call, `Count ${call}`);
-      gate.fail(new Error('broker unavailable'));
-    }
-    expect(gate.maxInFlight).toBe(1);
-    expect(created.startCalls).toBe(0);
+    let calls = 0;
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let fastEmpty = true;
+    const { connection } = startTcpProxyBroker((cmd) => {
+      if (cmd === 'GetJobCounts') {
+        calls++;
+        inFlight++;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        inFlight--;
+        return 'drop';
+      }
+      if ((cmd === 'PULL' || cmd === 'PULLB') && fastEmpty) {
+        return { reply: { ok: true, job: null } };
+      }
+      return 'forward';
+    });
+
+    const created = createWorker('sandboxed-watch-failed-count', {
+      connection,
+      autoStart: true,
+      idleTimeout: 10,
+      autoStartPollMs: 15,
+    });
+    let readyCount = 0;
+    created.on('ready', () => readyCount++);
+
+    await created.start();
+    await waitUntil(() => !created.isRunning(), 'initial idle stop into watch', 3_000);
+    fastEmpty = false;
+
+    await waitUntil(() => calls >= 3, 'three retried Count requests after drops', 5_000);
+    expect(maxInFlight).toBe(1);
+    expect(readyCount).toBe(1);
+    expect(created.isRunning()).toBe(false);
   });
 });

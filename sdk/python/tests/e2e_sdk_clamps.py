@@ -9,10 +9,11 @@ and any other non-number raises TypeError naming the option.
 from __future__ import annotations
 
 import math
-from typing import Any, Dict, List
+from typing import Any
 
 from e2e_durations import INF, NAN
-from harness import Server, test
+from harness import Server, test, unique_name
+from tests.real_tcp_proxy import RealTcpProxy
 
 from bunqueue import Queue, Worker
 
@@ -82,22 +83,29 @@ def clamps_heartbeat_follows_rule_4(server: Server) -> None:
 
 @test
 def clamps_wait_for_job_ttl_follows_rule_4(server: Server) -> None:
-    sent: List[Dict[str, Any]] = []
-    with Queue("clamps-wait", port=server.port) as queue:
+    with RealTcpProxy(server.port) as proxy:
+        with Queue(unique_name("clamps-wait"), host="127.0.0.1", port=proxy.port) as queue:
+            try:
+                job = queue.add("t", {"v": 1})
+                pulled = queue.connection.call(
+                    {"cmd": "PULL", "queue": queue.name, "owner": "clamps", "timeout": 1000}
+                )
+                assert pulled.get("job"), pulled
+                queue.move_job_to_completed(job.id, "done", token=pulled.get("token"))
 
-        def fake_call(command: Dict[str, Any], timeout: Any = None) -> Dict[str, Any]:
-            sent.append(command)
-            return {"ok": True, "completed": True, "result": "done"}
-
-        queue.connection.call = fake_call  # type: ignore[method-assign]
-        cases = [(NAN, 0), (None, 30000), (INF, 600000), (-INF, 0), (-5, 0),
-                 (700_000, 600000), (1500, 1500), (False, 0), (True, 1)]
-        for given, expected in cases:
-            sent.clear()
-            assert queue.wait_for_job("job-1", given) == "done"
-            timeout = sent[0]["timeout"]
-            assert _same(timeout, expected) and not math.isnan(timeout), (given, timeout)
-        for bad in ("100", [1]):
-            sent.clear()
-            _expect_type_error(lambda: queue.wait_for_job("job-1", bad), f"ttl={bad!r}")
-            assert not sent, f"ttl={bad!r} reached the wire"
+                cases = [(NAN, 0), (None, 30000), (INF, 600000), (-INF, 0), (-5, 0),
+                         (700_000, 600000), (1500, 1500), (False, 0), (True, 1)]
+                for given, expected in cases:
+                    before = len(proxy.commands)
+                    assert queue.wait_for_job(job.id, given) == "done"
+                    wait_cmds = [c for c in proxy.commands[before:] if c.get("cmd") == "WaitJob"]
+                    assert len(wait_cmds) == 1, (given, wait_cmds)
+                    timeout = wait_cmds[0]["timeout"]
+                    assert _same(timeout, expected) and not math.isnan(timeout), (given, timeout)
+                for bad in ("100", [1]):
+                    before = len(proxy.commands)
+                    _expect_type_error(lambda b=bad: queue.wait_for_job(job.id, b), f"ttl={bad!r}")
+                    wait_cmds = [c for c in proxy.commands[before:] if c.get("cmd") == "WaitJob"]
+                    assert not wait_cmds, f"ttl={bad!r} reached the wire"
+            finally:
+                queue.obliterate()

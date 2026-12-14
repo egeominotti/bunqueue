@@ -15,6 +15,7 @@ import { Worker } from '../src/client/worker/worker';
 import { AckBatcher } from '../src/client/worker/ackBatcher';
 import { getRateLimiter, stopRateLimiter } from '../src/infrastructure/server/rateLimiter';
 import { createTcpServer, type TcpServer } from '../src/infrastructure/server/tcp';
+import { RealTcpFaultProxy } from './support/real-tcp-fault-proxy';
 
 let manager: QueueManager | null = null;
 let server: TcpServer | null = null;
@@ -169,49 +170,77 @@ describe('K8s Bug 2: pool warming, settlement rate-limit exemption, and AckBatch
   }, 15_000);
 
   test('2D: AckBatcher retries transient outages beyond 4 attempts and fails fast on permanent errors', async () => {
-    // Transient outage lasting 5 attempts (simulating K8s PostgreSQL/broker failover) succeeds with defaults.
+    manager = new QueueManager();
+    server = createTcpServer(manager, { hostname: '127.0.0.1', port: 0 });
     let transientAttempts = 0;
-    const transientBatcher = new AckBatcher({
-      batchSize: 1,
-      interval: 10,
-      embedded: false,
-      retryDelayMs: 5,
-    });
-    transientBatcher.setTcp({
-      send: async () => {
-        transientAttempts++;
-        if (transientAttempts <= 5) return { ok: false, error: 'Internal server error' };
-        return { ok: true };
-      },
-    });
-    try {
-      expect(await transientBatcher.queue('j-transient', { ok: true }, 'tok')).toBe(true);
-      expect(transientAttempts).toBe(6);
-    } finally {
-      transientBatcher.stop();
-    }
-
-    // Permanent ownership/not-found error fails immediately without wasting retries.
     let permanentAttempts = 0;
-    const permBatcher = new AckBatcher({
-      batchSize: 1,
-      interval: 10,
-      embedded: false,
-      retryDelayMs: 50,
-    });
-    permBatcher.setTcp({
-      send: async () => {
-        permanentAttempts++;
-        return { ok: false, error: 'Job not found' };
+    let injectTransient = true;
+    const proxy = new RealTcpFaultProxy({
+      upstreamPort: server.server.port,
+      onRequest(cmd) {
+        if (cmd === 'ACKB') {
+          if (injectTransient) {
+            transientAttempts++;
+            if (transientAttempts <= 5) {
+              return { reply: { ok: false, error: 'Internal server error' } };
+            }
+          } else {
+            permanentAttempts++;
+          }
+        }
+        return 'forward';
       },
     });
+    const pool = new TcpConnectionPool({
+      host: '127.0.0.1',
+      port: proxy.port,
+      poolSize: 1,
+      pingInterval: 0,
+    });
+
     try {
-      await expect(permBatcher.queue('j-perm', { ok: true }, 'tok')).rejects.toThrow(
-        'Job not found'
-      );
-      expect(permanentAttempts).toBe(1);
+      await pool.connect();
+
+      // Transient outage lasting 5 attempts (simulating K8s PostgreSQL/broker failover) succeeds with defaults.
+      await manager.push('k8s-2d', { data: { ok: true } });
+      const pulled = await manager.pullWithLock('k8s-2d', 'w-2d', 0, 30_000);
+      const transientBatcher = new AckBatcher({
+        batchSize: 1,
+        interval: 10,
+        embedded: false,
+        retryDelayMs: 5,
+      });
+      transientBatcher.setTcp(pool);
+      try {
+        expect(
+          await transientBatcher.queue(String(pulled.job!.id), { ok: true }, pulled.token!)
+        ).toBe(true);
+        expect(transientAttempts).toBe(6);
+        expect(await manager.getJobState(pulled.job!.id)).toBe('completed');
+      } finally {
+        transientBatcher.stop();
+      }
+
+      // Permanent ownership/not-found error from real broker fails immediately without wasting retries.
+      injectTransient = false;
+      const permBatcher = new AckBatcher({
+        batchSize: 1,
+        interval: 10,
+        embedded: false,
+        retryDelayMs: 50,
+      });
+      permBatcher.setTcp(pool);
+      try {
+        await expect(permBatcher.queue('j-perm-missing', { ok: true }, 'tok')).rejects.toThrow(
+          'Job not found'
+        );
+        expect(permanentAttempts).toBe(1);
+      } finally {
+        permBatcher.stop();
+      }
     } finally {
-      permBatcher.stop();
+      pool.close();
+      proxy.stop();
     }
   });
 
@@ -273,20 +302,33 @@ describe('K8s Bug 2: pool warming, settlement rate-limit exemption, and AckBatch
       pool.close();
     }
 
-    // Connection-level auth error must NOT split into N single-ACK retries.
-    let sentCommands: string[] = [];
+    // Connection-level auth error from a real token-protected broker must NOT split into N single-ACK retries.
+    const authServer = createTcpServer(manager, {
+      hostname: '127.0.0.1',
+      port: 0,
+      authTokens: ['secret-token'],
+    });
+    const sentCommands: string[] = [];
+    const authProxy = new RealTcpFaultProxy({
+      upstreamPort: authServer.server.port,
+      onRequest(cmd) {
+        sentCommands.push(cmd);
+        return 'forward';
+      },
+    });
+    const unauthPool = new TcpConnectionPool({
+      host: '127.0.0.1',
+      port: authProxy.port,
+      poolSize: 1,
+      pingInterval: 0,
+    });
     const authBatcher = new AckBatcher({
       batchSize: 3,
       interval: 50,
       embedded: false,
       retryDelayMs: 5,
     });
-    authBatcher.setTcp({
-      send: async (cmd) => {
-        sentCommands.push(String(cmd.cmd));
-        return { ok: false, error: 'Not authenticated' };
-      },
-    });
+    authBatcher.setTcp(unauthPool);
     try {
       const results = await Promise.allSettled([
         authBatcher.queue('a1', null, 't1'),
@@ -297,6 +339,9 @@ describe('K8s Bug 2: pool warming, settlement rate-limit exemption, and AckBatch
       expect(sentCommands).toEqual(['ACKB']);
     } finally {
       authBatcher.stop();
+      unauthPool.close();
+      authProxy.stop();
+      authServer.stop();
     }
   });
 });

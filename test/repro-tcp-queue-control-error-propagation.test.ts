@@ -8,69 +8,46 @@
  * `queue.pauseAsync()` resolved silently without pausing the queue.
  */
 import { describe, expect, test } from 'bun:test';
-import { createServer, type Socket } from 'node:net';
-import { FrameParser } from '../src/infrastructure/server/protocol';
-import { decodeMessagePack, encodeMessagePack } from '../src/shared/msgpack';
+import { QueueManager } from '../src/application/queueManager';
+import { createTcpServer } from '../src/infrastructure/server/tcp';
 import { Queue } from '../src/client/queue';
+import { RealTcpFaultProxy } from './support/real-tcp-fault-proxy';
 
 const SATURATED = 'PostgreSQL operation queue is saturated';
-
-async function startScriptedBroker(
-  respond: (cmd: Record<string, unknown>) => Record<string, unknown> | null
-) {
-  const sockets = new Set<Socket>();
-  const server = createServer((socket) => {
-    sockets.add(socket);
-    const parser = new FrameParser();
-    socket.on('data', (chunk: Buffer) => {
-      for (const frame of parser.addData(chunk)) {
-        const cmd = decodeMessagePack<Record<string, unknown>>(frame);
-        const reply = respond(cmd);
-        if (reply && !socket.destroyed) {
-          socket.write(FrameParser.frame(encodeMessagePack({ ...reply, reqId: cmd.reqId })));
-        }
-      }
-    });
-    socket.on('close', () => sockets.delete(socket));
-    socket.on('error', () => sockets.delete(socket));
-  });
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const address = server.address();
-  const port = typeof address === 'object' && address ? address.port : 0;
-  return {
-    port,
-    async close() {
-      for (const s of sockets) s.destroy();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-    },
-  };
-}
 
 describe('TCP Queue async control error propagation', () => {
   test('throws on { ok: false, error } across pauseAsync, resumeAsync, drainAsync, obliterateAsync, isPausedAsync, and waitUntilReady', async () => {
     let failControl = true;
-    const broker = await startScriptedBroker((cmd) => {
-      if (cmd.cmd === 'Hello') return { ok: true, protocolVersion: 2 };
-      if (failControl) {
-        if (cmd.cmd === 'Ping') return { ok: false, error: 'Not authenticated' };
-        return { ok: false, error: SATURATED };
-      }
-      switch (cmd.cmd) {
-        case 'Drain':
-          return { ok: true, count: 7 };
-        case 'IsPaused':
-          return { ok: true, paused: true };
-        default:
-          return { ok: true };
-      }
+    const qm = new QueueManager();
+    const server = createTcpServer(qm, { port: 0, hostname: '127.0.0.1' });
+    const proxy = new RealTcpFaultProxy({
+      upstreamPort: server.server.port,
+      onRequest: (cmd) => {
+        if (!failControl) return 'forward';
+        if (cmd === 'Ping') return { reply: { ok: false, error: 'Not authenticated' } };
+        if (
+          cmd === 'Pause' ||
+          cmd === 'Resume' ||
+          cmd === 'Drain' ||
+          cmd === 'Obliterate' ||
+          cmd === 'IsPaused'
+        ) {
+          return { reply: { ok: false, error: SATURATED } };
+        }
+        return 'forward';
+      },
     });
 
     const queue = new Queue('ctrl-err-prop', {
       embedded: false,
-      connection: { host: '127.0.0.1', port: broker.port, poolSize: 1, pingInterval: 0 },
+      connection: { host: '127.0.0.1', port: proxy.port, poolSize: 1, pingInterval: 0 },
     });
 
     try {
+      for (let i = 0; i < 7; i++) {
+        await qm.push('ctrl-err-prop', { data: { i } });
+      }
+
       await expect(queue.pauseAsync()).rejects.toThrow(SATURATED);
       await expect(queue.resumeAsync()).rejects.toThrow(SATURATED);
       await expect(queue.drainAsync()).rejects.toThrow(SATURATED);
@@ -80,14 +57,17 @@ describe('TCP Queue async control error propagation', () => {
 
       failControl = false;
       await expect(queue.pauseAsync()).resolves.toBeUndefined();
+      await expect(queue.isPausedAsync()).resolves.toBe(true);
       await expect(queue.resumeAsync()).resolves.toBeUndefined();
+      await expect(queue.isPausedAsync()).resolves.toBe(false);
       await expect(queue.drainAsync()).resolves.toBe(7);
       await expect(queue.obliterateAsync()).resolves.toBeUndefined();
-      await expect(queue.isPausedAsync()).resolves.toBe(true);
       await expect(queue.waitUntilReady()).resolves.toBeUndefined();
     } finally {
       queue.close();
-      await broker.close();
+      proxy.stop();
+      server.stop();
+      qm.shutdown();
     }
   });
 });

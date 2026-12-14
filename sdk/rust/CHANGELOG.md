@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Zero-mock Rust SDK test suite (`sdk/rust/src/real_test_broker.rs`, `sdk/rust/tests/support/proxy.rs`):** Removed all `spawn_mock_server` / `spawn_ack_server` / inline MsgPack fake brokers and the test-only `AckBatcher::settle_ack_with_flusher` seam across `20` Rust SDK test files, migrating every unit and integration test to real spawned `bunqueue` brokers (`RealBroker` / `support::Server`) with transparent `RealTcpProxy` wire fault injection.
 - Add BullMQ-compatible custom backoff strategy and `jitter` support:
   add non-breaking `Backoff::Custom { kind, delay, max_delay, jitter }` alongside
   ergonomic helpers (`Backoff::fixed`, `Backoff::exponential`, `Backoff::custom`,

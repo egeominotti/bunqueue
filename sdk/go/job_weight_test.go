@@ -1,9 +1,7 @@
 package bunqueue
 
 import (
-	"fmt"
 	"math"
-	"net"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -146,37 +144,18 @@ func TestJobWeightAccessor(t *testing.T) {
 }
 
 func TestJobWeightWireEncodingAndZeroIOValidation(t *testing.T) {
-	var mu sync.Mutex
-	var cmds []map[string]any
-	var nextID atomic.Int64
-
-	broker := startFakeBroker(t, func(_ int64, cmd map[string]any, _ net.Conn) (map[string]any, bool) {
-		mu.Lock()
-		cmds = append(cmds, cmd)
-		mu.Unlock()
-		switch asString(cmd["cmd"]) {
-		case "PUSH":
-			return map[string]any{"ok": true, "id": fmt.Sprintf("j-%d", nextID.Add(1))}, false
-		case "PUSHB":
-			jobs := asSlice(cmd["jobs"])
-			ids := make([]any, len(jobs))
-			for i := range jobs {
-				ids[i] = fmt.Sprintf("b-%d", nextID.Add(1))
-			}
-			return map[string]any{"ok": true, "ids": ids}, false
-		default:
-			return map[string]any{"ok": true}, false
-		}
+	proxy := startRealTCPProxy(t, shared.port, nil, nil)
+	queue := NewQueue(uniqueName("weight-wire"), Options{Host: "127.0.0.1", Port: proxy.port})
+	t.Cleanup(func() {
+		_ = queue.Obliterate()
+		queue.Close()
 	})
 
-	queue := NewQueue("weight-wire", Options{Host: "127.0.0.1", Port: broker.port})
-	defer queue.Close()
-
+	cursor := 0
 	resetCaptured := func() []map[string]any {
-		mu.Lock()
-		defer mu.Unlock()
-		out := cmds
-		cmds = nil
+		all := proxy.Commands()
+		out := all[cursor:]
+		cursor = len(all)
 		return out
 	}
 
@@ -290,40 +269,27 @@ func TestJobWeightWireEncodingAndZeroIOValidation(t *testing.T) {
 	})
 
 	t.Run("FlowProducer omits 1, includes > 1, rejects invalid before I/O", func(t *testing.T) {
-		var flowCmd map[string]any
-		calls := 0
-		producer := &FlowProducer{Connection: NewConnection(Options{})}
-		producer.call = func(command map[string]any) (map[string]any, error) {
-			calls++
-			flowCmd = command
-			rawJobs := command["jobs"].([]map[string]any)
-			snapshots := make([]any, 0, len(rawJobs))
-			for _, item := range rawJobs {
-				snap := map[string]any{"id": item["id"], "queue": item["queue"]}
-				for k, v := range asMap(item["input"]) {
-					snap[k] = v
-				}
-				snapshots = append(snapshots, snap)
-			}
-			return map[string]any{"data": map[string]any{"jobs": snapshots}}, nil
-		}
+		resetCaptured()
+		flowQueue := testQueue(t, "weight-flow")
+		producer := NewFlowProducer(Options{Host: "127.0.0.1", Port: proxy.port})
+		defer producer.Close()
 
 		if _, err := producer.Add(FlowJob{
-			Name: "bad-flow", QueueName: "q", Opts: JobOptions{"weight": -5},
+			Name: "bad-flow", QueueName: flowQueue.Name, Opts: JobOptions{"weight": -5},
 		}); err == nil || !strings.Contains(strings.ToLower(err.Error()), "weight") {
 			t.Fatalf("FlowProducer with invalid weight: err = %v, want error mentioning weight", err)
 		}
-		if calls != 0 {
-			t.Fatalf("invalid FlowProducer performed %d calls, want 0", calls)
+		if captured := resetCaptured(); len(captured) != 0 {
+			t.Fatalf("invalid FlowProducer performed %d calls, want 0", len(captured))
 		}
 
 		tree, err := producer.Add(FlowJob{
 			Name:      "parent",
-			QueueName: "q",
+			QueueName: flowQueue.Name,
 			Opts:      JobOptions{"weight": 300},
 			Children: []FlowJob{{
 				Name:      "child",
-				QueueName: "q",
+				QueueName: flowQueue.Name,
 				Opts:      JobOptions{"weight": 1},
 			}},
 		})
@@ -336,12 +302,19 @@ func TestJobWeightWireEncodingAndZeroIOValidation(t *testing.T) {
 		if tree.Children[0].Job.Weight() != 1 {
 			t.Fatalf("child flow job Weight() = %d, want 1", tree.Children[0].Job.Weight())
 		}
-		planned := flowCmd["jobs"].([]map[string]any)
-		if _, present := asMap(planned[0]["input"])["weight"]; present {
-			t.Fatalf("child weight=1 must be omitted from PUSHF, got %#v", asMap(planned[0]["input"])["weight"])
+		captured := resetCaptured()
+		if len(captured) != 1 || asString(captured[0]["cmd"]) != "PUSHF" {
+			t.Fatalf("captured flow commands = %#v, want 1 PUSHF", captured)
 		}
-		if got, ok := asMap(planned[1]["input"])["weight"].(int64); !ok || got != 300 {
-			t.Fatalf("parent weight=300 in PUSHF = %T(%#v), want int64(300)", asMap(planned[1]["input"])["weight"], asMap(planned[1]["input"])["weight"])
+		planned := asSlice(captured[0]["jobs"])
+		if len(planned) != 2 {
+			t.Fatalf("PUSHF jobs len = %d, want 2", len(planned))
+		}
+		if _, present := asMap(asMap(planned[0])["input"])["weight"]; present {
+			t.Fatalf("child weight=1 must be omitted from PUSHF, got %#v", asMap(asMap(planned[0])["input"])["weight"])
+		}
+		if got := asInt(asMap(asMap(planned[1])["input"])["weight"]); got != 300 {
+			t.Fatalf("parent weight=300 in PUSHF = %#v, want 300", asMap(asMap(planned[1])["input"])["weight"])
 		}
 	})
 }

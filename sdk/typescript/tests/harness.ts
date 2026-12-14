@@ -8,7 +8,7 @@
  */
 
 import { type ChildProcess, spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { connect, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -16,7 +16,8 @@ import { fileURLToPath } from 'node:url';
 
 import { type Job, Queue, Worker } from '../dist/legacy.js';
 
-const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
+const TESTS_DIR = dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = resolve(TESTS_DIR, '..', '..', '..');
 
 // ------------------------------------------------------------ registry
 
@@ -99,7 +100,11 @@ export async function startServer(extraEnv: Record<string, string> = {}): Promis
   const port = await freePort();
   const dataDir = mkdtempSync(join(tmpdir(), 'bunqueue-ts-e2e-'));
   tempDirs.push(dataDir);
-  const proc = spawn('bun', ['src/main.ts'], {
+  const preloadPath = join(TESTS_DIR, 'parent-eof-exit.ts');
+  const bunArgs = existsSync(preloadPath)
+    ? ['--preload', preloadPath, 'src/main.ts']
+    : ['src/main.ts'];
+  const proc = spawn('bun', bunArgs, {
     cwd: REPO_ROOT,
     env: {
       ...process.env,
@@ -108,10 +113,13 @@ export async function startServer(extraEnv: Record<string, string> = {}): Promis
       BUNQUEUE_DATA_PATH: join(dataDir, 'bunq.db'),
       ...extraEnv,
     },
-    stdio: 'ignore',
+    stdio: ['pipe', 'ignore', 'ignore'],
   });
   const deadline = Date.now() + 15_000;
   while (Date.now() < deadline) {
+    if (proc.exitCode !== null) {
+      throw new Error(`bunqueue server exited early (code ${proc.exitCode}) on port ${port}`);
+    }
     if (await portOpen(port)) return { port, proc };
     await sleep(100);
   }

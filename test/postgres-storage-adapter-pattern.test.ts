@@ -16,6 +16,8 @@ import {
   shutdownServerQueueManager,
   storageDisplay,
 } from '../src/infrastructure/server/storageManager';
+import { cleanupPostgresNamespace } from './support/postgres-event-race';
+import { createPgError, wrapRealPgWithFaultProxy } from './support/real-pg-fault-proxy';
 
 const postgresUrl = Bun.env.BUNQUEUE_TEST_POSTGRES_URL;
 
@@ -142,13 +144,21 @@ describe('server storage adapter pattern', () => {
       });
       const manager = await serverStorageManager.create(config);
       const store = postgresStore(manager);
-      const originalEventClose = store.events.close.bind(store.events);
-      let closeAttempts = 0;
-      store.events.close = async () => {
-        closeAttempts++;
-        if (closeAttempts === 1) throw new Error('synthetic event close failure');
-        await originalEventClose();
-      };
+      const origSql = store.context.sql;
+      let unregisterAttempts = 0;
+      store.context.sql = wrapRealPgWithFaultProxy(origSql, {
+        onQuery: (sqlText) => {
+          if (sqlText.includes('DELETE FROM bunqueue_brokers') && sqlText.includes('session_id')) {
+            unregisterAttempts++;
+            if (unregisterAttempts === 1) {
+              return {
+                throwError: createPgError('transient broker unregister failure', '08006'),
+              };
+            }
+          }
+          return 'forward';
+        },
+      }).sql;
 
       try {
         const firstWave = await Promise.allSettled([
@@ -156,22 +166,23 @@ describe('server storage adapter pattern', () => {
           serverStorageManager.shutdown(manager),
         ]);
         expect(firstWave.map((outcome) => outcome.status)).toEqual(['rejected', 'rejected']);
-        expect(closeAttempts).toBe(1);
+        expect(unregisterAttempts).toBe(1);
 
         expect(await serverStorageManager.shutdown(manager)).toBe(true);
-        expect(closeAttempts).toBe(2);
+        expect(unregisterAttempts).toBe(2);
         expect(await serverStorageManager.shutdown(manager)).toBe(false);
 
         let poolClosed = false;
         try {
-          await store.context.sql`SELECT 1`;
+          await origSql`SELECT 1`;
         } catch {
           poolClosed = true;
         }
         expect(poolClosed).toBe(true);
       } finally {
-        store.events.close = originalEventClose;
-        await Promise.allSettled([originalEventClose(), store.context.sql.close({ timeout: 5 })]);
+        store.context.sql = origSql;
+        await Promise.allSettled([store.close(), origSql.close({ timeout: 5 })]);
+        await cleanupPostgresNamespace(postgresUrl!, namespace);
       }
     }
   );

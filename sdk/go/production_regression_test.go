@@ -1,90 +1,27 @@
 package bunqueue
 
 import (
-	"bytes"
+	"fmt"
 	"math"
 	"net"
 	"reflect"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/vmihailenco/msgpack/v5"
 )
 
-type regressionAddr string
-
-func (a regressionAddr) Network() string { return "test" }
-func (a regressionAddr) String() string  { return string(a) }
-
-type scriptedConn struct {
-	mu      sync.Mutex
-	read    *bytes.Reader
-	written bytes.Buffer
+type writeCountingConn struct {
+	net.Conn
+	written atomic.Int64
 }
 
-func newScriptedConn(t *testing.T, reqID string) *scriptedConn {
-	t.Helper()
-	body, err := encodeFrame(map[string]any{"ok": true, "reqId": reqID})
-	if err != nil {
-		t.Fatal(err)
-	}
-	frame := make([]byte, 4+len(body))
-	frame[0] = byte(len(body) >> 24)
-	frame[1] = byte(len(body) >> 16)
-	frame[2] = byte(len(body) >> 8)
-	frame[3] = byte(len(body))
-	copy(frame[4:], body)
-	return &scriptedConn{read: bytes.NewReader(frame)}
-}
-
-func (c *scriptedConn) Read(p []byte) (int, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.read.Read(p)
-}
-
-func (c *scriptedConn) Write(p []byte) (int, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.written.Write(p)
-}
-
-func (c *scriptedConn) Close() error                     { return nil }
-func (c *scriptedConn) LocalAddr() net.Addr              { return regressionAddr("local") }
-func (c *scriptedConn) RemoteAddr() net.Addr             { return regressionAddr("remote") }
-func (c *scriptedConn) SetDeadline(time.Time) error      { return nil }
-func (c *scriptedConn) SetReadDeadline(time.Time) error  { return nil }
-func (c *scriptedConn) SetWriteDeadline(time.Time) error { return nil }
-
-func scriptedConnection(t *testing.T) (*Connection, *scriptedConn) {
-	t.Helper()
-	socket := newScriptedConn(t, "go-1")
-	conn := &Connection{
-		opts:         Options{}.withDefaults(),
-		conn:         socket,
-		activeConn:   socket,
-		hasConnected: true,
-	}
-	conn.connected.Store(true)
-	conn.generation.Store(0)
-	return conn, socket
-}
-
-func decodeWrittenCommand(t *testing.T, socket *scriptedConn) map[string]any {
-	t.Helper()
-	socket.mu.Lock()
-	defer socket.mu.Unlock()
-	frame := socket.written.Bytes()
-	if len(frame) < 4 {
-		t.Fatal("no framed command was written")
-	}
-	var command map[string]any
-	if err := msgpack.Unmarshal(frame[4:], &command); err != nil {
-		t.Fatal(err)
-	}
-	return command
+func (c *writeCountingConn) Write(p []byte) (int, error) {
+	n, err := c.Conn.Write(p)
+	c.written.Add(int64(n))
+	return n, err
 }
 
 func TestRegressionJsSafeTraversesTypedContainers(t *testing.T) {
@@ -124,37 +61,52 @@ func TestRegressionJsSafeTraversesTypedContainers(t *testing.T) {
 func TestRegressionWorkerNumericOptionsAreSafe(t *testing.T) {
 	zero := NewWorker("zero", func(*Job) (any, error) { return nil, nil },
 		WorkerOptions{HeartbeatIntervalS: 0})
+	defer zero.Close()
 	if zero.heartbeatIntervalS != 0 {
 		t.Fatalf("heartbeat 0 must disable, got %v", zero.heartbeatIntervalS)
 	}
 	for name, value := range map[string]float64{"nan": math.NaN(), "positive infinity": math.Inf(1)} {
 		worker := NewWorker(name, func(*Job) (any, error) { return nil, nil },
 			WorkerOptions{HeartbeatIntervalS: value})
+		defer worker.Close()
 		if worker.heartbeatIntervalS != 0 {
 			t.Fatalf("%s heartbeat must disable, got %v", name, worker.heartbeatIntervalS)
 		}
 	}
 	negativePoll := NewWorker("poll", func(*Job) (any, error) { return nil, nil },
 		WorkerOptions{PollTimeoutMs: -10})
+	defer negativePoll.Close()
 	if negativePoll.pollTimeoutMs != 0 {
 		t.Fatalf("negative poll timeout must clamp to 0, got %d", negativePoll.pollTimeoutMs)
 	}
 }
 
 func TestRegressionSchedulerForwardsUniqueKey(t *testing.T) {
-	connection, socket := scriptedConnection(t)
-	queue := NewQueueWithConnection("scheduler", connection)
+	proxy := startRealTCPProxy(t, shared.port, nil, nil)
+	schedID := uniqueName("scheduler-id")
+	queue := NewQueue(uniqueName("scheduler"), Options{Host: "127.0.0.1", Port: proxy.port})
+	t.Cleanup(func() {
+		_ = queue.RemoveJobScheduler(schedID)
+		_ = queue.Obliterate()
+		queue.Close()
+	})
 	err := queue.UpsertJobScheduler(
-		"scheduler-id",
+		schedID,
 		SchedulerRepeat{Pattern: "0 9 * * *"},
 		SchedulerTemplate{Opts: JobOptions{"uniqueKey": "scheduler-unique"}},
 	)
 	if err != nil {
 		t.Fatal(err)
 	}
-	command := decodeWrittenCommand(t, socket)
-	if command["uniqueKey"] != "scheduler-unique" {
-		t.Fatalf("scheduler uniqueKey was dropped: %v", command["uniqueKey"])
+	var command map[string]any
+	for _, cmd := range proxy.Commands() {
+		if asString(cmd["cmd"]) == "Cron" {
+			command = cmd
+			break
+		}
+	}
+	if command == nil || command["uniqueKey"] != "scheduler-unique" {
+		t.Fatalf("scheduler uniqueKey was dropped: %v", command)
 	}
 }
 
@@ -179,7 +131,25 @@ func TestRegressionRateLimitAcceptsWindowAndTTL(t *testing.T) {
 }
 
 func TestRegressionOutgoingFrameCapAppliesToPayloadOnly(t *testing.T) {
-	connection, socket := scriptedConnection(t)
+	proxy := startRealTCPProxy(t, shared.port, func(cmd string, _ map[string]any) proxyAction {
+		if cmd == "FrameBoundaryProbe" {
+			return proxyAction{kind: proxyReply, reply: map[string]any{"ok": true}}
+		}
+		return proxyAction{kind: proxyForward}
+	}, nil)
+	raw, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", proxy.port), 5*time.Second)
+	if err != nil {
+		t.Fatalf("dial proxy: %v", err)
+	}
+	socket := &writeCountingConn{Conn: raw}
+	connection := NewConnection(Options{Host: "127.0.0.1", Port: proxy.port})
+	connection.conn = socket
+	connection.activeConn = socket
+	connection.hasConnected = true
+	connection.connected.Store(true)
+	connection.generation.Store(0)
+	defer connection.Close()
+
 	command := map[string]any{
 		"cmd":   "FrameBoundaryProbe",
 		"reqId": "go-1",
@@ -207,8 +177,8 @@ func TestRegressionOutgoingFrameCapAppliesToPayloadOnly(t *testing.T) {
 	if _, err := connection.Call(command); err != nil {
 		t.Fatalf("a %d-byte payload is legal: %v", MaxFrameSize, err)
 	}
-	if socket.written.Len() != MaxFrameSize+4 {
-		t.Fatalf("written frame = %d, want %d", socket.written.Len(), MaxFrameSize+4)
+	if got := socket.written.Load(); got != MaxFrameSize+4 {
+		t.Fatalf("written frame = %d, want %d", got, MaxFrameSize+4)
 	}
 }
 

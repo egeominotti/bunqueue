@@ -5,19 +5,19 @@
  * bounded backpressure, and leak-free cleanup without altering business logic.
  */
 import { describe, expect, test } from 'bun:test';
+import net from 'node:net';
 import { encodeBigIntExtBytes } from '../src/shared/msgpack/ext';
 import { QueueManager } from '../src/application/queueManager';
+import type { EventsManager } from '../src/application/eventsManager';
 import { EventType } from '../src/domain/types/queue';
 import type { JobId } from '../src/domain/types/job';
+import { createHttpServer } from '../src/infrastructure/server/http';
 import { createTcpServer } from '../src/infrastructure/server/tcp';
 import { FrameParser } from '../src/infrastructure/server/protocol';
 import { decodeMessagePack, encodeMessagePack } from '../src/shared/msgpack';
-import { WsHandler, type WsData } from '../src/infrastructure/server/wsHandler';
 import { SseHandler } from '../src/infrastructure/server/sseHandler';
 import { validateQueueName } from '../src/infrastructure/server/protocol/validation';
 import { generatePrometheusMetrics } from '../src/application/metricsExporter';
-import type { HandlerContext } from '../src/infrastructure/server/types';
-import type { ServerWebSocket } from 'bun';
 
 async function sendRawTcpFrame(
   port: number,
@@ -141,98 +141,150 @@ describe('Wave 1 stability: TCP, WS, SSE and queue-name validation', () => {
     }
   });
 
-  test('TcpConnectionRegistry.subscribeEvents on a closed socket does not leak event bridge', async () => {
-    const { TcpConnectionRegistry } = await import('../src/infrastructure/server/tcp/connections');
+  test('TCP server releases event bridge on abrupt SubscribeEvents close and aborts connection on write overflow', async () => {
     const qm = new QueueManager();
+    const eventsManager = (qm as unknown as { eventsManager: EventsManager }).eventsManager;
+    const baselineSubscribers = eventsManager.subscriberCount;
+    const server = createTcpServer(qm, {
+      port: 0,
+      hostname: '127.0.0.1',
+      maxWriteQueueBytes: 64 * 1024,
+      idleTimeoutMs: 0,
+    });
+
     try {
-      const registry = new TcpConnectionRegistry(qm, new Set(), 60_000, 1024 * 1024);
-      let subscribeCalls = 0;
-      let unsubscribeCalls = 0;
-      const origSubscribe = qm.subscribe.bind(qm);
-      qm.subscribe = ((cb, batchCb) => {
-        subscribeCalls++;
-        const unsub = origSubscribe(cb, batchCb);
-        return () => {
-          unsubscribeCalls++;
-          unsub();
-        };
-      }) as typeof qm.subscribe;
+      // 1. Rapid SubscribeEvents + immediate socket teardown must not leak event bridge
+      for (let i = 0; i < 10; i++) {
+        const sock = net.connect({ host: '127.0.0.1', port: server.server.port });
+        await new Promise<void>((resolve, reject) => {
+          sock.once('connect', resolve);
+          sock.once('error', reject);
+        });
+        sock.write(
+          Buffer.from(
+            FrameParser.frame(
+              encodeMessagePack({
+                cmd: 'SubscribeEvents',
+                queue: 'orders',
+                eventTypes: ['completed'],
+                reqId: `sub-${i}`,
+              })
+            )
+          )
+        );
+        sock.destroy();
+      }
 
-      const fakeSocket = {
-        data: undefined as unknown,
-        write: () => 0,
-        end: () => {},
-        terminate: () => {},
-      } as unknown as Parameters<typeof registry.init>[0];
+      const closeDeadline = Date.now() + 2_000;
+      while (server.getConnectionCount() > 0 && Date.now() < closeDeadline) {
+        await Bun.sleep(10);
+      }
+      expect(server.getConnectionCount()).toBe(0);
+      expect(eventsManager.subscriberCount).toBe(baselineSubscribers);
 
-      registry.init(fakeSocket);
-      registry.close(fakeSocket);
+      // 2. Write-overflow on a stalled reader drops the connection and aborts its signal
+      const stalledReader = net.connect({ host: '127.0.0.1', port: server.server.port });
+      try {
+        await new Promise<void>((resolve, reject) => {
+          stalledReader.once('connect', resolve);
+          stalledReader.once('error', reject);
+        });
+        stalledReader.pause();
 
-      // Simulate a pipelined SubscribeEvents command executing after close()
-      registry.subscribeEvents(fakeSocket, 'orders', ['completed']);
+        const connectDeadline = Date.now() + 2_000;
+        while (server.getConnectionCount() === 0 && Date.now() < connectDeadline) {
+          await Bun.sleep(10);
+        }
+        expect(server.getConnectionCount()).toBe(1);
+        const serverSock = [...server.connections.values()][0]!;
+        const abortSignal = serverSock.data.abortController.signal;
+        expect(abortSignal.aborted).toBe(false);
 
-      expect(subscribeCalls).toBe(0);
-      expect(unsubscribeCalls).toBe(0);
+        const bigPayload = { type: 'event', data: 'X'.repeat(32 * 1024) };
+        const overflowDeadline = Date.now() + 5_000;
+        while (!abortSignal.aborted && Date.now() < overflowDeadline) {
+          server.broadcast(bigPayload);
+          await Bun.sleep(2);
+        }
 
-      // Write-overflow drop aborts connection signal explicitly even if terminate() throws
-      const overflowSocket = {
-        data: undefined as unknown,
-        write: () => 0,
-        end: () => {},
-        terminate: () => {
-          throw new Error('socket already destroyed');
-        },
-      } as unknown as Parameters<typeof registry.init>[0];
-      registry.init(overflowSocket);
-      overflowSocket.data.writeQueue.write(overflowSocket, new Uint8Array(2 * 1024 * 1024));
-      expect(registry.dropForWriteOverflow(overflowSocket)).toBe(true);
-      expect(overflowSocket.data.abortController.signal.aborted).toBe(true);
+        expect(abortSignal.aborted).toBe(true);
+        const dropDeadline = Date.now() + 2_000;
+        while (server.getConnectionCount() > 0 && Date.now() < dropDeadline) {
+          await Bun.sleep(10);
+        }
+        expect(server.getConnectionCount()).toBe(0);
+      } finally {
+        stalledReader.destroy();
+      }
     } finally {
+      server.stop();
       qm.shutdown();
     }
   });
 
-  test('WsHandler.onMessage handles throwing ws.send without rejecting unhandled', async () => {
+  test('WebSocket transport handles abrupt client close mid-command without unhandledRejection', async () => {
     const qm = new QueueManager();
-    const wsHandler = new WsHandler();
+    const server = createHttpServer(qm, { port: 0, hostname: '127.0.0.1' });
+    const rejections: unknown[] = [];
+    const onRejection = (reason: unknown) => {
+      rejections.push(reason);
+    };
+    process.on('unhandledRejection', onRejection);
+
     try {
-      const ctx: HandlerContext = {
-        queueManager: qm,
-        authTokens: new Set(),
-        authenticated: true,
-        clientId: 'ws-test-1',
-      };
-      const throwingWs = {
-        data: {
-          id: 'ws-test-1',
-          authenticated: true,
-          queueFilter: null,
-          subscriptions: null,
-        } satisfies WsData,
-        send() {
-          throw new Error('WebSocket is already closed');
-        },
-        getBufferedAmount: () => 0,
-      } as unknown as ServerWebSocket<WsData>;
+      const wsUrl = `ws://127.0.0.1:${server.server.port}/ws`;
+      for (let i = 0; i < 5; i++) {
+        const ws = new WebSocket(wsUrl);
+        await new Promise<void>((resolve, reject) => {
+          ws.addEventListener('open', () => resolve(), { once: true });
+          ws.addEventListener('error', () => reject(new Error('WS connect failed')), {
+            once: true,
+          });
+        });
+        // Pipeline valid command, Subscribe, and invalid JSON then close immediately mid-flight
+        ws.send(JSON.stringify({ cmd: 'Ping', reqId: `p-${i}` }));
+        ws.send(JSON.stringify({ cmd: 'Subscribe', events: ['job:*'], reqId: `s-${i}` }));
+        ws.send('{bad-json');
+        ws.close();
+      }
 
-      // Normal command reply throw must not reject onMessage
-      await expect(
-        wsHandler.onMessage(throwingWs, JSON.stringify({ cmd: 'Ping', reqId: 'p1' }), ctx)
-      ).resolves.toBeUndefined();
+      const cleanupDeadline = Date.now() + 2_000;
+      while (server.getWsClientCount() > 0 && Date.now() < cleanupDeadline) {
+        await Bun.sleep(10);
+      }
+      await Bun.sleep(30);
 
-      // Subscribe/Unsubscribe reply throw must not reject onMessage
-      await expect(
-        wsHandler.onMessage(
-          throwingWs,
-          JSON.stringify({ cmd: 'Subscribe', events: ['job:*'], reqId: 's1' }),
-          ctx
-        )
-      ).resolves.toBeUndefined();
+      expect(rejections).toEqual([]);
+      expect(server.getWsClientCount()).toBe(0);
 
-      // Invalid JSON fallback throw must not reject onMessage
-      await expect(wsHandler.onMessage(throwingWs, '{bad-json', ctx)).resolves.toBeUndefined();
+      // Server remains healthy for subsequent WebSocket clients
+      const healthy = new WebSocket(wsUrl);
+      try {
+        await new Promise<void>((resolve, reject) => {
+          healthy.addEventListener('open', () => resolve(), { once: true });
+          healthy.addEventListener('error', () => reject(new Error('WS connect failed')), {
+            once: true,
+          });
+        });
+        const reply = await new Promise<Record<string, unknown>>((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error('WS ping timeout')), 2_000);
+          healthy.addEventListener(
+            'message',
+            (ev) => {
+              clearTimeout(timer);
+              resolve(JSON.parse(String(ev.data)) as Record<string, unknown>);
+            },
+            { once: true }
+          );
+          healthy.send(JSON.stringify({ cmd: 'Ping', reqId: 'healthy-1' }));
+        });
+        expect(reply).toMatchObject({ ok: true, reqId: 'healthy-1' });
+      } finally {
+        healthy.close();
+      }
     } finally {
-      wsHandler.stopBroadcasts();
+      process.off('unhandledRejection', onRejection);
+      server.stop();
       qm.shutdown();
     }
   });

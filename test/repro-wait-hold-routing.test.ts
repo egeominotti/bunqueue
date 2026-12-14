@@ -2,12 +2,10 @@ import { afterEach, expect, setDefaultTimeout, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { Socket, TCPSocketListener } from 'bun';
-import { decodeMessagePack as unpack, encodeMessagePack as pack } from '../src/shared/msgpack';
 import { Queue, TcpConnectionPool, Worker } from '../src/client';
 import { QueueManager } from '../src/application/queueManager';
 import { createTcpServer, type TcpServer } from '../src/infrastructure/server/tcp';
-import { FrameParser } from '../src/infrastructure/server/protocol';
+import { RealTcpFaultProxy } from './support/real-tcp-fault-proxy';
 
 // Found by the skeptic review of the v3 job wait: WaitJob holds were capped at 32 per
 // connection pool, on the wrong premise that a pool routes everything through one
@@ -23,17 +21,17 @@ setDefaultTimeout(60_000);
 let dir = '';
 let manager: QueueManager | null = null;
 let server: TcpServer | null = null;
-let mockServer: TCPSocketListener<FrameParser> | null = null;
+let proxy: RealTcpFaultProxy | null = null;
 const cleanups: Array<() => unknown> = [];
 
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+  proxy?.stop();
   server?.stop();
   manager?.shutdown();
-  mockServer?.stop(true);
+  proxy = null;
   server = null;
   manager = null;
-  mockServer = null;
   if (dir) rmSync(dir, { recursive: true, force: true });
   dir = '';
 });
@@ -105,27 +103,15 @@ test('holds take at most half of a connection send window', async () => {
 });
 
 test('the pool leases long-poll slots across its connections, within a per-connection limit', async () => {
-  // A broker double that answers every command 300 ms later and counts them per socket.
-  const perSocket = new Map<Socket<FrameParser>, number>();
-  mockServer = Bun.listen<FrameParser>({
-    hostname: '127.0.0.1',
-    port: 0,
-    socket: {
-      open(socket) {
-        socket.data = new FrameParser();
-      },
-      data(socket: Socket<FrameParser>, chunk) {
-        for (const frame of socket.data.addData(chunk)) {
-          const { reqId } = unpack(frame) as { reqId: string };
-          perSocket.set(socket, (perSocket.get(socket) ?? 0) + 1);
-          setTimeout(() => socket.write(FrameParser.frame(pack({ ok: true, reqId }))), 300);
-        }
-      },
-    },
+  const broker = startBroker();
+  const job = await manager!.push('lease-routing', { data: { i: 1 } });
+  proxy = new RealTcpFaultProxy({
+    upstreamPort: broker.port,
+    onRequest: (cmd) => (cmd === 'WaitJob' ? { delayMs: 300 } : 'forward'),
   });
   const pool = new TcpConnectionPool({
     host: '127.0.0.1',
-    port: mockServer.port,
+    port: proxy.port,
     poolSize: 4,
     pingInterval: 0,
   });
@@ -134,8 +120,15 @@ test('the pool leases long-poll slots across its connections, within a per-conne
   const leases = Array.from({ length: 8 }, () => pool.reserveLongPoll(2));
   expect(leases.every((lease) => lease !== null)).toBe(true);
   expect(pool.reserveLongPoll(2)).toBeNull();
-  await Promise.all(leases.map((lease) => lease?.send({ cmd: 'WaitJob' }, { timeout: 5_000 })));
-  expect([...perSocket.values()]).toEqual([2, 2, 2, 2]);
+  const replies = await Promise.all(
+    leases.map((lease) =>
+      lease?.send({ cmd: 'WaitJob', id: job.id, timeout: 0 }, { timeout: 5_000 })
+    )
+  );
+  expect(replies.every((r) => r?.ok === true)).toBe(true);
+  expect(pool.getHealth().clients.map((c) => c.totalCommands)).toEqual([2, 2, 2, 2]);
+  expect(server!.getConnectionCount()).toBe(4);
+  expect(proxy.commands.filter((c) => c.cmd === 'WaitJob').length).toBe(8);
 
   // A released slot can be leased again.
   leases[0]?.release();

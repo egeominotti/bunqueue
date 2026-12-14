@@ -9,21 +9,31 @@ import { SQL } from 'bun';
 import { jobId } from '../src/domain/types/job';
 import { PostgresOperationGate } from '../src/application/postgres-queue-manager/operationGate';
 import { PostgresQueueManager } from '../src/application/postgresQueueManager';
-import { QueueManager } from '../src/application/queueManager';
 import { TcpClient } from '../src/client/tcpClient';
 import { createTcpServer, type TcpServer } from '../src/infrastructure/server/tcp';
-import { cleanupPostgresNamespace, deferred } from './support/postgres-event-race';
+import {
+  cleanupPostgresNamespace,
+  deferred,
+  eventually,
+  postgresManagerStore,
+} from './support/postgres-event-race';
+import { createPgError, wrapRealPgWithFaultProxy } from './support/real-pg-fault-proxy';
 
 const postgresUrl = Bun.env.BUNQUEUE_TEST_POSTGRES_URL;
 const namespaces: string[] = [];
 const servers: TcpServer[] = [];
-const managers: QueueManager[] = [];
 const clients: TcpClient[] = [];
 
 afterEach(() => {
   for (const c of clients.splice(0)) c.close();
   for (const s of servers.splice(0)) s.stop();
-  for (const m of managers.splice(0)) m.shutdown();
+});
+
+afterAll(async () => {
+  if (!postgresUrl) return;
+  for (const ns of namespaces) {
+    await cleanupPostgresNamespace(postgresUrl, ns);
+  }
 });
 
 describe('PostgresOperationGate AbortSignal cancellation', () => {
@@ -102,108 +112,161 @@ describe('PostgresOperationGate AbortSignal cancellation', () => {
   });
 });
 
-describe('TCP PUSH / PUSHB / PUSHF forward connectionSignal so shed clients cannot admit ghost jobs', () => {
-  test('forwards connection AbortSignal to push, pushBatch, and pushFlow and aborts on degraded shed', async () => {
-    const manager = new QueueManager();
-    managers.push(manager);
-
-    let degraded = false;
-    const capturedSignals: Array<{ op: string; signal: AbortSignal | undefined }> = [];
-    const entered = deferred<undefined>();
-    const release = deferred<undefined>();
-    const handlerSettled = deferred<undefined>();
-
-    (manager as unknown as { storageBackend?: string }).storageBackend = 'postgres';
-    (manager as unknown as { getStorageStatus: typeof manager.getStorageStatus }).getStorageStatus =
-      () => ({
-        diskFull: false,
-        error: degraded ? 'PostgreSQL connection stalled' : null,
-        since: degraded ? Date.now() - 5000 : null,
+describe.if(Boolean(postgresUrl))(
+  'TCP PUSH / PUSHB / PUSHF forward connectionSignal so shed clients cannot admit ghost jobs (PostgreSQL)',
+  () => {
+    test('forwards connection AbortSignal to push, pushBatch, and pushFlow and aborts on degraded shed', async () => {
+      const namespace = `repro-pg-shed-tcp-${Date.now()}-${crypto.randomUUID()}`;
+      namespaces.push(namespace);
+      const queue = 'sig-q';
+      const manager = new PostgresQueueManager({
+        postgres: {
+          url: postgresUrl!,
+          namespace,
+          brokerId: 'repro-shed-tcp-broker',
+          poolSize: 4,
+          pollIntervalMs: 25,
+          leaseDurationMs: 30_000,
+          maxConcurrentOperations: 1,
+          maxQueuedOperations: 8,
+        },
       });
+      const sql = new SQL(postgresUrl!, { max: 1 });
+      const entered = deferred<undefined>();
+      const release = deferred<undefined>();
+      let origSql: SQL | null = null;
+      let degradeEvents = false;
 
-    const origPush = manager.push.bind(manager);
-    const origPushBatch = manager.pushBatch.bind(manager);
-    const origPushFlow = manager.pushFlow.bind(manager);
-
-    manager.push = async (queue, input, signal) => {
-      capturedSignals.push({ op: 'push', signal });
-      return origPush(queue, input, signal);
-    };
-    manager.pushBatch = async (queue, inputs, signal) => {
-      capturedSignals.push({ op: 'pushBatch', signal });
-      entered.resolve(undefined);
       try {
-        await release.promise;
-        if (signal?.aborted) throw new Error('Operation aborted');
-        return await origPushBatch(queue, inputs, signal);
+        await manager.waitUntilReady();
+
+        const tcp = createTcpServer(manager, {
+          hostname: '127.0.0.1',
+          port: 0,
+          storageHealthPollMs: 40,
+        });
+        servers.push(tcp);
+
+        const client1 = new TcpClient({
+          host: '127.0.0.1',
+          port: tcp.server.port,
+          commandTimeout: 5_000,
+          autoReconnect: false,
+        });
+        client1.on('error', () => {});
+        clients.push(client1);
+
+        const client2 = new TcpClient({
+          host: '127.0.0.1',
+          port: tcp.server.port,
+          commandTimeout: 5_000,
+          autoReconnect: false,
+        });
+        client2.on('error', () => {});
+        clients.push(client2);
+
+        await Promise.all([client1.connect(), client2.connect()]);
+
+        const pushRes = await client1.send({ cmd: 'PUSH', queue, data: { seq: 1 } });
+        expect(pushRes.ok).toBe(true);
+        const flowRes = await client1.send({
+          cmd: 'PUSHF',
+          jobs: [{ id: 'f1', queue, input: { name: 'f1', data: { v: 1 } } }],
+        });
+        expect(flowRes.ok).toBe(true);
+
+        const store = postgresManagerStore(manager);
+        origSql = store.context.sql;
+        let pauseNextNow = true;
+        store.context.sql = wrapRealPgWithFaultProxy(origSql, {
+          onQuery: (sqlText) => {
+            if (
+              pauseNextNow &&
+              sqlText.includes('clock_timestamp()') &&
+              sqlText.includes('AS now')
+            ) {
+              pauseNextNow = false;
+              entered.resolve(undefined);
+              return { beforeWait: release.promise };
+            }
+            if (
+              degradeEvents &&
+              (sqlText.includes('FROM bunqueue_event_prune_watermarks') ||
+                sqlText.includes('FROM bunqueue_events'))
+            ) {
+              return { throwError: createPgError('PostgreSQL connection stalled', '08006') };
+            }
+            return 'forward';
+          },
+        }).sql;
+
+        // Mixed explicit/implicit timestamps make resolvePostgresPushClock query databaseNow(),
+        // stalling PUSHB in the single concurrent gate slot before any INSERT executes.
+        const stalledBatch = client1.send({
+          cmd: 'PUSHB',
+          queue,
+          jobs: [
+            { name: 'ghost-b1', data: { seq: 111 }, timestamp: Date.now() },
+            { name: 'ghost-b2', data: { seq: 112 } },
+          ],
+        });
+        await entered.promise;
+
+        // Queue PUSH and PUSHF behind the saturated operation gate on a second TCP client.
+        const queuedPush = client2.send({
+          cmd: 'PUSH',
+          queue,
+          data: { seq: 222 },
+        });
+        const queuedFlow = client2.send({
+          cmd: 'PUSHF',
+          jobs: [{ id: 'ghost-flow-tcp', queue, input: { name: 'ghost-flow', data: { v: 2 } } }],
+        });
+
+        const operations = Reflect.get(manager, 'operations') as {
+          active: number;
+          queued: unknown[];
+        };
+        expect(await eventually(() => operations.queued.length === 2)).toBe(true);
+
+        // Trigger real PostgreSQL event-stream degradation so the TCP storage watchdog sheds both sockets.
+        degradeEvents = true;
+        try {
+          await expect(stalledBatch).rejects.toThrow(
+            /Connection lost|Connection closed|Storage unavailable/
+          );
+          await expect(queuedPush).rejects.toThrow(
+            /Connection lost|Connection closed|Storage unavailable/
+          );
+          await expect(queuedFlow).rejects.toThrow(
+            /Connection lost|Connection closed|Storage unavailable/
+          );
+        } finally {
+          degradeEvents = false;
+          release.resolve(undefined);
+        }
+
+        expect(await eventually(() => operations.active === 0)).toBe(true);
+
+        // Verify PostgreSQL holds only the two pre-outage jobs and ZERO ghost rows.
+        const [row] = await sql<Array<{ count: number }>>`
+          SELECT COUNT(*)::int AS count FROM bunqueue_jobs
+          WHERE namespace = ${namespace} AND queue = ${queue}
+        `;
+        expect(row.count).toBe(2);
       } finally {
-        handlerSettled.resolve(undefined);
+        degradeEvents = false;
+        release.resolve(undefined);
+        if (origSql) postgresManagerStore(manager).context.sql = origSql;
+        await Promise.allSettled([manager.shutdownPostgres(), sql.close({ timeout: 5 })]);
       }
-    };
-    manager.pushFlow = async (batch, signal) => {
-      capturedSignals.push({ op: 'pushFlow', signal });
-      return origPushFlow(batch, signal);
-    };
-
-    const tcp = createTcpServer(manager, {
-      hostname: '127.0.0.1',
-      port: 0,
-      storageHealthPollMs: 40,
     });
-    servers.push(tcp);
-
-    const client = new TcpClient({
-      host: '127.0.0.1',
-      port: tcp.server.port,
-      commandTimeout: 3_000,
-      autoReconnect: false,
-    });
-    client.on('error', () => {});
-    clients.push(client);
-    await client.connect();
-    const pushRes = await client.send({ cmd: 'PUSH', queue: 'sig-q', data: { seq: 1 } });
-    expect(pushRes.ok).toBe(true);
-    const flowRes = await client.send({
-      cmd: 'PUSHF',
-      jobs: [{ id: 'f1', queue: 'sig-q', input: { name: 'f1', data: { v: 1 } } }],
-    });
-    expect(flowRes.ok).toBe(true);
-    const stalledBatch = client.send({
-      cmd: 'PUSHB',
-      queue: 'sig-q',
-      jobs: [{ name: 'ghost', data: { seq: 111 } }],
-    });
-    await entered.promise;
-    degraded = true;
-    try {
-      await expect(stalledBatch).rejects.toThrow(
-        /Connection lost|Connection closed|Storage unavailable/
-      );
-    } finally {
-      release.resolve(undefined);
-    }
-    await handlerSettled.promise;
-    const pushSig = capturedSignals.find((e) => e.op === 'push')?.signal;
-    const flowSig = capturedSignals.find((e) => e.op === 'pushFlow')?.signal;
-    const batchSig = capturedSignals.find((e) => e.op === 'pushBatch')?.signal;
-    expect(pushSig).toBeDefined();
-    expect(flowSig).toBeDefined();
-    expect(batchSig).toBeDefined();
-    expect(batchSig?.aborted).toBe(true);
-    expect(manager.getQueueJobCounts('sig-q').waiting).toBe(2);
-  });
-});
+  }
+);
 
 describe.if(Boolean(postgresUrl))(
   'PostgresQueueManager aborts shed PUSH / PUSHB / PUSHF before admitting ghost rows (PostgreSQL)',
   () => {
-    afterAll(async () => {
-      if (!postgresUrl) return;
-      for (const ns of namespaces) {
-        await cleanupPostgresNamespace(postgresUrl, ns);
-      }
-    });
-
     test('aborted PUSH, PUSHB, and PUSHF queued behind saturated gate or stalled now() insert 0 ghost rows', async () => {
       const namespace = `repro-pg-shed-abort-${Date.now()}-${crypto.randomUUID()}`;
       namespaces.push(namespace);
@@ -222,24 +285,26 @@ describe.if(Boolean(postgresUrl))(
       });
       const sql = new SQL(postgresUrl!, { max: 1 });
       const releaseNow = deferred<undefined>();
+      let origSql: SQL | null = null;
 
       try {
         await manager.waitUntilReady();
 
-        // Pause postgresStore.now() to simulate a silent partition before insertMany/insert starts.
-        const store = (manager as unknown as { postgresStore: { now: () => Promise<number> } })
-          .postgresStore;
-        const realNow = store.now.bind(store);
+        // Pause databaseNow() at the real Bun.SQL boundary to simulate a silent partition before insertMany starts.
+        const store = postgresManagerStore(manager);
+        origSql = store.context.sql;
         const nowEntered = deferred<undefined>();
         let pauseNow = true;
-        store.now = async () => {
-          if (pauseNow) {
-            pauseNow = false;
-            nowEntered.resolve(undefined);
-            await releaseNow.promise;
-          }
-          return realNow();
-        };
+        store.context.sql = wrapRealPgWithFaultProxy(origSql, {
+          onQuery: (sqlText) => {
+            if (pauseNow && sqlText.includes('clock_timestamp()') && sqlText.includes('AS now')) {
+              pauseNow = false;
+              nowEntered.resolve(undefined);
+              return { beforeWait: releaseNow.promise };
+            }
+            return 'forward';
+          },
+        }).sql;
 
         const batchAbort = new AbortController();
         const pushAbort = new AbortController();
@@ -247,7 +312,7 @@ describe.if(Boolean(postgresUrl))(
 
         const stalledBatch = manager.pushBatch(
           queue,
-          [{ data: { ghost: 'batch-1' } }, { data: { ghost: 'batch-2' } }],
+          [{ data: { ghost: 'batch-1' }, timestamp: Date.now() }, { data: { ghost: 'batch-2' } }],
           batchAbort.signal
         );
         await nowEntered.promise;
@@ -292,6 +357,7 @@ describe.if(Boolean(postgresUrl))(
         expect(row.count).toBe(0);
       } finally {
         releaseNow.resolve(undefined);
+        if (origSql) postgresManagerStore(manager).context.sql = origSql;
         await Promise.allSettled([manager.shutdownPostgres(), sql.close({ timeout: 5 })]);
       }
     });

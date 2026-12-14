@@ -19,10 +19,8 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { PostgresQueueManager } from '../src/application/postgresQueueManager';
 import { QueueManager } from '../src/application/queueManager';
 import { pullJob, pullJobBatch, type PullContext } from '../src/application/operations/pull';
-import { WorkerManager } from '../src/application/workerManager';
 import { CompactJob, materializeJob } from '../src/domain/job/compactJob';
 import { createCompactJob } from '../src/domain/job/create';
 import { jobId } from '../src/domain/types/job';
@@ -36,6 +34,7 @@ import { FrameParser } from '../src/infrastructure/server/protocol';
 import { createTcpServer } from '../src/infrastructure/server/tcp';
 import type { HandlerContext } from '../src/infrastructure/server/types';
 import { decodeMessagePack, encodeFramedMessagePack } from '../src/shared/msgpack';
+import { processingShardIndex, shardIndex } from '../src/shared/hash';
 import { serializeJob } from '../src/shared/serialization';
 
 interface JobPayload {
@@ -328,70 +327,6 @@ describe('Issues #220 & #221: Core processedBy & workerName', () => {
     }
   });
 
-  test('PostgreSQL delivery parity: lockless pulls never leak brokerId as processedBy', async () => {
-    const recorded: Array<{ owner: string; processedBy: string | undefined }> = [];
-    const workerManager = new WorkerManager();
-    workerManager.register('pg-registered-worker', ['q-pg'], 2, { workerId: 'pg-wk-1' });
-    const manager = Object.create(PostgresQueueManager.prototype) as PostgresQueueManager;
-    Object.assign(manager, {
-      workerManager,
-      postgresReady: Promise.resolve(),
-      flushPostgresWrites: async () => undefined,
-      runPostgresOperation: async <T>(op: () => Promise<T>) => await op(),
-      applyPostgresClaim: () => undefined,
-      postgresStore: {
-        config: { brokerId: 'internal-broker-99', pollIntervalMs: 5 },
-        claim: async (
-          _queue: string,
-          _count: number,
-          owner: string,
-          _leaseDurationMs?: number,
-          _groupOptions?: unknown,
-          _pullFilter?: unknown,
-          processedBy?: string
-        ) => {
-          recorded.push({ owner, processedBy });
-          return [];
-        },
-        waitForWork: async () => undefined,
-      },
-    });
-
-    try {
-      await manager.pull('q-pg', 0);
-      await manager.pullBatch('q-pg', 2, 0);
-      await manager.pull('q-pg', 0, undefined, undefined, undefined, '  pg-lockless-name  ');
-      await manager.pullBatch('q-pg', 2, 0, undefined, undefined, undefined, 'pg-batch-lockless');
-      await manager.pullWithLock('q-pg', 'pg-wk-1', 0, 30_000);
-      await manager.pullWithLock('q-pg', 'pg-unregistered', 0, 30_000);
-      await manager.pullBatchWithLock(
-        'q-pg',
-        2,
-        'pg-wk-1',
-        0,
-        30_000,
-        undefined,
-        undefined,
-        undefined,
-        'pg-explicit-override'
-      );
-      await manager.pullWithLock('q-pg', 1 as unknown as string, 0, 30_000);
-
-      expect(recorded).toEqual([
-        { owner: 'internal-broker-99', processedBy: undefined },
-        { owner: 'internal-broker-99', processedBy: undefined },
-        { owner: 'internal-broker-99', processedBy: 'pg-lockless-name' },
-        { owner: 'internal-broker-99', processedBy: 'pg-batch-lockless' },
-        { owner: 'pg-wk-1', processedBy: 'pg-registered-worker' },
-        { owner: 'pg-unregistered', processedBy: 'pg-unregistered' },
-        { owner: 'pg-wk-1', processedBy: 'pg-explicit-override' },
-        { owner: 1 as unknown as string, processedBy: undefined },
-      ]);
-    } finally {
-      workerManager.stop();
-    }
-  });
-
   test('SQLite persistence preserves processedBy across restart for active, completed, failed/DLQ, retried, and batch jobs', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'bq-issue-220-sqlite-'));
     tempDirs.push(dir);
@@ -512,26 +447,32 @@ describe('Issues #220 & #221: Core processedBy & workerName', () => {
       const jFirst = await qm.push(queue, { data: { kind: 'first' } });
       qm.flushPersistence();
 
-      // Trigger post-markActive handoff failure via throwing broadcast on a single pull
+      // Trigger real pre-delivery abort via AbortSignal after shard dequeue (no patched context):
+      // Hold shard lock -> queue pullJob as writer #1 -> queue writer #2 to persist the claimed
+      // active state to SQLite and abort the pull signal right before finalizeProcessing runs.
       const baseCtx = (
         qm as unknown as { contextFactory: { getPullContext: () => PullContext } }
       ).contextFactory.getPullContext();
-      const throwingCtx: PullContext = {
-        ...baseCtx,
-        broadcast: () => {
-          throw new Error('simulated broadcast failure');
-        },
-      };
+      const idx = shardIndex(queue);
+      const storage = (qm as unknown as { storage: SqliteStorage }).storage;
 
-      const aborted1 = await pullJob(
-        queue,
-        0,
-        throwingCtx,
-        undefined,
-        undefined,
-        undefined,
-        'ghost-worker'
-      );
+      const ac1 = new AbortController();
+      const hold1 = await baseCtx.shardLocks[idx].acquireWrite();
+      const pull1 = pullJob(queue, 0, baseCtx, ac1.signal, undefined, undefined, 'ghost-worker');
+      const abortAfterDequeue1 = baseCtx.shardLocks[idx].acquireWrite().then((g) => {
+        try {
+          const live = baseCtx.processingShards[processingShardIndex(jFirst.id)].get(jFirst.id);
+          expect(live?.processedBy).toBe('ghost-worker');
+          storage.markActive(live!.id, live!.startedAt!, live!.timeline, live!, true);
+          expect(storage.getJob(jFirst.id)?.processedBy).toBe('ghost-worker');
+          ac1.abort();
+        } finally {
+          g.release();
+        }
+      });
+      hold1.release();
+      await abortAfterDequeue1;
+      const aborted1 = await pull1;
       expect(aborted1).toBeNull();
 
       // Job is back in queue without processedBy in memory OR in SQLite
@@ -539,7 +480,6 @@ describe('Issues #220 & #221: Core processedBy & workerName', () => {
       expect(restored1?.processedBy).toBeUndefined();
       expect(Object.hasOwn(restored1!, 'processedBy')).toBe(false);
       qm.flushPersistence();
-      const storage = (qm as unknown as { storage: SqliteStorage }).storage;
       expect(storage.getJob(jFirst.id)?.processedBy).toBeUndefined();
 
       // Drain jFirst out of the way
@@ -563,16 +503,35 @@ describe('Issues #220 & #221: Core processedBy & workerName', () => {
       await qm.fail(jRetry.id, 'retryable', claimed1.token ?? undefined);
       qm.flushPersistence();
 
-      // Batch pull with throwing broadcast simulates failed handoff on attempt 2 by worker-2
-      const throwingBatchCtx: PullContext = {
-        ...baseCtx,
-        broadcastBatch: () => {
-          throw new Error('simulated batch broadcast failure');
-        },
-      };
-      const aborted2 = await pullJobBatch(queue, 1, 0, throwingBatchCtx, {
+      // Batch pull with real AbortSignal aborted right after shard dequeue on attempt 2 by worker-2
+      const ac2 = new AbortController();
+      const hold2 = await baseCtx.shardLocks[idx].acquireWrite();
+      const pull2 = pullJobBatch(queue, 1, 0, baseCtx, {
+        signal: ac2.signal,
         processedBy: 'worker-2',
       });
+      const abortAfterDequeue2 = baseCtx.shardLocks[idx].acquireWrite().then((g) => {
+        try {
+          const live = baseCtx.processingShards[processingShardIndex(jRetry.id)].get(jRetry.id);
+          expect(live?.processedBy).toBe('worker-2');
+          storage.markActiveBatch([
+            {
+              jobId: live!.id,
+              startedAt: live!.startedAt!,
+              timeline: live!.timeline,
+              job: live!,
+              updateOptions: true,
+            },
+          ]);
+          expect(storage.getJob(jRetry.id)?.processedBy).toBe('worker-2');
+          ac2.abort();
+        } finally {
+          g.release();
+        }
+      });
+      hold2.release();
+      await abortAfterDequeue2;
+      const aborted2 = await pull2;
       expect(aborted2).toEqual([]);
 
       // Must restore previous processedBy ('worker-1') in memory AND SQLite

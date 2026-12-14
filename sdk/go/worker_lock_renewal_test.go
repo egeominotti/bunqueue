@@ -1,7 +1,6 @@
 package bunqueue
 
 import (
-	"net"
 	"sync"
 	"testing"
 )
@@ -24,36 +23,63 @@ func TestParseBatchStaleIDs(t *testing.T) {
 	}
 }
 
+func pullActiveLease(t *testing.T, q *Queue, name string) (string, string) {
+	t.Helper()
+	if _, err := q.Add(name, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	pulled, err := q.Connection.Call(map[string]any{
+		"cmd": "PULL", "queue": q.Name, "owner": "lock-renewal-test", "timeout": 2000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return asString(asMap(pulled["job"])["id"]), asString(pulled["token"])
+}
+
+func stripStaleFromResponse(resp map[string]any) proxyAction {
+	data, ok := resp["data"].(map[string]any)
+	if !ok {
+		return proxyAction{kind: proxyForward}
+	}
+	if _, hasStale := data["stale"]; !hasStale {
+		return proxyAction{kind: proxyForward}
+	}
+	newData := make(map[string]any, len(data))
+	for k, v := range data {
+		if k != "stale" {
+			newData[k] = v
+		}
+	}
+	newResp := make(map[string]any, len(resp))
+	for k, v := range resp {
+		newResp[k] = v
+	}
+	newResp["data"] = newData
+	return proxyAction{kind: proxyReply, reply: newResp}
+}
+
 func TestWorkerLockRenewalFailedOnceAndLegacyFallback(t *testing.T) {
+	q := testQueue(t, "q-223")
+	j1, t1 := pullActiveLease(t, q, "j1")
+	j2, _ := pullActiveLease(t, q, "j2")
+
 	var srvMu sync.Mutex
 	mode := "explicit"
 
-	broker := startFakeBroker(t, func(_ int64, cmd map[string]any, _ net.Conn) (map[string]any, bool) {
+	proxy := startRealTCPProxy(t, shared.port, nil, func(resp map[string]any) proxyAction {
 		srvMu.Lock()
 		m := mode
 		srvMu.Unlock()
-		switch asString(cmd["cmd"]) {
-		case "RegisterWorker", "Heartbeat":
-			return map[string]any{"ok": true, "data": map[string]any{"ok": true}}, false
-		case "JobHeartbeatB":
-			if m == "explicit" {
-				return map[string]any{"ok": true, "data": map[string]any{"ok": true, "count": 1, "stale": []any{"j2"}}}, false
-			}
-			return map[string]any{"ok": true, "data": map[string]any{"ok": true, "count": 1}}, false
-		case "JobHeartbeat":
-			if asString(cmd["id"]) == "j4" {
-				return map[string]any{"ok": false, "error": "invalid token"}, false
-			}
-			return map[string]any{"ok": true, "data": map[string]any{"ok": true}}, false
-		default:
-			return map[string]any{"ok": true}, false
+		if m == "legacy" {
+			return stripStaleFromResponse(resp)
 		}
+		return proxyAction{kind: proxyForward}
 	})
-	defer broker.close()
 
-	w := NewWorker("q-223", func(j *Job) (any, error) { return "ok", nil }, WorkerOptions{
+	w := NewWorker(q.Name, func(j *Job) (any, error) { return "ok", nil }, WorkerOptions{
 		Host:             "127.0.0.1",
-		Port:             broker.port,
+		Port:             proxy.port,
 		DisableHeartbeat: true,
 	})
 	defer w.Close()
@@ -73,82 +99,89 @@ func TestWorkerLockRenewalFailedOnceAndLegacyFallback(t *testing.T) {
 	})
 
 	w.mu.Lock()
-	w.active[1] = activeDelivery{jobID: "j1", token: "t1"}
-	w.active[2] = activeDelivery{jobID: "j2", token: "t2"}
+	w.active[1] = activeDelivery{jobID: j1, token: t1}
+	w.active[2] = activeDelivery{jobID: j2, token: "stale-tok-2"}
 	w.mu.Unlock()
 
 	w.sendHeartbeat()
 	w.sendHeartbeat() // j2 already marked lockLost -> must NOT re-emit
 
 	evMu.Lock()
-	if len(failed) != 1 || len(failed[0]) != 1 || failed[0][0] != "j2" {
-		t.Fatalf("expected exactly one lockRenewalFailed [j2], got %v", failed)
+	if len(failed) != 1 || len(failed[0]) != 1 || failed[0][0] != j2 {
+		t.Fatalf("expected exactly one lockRenewalFailed [%s], got %v", j2, failed)
 	}
 	if len(renewed) != 2 {
-		t.Fatalf("expected 2 locksRenewed events for j1, got %v", renewed)
+		t.Fatalf("expected 2 locksRenewed events for %s, got %v", j1, renewed)
 	}
 	evMu.Unlock()
 
-	// Legacy broker fallback (omits stale when count < len)
+	// Legacy broker fallback (omits stale when count < len): real JobHeartbeatB
+	// has stale stripped by proxy, so worker falls back to real JobHeartbeat per job.
+	j3, t3 := pullActiveLease(t, q, "j3")
+	j4, _ := pullActiveLease(t, q, "j4")
 	srvMu.Lock()
 	mode = "legacy"
 	srvMu.Unlock()
 	w.mu.Lock()
 	delete(w.active, 1)
 	delete(w.active, 2)
-	w.active[3] = activeDelivery{jobID: "j3", token: "t3"}
-	w.active[4] = activeDelivery{jobID: "j4", token: "t4"}
+	w.active[3] = activeDelivery{jobID: j3, token: t3}
+	w.active[4] = activeDelivery{jobID: j4, token: "stale-tok-4"}
 	w.mu.Unlock()
 
 	w.sendHeartbeat()
 	evMu.Lock()
-	if len(failed) != 2 || len(failed[1]) != 1 || failed[1][0] != "j4" {
-		t.Fatalf("expected legacy fallback lockRenewalFailed [j4], got %v", failed)
+	if len(failed) != 2 || len(failed[1]) != 1 || failed[1][0] != j4 {
+		t.Fatalf("expected legacy fallback lockRenewalFailed [%s], got %v", j4, failed)
 	}
 	evMu.Unlock()
 }
 
 func TestWorkerRedeliverySameJobIDAndTransientProbeAndClosingOnce(t *testing.T) {
+	q := testQueue(t, "q-223-dup")
+	jDup, tokOld := pullActiveLease(t, q, "j-dup")
+	if err := q.MoveToWait(jDup, tokOld); err != nil {
+		t.Fatal(err)
+	}
+	pulledAgain, err := q.Connection.Call(map[string]any{
+		"cmd": "PULL", "queue": q.Name, "owner": "lock-renewal-test-2", "timeout": 2000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokNew := asString(pulledAgain["token"])
+	if asString(asMap(pulledAgain["job"])["id"]) != jDup || tokNew == "" || tokNew == tokOld {
+		t.Fatalf("expected redelivery of %s with fresh token, got id=%q tokOld=%q tokNew=%q",
+			jDup, asString(asMap(pulledAgain["job"])["id"]), tokOld, tokNew)
+	}
+
 	var srvMu sync.Mutex
 	mode := "dup"
 
-	broker := startFakeBroker(t, func(_ int64, cmd map[string]any, _ net.Conn) (map[string]any, bool) {
+	proxy := startRealTCPProxy(t, shared.port, func(cmd string, req map[string]any) proxyAction {
 		srvMu.Lock()
 		m := mode
 		srvMu.Unlock()
-		switch asString(cmd["cmd"]) {
-		case "RegisterWorker", "Heartbeat":
-			return map[string]any{"ok": true, "data": map[string]any{"ok": true}}, false
-		case "JobHeartbeatB":
-			if m == "dup" {
-				ids, _ := cmd["ids"].([]any)
-				toks, _ := cmd["tokens"].([]any)
-				var stale []any
-				for i, rawID := range ids {
-					if i < len(toks) && asString(toks[i]) == "tok-old" {
-						stale = append(stale, asString(rawID))
-					}
-				}
-				data := map[string]any{"ok": true, "count": len(ids) - len(stale)}
-				if len(stale) > 0 {
-					data["stale"] = stale
-				}
-				return map[string]any{"ok": true, "data": data}, false
-			}
-			return map[string]any{"ok": true, "data": map[string]any{"ok": true, "count": 1}}, false
-		case "JobHeartbeat":
-			return map[string]any{"ok": false, "error": "Internal server error"}, false
-		default:
-			return map[string]any{"ok": true}, false
+		if m == "probe-err" && cmd == "JobHeartbeat" {
+			return proxyAction{kind: proxyReply, reply: map[string]any{"ok": false, "error": "Internal server error"}}
 		}
+		return proxyAction{kind: proxyForward}
+	}, func(resp map[string]any) proxyAction {
+		srvMu.Lock()
+		m := mode
+		srvMu.Unlock()
+		if m == "probe-err" {
+			return stripStaleFromResponse(resp)
+		}
+		return proxyAction{kind: proxyForward}
 	})
-	defer broker.close()
 
-	w := NewWorker("q-223-dup", func(j *Job) (any, error) { return "ok", nil }, WorkerOptions{
+	w := NewWorker(q.Name, func(j *Job) (any, error) { return "ok", nil }, WorkerOptions{
 		Host:             "127.0.0.1",
-		Port:             broker.port,
+		Port:             proxy.port,
 		DisableHeartbeat: true,
 	})
+	defer w.Close()
 
 	var evMu sync.Mutex
 	var failed [][]string
@@ -180,8 +213,8 @@ func TestWorkerRedeliverySameJobIDAndTransientProbeAndClosingOnce(t *testing.T) 
 
 	// 1. Same-jobId redelivery in one tick: only old delivery marked lost, new delivery stays healthy
 	w.mu.Lock()
-	w.active[10] = activeDelivery{jobID: "j-dup", token: "tok-old"}
-	w.active[11] = activeDelivery{jobID: "j-dup", token: "tok-new"}
+	w.active[10] = activeDelivery{jobID: jDup, token: tokOld}
+	w.active[11] = activeDelivery{jobID: jDup, token: tokNew}
 	w.mu.Unlock()
 
 	w.sendHeartbeat()
@@ -194,8 +227,8 @@ func TestWorkerRedeliverySameJobIDAndTransientProbeAndClosingOnce(t *testing.T) 
 		t.Fatalf("expected oldLost=true and newLost=false, got oldLost=%v newLost=%v", oldLost, newLost)
 	}
 	evMu.Lock()
-	if len(failed) != 1 || len(failed[0]) != 1 || failed[0][0] != "j-dup" {
-		t.Fatalf("expected 1 lockRenewalFailed [j-dup], got %v", failed)
+	if len(failed) != 1 || len(failed[0]) != 1 || failed[0][0] != jDup {
+		t.Fatalf("expected 1 lockRenewalFailed [%s], got %v", jDup, failed)
 	}
 	if len(renewed) != 1 {
 		t.Fatalf("expected 1 locksRenewed for healthy redelivery, got %v", renewed)
@@ -203,14 +236,16 @@ func TestWorkerRedeliverySameJobIDAndTransientProbeAndClosingOnce(t *testing.T) 
 	evMu.Unlock()
 
 	// 2. Transient CommandError during legacy fallback probe must NOT mark lockLost
+	jp1, tp1 := pullActiveLease(t, q, "j-p1")
+	jp2, _ := pullActiveLease(t, q, "j-p2")
 	srvMu.Lock()
 	mode = "probe-err"
 	srvMu.Unlock()
 	w.mu.Lock()
 	delete(w.active, 10)
 	delete(w.active, 11)
-	w.active[20] = activeDelivery{jobID: "j-p1", token: "tp1"}
-	w.active[21] = activeDelivery{jobID: "j-p2", token: "tp2"}
+	w.active[20] = activeDelivery{jobID: jp1, token: tp1}
+	w.active[21] = activeDelivery{jobID: jp2, token: "stale-tp2"}
 	w.mu.Unlock()
 
 	w.sendHeartbeat()

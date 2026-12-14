@@ -12,35 +12,32 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { QueueManager } from '../src/application/queueManager';
 import { createTcpServer, type TcpServer } from '../src/infrastructure/server/tcp';
 import { TcpBackend } from '../src/mcp/adapter';
+import { RealTcpFaultProxy } from './support/real-tcp-fault-proxy';
 
 let manager: QueueManager;
 let server: TcpServer;
+let proxy: RealTcpFaultProxy;
 let backend: TcpBackend;
-const sent: Record<string, unknown>[] = [];
 
 beforeAll(async () => {
   manager = new QueueManager();
   server = createTcpServer(manager, { hostname: '127.0.0.1', port: 0 });
-  backend = new TcpBackend({ host: '127.0.0.1', port: server.server.port });
-  // Record the commands on their way to the real pool; replies are untouched.
-  const pool = (backend as unknown as { pool: { send(command: Record<string, unknown>): unknown } })
-    .pool;
-  const send = pool.send.bind(pool);
-  pool.send = (command) => {
-    sent.push(command);
-    return send(command);
-  };
+  proxy = new RealTcpFaultProxy({ upstreamPort: server.server.port });
+  backend = new TcpBackend({ host: '127.0.0.1', port: proxy.port });
   await backend.connect();
 });
 
 afterAll(async () => {
   backend.shutdown();
+  proxy.stop();
   server.stop();
   await manager.shutdown();
 });
 
 function unregisterCommands(): Record<string, unknown>[] {
-  return sent.filter((command) => command.cmd === 'UnregisterWorker');
+  return proxy.commands
+    .filter((command) => command.cmd === 'UnregisterWorker')
+    .map((command) => command.payload);
 }
 
 describe('MCP TCP adapter unregisterWorker', () => {
@@ -49,7 +46,7 @@ describe('MCP TCP adapter unregisterWorker', () => {
     const worker = await backend.registerWorker('mcp-unregister-worker', [queue]);
     expect((await backend.listWorkers()).map((listed) => listed.id)).toContain(worker.id);
 
-    sent.length = 0;
+    proxy.commands.length = 0;
     expect(await backend.unregisterWorker(worker.id)).toBe(true);
 
     expect(unregisterCommands()).toHaveLength(1);

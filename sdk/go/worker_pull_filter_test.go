@@ -2,8 +2,6 @@ package bunqueue
 
 import (
 	"math"
-	"net"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -99,35 +97,24 @@ func TestWorkerPullFilterWireEncoding(t *testing.T) {
 
 	capturePullB := func(t *testing.T, opts WorkerOptions) map[string]any {
 		t.Helper()
-		var mu sync.Mutex
-		var captured map[string]any
-		broker := startFakeBroker(t, func(_ int64, cmd map[string]any, _ net.Conn) (map[string]any, bool) {
-			if asString(cmd["cmd"]) == "PULLB" {
-				mu.Lock()
-				if captured == nil {
-					captured = cmd
-				}
-				mu.Unlock()
-				return map[string]any{"ok": true, "jobs": []any{}, "tokens": []any{}}, false
-			}
-			return map[string]any{"ok": true, "data": map[string]any{"ok": true}}, false
-		})
+		proxy := startRealTCPProxy(t, shared.port, nil, nil)
 		opts.Host = "127.0.0.1"
-		opts.Port = broker.port
+		opts.Port = proxy.port
 		opts.PollTimeoutMs = -1 // non-blocking so pollOnce returns promptly
 		opts.DisableHeartbeat = true
 
-		w := NewWorker("pull-filter-wire", func(*Job) (any, error) { return nil, nil }, opts)
+		w := NewWorker(uniqueName("pull-filter-wire"), func(*Job) (any, error) { return nil, nil }, opts)
 		defer w.Close()
 		if err := w.pollOnce(); err != nil {
 			t.Fatalf("pollOnce failed: %v", err)
 		}
-		mu.Lock()
-		defer mu.Unlock()
-		if captured == nil {
-			t.Fatal("fake broker did not receive PULLB")
+		for _, cmd := range proxy.Commands() {
+			if asString(cmd["cmd"]) == "PULLB" {
+				return cmd
+			}
 		}
-		return captured
+		t.Fatal("proxy did not observe PULLB")
+		return nil
 	}
 
 	t.Run("omitted when zero", func(t *testing.T) {

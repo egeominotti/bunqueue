@@ -7,6 +7,7 @@ import threading
 from typing import Any, Dict, Optional
 
 from harness import Server, test, unique_name, wait_until
+from tests.real_tcp_proxy import RealTcpProxy
 
 from bunqueue import Connection, Queue, UnrecoverableError, Worker
 from bunqueue.ack_batcher import AckBatcher, AckItem
@@ -98,40 +99,40 @@ def test_012_close_timeout_keeps_thread_state(server: Server) -> None:
 @test
 def test_012_register_only_marks_on_success(server: Server) -> None:
     """A failed RegisterWorker leaves _registered_generation stale so next poll retries."""
-    worker = Worker(unique_name("q"), lambda j: None, port=server.port, autorun=False)
+    reg_attempts = {"n": 0}
 
-    class FailingConnection:
-        generation = 7
-        connected = True
+    def on_request(cmd: str, _payload: Dict[str, Any]) -> Any:
+        if cmd == "RegisterWorker":
+            reg_attempts["n"] += 1
+            if reg_attempts["n"] == 1:
+                return ("reply", {"ok": False, "error": "register rejected"})
+        return "forward"
 
-        def call(self, command: Dict[str, Any], timeout: Optional[float] = None) -> None:
-            raise CommandError("register rejected")
-
-        def close(self) -> None:
-            pass
-
-    real = worker.connection
-    worker.connection = FailingConnection()  # type: ignore[assignment]
-    worker._register()
-    assert worker._registered_generation == -1
-    worker.connection = real
-    worker.close(timeout=1)
+    with RealTcpProxy(server.port, on_request=on_request) as proxy:
+        worker = Worker(
+            unique_name("q"), lambda j: None, host="127.0.0.1", port=proxy.port, autorun=False
+        )
+        try:
+            worker.connection.connect()
+            worker._register()
+            assert worker._registered_generation == -1
+            worker._register()
+            assert worker._registered_generation == worker.connection.generation
+            assert reg_attempts["n"] == 2
+        finally:
+            worker.close(timeout=2)
 
 
 @test
 def test_012_not_found_narrowing_rethrows_connection_errors(server: Server) -> None:
     """Lookups map only 'not found' CommandError to None; connection loss propagates."""
-    q = Queue(unique_name("nf"), port=server.port)
+    proxy = RealTcpProxy(server.port)
+    q = Queue(unique_name("nf"), host="127.0.0.1", port=proxy.port, connect_timeout=1.0)
     try:
         assert q.get_job("missing-id-nf") is None
         assert q.get_job_scheduler("missing-sched-nf") is None
 
-        class DownConnection:
-            def call(self, command: Dict[str, Any], timeout: Optional[float] = None) -> None:
-                raise ConnectionClosedError("connection lost")
-
-        real = q.connection
-        q.connection = DownConnection()  # type: ignore[assignment]
+        proxy.close()
         for probe in (
             lambda: q.get_job("x"),
             lambda: q.get_job_by_custom_id("x"),
@@ -143,9 +144,9 @@ def test_012_not_found_narrowing_rethrows_connection_errors(server: Server) -> N
             except ConnectionClosedError:
                 raised = True
             assert raised
-        q.connection = real
     finally:
         q.close()
+        proxy.close()
 
 
 @test
@@ -201,22 +202,30 @@ def test_012_move_to_failed_persists_stack_and_unrecoverable(server: Server) -> 
 def test_012_ack_batcher_settles_error_per_job(server: Server) -> None:
     """When ACKB fails, every buffered item settles once with the error."""
 
-    class BoomConnection:
-        def call(self, command: Dict[str, Any], timeout: Optional[float] = None) -> None:
-            raise CommandError("boom")
+    def on_request(cmd: str, _payload: Dict[str, Any]) -> Any:
+        if cmd in ("ACKB", "ACK"):
+            return ("reply", {"ok": False, "error": "boom"})
+        return "forward"
 
-    settled: list = []
-    batcher = AckBatcher(BoomConnection(), max_size=10, max_delay_ms=60000)
-    batcher.add(AckItem("1", "t1", None, lambda err, _applied: settled.append(err)))
+    with RealTcpProxy(server.port, on_request=on_request) as proxy:
+        conn = Connection(host="127.0.0.1", port=proxy.port)
+        batcher = AckBatcher(conn, max_size=10, max_delay_ms=60000)
+        try:
+            conn.connect()
+            settled: list = []
+            batcher.add(AckItem("1", "t1", None, lambda err, _applied: settled.append(err)))
 
-    def throwing_callback(err: Optional[BaseException], _applied: bool) -> None:
-        settled.append(err)
-        raise RuntimeError("listener boom")
+            def throwing_callback(err: Optional[BaseException], _applied: bool) -> None:
+                settled.append(err)
+                raise RuntimeError("listener boom")
 
-    batcher.add(AckItem("2", "t2", None, throwing_callback))
-    batcher.add(AckItem("3", "t3", {"r": 1}, lambda err, _applied: settled.append(err)))
-    batcher.flush()
-    assert len(settled) == 3
-    assert all(isinstance(err, CommandError) for err in settled)
-    batcher.flush()
-    assert len(settled) == 3
+            batcher.add(AckItem("2", "t2", None, throwing_callback))
+            batcher.add(AckItem("3", "t3", {"r": 1}, lambda err, _applied: settled.append(err)))
+            batcher.flush()
+            assert len(settled) == 3
+            assert all(isinstance(err, CommandError) for err in settled)
+            batcher.flush()
+            assert len(settled) == 3
+        finally:
+            batcher.close(force=True)
+            conn.close()

@@ -74,25 +74,91 @@ async function runScript(
 
 describe('Uncaught Exception & Unhandled Rejection Handlers', () => {
   test('retries a transient storage shutdown rejection instead of stranding cleanup', async () => {
+    const sqlitePath = join(TMP_DIR, `shutdown-retry-${Date.now()}.db`);
     const result = await runScript(
       'test-storage-shutdown-retry',
       `
+import { QueueManager } from '../../src/application/queueManager';
 import { resolveServerConfig } from '../../src/config';
-import { bootServer } from '../../src/infrastructure/server/bootstrap';
-import { serverStorageManager } from '../../src/infrastructure/server/storageManager';
+import { createHttpServer } from '../../src/infrastructure/server/http';
+import { createServerShutdown } from '../../src/infrastructure/server/shutdownCoordinator';
+import {
+  ServerStorageManager,
+  StorageAdapterRegistry,
+  type ServerStorageAdapter,
+} from '../../src/infrastructure/server/storageAdapter';
+import { createTcpServer } from '../../src/infrastructure/server/tcp';
 
 const fileConfig = {
   server: { tcpPort: 0, httpPort: 0, host: '127.0.0.1' },
-  storage: { driver: 'memory' as const },
+  storage: { driver: 'sqlite' as const, dataPath: ${JSON.stringify(sqlitePath)} },
   timeouts: { shutdown: 0, stats: 60_000 },
 };
-const originalShutdown = serverStorageManager.shutdown.bind(serverStorageManager);
+const resolved = resolveServerConfig(fileConfig);
+
 let attempts = 0;
-serverStorageManager.shutdown = async (manager) => {
-  attempts++;
-  console.log(JSON.stringify({ storageShutdownAttempt: attempts }));
-  if (attempts === 1) throw new Error('transient storage shutdown failure');
-  return await originalShutdown(manager);
+const transientAdapter: ServerStorageAdapter = {
+  driver: 'sqlite',
+  startupError: () => null,
+  create: (config) => Promise.resolve(new QueueManager({ dataPath: config.dataPath })),
+  shutdown: async (manager) => {
+    attempts++;
+    console.log(JSON.stringify({ storageShutdownAttempt: attempts }));
+    if (attempts === 1) throw new Error('transient storage shutdown failure');
+    manager.shutdown();
+  },
+  display: (config) => \`SQLite · \${config.dataPath}\`,
+};
+
+const storageManager = new ServerStorageManager(new StorageAdapterRegistry([transientAdapter]));
+const queueManager = await storageManager.create(resolved);
+const tcpServer = createTcpServer(queueManager, { hostname: '127.0.0.1', port: 0 });
+const httpServer = createHttpServer(queueManager, { hostname: '127.0.0.1', port: 0 });
+
+const shutdown = createServerShutdown({
+  shutdownTimeoutMs: resolved.shutdownTimeoutMs,
+  stopStats: () => undefined,
+  stopTcpIntake: () => tcpServer.beginDrain(),
+  stopHttpIntake: () => httpServer.beginDrain(),
+  stopTcp: () => tcpServer.stop(),
+  stopHttp: () => httpServer.stop(),
+  getActiveJobs: () => queueManager.getStats().active,
+  emitShutdown: (signal) => queueManager.emitDashboardEvent('server:shutdown', { signal }),
+  shutdownStorage: async () => {
+    const handled = await storageManager.shutdown(queueManager);
+    if (!handled) throw new Error('Storage adapter did not retain manager ownership');
+  },
+});
+
+process.on('SIGTERM', () => void shutdown('SIGTERM'));
+process.kill(process.pid, 'SIGTERM');
+`,
+      3_000
+    );
+
+    for (const suffix of ['', '-wal', '-shm']) {
+      try {
+        unlinkSync(sqlitePath + suffix);
+      } catch {}
+    }
+
+    expect(result.stdout).toContain('"storageShutdownAttempt":1');
+    expect(result.stdout).toContain('"storageShutdownAttempt":2');
+    expect(result.exitCode).toBe(0);
+  });
+
+  test('bootServer handles SIGTERM with clean SQLite shutdown and exit 0', async () => {
+    const sqlitePath = join(TMP_DIR, `boot-sigterm-${Date.now()}.db`);
+    const result = await runScript(
+      'test-boot-sigterm',
+      `
+import { resolveServerConfig } from '../../src/config';
+import { bootServer } from '../../src/infrastructure/server/bootstrap';
+
+const fileConfig = {
+  server: { tcpPort: 0, httpPort: 0, host: '127.0.0.1' },
+  storage: { driver: 'sqlite' as const, dataPath: ${JSON.stringify(sqlitePath)} },
+  timeouts: { shutdown: 0, stats: 60_000 },
 };
 
 await bootServer(fileConfig, resolveServerConfig(fileConfig));
@@ -101,8 +167,12 @@ process.kill(process.pid, 'SIGTERM');
       3_000
     );
 
-    expect(result.stdout).toContain('"storageShutdownAttempt":1');
-    expect(result.stdout).toContain('"storageShutdownAttempt":2');
+    for (const suffix of ['', '-wal', '-shm']) {
+      try {
+        unlinkSync(sqlitePath + suffix);
+      } catch {}
+    }
+
     expect(result.exitCode).toBe(0);
   });
 

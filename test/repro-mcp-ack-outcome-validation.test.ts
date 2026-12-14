@@ -1,7 +1,18 @@
 import { expect, test } from 'bun:test';
-import type { TcpConnectionPool } from '../src/client/tcpPool';
-import type { McpBackend } from '../src/mcp/adapter';
-import { startMcp } from './mcp-harness';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { QueueManager } from '../src/application/queueManager';
+import { shutdownManager } from '../src/client/manager';
+import { createTcpServer } from '../src/infrastructure/server/tcp';
+import { TcpBackend, type McpBackend } from '../src/mcp/adapter';
+import { HttpHandlerRegistry } from '../src/mcp/httpHandler';
+import { setupTools } from '../src/mcp/toolSetup';
+import type { FailJobOptions } from '../src/mcp/types/adapter';
+import { RealTcpFaultProxy } from './support/real-tcp-fault-proxy';
 
 const malformedSingles = [
   null,
@@ -23,22 +34,64 @@ const malformedBatches = [
   { ignoredIndices: [0], ignoredIds: ['other-job'] },
 ];
 
+async function startProxiedMcp(operation: 'ACK' | 'FAIL' | 'ACKB', corruptedData: unknown) {
+  shutdownManager();
+  const dir = mkdtempSync(join(tmpdir(), 'bunqueue-mcp-ack-val-'));
+  const qm = new QueueManager({ dataPath: join(dir, 'broker.db') });
+  const tcp = createTcpServer(qm, { hostname: '127.0.0.1', port: 0 });
+  const pendingReqIds = new Set<unknown>();
+  let corruptedCount = 0;
+  const proxy = new RealTcpFaultProxy({
+    upstreamPort: tcp.server.port,
+    onRequest: (cmd, req) => {
+      if (cmd === operation && req.reqId !== undefined) pendingReqIds.add(req.reqId);
+      return 'forward';
+    },
+    onResponse: (res) => {
+      if (res.reqId !== undefined && pendingReqIds.delete(res.reqId)) {
+        corruptedCount++;
+        return { reply: { ...res, data: corruptedData } };
+      }
+      return 'forward';
+    },
+  });
+  const backend = new TcpBackend({ host: '127.0.0.1', port: proxy.port });
+  await backend.connect();
+  const handlers = new HttpHandlerRegistry({ host: '127.0.0.1', port: proxy.port });
+  const server = new McpServer({ name: 'bunqueue-mcp', version: 'test' });
+  setupTools(server, backend, handlers, { env: {}, decision: null });
+  const client = new Client({ name: 'test-client', version: '1.0.0' });
+  const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
+  await server.connect(serverSide);
+  await client.connect(clientSide);
+
+  return {
+    backend,
+    client,
+    corruptedCount: () => corruptedCount,
+    close: async () => {
+      await client.close();
+      await server.close();
+      handlers.shutdown();
+      backend.shutdown();
+      proxy.stop();
+      tcp.stop();
+      qm.shutdown();
+      rmSync(dir, { recursive: true, force: true });
+      shutdownManager();
+    },
+  };
+}
+
 for (const operation of ['ACK', 'FAIL', 'ACKB'] as const) {
   const payloads = operation === 'ACKB' ? malformedBatches : malformedSingles;
   for (const [index, payload] of payloads.entries()) {
     test(`TCP ${operation}: malformed outcome ${index} cannot claim an applied or ignored result`, async () => {
-      const mcp = await startMcp({ mode: 'tcp' });
+      const mcp = await startProxiedMcp(operation, payload);
       try {
         const queue = `audit-invalid-${operation}-${index}`;
         const { jobId } = await mcp.backend.addJob(queue, 'effect', {});
         await mcp.backend.pullJob(queue);
-        // Corrupt only the outcome after the real broker has applied the write.
-        const pool = (mcp.backend as unknown as { pool: TcpConnectionPool }).pool;
-        const send = pool.send.bind(pool);
-        pool.send = async (command, options) => {
-          const result = await send(command, options);
-          return command.cmd === operation ? { ...result, data: payload } : result;
-        };
         const result = await mcp.client.callTool({
           name:
             operation === 'ACKB'
@@ -48,6 +101,7 @@ for (const operation of ['ACK', 'FAIL', 'ACKB'] as const) {
                 : 'bunqueue_fail_job',
           arguments: operation === 'ACKB' ? { jobIds: [jobId] } : { jobId, unrecoverable: true },
         });
+        expect(mcp.corruptedCount()).toBe(1);
         expect(await mcp.backend.getJobState(jobId)).toBe(
           operation === 'FAIL' ? 'failed' : 'completed'
         );
@@ -63,30 +117,42 @@ for (const operation of ['ACK', 'FAIL', 'ACKB'] as const) {
   }
 }
 
+class VoidConsumptionTcpBackend extends TcpBackend {
+  override async ackJob(id: string, result?: unknown, token?: string): Promise<void> {
+    await super.ackJob(id, result, token);
+  }
+
+  override async ackJobBatch(ids: string[], tokens?: string[]): Promise<void> {
+    await super.ackJobBatch(ids, tokens);
+  }
+
+  override async failJob(id: string, error?: string, options?: FailJobOptions): Promise<void> {
+    await super.failJob(id, error, options);
+  }
+}
+
 test('legacy adapters with explicit Promise<void> consumption methods remain compatible', async () => {
-  const mcp = await startMcp();
+  shutdownManager();
+  const dir = mkdtempSync(join(tmpdir(), 'bunqueue-mcp-void-adapter-'));
+  const qm = new QueueManager({ dataPath: join(dir, 'broker.db') });
+  const tcp = createTcpServer(qm, { hostname: '127.0.0.1', port: 0 });
+  const voidBackend = new VoidConsumptionTcpBackend({ host: '127.0.0.1', port: tcp.server.port });
+  await voidBackend.connect();
+  const backend: McpBackend = voidBackend;
+  const handlers = new HttpHandlerRegistry({ host: '127.0.0.1', port: tcp.server.port });
+  const server = new McpServer({ name: 'bunqueue-mcp', version: 'test' });
+  setupTools(server, backend, handlers, { env: {}, decision: null });
+  const client = new Client({ name: 'test-client', version: '1.0.0' });
+  const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
+  await server.connect(serverSide);
+  await client.connect(clientSide);
   try {
-    const ack = mcp.backend.ackJob.bind(mcp.backend);
-    const ackBatch = mcp.backend.ackJobBatch.bind(mcp.backend);
-    const fail = mcp.backend.failJob.bind(mcp.backend);
-    const legacy: Pick<McpBackend, 'ackJob' | 'ackJobBatch' | 'failJob'> = {
-      async ackJob(id, result, token): Promise<void> {
-        await ack(id, result, token);
-      },
-      async ackJobBatch(ids, tokens): Promise<void> {
-        await ackBatch(ids, tokens);
-      },
-      async failJob(id, error, options): Promise<void> {
-        await fail(id, error, options);
-      },
-    };
-    Object.assign(mcp.backend, legacy);
     const queue = 'audit-legacy-adapter';
     for (const name of ['bunqueue_ack_job', 'bunqueue_ack_job_batch', 'bunqueue_fail_job']) {
-      const { jobId } = await mcp.backend.addJob(queue, 'effect', {});
-      await mcp.backend.pullJob(queue);
+      const { jobId } = await backend.addJob(queue, 'effect', {});
+      await backend.pullJob(queue);
       const batch = name === 'bunqueue_ack_job_batch';
-      const result = await mcp.client.callTool({
+      const result = await client.callTool({
         name,
         arguments: batch ? { jobIds: [jobId] } : { jobId, unrecoverable: true },
       });
@@ -94,11 +160,18 @@ test('legacy adapters with explicit Promise<void> consumption methods remain com
         outcome: 'success',
         data: batch ? { success: true, count: 1 } : { success: true, jobId },
       });
-      expect(await mcp.backend.getJobState(jobId)).toBe(
+      expect(await backend.getJobState(jobId)).toBe(
         name === 'bunqueue_fail_job' ? 'failed' : 'completed'
       );
     }
   } finally {
-    await mcp.close();
+    await client.close();
+    await server.close();
+    handlers.shutdown();
+    backend.shutdown();
+    tcp.stop();
+    qm.shutdown();
+    rmSync(dir, { recursive: true, force: true });
+    shutdownManager();
   }
 });

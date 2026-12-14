@@ -1,12 +1,15 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { FlowProducer, Queue, Worker, shutdownManager } from '../../src/client';
 import { getFlowDependencies } from '../../src/client/flowJobDependencies';
-import type { TcpConnectionPool } from '../../src/client/tcpPool';
+import { TcpConnectionPool, closeAllSharedPools } from '../../src/client/tcpPool';
+import { RealTcpFaultProxy, type ProxyAction } from '../support/real-tcp-fault-proxy';
 import { closeTcpHarness, makeTcpQueue, startTcpHarness, type TcpHarness } from './tcp-harness';
 
 let harness: TcpHarness | null = null;
 const producers: FlowProducer[] = [];
 const workers: Worker<unknown, unknown>[] = [];
+const pools: TcpConnectionPool[] = [];
+const proxies: RealTcpFaultProxy[] = [];
 
 function name(prefix: string): string {
   return `${prefix}-${Bun.randomUUIDv7()}`;
@@ -27,8 +30,15 @@ afterEach(async () => {
       // Best-effort cleanup after an expected red assertion.
     }
   }
+  for (const pool of pools.splice(0).reverse()) {
+    pool.close();
+  }
+  for (const proxy of proxies.splice(0).reverse()) {
+    proxy.stop();
+  }
   await closeTcpHarness(harness);
   harness = null;
+  closeAllSharedPools();
   shutdownManager();
 });
 
@@ -81,46 +91,72 @@ describe('embedded dependency queries', () => {
 });
 
 describe('dependency query error boundaries', () => {
-  function fakeTcp(
-    send: (command: Record<string, unknown>) => Promise<Record<string, unknown>>
+  function startFaultPool(
+    onRequest: (cmd: string, payload: Record<string, unknown>) => ProxyAction
   ): TcpConnectionPool {
-    return { send } as unknown as TcpConnectionPool;
+    harness = startTcpHarness();
+    const proxy = new RealTcpFaultProxy({
+      upstreamPort: harness.port,
+      onRequest: (cmd, payload) => onRequest(cmd, payload),
+    });
+    proxies.push(proxy);
+    const pool = new TcpConnectionPool({
+      host: '127.0.0.1',
+      port: proxy.port,
+      poolSize: 1,
+      pingInterval: 0,
+      autoReconnect: false,
+    });
+    pools.push(pool);
+    return pool;
   }
 
   test.each(['backend unavailable', 'Job not found or forbidden'])(
     'a non-matching broker error is propagated: %s',
     async (error) => {
-      const tcp = fakeTcp(async () => ({ ok: false, error }));
+      const tcp = startFaultPool((cmd) =>
+        cmd === 'GetJob' ? { reply: { ok: false, error } } : 'forward'
+      );
       await expect(getFlowDependencies('parent', 'queue', false, tcp)).rejects.toThrow(error);
     }
   );
 
   test('an error without a message uses the operation fallback', async () => {
-    const tcp = fakeTcp(async () => ({ ok: false }));
+    const tcp = startFaultPool((cmd) => (cmd === 'GetJob' ? { reply: { ok: false } } : 'forward'));
     await expect(getFlowDependencies('parent', 'queue', false, tcp)).rejects.toThrow(
       'GetJob failed'
     );
   });
 
   test('a referenced child that is missing remains an integrity error', async () => {
-    let requests = 0;
-    const tcp = fakeTcp(async () => {
-      requests++;
-      return requests === 1
-        ? { ok: true, job: { childrenIds: ['missing-child'] } }
-        : { ok: false, error: 'Job not found' };
+    harness = startTcpHarness();
+    const flow = await makeTcpFlow(harness);
+    const proxy = new RealTcpFaultProxy({
+      upstreamPort: harness.port,
+      onRequest: (cmd, payload) =>
+        cmd === 'GetJob' && payload.id === flow.childId
+          ? { reply: { ok: false, error: 'Job not found' } }
+          : 'forward',
     });
-    await expect(getFlowDependencies('parent', 'queue', false, tcp)).rejects.toThrow(
-      'Job not found'
-    );
+    proxies.push(proxy);
+    const tcp = new TcpConnectionPool({
+      host: '127.0.0.1',
+      port: proxy.port,
+      poolSize: 1,
+      pingInterval: 0,
+      autoReconnect: false,
+    });
+    pools.push(tcp);
+    await expect(
+      getFlowDependencies(flow.parentId, flow.parentQueue.name, false, tcp)
+    ).rejects.toThrow('Job not found');
   });
 
   test('a transport rejection is propagated', async () => {
-    const tcp = fakeTcp(async () => {
-      throw new Error('connection closed');
-    });
+    const tcp = startFaultPool(() => 'drop');
+    await tcp.connect();
     await expect(getFlowDependencies('parent', 'queue', false, tcp)).rejects.toThrow(
-      'connection closed'
+      'Connection lost'
     );
   });
 });

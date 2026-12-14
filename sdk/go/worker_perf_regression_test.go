@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"math"
 	"net"
-	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -15,45 +14,24 @@ import (
 
 func TestWorkerPollWakeupImmediateWithout20msSleep(t *testing.T) {
 	const totalJobs = 40
-	var nextIdx atomic.Int64
+	queue := testQueue(t, "fast-wake")
+	entries := make([]BulkEntry, totalJobs)
+	for i := range totalJobs {
+		entries[i] = BulkEntry{Name: "fast", Data: i}
+	}
+	if _, err := queue.AddBulk(entries); err != nil {
+		t.Fatal(err)
+	}
+
 	var completed atomic.Int64
-
-	broker := startFakeBroker(t, func(_ int64, cmd map[string]any, _ net.Conn) (map[string]any, bool) {
-		switch asString(cmd["cmd"]) {
-		case "RegisterWorker", "UnregisterWorker":
-			return map[string]any{"ok": true, "data": map[string]any{"ok": true}}, false
-		case "PULLB":
-			want := asInt(cmd["count"])
-			if want <= 0 {
-				return map[string]any{"ok": true, "jobs": []any{}, "tokens": []any{}}, false
-			}
-			jobs := make([]any, 0, want)
-			tokens := make([]any, 0, want)
-			for len(jobs) < want {
-				idx := int(nextIdx.Add(1) - 1)
-				if idx >= totalJobs {
-					break
-				}
-				id := "fast-" + strconv.Itoa(idx)
-				jobs = append(jobs, map[string]any{"id": id, "name": "fast", "data": idx})
-				tokens = append(tokens, "tok-"+id)
-			}
-			return map[string]any{"ok": true, "jobs": jobs, "tokens": tokens}, false
-		case "ACK", "ACKB":
-			return map[string]any{"ok": true}, false
-		default:
-			return map[string]any{"ok": true, "data": map[string]any{"ok": true}}, false
-		}
-	})
-
 	allDone := make(chan struct{})
 	var doneOnce sync.Once
-	worker := NewWorker("fast-wake", func(*Job) (any, error) {
+	worker := NewWorker(queue.Name, func(*Job) (any, error) {
 		time.Sleep(100 * time.Microsecond)
 		return "ok", nil
 	}, WorkerOptions{
 		Host:             "127.0.0.1",
-		Port:             broker.port,
+		Port:             shared.port,
 		Concurrency:      2,
 		BatchSize:        2,
 		PollTimeoutMs:    -1,
@@ -79,8 +57,8 @@ func TestWorkerPollWakeupImmediateWithout20msSleep(t *testing.T) {
 	awaitClosed(t, runDone, 2*time.Second, "worker close")
 
 	// On the old unconditional 20ms sleep when free <= 0, 20 waves * 20ms >= 380ms.
-	if elapsed >= 80*time.Millisecond {
-		t.Fatalf("40 fast jobs at Concurrency=2 took %v, want < 80ms (waking immediately on activeChanged)", elapsed)
+	if elapsed >= 250*time.Millisecond {
+		t.Fatalf("40 fast jobs at Concurrency=2 took %v, want < 250ms (waking immediately on activeChanged)", elapsed)
 	}
 }
 
@@ -251,41 +229,30 @@ func TestJsSafeFastPathParityAndZeroReflectAllocs(t *testing.T) {
 
 func TestWorkerAckBatchDynamicFrontierAndOutcomeParity(t *testing.T) {
 	t.Run("coalesces concurrent completions into ACKB with dynamic frontier and uses ACK for solo completion", func(t *testing.T) {
-		var pulls atomic.Int64
+		queue := testQueue(t, "ackb-frontier")
+		wave1IDs, err := queue.AddBulk([]BulkEntry{
+			{Name: "b-1", Data: "v1"},
+			{Name: "b-2", Data: nil},
+			{Name: "b-3", Data: "v3"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		b1ID, b2ID, b3ID := wave1IDs[0], wave1IDs[1], wave1IDs[2]
+
 		var ackBatchCalls, ackSingleCalls atomic.Int64
 		var mu sync.Mutex
 		gotResults := map[string]any{}
 		gotTokens := map[string]string{}
+		procTokens := map[string]string{}
 
-		broker := startFakeBroker(t, func(_ int64, cmd map[string]any, _ net.Conn) (map[string]any, bool) {
-			switch asString(cmd["cmd"]) {
-			case "PULLB":
-				switch pulls.Add(1) {
-				case 1:
-					return map[string]any{
-						"ok": true,
-						"jobs": []any{
-							map[string]any{"id": "b-1", "name": "w", "data": "v1"},
-							map[string]any{"id": "b-2", "name": "w", "data": nil},
-							map[string]any{"id": "b-3", "name": "w", "data": "v3"},
-						},
-						"tokens": []any{"tok-1", "tok-2", "tok-3"},
-					}, false
-				case 2:
-					return map[string]any{
-						"ok":     true,
-						"jobs":   []any{map[string]any{"id": "solo-4", "name": "w", "data": "v4"}},
-						"tokens": []any{"tok-4"},
-					}, false
-				default:
-					time.Sleep(15 * time.Millisecond)
-					return map[string]any{"ok": true, "jobs": []any{}, "tokens": []any{}}, false
-				}
+		proxy := startRealTCPProxy(t, shared.port, func(cmd string, req map[string]any) proxyAction {
+			switch cmd {
 			case "ACKB":
 				ackBatchCalls.Add(1)
-				ids := asSlice(cmd["ids"])
-				results := asSlice(cmd["results"])
-				tokens := asSlice(cmd["tokens"])
+				ids := asSlice(req["ids"])
+				results := asSlice(req["results"])
+				tokens := asSlice(req["tokens"])
 				mu.Lock()
 				for i := range ids {
 					id := asString(ids[i])
@@ -295,19 +262,16 @@ func TestWorkerAckBatchDynamicFrontierAndOutcomeParity(t *testing.T) {
 					}
 				}
 				mu.Unlock()
-				return map[string]any{"ok": true}, false
 			case "ACK":
 				ackSingleCalls.Add(1)
 				mu.Lock()
-				id := asString(cmd["id"])
-				gotResults[id] = cmd["result"]
-				gotTokens[id] = asString(cmd["token"])
+				id := asString(req["id"])
+				gotResults[id] = req["result"]
+				gotTokens[id] = asString(req["token"])
 				mu.Unlock()
-				return map[string]any{"ok": true}, false
-			default:
-				return map[string]any{"ok": true, "data": map[string]any{"ok": true}}, false
 			}
-		})
+			return proxyAction{kind: proxyForward}
+		}, nil)
 
 		var wave1Arrived atomic.Int64
 		wave1Gate := make(chan struct{})
@@ -315,20 +279,23 @@ func TestWorkerAckBatchDynamicFrontierAndOutcomeParity(t *testing.T) {
 		completedResults := map[string]any{}
 
 		// Concurrency=3 < BatchSize=10 exercises dynamic frontier (min(maxBatch, active) == 3).
-		worker := NewWorker("ackb-frontier", func(job *Job) (any, error) {
-			if job.ID() != "solo-4" {
+		worker := NewWorker(queue.Name, func(job *Job) (any, error) {
+			mu.Lock()
+			procTokens[job.ID()] = job.Token
+			mu.Unlock()
+			if job.Name() != "solo-4" {
 				if wave1Arrived.Add(1) == 3 {
 					close(wave1Gate)
 				}
 				<-wave1Gate
 			}
-			if job.ID() == "b-2" {
+			if job.ID() == b2ID {
 				return nil, nil
 			}
-			return "res-" + job.ID(), nil
+			return "res-" + job.Name(), nil
 		}, WorkerOptions{
 			Host:             "127.0.0.1",
-			Port:             broker.port,
+			Port:             proxy.port,
 			Concurrency:      3,
 			BatchSize:        10,
 			PollTimeoutMs:    30,
@@ -342,7 +309,24 @@ func TestWorkerAckBatchDynamicFrontierAndOutcomeParity(t *testing.T) {
 		})
 
 		done := runInBackground(worker)
-		if !waitUntil(t, 2*time.Second, func() bool {
+		if !waitUntil(t, 3*time.Second, func() bool {
+			completedMu.Lock()
+			defer completedMu.Unlock()
+			return len(completedResults) == 3
+		}) {
+			worker.Close()
+			awaitClosed(t, done, 2*time.Second, "worker close")
+			t.Fatalf("expected 3 wave-1 completed jobs, got %d", len(completedResults))
+		}
+
+		soloJob, err := queue.Add("solo-4", "v4", nil)
+		if err != nil {
+			worker.Close()
+			awaitClosed(t, done, 2*time.Second, "worker close")
+			t.Fatal(err)
+		}
+
+		if !waitUntil(t, 3*time.Second, func() bool {
 			completedMu.Lock()
 			defer completedMu.Unlock()
 			return len(completedResults) == 4
@@ -362,14 +346,16 @@ func TestWorkerAckBatchDynamicFrontierAndOutcomeParity(t *testing.T) {
 		}
 		mu.Lock()
 		defer mu.Unlock()
-		if val, exists := gotResults["b-2"]; !exists || val != nil {
-			t.Fatalf("ACKB did not preserve explicit nil result for b-2: exists=%v val=%#v", exists, val)
+		if val, exists := gotResults[b2ID]; !exists || val != nil {
+			t.Fatalf("ACKB did not preserve explicit nil result for %s: exists=%v val=%#v", b2ID, exists, val)
 		}
-		if gotResults["b-1"] != "res-b-1" || gotResults["b-3"] != "res-b-3" || gotResults["solo-4"] != "res-solo-4" {
+		if gotResults[b1ID] != "res-b-1" || gotResults[b3ID] != "res-b-3" || gotResults[soloJob.ID()] != "res-solo-4" {
 			t.Fatalf("unexpected wire results: %#v", gotResults)
 		}
-		if gotTokens["b-1"] != "tok-1" || gotTokens["b-2"] != "tok-2" || gotTokens["b-3"] != "tok-3" || gotTokens["solo-4"] != "tok-4" {
-			t.Fatalf("unexpected wire tokens: %#v", gotTokens)
+		for _, id := range []string{b1ID, b2ID, b3ID, soloJob.ID()} {
+			if gotTokens[id] == "" || gotTokens[id] != procTokens[id] {
+				t.Fatalf("wire token mismatch for %s: got=%q want=%q", id, gotTokens[id], procTokens[id])
+			}
 		}
 	})
 
@@ -378,63 +364,59 @@ func TestWorkerAckBatchDynamicFrontierAndOutcomeParity(t *testing.T) {
 		terminalRetryBackoff = []time.Duration{2 * time.Millisecond, 2 * time.Millisecond}
 		defer func() { terminalRetryBackoff = oldRetry }()
 
-		var pulls, ackbWave1Attempts, ackbWave2Attempts atomic.Int64
-		broker := startFakeBroker(t, func(_ int64, cmd map[string]any, _ net.Conn) (map[string]any, bool) {
-			switch asString(cmd["cmd"]) {
-			case "PULLB":
-				switch pulls.Add(1) {
-				case 1:
-					return map[string]any{
-						"ok": true,
-						"jobs": []any{
-							map[string]any{"id": "retired-1", "name": "w", "data": nil},
-							map[string]any{"id": "applied-2", "name": "w", "data": nil},
-						},
-						"tokens": []any{"tok-r1", "tok-a2"},
-					}, false
-				case 2:
-					return map[string]any{
-						"ok": true,
-						"jobs": []any{
-							map[string]any{"id": "good-sibling", "name": "w", "data": nil},
-							map[string]any{"id": "stale-token", "name": "w", "data": nil},
-						},
-						"tokens": []any{"tok-good", "tok-stale"},
-					}, false
-				default:
-					time.Sleep(15 * time.Millisecond)
-					return map[string]any{"ok": true, "jobs": []any{}, "tokens": []any{}}, false
-				}
+		queue := testQueue(t, "ackb-outcomes")
+		w1IDs, err := queue.AddBulk([]BulkEntry{
+			{Name: "retired-1", Data: nil},
+			{Name: "applied-2", Data: nil},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		retiredID, appliedID := w1IDs[0], w1IDs[1]
+
+		var idMu sync.Mutex
+		var goodID, staleID string
+		var ackbWave1Attempts, ackbWave2Attempts atomic.Int64
+
+		proxy := startRealTCPProxy(t, shared.port, func(cmd string, req map[string]any) proxyAction {
+			switch cmd {
 			case "ACKB":
-				ids := asSlice(cmd["ids"])
+				ids := asSlice(req["ids"])
 				first := asString(ids[0])
-				if first == "retired-1" || first == "applied-2" {
+				if first == retiredID || first == appliedID {
 					if ackbWave1Attempts.Add(1) == 1 {
-						return map[string]any{"ok": false, "error": "PostgreSQL operation queue is saturated"}, false
+						return proxyAction{kind: proxyReply, reply: map[string]any{"ok": false, "error": "PostgreSQL operation queue is saturated"}}
 					}
 					retiredIdx := 0
-					if asString(ids[1]) == "retired-1" {
+					if len(ids) > 1 && asString(ids[1]) == retiredID {
 						retiredIdx = 1
 					}
-					return map[string]any{
-						"ok": true,
-						"data": map[string]any{
-							"ignoredIndices": []any{retiredIdx},
-							"ignoredIds":     []any{"retired-1"},
+					return proxyAction{
+						kind: proxyReply,
+						reply: map[string]any{
+							"ok": true,
+							"data": map[string]any{
+								"ignoredIndices": []any{retiredIdx},
+								"ignoredIds":     []any{retiredID},
+							},
 						},
-					}, false
+					}
 				}
 				ackbWave2Attempts.Add(1)
-				return map[string]any{"ok": false, "error": "Invalid or expired lock token for job stale-token"}, false
+				idMu.Lock()
+				sid := staleID
+				idMu.Unlock()
+				return proxyAction{kind: proxyReply, reply: map[string]any{"ok": false, "error": "Invalid or expired lock token for job " + sid}}
 			case "ACK":
-				if asString(cmd["id"]) == "stale-token" {
-					return map[string]any{"ok": false, "error": "Invalid or expired lock token for job stale-token"}, false
+				idMu.Lock()
+				sid := staleID
+				idMu.Unlock()
+				if sid != "" && asString(req["id"]) == sid {
+					return proxyAction{kind: proxyReply, reply: map[string]any{"ok": false, "error": "Invalid or expired lock token for job " + sid}}
 				}
-				return map[string]any{"ok": true}, false
-			default:
-				return map[string]any{"ok": true, "data": map[string]any{"ok": true}}, false
 			}
-		})
+			return proxyAction{kind: proxyForward}
+		}, nil)
 
 		var mu sync.Mutex
 		completedIDs := map[string]bool{}
@@ -442,8 +424,8 @@ func TestWorkerAckBatchDynamicFrontierAndOutcomeParity(t *testing.T) {
 		var w1Bar, w2Bar atomic.Int64
 		w1Ch, w2Ch := make(chan struct{}), make(chan struct{})
 
-		worker := NewWorker("ackb-outcomes", func(job *Job) (any, error) {
-			switch job.ID() {
+		worker := NewWorker(queue.Name, func(job *Job) (any, error) {
+			switch job.Name() {
 			case "retired-1", "applied-2":
 				if w1Bar.Add(1) == 2 {
 					close(w1Ch)
@@ -455,10 +437,10 @@ func TestWorkerAckBatchDynamicFrontierAndOutcomeParity(t *testing.T) {
 				}
 				<-w2Ch
 			}
-			return "ok-" + job.ID(), nil
+			return "ok-" + job.Name(), nil
 		}, WorkerOptions{
 			Host:             "127.0.0.1",
-			Port:             broker.port,
+			Port:             proxy.port,
 			Concurrency:      2,
 			BatchSize:        2,
 			PollTimeoutMs:    30,
@@ -481,7 +463,30 @@ func TestWorkerAckBatchDynamicFrontierAndOutcomeParity(t *testing.T) {
 		if !waitUntil(t, 3*time.Second, func() bool {
 			mu.Lock()
 			defer mu.Unlock()
-			return completedIDs["applied-2"] && completedIDs["good-sibling"] && len(errEvents) == 1
+			return completedIDs[appliedID]
+		}) {
+			worker.Close()
+			awaitClosed(t, done, 2*time.Second, "worker close")
+			t.Fatalf("wave 1 applied-2 never completed (w1Attempts=%d)", ackbWave1Attempts.Load())
+		}
+
+		w2IDs, err := queue.AddBulk([]BulkEntry{
+			{Name: "good-sibling", Data: nil},
+			{Name: "stale-token", Data: nil},
+		})
+		if err != nil {
+			worker.Close()
+			awaitClosed(t, done, 2*time.Second, "worker close")
+			t.Fatal(err)
+		}
+		idMu.Lock()
+		goodID, staleID = w2IDs[0], w2IDs[1]
+		idMu.Unlock()
+
+		if !waitUntil(t, 3*time.Second, func() bool {
+			mu.Lock()
+			defer mu.Unlock()
+			return completedIDs[appliedID] && completedIDs[goodID] && len(errEvents) == 1
 		}) {
 			worker.Close()
 			awaitClosed(t, done, 2*time.Second, "worker close")
@@ -495,10 +500,10 @@ func TestWorkerAckBatchDynamicFrontierAndOutcomeParity(t *testing.T) {
 
 		mu.Lock()
 		defer mu.Unlock()
-		if completedIDs["retired-1"] {
+		if completedIDs[retiredID] {
 			t.Fatal("retired-1 in ignoredIds must NOT emit completed")
 		}
-		if completedIDs["stale-token"] {
+		if completedIDs[staleID] {
 			t.Fatal("stale-token must NOT emit completed")
 		}
 		if ackbWave1Attempts.Load() != 2 {
@@ -568,101 +573,97 @@ func TestWorkerAckBatchDynamicFrontierAndOutcomeParity(t *testing.T) {
 }
 
 type readCountingConn struct {
-	scriptedConn
+	net.Conn
 	reads atomic.Int64
 }
 
 func (c *readCountingConn) Read(p []byte) (int, error) {
 	c.reads.Add(1)
-	return c.scriptedConn.Read(p)
+	return c.Conn.Read(p)
 }
 
 func TestConnectionBufferedReaderSingleSyscallAndResetOnClose(t *testing.T) {
+	queue := testQueue(t, "buf-reader")
+	if _, err := queue.Add("j1", nil, nil); err != nil {
+		t.Fatal(err)
+	}
 	eventBody, err := encodeFrame(map[string]any{"type": "event", "event": map[string]any{"ok": true}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	reply1, err := encodeFrame(map[string]any{"ok": true, "reqId": "go-1", "count": 11})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var stream1 bytes.Buffer
-	stream1.Write(encodeRawFrame(t, eventBody))
-	stream1.Write(encodeRawFrame(t, reply1))
-	// Append trailing partial garbage after reply1, then simulate socket close/reconnect:
-	// closeLocked() must reset the buffered reader so stale bytes never leak to socket2.
-	stream1.Write([]byte{0xde, 0xad, 0xbe, 0xef})
+	var injected atomic.Bool
+	proxy := startRealTCPProxy(t, shared.port, nil, func(resp map[string]any) proxyAction {
+		if injected.CompareAndSwap(false, true) {
+			replyBody, err := encodeFrame(resp)
+			if err != nil {
+				return proxyAction{kind: proxyForward}
+			}
+			var stream bytes.Buffer
+			stream.Write(encodeRawFrame(t, eventBody))
+			stream.Write(encodeRawFrame(t, replyBody))
+			// Append trailing partial garbage after reply1, then simulate socket close/reconnect:
+			// closeLocked() must reset the buffered reader so stale bytes never leak to socket2.
+			stream.Write([]byte{0xde, 0xad, 0xbe, 0xef})
+			return proxyAction{kind: proxyRawBytes, rawBytes: stream.Bytes()}
+		}
+		return proxyAction{kind: proxyForward}
+	})
 
-	sock1 := &readCountingConn{scriptedConn: scriptedConn{read: bytes.NewReader(stream1.Bytes())}}
-	conn := &Connection{
-		opts:         Options{}.withDefaults(),
-		conn:         sock1,
-		activeConn:   sock1,
-		hasConnected: true,
+	raw1, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", proxy.port), 5*time.Second)
+	if err != nil {
+		t.Fatalf("dial proxy: %v", err)
 	}
+	sock1 := &readCountingConn{Conn: raw1}
+	conn := NewConnection(Options{Host: "127.0.0.1", Port: proxy.port})
+	conn.conn = sock1
+	conn.activeConn = sock1
+	conn.hasConnected = true
 	conn.connected.Store(true)
 	conn.generation.Store(0)
+	defer conn.Close()
 
-	resp1, err := conn.Call(map[string]any{"cmd": "Count", "queue": "q"})
-	if err != nil || asInt(resp1["count"]) != 11 {
-		t.Fatalf("first Call = (%#v, %v), want count=11", resp1, err)
+	resp1, err := conn.Call(map[string]any{"cmd": "Count", "queue": queue.Name})
+	if err != nil || asInt(resp1["count"]) != 1 {
+		t.Fatalf("first Call = (%#v, %v), want count=1", resp1, err)
 	}
 	if gotReads := sock1.reads.Load(); gotReads != 1 {
 		t.Fatalf("back-to-back small frames performed %d socket.Read calls, want 1 via persistent bufio.Reader", gotReads)
 	}
 
-	// Tear down socket 1 and attach socket 2: stale 0xdeadbeef bytes from sock1 must NOT leak!
+	// Tear down socket 1 and let Connection reconnect cleanly on a fresh real TCP socket:
+	// stale 0xdeadbeef bytes from sock1 must NOT leak!
 	conn.Close()
-	reply2, err := encodeFrame(map[string]any{"ok": true, "reqId": "go-2", "count": 22})
-	if err != nil {
+	if _, err := queue.Add("j2", nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	sock2 := &readCountingConn{scriptedConn: scriptedConn{read: bytes.NewReader(encodeRawFrame(t, reply2))}}
-	conn.conn = sock2
-	conn.activeConn = sock2
-	conn.connected.Store(true)
-	conn.generation.Store(1)
-
-	resp2, err := conn.Call(map[string]any{"cmd": "Count", "queue": "q"})
-	if err != nil || asInt(resp2["count"]) != 22 {
-		t.Fatalf("post-reconnect Call = (%#v, %v), want count=22 (stale reader bytes leaked?)", resp2, err)
+	resp2, err := conn.Call(map[string]any{"cmd": "Count", "queue": queue.Name})
+	if err != nil || asInt(resp2["count"]) != 2 {
+		t.Fatalf("post-reconnect Call = (%#v, %v), want count=2 (stale reader bytes leaked?)", resp2, err)
 	}
 }
 
 func TestWorkerAckBatchOversizedFrameFallbackToSingleAck(t *testing.T) {
 	t.Run("two valid 33MiB results exceeding 64MiB ACKB fall back to individual ACKs", func(t *testing.T) {
-		var pulls, ackbCalls, ackCalls atomic.Int64
-		broker := startFakeBroker(t, func(_ int64, cmd map[string]any, _ net.Conn) (map[string]any, bool) {
-			switch asString(cmd["cmd"]) {
-			case "PULLB":
-				if pulls.Add(1) == 1 {
-					return map[string]any{
-						"ok": true,
-						"jobs": []any{
-							map[string]any{"id": "big-1", "name": "w", "data": nil},
-							map[string]any{"id": "big-2", "name": "w", "data": nil},
-						},
-						"tokens": []any{"tok-1", "tok-2"},
-					}, false
-				}
-				time.Sleep(15 * time.Millisecond)
-				return map[string]any{"ok": true, "jobs": []any{}, "tokens": []any{}}, false
+		queue := testQueue(t, "ackb-oversized")
+		if _, err := queue.AddBulk([]BulkEntry{{Name: "big-1"}, {Name: "big-2"}}); err != nil {
+			t.Fatal(err)
+		}
+		var ackbCalls, ackCalls atomic.Int64
+		proxy := startRealTCPProxy(t, shared.port, func(cmd string, _ map[string]any) proxyAction {
+			switch cmd {
 			case "ACKB":
 				ackbCalls.Add(1)
-				return map[string]any{"ok": true}, false
 			case "ACK":
 				ackCalls.Add(1)
-				return map[string]any{"ok": true}, false
-			default:
-				return map[string]any{"ok": true, "data": map[string]any{"ok": true}}, false
 			}
-		})
+			return proxyAction{kind: proxyForward}
+		}, nil)
 
 		var arrived atomic.Int64
 		gate := make(chan struct{})
 		payload := bytes.Repeat([]byte{'a'}, 33*1024*1024)
 		var completed, errCount atomic.Int64
-		worker := NewWorker("ackb-oversized", func(*Job) (any, error) {
+		worker := NewWorker(queue.Name, func(*Job) (any, error) {
 			if arrived.Add(1) == 2 {
 				close(gate)
 			}
@@ -670,7 +671,7 @@ func TestWorkerAckBatchOversizedFrameFallbackToSingleAck(t *testing.T) {
 			return payload, nil
 		}, WorkerOptions{
 			Host:             "127.0.0.1",
-			Port:             broker.port,
+			Port:             proxy.port,
 			Concurrency:      2,
 			BatchSize:        2,
 			PollTimeoutMs:    30,
@@ -680,11 +681,11 @@ func TestWorkerAckBatchOversizedFrameFallbackToSingleAck(t *testing.T) {
 		worker.On("error", func(...any) { errCount.Add(1) })
 
 		done := runInBackground(worker)
-		ok := waitUntil(t, 5*time.Second, func() bool {
+		ok := waitUntil(t, 15*time.Second, func() bool {
 			return completed.Load() == 2 || errCount.Load() > 0
 		})
 		worker.Close()
-		awaitClosed(t, done, 3*time.Second, "worker close")
+		awaitClosed(t, done, 5*time.Second, "worker close")
 
 		if !ok || completed.Load() != 2 || errCount.Load() != 0 {
 			t.Fatalf("completed=%d errors=%d ackCalls=%d ackbCalls=%d, want completed=2 errors=0 ackCalls=2 ackbCalls=0",
@@ -696,29 +697,20 @@ func TestWorkerAckBatchOversizedFrameFallbackToSingleAck(t *testing.T) {
 	})
 
 	t.Run("mixed healthy and >64MiB oversized result isolates only the oversized job", func(t *testing.T) {
-		var pulls, ackCalls atomic.Int64
-		broker := startFakeBroker(t, func(_ int64, cmd map[string]any, _ net.Conn) (map[string]any, bool) {
-			switch asString(cmd["cmd"]) {
-			case "PULLB":
-				if pulls.Add(1) == 1 {
-					return map[string]any{
-						"ok": true,
-						"jobs": []any{
-							map[string]any{"id": "small-ok", "name": "w", "data": nil},
-							map[string]any{"id": "huge-bad", "name": "w", "data": nil},
-						},
-						"tokens": []any{"tok-s", "tok-h"},
-					}, false
-				}
-				time.Sleep(15 * time.Millisecond)
-				return map[string]any{"ok": true, "jobs": []any{}, "tokens": []any{}}, false
-			case "ACK":
+		queue := testQueue(t, "ackb-oversized-mixed")
+		ids, err := queue.AddBulk([]BulkEntry{{Name: "small-ok"}, {Name: "huge-bad"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		smallID, hugeID := ids[0], ids[1]
+
+		var ackCalls atomic.Int64
+		proxy := startRealTCPProxy(t, shared.port, func(cmd string, _ map[string]any) proxyAction {
+			if cmd == "ACK" {
 				ackCalls.Add(1)
-				return map[string]any{"ok": true}, false
-			default:
-				return map[string]any{"ok": true, "data": map[string]any{"ok": true}}, false
 			}
-		})
+			return proxyAction{kind: proxyForward}
+		}, nil)
 
 		var arrived atomic.Int64
 		gate := make(chan struct{})
@@ -726,18 +718,18 @@ func TestWorkerAckBatchOversizedFrameFallbackToSingleAck(t *testing.T) {
 		var mu sync.Mutex
 		completedIDs := map[string]bool{}
 		var errEvents []error
-		worker := NewWorker("ackb-oversized-mixed", func(job *Job) (any, error) {
+		worker := NewWorker(queue.Name, func(job *Job) (any, error) {
 			if arrived.Add(1) == 2 {
 				close(gate)
 			}
 			<-gate
-			if job.ID() == "huge-bad" {
+			if job.ID() == hugeID {
 				return huge, nil
 			}
 			return "healthy", nil
 		}, WorkerOptions{
 			Host:             "127.0.0.1",
-			Port:             broker.port,
+			Port:             proxy.port,
 			Concurrency:      2,
 			BatchSize:        2,
 			PollTimeoutMs:    30,
@@ -767,7 +759,7 @@ func TestWorkerAckBatchOversizedFrameFallbackToSingleAck(t *testing.T) {
 
 		mu.Lock()
 		defer mu.Unlock()
-		if !completedIDs["small-ok"] || completedIDs["huge-bad"] {
+		if !completedIDs[smallID] || completedIDs[hugeID] {
 			t.Fatalf("unexpected completedIDs=%v errs=%v", completedIDs, errEvents)
 		}
 		var cmdErr *CommandError

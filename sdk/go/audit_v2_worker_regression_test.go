@@ -13,61 +13,52 @@ import (
 )
 
 func TestAuditRegressionWorkerReregistersAfterBrokerRestartWithoutHeartbeatAndKeepsBatch(t *testing.T) {
+	queue := testQueue(t, "restart-no-hb")
 	var registers atomic.Int64
 	var pulls atomic.Int64
 	var restarted atomic.Bool
 	var completed atomic.Int64
 
-	var broker atomic.Pointer[fakeBroker]
-	fb := startFakeBroker(t, func(connID int64, cmd map[string]any, _ net.Conn) (map[string]any, bool) {
-		switch asString(cmd["cmd"]) {
+	var proxyPtr atomic.Pointer[realTCPProxy]
+	proxy := startRealTCPProxy(t, shared.port, func(cmd string, _ map[string]any) proxyAction {
+		switch cmd {
 		case "RegisterWorker":
 			registers.Add(1)
-			return map[string]any{"ok": true, "data": map[string]any{"workerId": cmd["workerId"]}}, false
 		case "PULLB":
 			n := pulls.Add(1)
-			if n == 1 {
-				return map[string]any{"ok": true, "jobs": []any{}, "tokens": []any{}}, false
-			}
 			if n == 2 && restarted.CompareAndSwap(false, true) {
-				// Simulate broker restart: close ALL active client connections abruptly.
-				if b := broker.Load(); b != nil {
-					b.mu.Lock()
-					conns := append([]net.Conn{}, b.conns...)
-					b.mu.Unlock()
+				// Push a real job BEFORE dropping all sockets so the very first PULLB
+				// on the reconnected socket delivers a real job batch that must NOT be dropped.
+				if _, err := queue.Add("work", nil, nil); err != nil {
+					t.Errorf("queue.Add before simulated restart: %v", err)
+				}
+				if p := proxyPtr.Load(); p != nil {
+					p.mu.Lock()
+					conns := make([]net.Conn, 0, len(p.conns))
+					for c := range p.conns {
+						conns = append(conns, c)
+					}
+					p.mu.Unlock()
 					for _, c := range conns {
 						_ = c.Close()
 					}
 				}
-				return nil, true
+				return proxyAction{kind: proxyDrop}
 			}
-			if n == 3 {
-				// First PULLB on restarted broker delivers a job batch that must NOT be dropped!
-				return map[string]any{
-					"ok":     true,
-					"jobs":   []any{map[string]any{"id": "post-restart-1", "name": "work", "data": nil}},
-					"tokens": []any{"tok-post-1"},
-				}, false
-			}
-			time.Sleep(15 * time.Millisecond)
-			return map[string]any{"ok": true, "jobs": []any{}, "tokens": []any{}}, false
-		case "ACK":
-			return map[string]any{"ok": true}, false
-		default:
-			return map[string]any{"ok": true, "data": map[string]any{"ok": true}}, false
 		}
-	})
-	broker.Store(fb)
+		return proxyAction{kind: proxyForward}
+	}, nil)
+	proxyPtr.Store(proxy)
 
 	oldBackoff := workerBackoff
 	workerBackoff = []time.Duration{20 * time.Millisecond}
 	defer func() { workerBackoff = oldBackoff }()
 
-	worker := NewWorker("restart-no-hb", func(*Job) (any, error) {
+	worker := NewWorker(queue.Name, func(*Job) (any, error) {
 		return "done", nil
 	}, WorkerOptions{
 		Host:             "127.0.0.1",
-		Port:             fb.port,
+		Port:             proxy.port,
 		PollTimeoutMs:    30,
 		DisableHeartbeat: true,
 	})
@@ -87,31 +78,26 @@ func TestAuditRegressionWorkerReregistersAfterBrokerRestartWithoutHeartbeatAndKe
 }
 
 func TestAuditRegressionWorkerHeartbeatWorkerNotFoundReregistersImmediately(t *testing.T) {
+	queue := testQueue(t, "hb-not-found")
 	var registers atomic.Int64
 	var failNotFoundOnce atomic.Bool
 	failNotFoundOnce.Store(true)
 
-	broker := startFakeBroker(t, func(_ int64, cmd map[string]any, _ net.Conn) (map[string]any, bool) {
-		switch asString(cmd["cmd"]) {
+	proxy := startRealTCPProxy(t, shared.port, func(cmd string, _ map[string]any) proxyAction {
+		switch cmd {
 		case "RegisterWorker":
 			registers.Add(1)
-			return map[string]any{"ok": true, "data": map[string]any{"workerId": cmd["workerId"]}}, false
 		case "Heartbeat":
 			if failNotFoundOnce.Swap(false) {
-				return map[string]any{"ok": false, "error": "WORKER NOT FOUND"}, false
+				return proxyAction{kind: proxyReply, reply: map[string]any{"ok": false, "error": "WORKER NOT FOUND"}}
 			}
-			return map[string]any{"ok": true, "data": map[string]any{"ok": true}}, false
-		case "PULLB":
-			time.Sleep(20 * time.Millisecond)
-			return map[string]any{"ok": true, "jobs": []any{}, "tokens": []any{}}, false
-		default:
-			return map[string]any{"ok": true, "data": map[string]any{"ok": true}}, false
 		}
-	})
+		return proxyAction{kind: proxyForward}
+	}, nil)
 
-	worker := NewWorker("hb-not-found", func(*Job) (any, error) { return "ok", nil }, WorkerOptions{
+	worker := NewWorker(queue.Name, func(*Job) (any, error) { return "ok", nil }, WorkerOptions{
 		Host:               "127.0.0.1",
-		Port:               broker.port,
+		Port:               proxy.port,
 		PollTimeoutMs:      30,
 		HeartbeatIntervalS: 0.02,
 	})
@@ -128,16 +114,21 @@ func TestAuditRegressionWorkerHeartbeatWorkerNotFoundReregistersImmediately(t *t
 
 func TestAuditRegressionConnectionStateLockFreeDuringBlockingCall(t *testing.T) {
 	inCall := make(chan struct{})
+	var inCallOnce sync.Once
 	release := make(chan struct{})
-	broker := startFakeBroker(t, func(_ int64, cmd map[string]any, _ net.Conn) (map[string]any, bool) {
-		if asString(cmd["cmd"]) == "Slow" {
-			close(inCall)
+	var releaseOnce sync.Once
+	unlock := func() { releaseOnce.Do(func() { close(release) }) }
+
+	proxy := startRealTCPProxy(t, shared.port, func(cmd string, _ map[string]any) proxyAction {
+		if cmd == "Ping" {
+			inCallOnce.Do(func() { close(inCall) })
 			<-release
 		}
-		return map[string]any{"ok": true}, false
-	})
+		return proxyAction{kind: proxyForward}
+	}, nil)
+	t.Cleanup(unlock)
 
-	conn := NewConnection(Options{Host: "127.0.0.1", Port: broker.port})
+	conn := NewConnection(Options{Host: "127.0.0.1", Port: proxy.port})
 	defer conn.Close()
 	if err := conn.EnsureConnected(); err != nil {
 		t.Fatal(err)
@@ -145,10 +136,10 @@ func TestAuditRegressionConnectionStateLockFreeDuringBlockingCall(t *testing.T) 
 
 	callDone := make(chan error, 1)
 	go func() {
-		_, err := conn.CallTimeout(map[string]any{"cmd": "Slow"}, 3*time.Second)
+		_, err := conn.CallTimeout(map[string]any{"cmd": "Ping"}, 3*time.Second)
 		callDone <- err
 	}()
-	awaitClosed(t, inCall, 2*time.Second, "Slow command in flight")
+	awaitClosed(t, inCall, 2*time.Second, "Ping command in flight")
 
 	checked := make(chan struct{})
 	go func() {
@@ -164,10 +155,10 @@ func TestAuditRegressionConnectionStateLockFreeDuringBlockingCall(t *testing.T) 
 	select {
 	case <-checked:
 	case <-time.After(150 * time.Millisecond):
-		close(release)
+		unlock()
 		t.Fatal("IsConnected()/Generation() blocked on Connection.mu while CallTimeout was in flight")
 	}
-	close(release)
+	unlock()
 	if err := <-callDone; err != nil {
 		t.Fatal(err)
 	}
@@ -175,25 +166,22 @@ func TestAuditRegressionConnectionStateLockFreeDuringBlockingCall(t *testing.T) 
 
 func TestAuditRegressionSendHeartbeatShortCircuitsOnRegisterConnectionError(t *testing.T) {
 	var registerCalls, hbCalls, jobHbCalls atomic.Int64
-	broker := startFakeBroker(t, func(_ int64, cmd map[string]any, _ net.Conn) (map[string]any, bool) {
-		switch asString(cmd["cmd"]) {
+	proxy := startRealTCPProxy(t, shared.port, func(cmd string, _ map[string]any) proxyAction {
+		switch cmd {
 		case "RegisterWorker":
 			registerCalls.Add(1)
-			return nil, true // abrupt EOF -> *ConnectionError
+			return proxyAction{kind: proxyDrop} // abrupt EOF -> *ConnectionError
 		case "Heartbeat":
 			hbCalls.Add(1)
-			return map[string]any{"ok": true}, false
 		case "JobHeartbeatB":
 			jobHbCalls.Add(1)
-			return map[string]any{"ok": true}, false
-		default:
-			return map[string]any{"ok": true}, false
 		}
-	})
+		return proxyAction{kind: proxyForward}
+	}, nil)
 
-	worker := NewWorker("hb-short-circuit", func(*Job) (any, error) { return nil, nil }, WorkerOptions{
+	worker := NewWorker(uniqueName("hb-short-circuit"), func(*Job) (any, error) { return nil, nil }, WorkerOptions{
 		Host:             "127.0.0.1",
-		Port:             broker.port,
+		Port:             proxy.port,
 		DisableHeartbeat: true,
 	})
 	defer worker.Close()
@@ -215,26 +203,20 @@ func TestAuditRegressionSendHeartbeatShortCircuitsOnRegisterConnectionError(t *t
 func TestAuditRegressionWorkerStopInterruptsStalledHeartbeatConnection(t *testing.T) {
 	t.Run("startup safeRegister stalled", func(t *testing.T) {
 		regArrived := make(chan struct{}, 1)
-		stopBroker := make(chan struct{})
-		broker := startFakeBroker(t, func(_ int64, cmd map[string]any, _ net.Conn) (map[string]any, bool) {
-			if asString(cmd["cmd"]) == "RegisterWorker" {
+		proxy := startRealTCPProxy(t, shared.port, func(cmd string, _ map[string]any) proxyAction {
+			if cmd == "RegisterWorker" {
 				select {
 				case regArrived <- struct{}{}:
 				default:
 				}
-				select {
-				case <-stopBroker:
-				case <-time.After(5 * time.Second):
-				}
-				return nil, true
+				return proxyAction{kind: proxyHold}
 			}
-			return map[string]any{"ok": true}, false
-		})
-		t.Cleanup(func() { close(stopBroker) })
+			return proxyAction{kind: proxyForward}
+		}, nil)
 
-		worker := NewWorker("stall-reg", func(*Job) (any, error) { return nil, nil }, WorkerOptions{
+		worker := NewWorker(uniqueName("stall-reg"), func(*Job) (any, error) { return nil, nil }, WorkerOptions{
 			Host:             "127.0.0.1",
-			Port:             broker.port,
+			Port:             proxy.port,
 			DisableHeartbeat: true,
 		})
 		done := runInBackground(worker)
@@ -253,38 +235,22 @@ func TestAuditRegressionWorkerStopInterruptsStalledHeartbeatConnection(t *testin
 	})
 
 	t.Run("in-flight Heartbeat stalled on Close", func(t *testing.T) {
+		queue := testQueue(t, "stall-hb")
 		hbArrived := make(chan struct{}, 1)
-		stopBroker := make(chan struct{})
-		broker := startFakeBroker(t, func(_ int64, cmd map[string]any, _ net.Conn) (map[string]any, bool) {
-			switch asString(cmd["cmd"]) {
-			case "RegisterWorker":
-				return map[string]any{"ok": true, "data": map[string]any{"workerId": cmd["workerId"]}}, false
-			case "Heartbeat":
+		proxy := startRealTCPProxy(t, shared.port, func(cmd string, _ map[string]any) proxyAction {
+			if cmd == "Heartbeat" {
 				select {
 				case hbArrived <- struct{}{}:
 				default:
 				}
-				select {
-				case <-stopBroker:
-				case <-time.After(5 * time.Second):
-				}
-				return nil, true
-			case "PULLB":
-				select {
-				case <-stopBroker:
-					return nil, true
-				case <-time.After(5 * time.Second):
-					return map[string]any{"ok": true, "jobs": []any{}, "tokens": []any{}}, false
-				}
-			default:
-				return map[string]any{"ok": true}, false
+				return proxyAction{kind: proxyHold}
 			}
-		})
-		t.Cleanup(func() { close(stopBroker) })
+			return proxyAction{kind: proxyForward}
+		}, nil)
 
-		worker := NewWorker("stall-hb", func(*Job) (any, error) { return nil, nil }, WorkerOptions{
+		worker := NewWorker(queue.Name, func(*Job) (any, error) { return nil, nil }, WorkerOptions{
 			Host:               "127.0.0.1",
-			Port:               broker.port,
+			Port:               proxy.port,
 			PollTimeoutMs:      5000,
 			HeartbeatIntervalS: 0.02,
 		})
@@ -331,28 +297,23 @@ func TestAuditRegressionSendHeartbeatChunksJobHeartbeatBAt10000(t *testing.T) {
 	var batchSizes []int
 	seenIDs := map[string]string{}
 
-	broker := startFakeBroker(t, func(_ int64, cmd map[string]any, _ net.Conn) (map[string]any, bool) {
-		switch asString(cmd["cmd"]) {
-		case "RegisterWorker", "Heartbeat":
-			return map[string]any{"ok": true, "data": map[string]any{"ok": true}}, false
-		case "JobHeartbeatB":
-			ids := asSlice(cmd["ids"])
-			tokens := asSlice(cmd["tokens"])
+	proxy := startRealTCPProxy(t, shared.port, func(cmd string, req map[string]any) proxyAction {
+		if cmd == "JobHeartbeatB" {
+			ids := asSlice(req["ids"])
+			tokens := asSlice(req["tokens"])
 			mu.Lock()
 			batchSizes = append(batchSizes, len(ids))
 			for i := range ids {
 				seenIDs[asString(ids[i])] = asString(tokens[i])
 			}
 			mu.Unlock()
-			return map[string]any{"ok": true, "data": map[string]any{"ok": true}}, false
-		default:
-			return map[string]any{"ok": true}, false
 		}
-	})
+		return proxyAction{kind: proxyForward}
+	}, nil)
 
-	worker := NewWorker("chunk-hb", func(*Job) (any, error) { return nil, nil }, WorkerOptions{
+	worker := NewWorker(uniqueName("chunk-hb"), func(*Job) (any, error) { return nil, nil }, WorkerOptions{
 		Host:             "127.0.0.1",
-		Port:             broker.port,
+		Port:             proxy.port,
 		DisableHeartbeat: true,
 	})
 	defer worker.Close()
@@ -433,22 +394,19 @@ func TestAuditRegressionPullBPreValidatesMalformedBatchBeforeDispatch(t *testing
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var sent atomic.Bool
-			broker := startFakeBroker(t, func(_ int64, cmd map[string]any, _ net.Conn) (map[string]any, bool) {
-				if asString(cmd["cmd"]) == "PULLB" {
-					if sent.CompareAndSwap(false, true) {
-						return tc.resp, false
-					}
-					return map[string]any{"ok": true, "jobs": []any{}, "tokens": []any{}}, false
+			proxy := startRealTCPProxy(t, shared.port, func(cmd string, _ map[string]any) proxyAction {
+				if cmd == "PULLB" && sent.CompareAndSwap(false, true) {
+					return proxyAction{kind: proxyReply, reply: tc.resp}
 				}
-				return map[string]any{"ok": true, "data": map[string]any{"ok": true}}, false
-			})
+				return proxyAction{kind: proxyForward}
+			}, nil)
 
 			var procCalls atomic.Int64
-			worker := NewWorker("bad-pullb", func(*Job) (any, error) {
+			worker := NewWorker(uniqueName("bad-pullb"), func(*Job) (any, error) {
 				procCalls.Add(1)
 				return "ok", nil
 			}, WorkerOptions{
-				Host: "127.0.0.1", Port: broker.port, PollTimeoutMs: 50, DisableHeartbeat: true,
+				Host: "127.0.0.1", Port: proxy.port, PollTimeoutMs: 50, DisableHeartbeat: true,
 			})
 			defer worker.Close()
 
@@ -464,29 +422,22 @@ func TestAuditRegressionPullBPreValidatesMalformedBatchBeforeDispatch(t *testing
 }
 
 func TestAuditRegressionWorkerStopInterruptNoTimeoutTelemetry(t *testing.T) {
+	queue := testQueue(t, "stop-no-timeout")
 	pullStarted := make(chan struct{}, 1)
-	stopBroker := make(chan struct{})
-	broker := startFakeBroker(t, func(_ int64, cmd map[string]any, _ net.Conn) (map[string]any, bool) {
-		if asString(cmd["cmd"]) == "PULLB" {
+	proxy := startRealTCPProxy(t, shared.port, func(cmd string, _ map[string]any) proxyAction {
+		if cmd == "PULLB" {
 			select {
 			case pullStarted <- struct{}{}:
 			default:
 			}
-			select {
-			case <-stopBroker:
-				return nil, true
-			case <-time.After(5 * time.Second):
-				return map[string]any{"ok": true, "jobs": []any{}, "tokens": []any{}}, false
-			}
 		}
-		return map[string]any{"ok": true, "data": map[string]any{"ok": true}}, false
-	})
-	t.Cleanup(func() { close(stopBroker) })
+		return proxyAction{kind: proxyForward}
+	}, nil)
 
 	recorder := &telemetryRecorder{}
-	worker := NewWorker("stop-no-timeout", func(*Job) (any, error) { return nil, nil }, WorkerOptions{
+	worker := NewWorker(queue.Name, func(*Job) (any, error) { return nil, nil }, WorkerOptions{
 		Host:             "127.0.0.1",
-		Port:             broker.port,
+		Port:             proxy.port,
 		PollTimeoutMs:    5000,
 		DisableHeartbeat: true,
 		OnEvent:          recorder.record,
@@ -545,32 +496,17 @@ type customPanicSentinel struct{ code int }
 func (e *customPanicSentinel) Error() string { return fmt.Sprintf("custom-%d", e.code) }
 
 func TestAuditRegressionPanicErrorUnwrapPreservesCause(t *testing.T) {
+	queue := testQueue(t, "panic-unwrap")
+	if _, err := queue.Add("p", nil, JobOptions{"attempts": 1}); err != nil {
+		t.Fatal(err)
+	}
 	sentinel := &customPanicSentinel{code: 42}
-	var delivered atomic.Bool
-	broker := startFakeBroker(t, func(_ int64, cmd map[string]any, _ net.Conn) (map[string]any, bool) {
-		switch asString(cmd["cmd"]) {
-		case "PULLB":
-			if delivered.CompareAndSwap(false, true) {
-				return map[string]any{
-					"ok":     true,
-					"jobs":   []any{map[string]any{"id": "panic-unwrap", "name": "p", "data": nil}},
-					"tokens": []any{"tok-p"},
-				}, false
-			}
-			time.Sleep(15 * time.Millisecond)
-			return map[string]any{"ok": true, "jobs": []any{}, "tokens": []any{}}, false
-		case "FAIL":
-			return map[string]any{"ok": true}, false
-		default:
-			return map[string]any{"ok": true, "data": map[string]any{"ok": true}}, false
-		}
-	})
 
 	failedErr := make(chan error, 1)
-	worker := NewWorker("panic-unwrap", func(*Job) (any, error) {
+	worker := NewWorker(queue.Name, func(*Job) (any, error) {
 		panic(fmt.Errorf("processor boom: %w", sentinel))
 	}, WorkerOptions{
-		Host: "127.0.0.1", Port: broker.port, PollTimeoutMs: 50, DisableHeartbeat: true,
+		Host: "127.0.0.1", Port: shared.port, PollTimeoutMs: 50, DisableHeartbeat: true,
 	})
 	worker.On("failed", func(args ...any) {
 		if len(args) >= 2 {
@@ -604,19 +540,16 @@ func TestAuditRegressionPanicErrorUnwrapPreservesCause(t *testing.T) {
 
 func TestAuditRegressionSafeRegisterNoGenerationTOCTOU(t *testing.T) {
 	var registers atomic.Int64
-	broker := startFakeBroker(t, func(_ int64, cmd map[string]any, _ net.Conn) (map[string]any, bool) {
-		switch asString(cmd["cmd"]) {
-		case "RegisterWorker":
+	proxy := startRealTCPProxy(t, shared.port, func(cmd string, _ map[string]any) proxyAction {
+		if cmd == "RegisterWorker" {
 			registers.Add(1)
-			time.Sleep(15 * time.Millisecond)
-			return map[string]any{"ok": true, "data": map[string]any{"workerId": cmd["workerId"]}}, false
-		default:
-			return map[string]any{"ok": true, "data": map[string]any{"ok": true}}, false
+			return proxyAction{kind: proxyDelay, delay: 15 * time.Millisecond}
 		}
-	})
+		return proxyAction{kind: proxyForward}
+	}, nil)
 
-	worker := NewWorker("toctou-reg", func(*Job) (any, error) { return nil, nil }, WorkerOptions{
-		Host: "127.0.0.1", Port: broker.port, DisableHeartbeat: true,
+	worker := NewWorker(uniqueName("toctou-reg"), func(*Job) (any, error) { return nil, nil }, WorkerOptions{
+		Host: "127.0.0.1", Port: proxy.port, DisableHeartbeat: true,
 	})
 	defer worker.Close()
 
@@ -661,17 +594,11 @@ func TestAuditRegressionSafeRegisterNoGenerationTOCTOU(t *testing.T) {
 }
 
 func TestAuditRegressionWorkerRunDuplicateGuard(t *testing.T) {
-	broker := startFakeBroker(t, func(_ int64, cmd map[string]any, _ net.Conn) (map[string]any, bool) {
-		if asString(cmd["cmd"]) == "PULLB" {
-			time.Sleep(25 * time.Millisecond)
-			return map[string]any{"ok": true, "jobs": []any{}, "tokens": []any{}}, false
-		}
-		return map[string]any{"ok": true, "data": map[string]any{"ok": true}}, false
-	})
+	queue := testQueue(t, "dup-run")
 
 	ready := make(chan struct{})
-	worker := NewWorker("dup-run", func(*Job) (any, error) { return "ok", nil }, WorkerOptions{
-		Host: "127.0.0.1", Port: broker.port, PollTimeoutMs: 50, DisableHeartbeat: true,
+	worker := NewWorker(queue.Name, func(*Job) (any, error) { return "ok", nil }, WorkerOptions{
+		Host: "127.0.0.1", Port: shared.port, PollTimeoutMs: 50, DisableHeartbeat: true,
 	})
 	worker.On("ready", func(...any) { close(ready) })
 
@@ -702,52 +629,44 @@ func TestAuditRegressionWorkerRunDuplicateGuard(t *testing.T) {
 }
 
 func TestAuditRegressionWorkerMoveToWaitingChildrenFalseStillAcksAndChangeDelaySkipsAck(t *testing.T) {
+	queue := testQueue(t, "transition-unit")
+	jWC, err := queue.Add("wc-false", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jCD, err := queue.Add("cd-true", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	var ackedIDs []string
 	var mu sync.Mutex
-	var pulls atomic.Int64
 	var hbSawChangeDelay atomic.Bool
 	changeDelayPaused := make(chan struct{})
 	releaseChangeDelay := make(chan struct{})
 
-	broker := startFakeBroker(t, func(_ int64, cmd map[string]any, _ net.Conn) (map[string]any, bool) {
-		switch asString(cmd["cmd"]) {
-		case "PULLB":
-			if pulls.Add(1) == 1 {
-				return map[string]any{
-					"ok": true,
-					"jobs": []any{
-						map[string]any{"id": "wc-false", "name": "wc-false", "data": nil},
-						map[string]any{"id": "cd-true", "name": "cd-true", "data": nil},
-					},
-					"tokens": []any{"tok-wc", "tok-cd"},
-				}, false
-			}
-			time.Sleep(15 * time.Millisecond)
-			return map[string]any{"ok": true, "jobs": []any{}, "tokens": []any{}}, false
+	proxy := startRealTCPProxy(t, shared.port, func(cmd string, req map[string]any) proxyAction {
+		switch cmd {
 		case "MoveToWaitingChildren":
-			return map[string]any{"ok": true, "data": map[string]any{"moved": false}}, false
-		case "ChangeDelay":
-			return map[string]any{"ok": true}, false
+			// Simulate broker reporting moved=false (no waiting children): job stays active and must still ACK.
+			return proxyAction{kind: proxyReply, reply: map[string]any{"ok": true, "data": map[string]any{"moved": false}}}
 		case "JobHeartbeatB":
-			for _, id := range asSlice(cmd["ids"]) {
-				if asString(id) == "cd-true" {
+			for _, id := range asSlice(req["ids"]) {
+				if asString(id) == jCD.ID() {
 					hbSawChangeDelay.Store(true)
 				}
 			}
-			return map[string]any{"ok": true, "data": map[string]any{"ok": true}}, false
 		case "ACK":
 			mu.Lock()
-			ackedIDs = append(ackedIDs, asString(cmd["id"]))
+			ackedIDs = append(ackedIDs, asString(req["id"]))
 			mu.Unlock()
-			return map[string]any{"ok": true}, false
-		default:
-			return map[string]any{"ok": true, "data": map[string]any{"ok": true}}, false
 		}
-	})
+		return proxyAction{kind: proxyForward}
+	}, nil)
 
 	var completed atomic.Int64
-	worker := NewWorker("transition-unit", func(job *Job) (any, error) {
-		if job.ID() == "wc-false" {
+	worker := NewWorker(queue.Name, func(job *Job) (any, error) {
+		if job.ID() == jWC.ID() {
 			moved, err := job.MoveToWaitingChildren()
 			if err != nil || moved {
 				return nil, fmt.Errorf("unexpected MoveToWaitingChildren: moved=%v err=%v", moved, err)
@@ -762,7 +681,7 @@ func TestAuditRegressionWorkerMoveToWaitingChildrenFalseStillAcksAndChangeDelayS
 		return nil, nil
 	}, WorkerOptions{
 		Host:               "127.0.0.1",
-		Port:               broker.port,
+		Port:               proxy.port,
 		Concurrency:        2,
 		PollTimeoutMs:      50,
 		HeartbeatIntervalS: 0.015,
@@ -790,8 +709,11 @@ func TestAuditRegressionWorkerMoveToWaitingChildrenFalseStillAcksAndChangeDelayS
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(ackedIDs) != 1 || ackedIDs[0] != "wc-false" {
-		t.Fatalf("ackedIDs = %v, want [wc-false] only (cd-true must skip ACK)", ackedIDs)
+	if len(ackedIDs) != 1 || ackedIDs[0] != jWC.ID() {
+		t.Fatalf("ackedIDs = %v, want [%s] only (cd-true must skip ACK)", ackedIDs, jWC.ID())
+	}
+	if state, err := queue.GetState(jCD.ID()); err != nil || state != "delayed" {
+		t.Fatalf("cd-true broker state = (%q, %v), want delayed", state, err)
 	}
 }
 
@@ -824,34 +746,22 @@ func TestAuditRegressionWorkerBackoffJitterAndDefaultWorkerIDCap(t *testing.T) {
 
 func TestAuditRegressionWorkerCloseUnblocksHungHeartbeatDuringRegister(t *testing.T) {
 	t.Run("idle inFlight==0 blackholed Heartbeat with pollOnce queued on safeRegister", func(t *testing.T) {
+		queue := testQueue(t, "hung-hb-reg-idle")
 		hbArrived := make(chan struct{}, 1)
-		stopBroker := make(chan struct{})
-		broker := startFakeBroker(t, func(_ int64, cmd map[string]any, _ net.Conn) (map[string]any, bool) {
-			switch asString(cmd["cmd"]) {
-			case "RegisterWorker":
-				return map[string]any{"ok": true, "data": map[string]any{"workerId": cmd["workerId"]}}, false
-			case "Heartbeat":
+		proxy := startRealTCPProxy(t, shared.port, func(cmd string, _ map[string]any) proxyAction {
+			if cmd == "Heartbeat" {
 				select {
 				case hbArrived <- struct{}{}:
 				default:
 				}
-				select {
-				case <-stopBroker:
-				case <-time.After(5 * time.Second):
-				}
-				return nil, true
-			case "PULLB":
-				time.Sleep(5 * time.Millisecond)
-				return map[string]any{"ok": true, "jobs": []any{}, "tokens": []any{}}, false
-			default:
-				return map[string]any{"ok": true}, false
+				return proxyAction{kind: proxyHold}
 			}
-		})
-		t.Cleanup(func() { close(stopBroker) })
+			return proxyAction{kind: proxyForward}
+		}, nil)
 
-		worker := NewWorker("hung-hb-reg-idle", func(*Job) (any, error) { return "ok", nil }, WorkerOptions{
+		worker := NewWorker(queue.Name, func(*Job) (any, error) { return "ok", nil }, WorkerOptions{
 			Host:               "127.0.0.1",
-			Port:               broker.port,
+			Port:               proxy.port,
 			PollTimeoutMs:      10,
 			HeartbeatIntervalS: 0.015,
 		})
@@ -882,51 +792,32 @@ func TestAuditRegressionWorkerCloseUnblocksHungHeartbeatDuringRegister(t *testin
 	})
 
 	t.Run("active job drains then unblocks hung Heartbeat with pollOnce queued on safeRegister", func(t *testing.T) {
+		queue := testQueue(t, "hung-hb-reg-active")
+		if _, err := queue.Add("work", nil, nil); err != nil {
+			t.Fatal(err)
+		}
 		hbArrived := make(chan struct{}, 1)
-		stopBroker := make(chan struct{})
 		jobStarted := make(chan struct{})
 		releaseJob := make(chan struct{})
-		var delivered atomic.Bool
 
-		broker := startFakeBroker(t, func(_ int64, cmd map[string]any, _ net.Conn) (map[string]any, bool) {
-			switch asString(cmd["cmd"]) {
-			case "RegisterWorker":
-				return map[string]any{"ok": true, "data": map[string]any{"workerId": cmd["workerId"]}}, false
-			case "Heartbeat":
+		proxy := startRealTCPProxy(t, shared.port, func(cmd string, _ map[string]any) proxyAction {
+			if cmd == "Heartbeat" {
 				select {
 				case hbArrived <- struct{}{}:
 				default:
 				}
-				select {
-				case <-stopBroker:
-				case <-time.After(5 * time.Second):
-				}
-				return nil, true
-			case "PULLB":
-				if delivered.CompareAndSwap(false, true) {
-					return map[string]any{
-						"ok":     true,
-						"jobs":   []any{map[string]any{"id": "j-hung-active", "name": "work", "data": nil}},
-						"tokens": []any{"tok-hung-active"},
-					}, false
-				}
-				time.Sleep(5 * time.Millisecond)
-				return map[string]any{"ok": true, "jobs": []any{}, "tokens": []any{}}, false
-			case "ACK":
-				return map[string]any{"ok": true}, false
-			default:
-				return map[string]any{"ok": true}, false
+				return proxyAction{kind: proxyHold}
 			}
-		})
-		t.Cleanup(func() { close(stopBroker) })
+			return proxyAction{kind: proxyForward}
+		}, nil)
 
-		worker := NewWorker("hung-hb-reg-active", func(*Job) (any, error) {
+		worker := NewWorker(queue.Name, func(*Job) (any, error) {
 			close(jobStarted)
 			<-releaseJob
 			return "done", nil
 		}, WorkerOptions{
 			Host:               "127.0.0.1",
-			Port:               broker.port,
+			Port:               proxy.port,
 			Concurrency:        2,
 			PollTimeoutMs:      10,
 			HeartbeatIntervalS: 0.015,
@@ -971,78 +862,55 @@ func TestAuditRegressionWorkerCloseUnblocksHungHeartbeatDuringRegister(t *testin
 }
 
 func TestAuditRegressionWorkerCloseKeepsActiveLeaseHeartbeatsAlive(t *testing.T) {
-	var mu sync.Mutex
-	var registerConn, hbConn, jobHBConn, unregisterConn int64
+	queue := testQueue(t, "drain-keep-hb")
+	added, err := queue.Add("work", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var closing atomic.Bool
 	var drainJobHBs atomic.Int64
 	var postCloseHBs atomic.Int64
 	var closed atomic.Bool
-	var delivered atomic.Bool
 	jobStarted := make(chan struct{})
 	releaseJob := make(chan struct{})
 
-	broker := startFakeBroker(t, func(connID int64, cmd map[string]any, _ net.Conn) (map[string]any, bool) {
-		switch asString(cmd["cmd"]) {
-		case "RegisterWorker":
-			mu.Lock()
-			registerConn = connID
-			mu.Unlock()
-			return map[string]any{"ok": true, "data": map[string]any{"workerId": cmd["workerId"]}}, false
+	proxy := startRealTCPProxy(t, shared.port, func(cmd string, req map[string]any) proxyAction {
+		switch cmd {
 		case "Heartbeat":
-			mu.Lock()
-			hbConn = connID
-			mu.Unlock()
 			if closed.Load() {
 				postCloseHBs.Add(1)
 			}
-			return map[string]any{"ok": true, "data": map[string]any{"ok": true}}, false
 		case "JobHeartbeatB":
-			mu.Lock()
-			jobHBConn = connID
-			mu.Unlock()
 			if closed.Load() {
 				postCloseHBs.Add(1)
 			}
-			ids := asSlice(cmd["ids"])
-			tokens := asSlice(cmd["tokens"])
-			if closing.Load() && len(ids) == 1 && asString(ids[0]) == "j-drain-keep" && asString(tokens[0]) == "tok-drain-keep" {
+			ids := asSlice(req["ids"])
+			tokens := asSlice(req["tokens"])
+			if closing.Load() && len(ids) == 1 && asString(ids[0]) == added.ID() && len(tokens) == 1 && asString(tokens[0]) != "" {
 				drainJobHBs.Add(1)
 			}
-			return map[string]any{"ok": true, "data": map[string]any{"ok": true}}, false
-		case "UnregisterWorker":
-			mu.Lock()
-			unregisterConn = connID
-			mu.Unlock()
-			return map[string]any{"ok": true, "data": map[string]any{"removed": true}}, false
-		case "PULLB":
-			if delivered.CompareAndSwap(false, true) {
-				return map[string]any{
-					"ok":     true,
-					"jobs":   []any{map[string]any{"id": "j-drain-keep", "name": "work", "data": nil}},
-					"tokens": []any{"tok-drain-keep"},
-				}, false
-			}
-			time.Sleep(15 * time.Millisecond)
-			return map[string]any{"ok": true, "jobs": []any{}, "tokens": []any{}}, false
-		case "ACK":
-			return map[string]any{"ok": true}, false
-		default:
-			return map[string]any{"ok": true}, false
 		}
-	})
+		return proxyAction{kind: proxyForward}
+	}, nil)
 
-	worker := NewWorker("drain-keep-hb", func(*Job) (any, error) {
+	initialRenewal := make(chan struct{})
+	var initialRenewalOnce sync.Once
+	worker := NewWorker(queue.Name, func(*Job) (any, error) {
 		close(jobStarted)
 		<-releaseJob
 		return "drained", nil
 	}, WorkerOptions{
 		Host:               "127.0.0.1",
-		Port:               broker.port,
+		Port:               proxy.port,
 		PollTimeoutMs:      30,
 		HeartbeatIntervalS: 0.015,
 	})
+	worker.On("locksRenewed", func(...any) { initialRenewalOnce.Do(func() { close(initialRenewal) }) })
 	done := runInBackground(worker)
 	awaitClosed(t, jobStarted, 2*time.Second, "job start")
+	// Wait for one broker lease renewal before Close() disconnects the PULLB socket,
+	// so server clientTracking keeps the renewed delivery leased while draining.
+	awaitClosed(t, initialRenewal, 2*time.Second, "initial lease renewal")
 
 	closing.Store(true)
 	closeDone := make(chan struct{})
@@ -1071,10 +939,5 @@ func TestAuditRegressionWorkerCloseKeepsActiveLeaseHeartbeatsAlive(t *testing.T)
 	if postCloseHBs.Load() != 0 {
 		t.Fatalf("received %d heartbeats after Close() returned, want 0", postCloseHBs.Load())
 	}
-	mu.Lock()
-	defer mu.Unlock()
-	if registerConn == 0 || registerConn != hbConn || registerConn != jobHBConn || registerConn != unregisterConn {
-		t.Fatalf("fencing mismatch during graceful drain Close(): reg=%d hb=%d jobHB=%d unreg=%d",
-			registerConn, hbConn, jobHBConn, unregisterConn)
-	}
+	assertSingleHeartbeatConnectionFencing(t, worker, proxy.Commands())
 }

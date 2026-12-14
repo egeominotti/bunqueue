@@ -1,9 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import type { Queue } from '../src/client/queue/queue';
+import { shutdownManager } from '../src/client';
 import { WorkflowEmitter } from '../src/client/workflow/emitter';
-import type { WorkflowStore } from '../src/client/workflow/store';
 import { WorkflowStore as Store } from '../src/client/workflow/store';
-import { startExecution } from '../src/client/workflow/executorLifecycle';
 import { executeMap } from '../src/client/workflow/loops';
 import {
   buildContext,
@@ -41,6 +39,7 @@ describe('workflow production API hardening', () => {
   afterEach(() => {
     for (const store of stores.splice(0)) store.close();
     resetClock();
+    shutdownManager();
   });
 
   test('execution pages have explicit bounds and a deterministic tie-breaker', () => {
@@ -260,32 +259,37 @@ describe('workflow production API hardening', () => {
 
   test('execution IDs carry 128 bits from the engine entropy source', async () => {
     const workflow = new Workflow('secure-id').step('work', () => null);
-    const saved: Execution[] = [];
-    const store = {
-      save: (exec: Execution) => saved.push(exec),
-      remove: () => true,
-    } as unknown as WorkflowStore;
+    const engine1 = new Engine({
+      embedded: true,
+      autoStart: false,
+      queueName: `wf-hardening-id-1-${crypto.randomUUID()}`,
+    });
+    const engine2 = new Engine({
+      embedded: true,
+      autoStart: false,
+      queueName: `wf-hardening-id-2-${crypto.randomUUID()}`,
+    });
+    try {
+      engine1.register(workflow);
+      engine2.register(workflow);
 
-    const deps = {
-      store,
-      queue: {} as Queue,
-      workflows: new Map([[workflow.name, workflow]]),
-      emitter: null,
-      timers: new Map(),
-      enqueue: async () => undefined,
-      assertActive: () => undefined,
-    };
-    setClock(simulatedClock(7123));
-    const first = await startExecution(deps, workflow.name, {});
-    const second = await startExecution(deps, workflow.name, {});
+      setClock(simulatedClock(7123));
+      const first = await engine1.start(workflow.name, {});
+      const second = await engine1.start(workflow.name, {});
 
-    expect(first.id).toMatch(/^wf_[0-9a-f]{32}$/);
-    expect(second.id).toMatch(/^wf_[0-9a-f]{32}$/);
-    expect(second.id).not.toBe(first.id);
-    expect(saved.map((exec) => exec.id)).toEqual([first.id, second.id]);
+      expect(first.id).toMatch(/^wf_[0-9a-f]{32}$/);
+      expect(second.id).toMatch(/^wf_[0-9a-f]{32}$/);
+      expect(second.id).not.toBe(first.id);
+      expect(engine1.getExecution(first.id)?.id).toBe(first.id);
+      expect(engine1.getExecution(second.id)?.id).toBe(second.id);
 
-    setClock(simulatedClock(7123));
-    const replay = await startExecution(deps, workflow.name, {});
-    expect(replay.id).toBe(first.id);
+      setClock(simulatedClock(7123));
+      const replay = await engine2.start(workflow.name, {});
+      expect(replay.id).toBe(first.id);
+      expect(engine2.getExecution(replay.id)?.id).toBe(first.id);
+    } finally {
+      await engine1.close(true);
+      await engine2.close(true);
+    }
   });
 });

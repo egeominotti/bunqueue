@@ -8,7 +8,11 @@ import { DependencyCompletionTracker } from '../src/application/dependencyComple
 import { processPendingDependencies } from '../src/application/dependencyProcessor';
 import { QueueManager } from '../src/application/queueManager';
 import type { BackgroundContext, QueueManagerConfig } from '../src/application/types';
-import { jobId, MAX_TIMELINE_ENTRIES, type Job, type JobId } from '../src/domain/types/job';
+import { jobId, MAX_TIMELINE_ENTRIES, type JobId } from '../src/domain/types/job';
+import {
+  installSqliteFullJobsTrigger,
+  removeSqliteFullJobsTrigger,
+} from './support/real-sqlite-fault';
 
 interface SqliteHarness {
   readonly directory: string;
@@ -53,7 +57,10 @@ function suspendWriteBuffer(manager: QueueManager): { readonly pendingCount: num
   return buffer;
 }
 
-function injectTransientBufferedWrites(manager: QueueManager): {
+function injectTransientBufferedWrites(
+  manager: QueueManager,
+  options: { allowWaitingInsert?: boolean } = {}
+): {
   readonly pendingCount: number;
   readonly calls: number;
   countCompletedJobs(): number;
@@ -66,12 +73,11 @@ function injectTransientBufferedWrites(manager: QueueManager): {
   const storage = (
     manager as unknown as {
       storage: {
+        db: Database;
         writeBuffer: {
           timer: ReturnType<typeof setInterval> | null;
           readonly pendingCount: number;
-        };
-        batchManager: {
-          insertJobsBatch(jobs: Job[]): { transient: Job[]; conflicts: Job[]; error?: Error };
+          getRetryState(): { retryCount: number };
         };
         countCompletedJobs(): number;
         flushWriteBuffer(): number;
@@ -83,22 +89,29 @@ function injectTransientBufferedWrites(manager: QueueManager): {
   ).storage;
   if (storage.writeBuffer.timer) clearInterval(storage.writeBuffer.timer);
   storage.writeBuffer.timer = null;
-  const original = storage.batchManager.insertJobsBatch;
-  let calls = 0;
-  storage.batchManager.insertJobsBatch = (jobs) => {
-    calls++;
-    return {
-      transient: [...jobs],
-      conflicts: [],
-      error: new Error('injected transient'),
-    };
-  };
+
+  const db = storage.db;
+  if (options.allowWaitingInsert) {
+    removeSqliteFullJobsTrigger(db);
+    db.run(`ATTACH DATABASE ':memory:' AS bq_full_fault`);
+    db.run(`PRAGMA bq_full_fault.max_page_count = 2`);
+    db.run(`CREATE TABLE bq_full_fault.sink (blob BLOB)`);
+    db.run(`CREATE TEMP TRIGGER bq_test_abort_jobs_insert
+      BEFORE INSERT ON jobs
+      WHEN NEW.state != 'waiting'
+      BEGIN
+        INSERT INTO bq_full_fault.sink VALUES (zeroblob(200000));
+      END`);
+  } else {
+    installSqliteFullJobsTrigger(db);
+  }
+
   return {
     get pendingCount() {
       return storage.writeBuffer.pendingCount;
     },
     get calls() {
-      return calls;
+      return storage.writeBuffer.getRetryState().retryCount;
     },
     countCompletedJobs: () => storage.countCompletedJobs(),
     flushWriteBuffer: () => storage.flushWriteBuffer(),
@@ -106,7 +119,7 @@ function injectTransientBufferedWrites(manager: QueueManager): {
     getResult: (target) => storage.getResult(target),
     getCriticalLosses: () => storage.getCriticalLosses(),
     restore: () => {
-      storage.batchManager.insertJobsBatch = original;
+      removeSqliteFullJobsTrigger(db);
     },
   };
 }
@@ -231,28 +244,23 @@ describe('issue #118 obliterate admission fences', () => {
   test('pushBatch preserves an explicitly thrown undefined storage failure', async () => {
     const harness = createHarness();
     const { manager } = harness;
-    const storage = (
-      manager as unknown as {
-        storage: { withDeferredBufferFlush<T>(operation: () => T): T };
-      }
-    ).storage;
-    const original = storage.withDeferredBufferFlush;
-    let escaped = false;
-    storage.withDeferredBufferFlush = () => {
-      throw undefined;
+    // A getter throwing `undefined` executes during SQLite serialization inside
+    // `storage.withDeferredBufferFlush(admit)` without mocking storage internals.
+    const throwingPayload = {
+      get value(): number {
+        throw undefined;
+      },
     };
-
+    let escaped = false;
     try {
-      try {
-        await manager.pushBatch('issue118-undefined-batch-error', [{ data: { value: 1 } }]);
-      } catch (error) {
-        escaped = true;
-        expect(error).toBeUndefined();
-      }
-      expect(escaped).toBe(true);
-    } finally {
-      storage.withDeferredBufferFlush = original;
+      await manager.pushBatch('issue118-undefined-batch-error', [
+        { data: throwingPayload, durable: true },
+      ]);
+    } catch (error) {
+      escaped = true;
+      expect(error).toBeUndefined();
     }
+    expect(escaped).toBe(true);
   });
 
   test('a transient buffered insert follows its current active state in queries', async () => {
@@ -429,7 +437,7 @@ describe('issue #118 obliterate admission fences', () => {
     const harness = createHarness({ maxCompletedJobs: 1, maxJobResults: 10 });
     const { manager } = harness;
     const queue = 'issue118-buffered-custom-reuse';
-    const storage = injectTransientBufferedWrites(manager);
+    const storage = injectTransientBufferedWrites(manager, { allowWaitingInsert: true });
     const first = await manager.push(queue, {
       customId: 'issue118-buffered-generation-a',
       data: { generation: 'old-a' },

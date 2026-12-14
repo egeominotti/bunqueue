@@ -23,6 +23,19 @@ Performance benchmarks use a separate native-only contract; see
   Inspect red runs with `gh run view <id> --log-failed` and rerun once with
   `gh run rerun <id> --failed`.
 
+### Zero-mock testing policy
+
+**MANDATORY: Never mock, stub, or fake bunqueue components in any test (`test/` or `sdk/`). Test real code only.**
+
+- Forbidden everywhere (`src/`, `test/`, `sdk/{typescript,python,go,rust}/`, `scripts/`):
+  - Third-party mocking libraries (`jest.fn`, `vi.fn`, `vi.mock`, `sinon`, `nock`, `msw`, `unittest.mock`, `MagicMock`, `AsyncMock`, `patch`, `gomock`, `mockall`).
+  - `mock()` imports from `bun:test` (use plain arrays/counters when recording callback invocations against real objects).
+  - Fake or stubbed bunqueue components: fake `QueueManager`, `Shard`, `HandlerContext`, `TcpClient`, `TcpConnectionPool`, `Connection`, `Queue`, `Worker`, `SandboxedWorker`, `Job`, `SqliteStorage`, `WriteBuffer`, `BatchInsertManager`, `PostgresQueueManager`, `PostgresWorkflowStore`, fake `TransactionSQL`/`SQL`, in-memory `S3Client` stubs, scripted raw-TCP fake brokers (`FakeWorkerBroker`, `startFakeBroker`, `startMockBroker`, `spawn_mock_server`, `ScriptedConnection`, `scriptedConn`, `worker_fakes`), and production test accommodations like `mockTcpScopeIds`.
+- Required real-code replacements:
+  - Core/client/SDK tests run against real `QueueManager`, real `SqliteStorage`, real `createTcpServer`, real `createHttpServer`, real PostgreSQL (`PostgresQueueManager`/`PostgresWorkflowStore`), real `Queue`/`Worker`/`SandboxedWorker`/`FlowProducer`/`Bunqueue`, and real `Bun.S3Client` over local HTTP (`test/support/real-s3-server.ts`).
+  - Genuine wire/OS/external/clock fault boundaries that a healthy broker cannot emit in an offline sandbox use real infrastructure fault harnesses only: SQLite triggers and attached-memory `SQLITE_FULL`/`PRAGMA query_only`/`SQLITE_BUSY` faults (`test/support/real-sqlite-fault.ts`), transparent loopback TCP fault proxies in front of a real `createTcpServer` (`test/support/real-tcp-fault-proxy.ts`), transparent `Proxy` wrappers over a real PostgreSQL `Bun.SQL` connection (`test/support/real-pg-fault-proxy.ts`), local `Bun.serve` HTTP servers for external services (S3/GitHub/webhooks), child-process `SIGKILL`, and clock stepping for NTP/timeout tests.
+- Enforced fail-closed on every sandbox and CI run by `test/zero-mocks-policy.test.ts` and rejected as `FAIL` by the pre-commit/pre-push `skeptic` agent.
+
 ### Isolation rules
 
 - Never use OrbStack Machines or macOS virtualization for Linux validation. A macOS-host

@@ -7,6 +7,7 @@
  */
 
 import { afterEach, describe, expect, test } from 'bun:test';
+import { Queue } from '../src/client';
 import { shutdownManager } from '../src/client/manager';
 import { Engine, Workflow } from '../src/client/workflow';
 import { WorkflowExecutor } from '../src/client/workflow/executor';
@@ -136,12 +137,14 @@ describe('workflow PostgreSQL configuration validation', () => {
       url: 'postgres://bunqueue:bunqueue@127.0.0.1:1/unreachable',
       waitSweepIntervalMs: 0,
     });
-    const executor = new WorkflowExecutor(store, {} as never);
+    const queue = new Queue(`wf-pg-config-${Date.now()}`, { embedded: true });
+    const executor = new WorkflowExecutor(store, queue);
     try {
       expect(() => executor.getExecution('wf_1')).toThrow(/getExecutionAsync/);
       expect(() => executor.listExecutions()).toThrow(/listExecutionsAsync/);
     } finally {
       executor.close(true);
+      queue.close();
       await store.close();
     }
   });

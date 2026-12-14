@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"math"
 	"net"
 	"runtime"
@@ -23,35 +24,16 @@ func encodeRawFrame(t *testing.T, body []byte) []byte {
 	return frame
 }
 
-func scriptedConnectionWithBodies(t *testing.T, bodies ...[]byte) (*Connection, *scriptedConn) {
-	t.Helper()
-	var buf bytes.Buffer
-	for _, body := range bodies {
-		buf.Write(encodeRawFrame(t, body))
-	}
-	socket := &scriptedConn{read: bytes.NewReader(buf.Bytes())}
-	conn := &Connection{
-		opts:         Options{}.withDefaults(),
-		conn:         socket,
-		activeConn:   socket,
-		hasConnected: true,
-	}
-	conn.connected.Store(true)
-	conn.generation.Store(0)
-	return conn, socket
-}
-
 func TestAuditRegressionFailedAuthDoesNotAdvanceGenerationOrEmitConnectedOrLeakSocket(t *testing.T) {
-	broker := startFakeBroker(t, func(_ int64, cmd map[string]any, _ net.Conn) (map[string]any, bool) {
-		if asString(cmd["cmd"]) == "Auth" {
-			return map[string]any{"ok": false, "error": "invalid token"}, false
-		}
-		return map[string]any{"ok": true}, false
-	})
+	authSrv := newTestServer(map[string]string{"AUTH_TOKENS": "audit-valid-secret"})
+	if err := authSrv.start(); err != nil {
+		t.Fatalf("auth server start failed: %v", err)
+	}
+	t.Cleanup(authSrv.stop)
 
 	recorder := &telemetryRecorder{}
 	conn := NewConnection(Options{
-		Host: "127.0.0.1", Port: broker.port, Token: "wrong", OnEvent: recorder.record,
+		Host: "127.0.0.1", Port: authSrv.port, Token: "wrong", OnEvent: recorder.record,
 	})
 	defer conn.Close()
 
@@ -74,7 +56,7 @@ func TestAuditRegressionFailedAuthDoesNotAdvanceGenerationOrEmitConnectedOrLeakS
 
 	// Pre-write error inside Auth (oversized token > 64 MiB) must also close socket.
 	oversized := NewConnection(Options{
-		Host: "127.0.0.1", Port: broker.port, Token: strings.Repeat("a", MaxFrameSize+16),
+		Host: "127.0.0.1", Port: authSrv.port, Token: strings.Repeat("a", MaxFrameSize+16),
 	})
 	defer oversized.Close()
 	if err := oversized.EnsureConnected(); err == nil {
@@ -90,40 +72,72 @@ func TestAuditRegressionFailedAuthDoesNotAdvanceGenerationOrEmitConnectedOrLeakS
 
 func TestAuditRegressionNilDataPreservedOnPushCronAndUpdate(t *testing.T) {
 	t.Run("PUSH preserves explicit nil data", func(t *testing.T) {
-		body, err := encodeFrame(map[string]any{"ok": true, "reqId": "go-1", "id": "job-1"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		conn, socket := scriptedConnectionWithBodies(t, body)
-		queue := NewQueueWithConnection("nil-push", conn)
+		proxy := startRealTCPProxy(t, shared.port, nil, nil)
+		queue := NewQueue(uniqueName("nil-push"), Options{Host: "127.0.0.1", Port: proxy.port})
+		t.Cleanup(func() {
+			_ = queue.Obliterate()
+			queue.Close()
+		})
 		if _, err := queue.Add("task", nil, nil); err != nil {
 			t.Fatal(err)
 		}
-		written := decodeWrittenCommand(t, socket)
+		var written map[string]any
+		for _, cmd := range proxy.Commands() {
+			if asString(cmd["cmd"]) == "PUSH" {
+				written = cmd
+				break
+			}
+		}
 		if val, present := written["data"]; !present || val != nil {
 			t.Fatalf("PUSH stripped explicit nil data: present=%v val=%#v cmd=%#v", present, val, written)
 		}
 	})
 
 	t.Run("Cron preserves explicit nil data", func(t *testing.T) {
-		conn, socket := scriptedConnection(t)
-		queue := NewQueueWithConnection("nil-cron", conn)
-		if err := queue.UpsertJobScheduler("s1", SchedulerRepeat{Pattern: "0 9 * * *"}, SchedulerTemplate{Data: nil}); err != nil {
+		proxy := startRealTCPProxy(t, shared.port, nil, nil)
+		schedID := uniqueName("nil-cron-s1")
+		queue := NewQueue(uniqueName("nil-cron"), Options{Host: "127.0.0.1", Port: proxy.port})
+		t.Cleanup(func() {
+			_ = queue.RemoveJobScheduler(schedID)
+			_ = queue.Obliterate()
+			queue.Close()
+		})
+		if err := queue.UpsertJobScheduler(schedID, SchedulerRepeat{Pattern: "0 9 * * *"}, SchedulerTemplate{Data: nil}); err != nil {
 			t.Fatal(err)
 		}
-		written := decodeWrittenCommand(t, socket)
+		var written map[string]any
+		for _, cmd := range proxy.Commands() {
+			if asString(cmd["cmd"]) == "Cron" {
+				written = cmd
+				break
+			}
+		}
 		if val, present := written["data"]; !present || val != nil {
 			t.Fatalf("Cron stripped explicit nil data: present=%v val=%#v cmd=%#v", present, val, written)
 		}
 	})
 
 	t.Run("Update preserves explicit nil data", func(t *testing.T) {
-		conn, socket := scriptedConnection(t)
-		queue := NewQueueWithConnection("nil-update", conn)
-		if err := queue.UpdateJobData("j1", nil); err != nil {
+		proxy := startRealTCPProxy(t, shared.port, nil, nil)
+		queue := NewQueue(uniqueName("nil-update"), Options{Host: "127.0.0.1", Port: proxy.port})
+		t.Cleanup(func() {
+			_ = queue.Obliterate()
+			queue.Close()
+		})
+		added, err := queue.Add("upd", map[string]any{"a": 1}, nil)
+		if err != nil {
 			t.Fatal(err)
 		}
-		written := decodeWrittenCommand(t, socket)
+		if err := queue.UpdateJobData(added.ID(), nil); err != nil {
+			t.Fatal(err)
+		}
+		var written map[string]any
+		for _, cmd := range proxy.Commands() {
+			if asString(cmd["cmd"]) == "Update" {
+				written = cmd
+				break
+			}
+		}
 		if val, present := written["data"]; !present || val != nil {
 			t.Fatalf("Update stripped explicit nil data: present=%v val=%#v cmd=%#v", present, val, written)
 		}
@@ -148,10 +162,7 @@ func TestAuditRegressionExtZeroMaliciousLengthDoesNotAllocateHugeBuffer(t *testi
 }
 
 func TestAuditRegressionConnectionCallNilAndNoCallerMutationOrConcurrentRace(t *testing.T) {
-	broker := startFakeBroker(t, func(_ int64, cmd map[string]any, _ net.Conn) (map[string]any, bool) {
-		return map[string]any{"ok": true, "data": map[string]any{"pong": true}}, false
-	})
-	conn := NewConnection(Options{Host: "127.0.0.1", Port: broker.port})
+	conn := NewConnection(Options{Host: "127.0.0.1", Port: shared.port})
 	defer conn.Close()
 
 	// Nil command must return an error cleanly instead of panicking.
@@ -234,8 +245,9 @@ func TestAuditRegressionOptionsGroupDefinedJobOptionsAndSchedulerValidation(t *t
 	}
 
 	// UpsertJobScheduler validation: negative EveryMs and unknown template.Opts keys.
-	conn, _ := scriptedConnection(t)
-	queue := NewQueueWithConnection("sched-val", conn)
+	proxy := startRealTCPProxy(t, shared.port, nil, nil)
+	queue := NewQueue(uniqueName("sched-val"), Options{Host: "127.0.0.1", Port: proxy.port})
+	defer queue.Close()
 	if err := queue.UpsertJobScheduler("s1", SchedulerRepeat{EveryMs: -100}, SchedulerTemplate{}); err == nil {
 		t.Fatal("negative repeat.EveryMs must return an error")
 	}
@@ -244,28 +256,46 @@ func TestAuditRegressionOptionsGroupDefinedJobOptionsAndSchedulerValidation(t *t
 	}); err == nil {
 		t.Fatal("unrecognized scheduler template.Opts key must return an error")
 	}
+	if len(proxy.Commands()) != 0 {
+		t.Fatalf("invalid UpsertJobScheduler sent %d commands, want 0", len(proxy.Commands()))
+	}
 }
 
 func TestAuditRegressionConnectionSkipsServerEventFramesAndRejectsNilFrame(t *testing.T) {
+	direct := testQueue(t, "event-skip")
+	if _, err := direct.AddBulk([]BulkEntry{{Name: "a"}, {Name: "b"}}); err != nil {
+		t.Fatal(err)
+	}
 	eventBody, err := encodeFrame(map[string]any{"type": "event", "event": map[string]any{"eventType": "completed"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	replyBody, err := encodeFrame(map[string]any{"ok": true, "reqId": "go-1", "count": 7})
-	if err != nil {
-		t.Fatal(err)
-	}
-	conn, _ := scriptedConnectionWithBodies(t, eventBody, replyBody)
-	resp, err := conn.Call(map[string]any{"cmd": "Count", "queue": "q"})
+	eventProxy := startRealTCPProxy(t, shared.port, nil, func(resp map[string]any) proxyAction {
+		replyBody, err := encodeFrame(resp)
+		if err != nil {
+			return proxyAction{kind: proxyForward}
+		}
+		var combined bytes.Buffer
+		combined.Write(encodeRawFrame(t, eventBody))
+		combined.Write(encodeRawFrame(t, replyBody))
+		return proxyAction{kind: proxyRawBytes, rawBytes: combined.Bytes()}
+	})
+	conn := NewConnection(Options{Host: "127.0.0.1", Port: eventProxy.port})
+	defer conn.Close()
+	resp, err := conn.Call(map[string]any{"cmd": "Count", "queue": direct.Name})
 	if err != nil {
 		t.Fatalf("server-pushed event frame broke Call: %v", err)
 	}
-	if asInt(resp["count"]) != 7 {
-		t.Fatalf("count = %v, want 7", resp["count"])
+	if asInt(resp["count"]) != 2 {
+		t.Fatalf("count = %v, want 2", resp["count"])
 	}
 
 	// MessagePack nil (0xc0) top-level frame must close socket and return *ConnectionError.
-	nilConn, _ := scriptedConnectionWithBodies(t, []byte{0xc0})
+	nilProxy := startRealTCPProxy(t, shared.port, nil, func(map[string]any) proxyAction {
+		return proxyAction{kind: proxyRawBytes, rawBytes: encodeRawFrame(t, []byte{0xc0})}
+	})
+	nilConn := NewConnection(Options{Host: "127.0.0.1", Port: nilProxy.port})
+	defer nilConn.Close()
 	_, err = nilConn.Call(map[string]any{"cmd": "Ping"})
 	var connErr *ConnectionError
 	if !errors.As(err, &connErr) {
@@ -277,11 +307,20 @@ func TestAuditRegressionConnectionSkipsServerEventFramesAndRejectsNilFrame(t *te
 }
 
 func TestAuditRegressionWaitForJobPropagatesNonNotFoundGetStateError(t *testing.T) {
-	waitReply, _ := encodeFrame(map[string]any{"ok": true, "reqId": "go-1", "completed": false})
-	stateReply, _ := encodeFrame(map[string]any{"ok": false, "reqId": "go-2", "error": "Internal server error"})
-	conn, _ := scriptedConnectionWithBodies(t, waitReply, stateReply)
-	queue := NewQueueWithConnection("wait-err", conn)
-	_, err := queue.WaitForJob("j1", 100)
+	direct := testQueue(t, "wait-err")
+	job, err := direct.Add("pending", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := startRealTCPProxy(t, shared.port, func(cmd string, _ map[string]any) proxyAction {
+		if cmd == "GetState" {
+			return proxyAction{kind: proxyReply, reply: map[string]any{"ok": false, "error": "Internal server error"}}
+		}
+		return proxyAction{kind: proxyForward}
+	}, nil)
+	queue := NewQueue(direct.Name, Options{Host: "127.0.0.1", Port: proxy.port})
+	defer queue.Close()
+	_, err = queue.WaitForJob(job.ID(), 50)
 	var cmdErr *CommandError
 	if !errors.As(err, &cmdErr) {
 		t.Fatalf("WaitForJob swallowed GetState error: got %T (%v), want *CommandError", err, err)
@@ -302,25 +341,64 @@ func TestAuditRegressionToIDStringAndResponseShapeValidation(t *testing.T) {
 		t.Fatalf("toIDString(1e30) overflowed int64: %q", got)
 	}
 
+	direct := testQueue(t, "shape-val")
+	j1, err := direct.Add("j1", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	customID := uniqueName("custom-shape")
+	if _, err := direct.Add("j2", nil, JobOptions{"jobId": customID}); err != nil {
+		t.Fatal(err)
+	}
+
+	stripFieldProxy := func(field string) *realTCPProxy {
+		return startRealTCPProxy(t, shared.port, nil, func(resp map[string]any) proxyAction {
+			mutated := make(map[string]any, len(resp))
+			for k, v := range resp {
+				if k != field {
+					mutated[k] = v
+				}
+			}
+			return proxyAction{kind: proxyReply, reply: mutated}
+		})
+	}
+
 	// GetJob missing job payload must error.
-	conn1, _ := scriptedConnection(t)
-	if job, err := NewQueueWithConnection("q", conn1).GetJob("1"); err == nil || job != nil {
+	p1 := stripFieldProxy("job")
+	q1 := NewQueue(direct.Name, Options{Host: "127.0.0.1", Port: p1.port})
+	defer q1.Close()
+	if job, err := q1.GetJob(j1.ID()); err == nil || job != nil {
 		t.Fatalf("GetJob with missing job payload = (%v, %v), want error", job, err)
 	}
+
 	// GetJobByCustomID missing job payload must error.
-	conn2, _ := scriptedConnection(t)
-	if job, err := NewQueueWithConnection("q", conn2).GetJobByCustomID("c1"); err == nil || job != nil {
+	p2 := stripFieldProxy("job")
+	q2 := NewQueue(direct.Name, Options{Host: "127.0.0.1", Port: p2.port})
+	defer q2.Close()
+	if job, err := q2.GetJobByCustomID(customID); err == nil || job != nil {
 		t.Fatalf("GetJobByCustomID with missing job payload = (%v, %v), want error", job, err)
 	}
+
 	// Add missing id must error.
-	conn3, _ := scriptedConnection(t)
-	if job, err := NewQueueWithConnection("q", conn3).Add("t", nil, nil); err == nil || job != nil {
+	p3 := stripFieldProxy("id")
+	q3 := NewQueue(direct.Name, Options{Host: "127.0.0.1", Port: p3.port})
+	defer q3.Close()
+	if job, err := q3.Add("t", nil, nil); err == nil || job != nil {
 		t.Fatalf("Add with missing id = (%v, %v), want error", job, err)
 	}
+
 	// AddBulk mismatched ids length must error.
-	shortBulk, _ := encodeFrame(map[string]any{"ok": true, "reqId": "go-1", "ids": []any{"only-one"}})
-	conn4, _ := scriptedConnectionWithBodies(t, shortBulk)
-	if ids, err := NewQueueWithConnection("q", conn4).AddBulk([]BulkEntry{
+	p4 := startRealTCPProxy(t, shared.port, nil, func(resp map[string]any) proxyAction {
+		mutated := make(map[string]any, len(resp))
+		for k, v := range resp {
+			mutated[k] = v
+		}
+		mutated["ids"] = []any{"only-one"}
+		return proxyAction{kind: proxyReply, reply: mutated}
+	})
+	q4 := NewQueue(direct.Name, Options{Host: "127.0.0.1", Port: p4.port})
+	defer q4.Close()
+	if ids, err := q4.AddBulk([]BulkEntry{
 		{Name: "a"}, {Name: "b"},
 	}); err == nil || ids != nil {
 		t.Fatalf("AddBulk with mismatched ids = (%v, %v), want error", ids, err)
@@ -328,8 +406,7 @@ func TestAuditRegressionToIDStringAndResponseShapeValidation(t *testing.T) {
 }
 
 func TestAuditRegressionMoveJobToFailedGuardsNilAndValidatesOutcome(t *testing.T) {
-	conn1, _ := scriptedConnection(t)
-	q1 := NewQueueWithConnection("mtf-nil", conn1)
+	q1 := testQueue(t, "mtf-nil")
 	func() {
 		defer func() {
 			if r := recover(); r != nil {
@@ -341,46 +418,75 @@ func TestAuditRegressionMoveJobToFailedGuardsNilAndValidatesOutcome(t *testing.T
 		}
 	}()
 
-	badOutcome, _ := encodeFrame(map[string]any{"ok": true, "reqId": "go-1", "data": "malformed"})
-	conn2, _ := scriptedConnectionWithBodies(t, badOutcome)
-	q2 := NewQueueWithConnection("mtf-bad", conn2)
-	if err := q2.MoveJobToFailed("j1", errors.New("boom"), "tok"); err == nil {
+	direct := testQueue(t, "mtf-bad")
+	jobID, tok := pullActiveLease(t, direct, "fail-me")
+	proxy := startRealTCPProxy(t, shared.port, nil, func(resp map[string]any) proxyAction {
+		mutated := make(map[string]any, len(resp)+1)
+		for k, v := range resp {
+			mutated[k] = v
+		}
+		mutated["data"] = "malformed"
+		return proxyAction{kind: proxyReply, reply: mutated}
+	})
+	q2 := NewQueue(direct.Name, Options{Host: "127.0.0.1", Port: proxy.port})
+	defer q2.Close()
+	if err := q2.MoveJobToFailed(jobID, errors.New("boom"), tok); err == nil {
 		t.Fatal("MoveJobToFailed must validate terminalOutcomeApplied(response)")
 	}
 }
 
 func TestAuditRegressionQueueRemoveProbesGetStateOnLegacyRefusal(t *testing.T) {
-	cancelReply, _ := encodeFrame(map[string]any{"ok": false, "reqId": "go-1", "error": "Job not found or cannot be cancelled"})
-	stateActive, _ := encodeFrame(map[string]any{"ok": true, "reqId": "go-2", "state": "active"})
-	conn, _ := scriptedConnectionWithBodies(t, cancelReply, stateActive)
-	removed, err := NewQueueWithConnection("rm-legacy", conn).Remove("j1")
+	direct := testQueue(t, "rm-legacy")
+	activeID, _ := pullActiveLease(t, direct, "active-job")
+
+	proxy := startRealTCPProxy(t, shared.port, func(cmd string, _ map[string]any) proxyAction {
+		if cmd == "Cancel" {
+			return proxyAction{kind: proxyReply, reply: map[string]any{"ok": false, "error": "Job not found or cannot be cancelled"}}
+		}
+		return proxyAction{kind: proxyForward}
+	}, nil)
+	q := NewQueue(direct.Name, Options{Host: "127.0.0.1", Port: proxy.port})
+	defer q.Close()
+
+	removed, err := q.Remove(activeID)
 	if err == nil || removed {
 		t.Fatalf("legacy active refusal returned (%v, %v), want error", removed, err)
 	}
 
-	cancelReply2, _ := encodeFrame(map[string]any{"ok": false, "reqId": "go-1", "error": "Job not found or cannot be cancelled"})
-	stateUnknown, _ := encodeFrame(map[string]any{"ok": true, "reqId": "go-2", "state": "unknown"})
-	conn2, _ := scriptedConnectionWithBodies(t, cancelReply2, stateUnknown)
-	removed2, err2 := NewQueueWithConnection("rm-missing", conn2).Remove("j2")
+	removed2, err2 := q.Remove("does-not-exist-legacy")
 	if err2 != nil || removed2 {
 		t.Fatalf("missing job returned (%v, %v), want (false, nil)", removed2, err2)
 	}
 }
 
 func TestAuditRegressionAddWebhookScopesToQueue(t *testing.T) {
-	reply, _ := encodeFrame(map[string]any{"ok": true, "reqId": "go-1", "data": map[string]any{"webhookId": "wh-1"}})
-	conn, socket := scriptedConnectionWithBodies(t, reply)
-	q := NewQueueWithConnection("orders", conn)
-	if _, err := q.AddWebhook("https://example.com/hook", []string{"job.completed"}); err != nil {
+	proxy := startRealTCPProxy(t, shared.port, nil, nil)
+	qName := uniqueName("orders")
+	q := NewQueue(qName, Options{Host: "127.0.0.1", Port: proxy.port})
+	whID, err := q.AddWebhook("https://example.com/hook", []string{"job.completed"})
+	if err != nil {
+		q.Close()
 		t.Fatal(err)
 	}
-	written := decodeWrittenCommand(t, socket)
-	if written["queue"] != "orders" {
-		t.Fatalf("AddWebhook must scope to queue %q, got %#v", "orders", written["queue"])
+	t.Cleanup(func() {
+		if whID != "" {
+			_ = q.RemoveWebhook(whID)
+		}
+		q.Close()
+	})
+	var written map[string]any
+	for _, cmd := range proxy.Commands() {
+		if asString(cmd["cmd"]) == "AddWebhook" {
+			written = cmd
+			break
+		}
+	}
+	if written == nil || written["queue"] != qName {
+		t.Fatalf("AddWebhook must scope to queue %q, got %#v", qName, written)
 	}
 }
 
-type writeTimeoutConn struct{ scriptedConn }
+type writeTimeoutConn struct{ net.Conn }
 
 type fakeTimeoutErr struct{}
 
@@ -399,15 +505,21 @@ func TestAuditRegressionJsSafeEmptySliceWriteTimeoutAndNoTelemetryAlloc(t *testi
 	}
 
 	// Write timeout must classify as *CommandTimeoutError and emit "timeout" telemetry.
-	recorder := &telemetryRecorder{}
-	conn := &Connection{
-		opts:         Options{OnEvent: recorder.record}.withDefaults(),
-		conn:         &writeTimeoutConn{},
-		hasConnected: true,
+	raw, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", shared.port), 5*time.Second)
+	if err != nil {
+		t.Fatalf("dial broker: %v", err)
 	}
+	recorder := &telemetryRecorder{}
+	conn := NewConnection(Options{Host: "127.0.0.1", Port: shared.port, OnEvent: recorder.record})
+	timeoutSock := &writeTimeoutConn{Conn: raw}
+	conn.conn = timeoutSock
+	conn.activeConn = timeoutSock
+	conn.hasConnected = true
 	conn.connected.Store(true)
 	conn.generation.Store(0)
-	_, err := conn.Call(map[string]any{"cmd": "Ping"})
+	defer conn.Close()
+
+	_, err = conn.Call(map[string]any{"cmd": "Ping"})
 	var timeoutErr *CommandTimeoutError
 	if !errors.As(err, &timeoutErr) {
 		t.Fatalf("write timeout returned %T (%v), want *CommandTimeoutError", err, err)
@@ -417,7 +529,8 @@ func TestAuditRegressionJsSafeEmptySliceWriteTimeoutAndNoTelemetryAlloc(t *testi
 	}
 
 	// When OnEvent == nil, queueEventLocked must not allocate pendingEvents.
-	noTel, _ := scriptedConnection(t)
+	noTel := NewConnection(Options{Host: "127.0.0.1", Port: shared.port})
+	defer noTel.Close()
 	noTel.mu.Lock()
 	noTel.queueEventLocked("command", "Ping", time.Millisecond, nil)
 	nPending := len(noTel.pendingEvents)

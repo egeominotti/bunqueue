@@ -1,6 +1,5 @@
 mod support;
 
-use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -11,9 +10,8 @@ use bunqueue_client::{
     ConnectionOptions, Error, JobOptions, Queue, TelemetryCallback, TelemetryEvent, Value, Worker,
     WorkerOptions,
 };
-use rmpv::decode::read_value;
-use rmpv::encode::write_value;
 use support::Server;
+use support::proxy::{RealTcpProxy, frame_cmd};
 
 fn unique_queue(prefix: &str) -> String {
     let nanos = SystemTime::now()
@@ -42,24 +40,6 @@ fn wait_until(timeout: Duration, mut predicate: impl FnMut() -> bool) -> bool {
         thread::sleep(Duration::from_millis(15));
     }
     predicate()
-}
-
-fn read_frame(stream: &mut std::net::TcpStream) -> Option<Value> {
-    let mut header = [0_u8; 4];
-    stream.read_exact(&mut header).ok()?;
-    let length = u32::from_be_bytes(header) as usize;
-    let mut body = vec![0_u8; length];
-    stream.read_exact(&mut body).ok()?;
-    read_value(&mut body.as_slice()).ok()
-}
-
-fn write_frame(stream: &mut std::net::TcpStream, value: &Value) {
-    let mut body = Vec::new();
-    write_value(&mut body, value).expect("encode response msgpack");
-    let header = (body.len() as u32).to_be_bytes();
-    let _ = stream.write_all(&header);
-    let _ = stream.write_all(&body);
-    let _ = stream.flush();
 }
 
 fn field<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
@@ -133,77 +113,18 @@ fn invalid_tags_are_rejected_before_connecting() {
 
 #[test]
 fn wire_omits_empty_tags_and_sends_deduplicated_tags_on_pullb() {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind wire mock");
-    let port = listener.local_addr().expect("mock addr").port();
-    listener.set_nonblocking(true).expect("set nonblocking");
-
-    let stop = Arc::new(AtomicBool::new(false));
-    let pullb_frames: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
-    let stop_srv = stop.clone();
-    let frames_srv = pullb_frames.clone();
-
-    let server_handle = thread::spawn(move || {
-        let mut conn_handles = Vec::new();
-        while !stop_srv.load(Ordering::Acquire) {
-            match listener.accept() {
-                Ok((mut stream, _)) => {
-                    let _ = stream.set_nonblocking(false);
-                    let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
-                    let stop_conn = stop_srv.clone();
-                    let frames_conn = frames_srv.clone();
-                    conn_handles.push(thread::spawn(move || {
-                        while !stop_conn.load(Ordering::Acquire) {
-                            let Some(req) = read_frame(&mut stream) else {
-                                continue;
-                            };
-                            let req_id = field(&req, "reqId")
-                                .and_then(Value::as_str)
-                                .unwrap_or_default()
-                                .to_owned();
-                            let cmd = field(&req, "cmd")
-                                .and_then(Value::as_str)
-                                .unwrap_or_default();
-                            let response = if cmd == "PULLB" {
-                                frames_conn
-                                    .lock()
-                                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                                    .push(req);
-                                Value::Map(vec![
-                                    (Value::from("ok"), Value::from(true)),
-                                    (Value::from("reqId"), Value::from(req_id)),
-                                    (Value::from("jobs"), Value::Array(Vec::new())),
-                                    (Value::from("tokens"), Value::Array(Vec::new())),
-                                ])
-                            } else {
-                                Value::Map(vec![
-                                    (Value::from("ok"), Value::from(true)),
-                                    (Value::from("reqId"), Value::from(req_id)),
-                                    (Value::from("data"), Value::Map(Vec::new())),
-                                ])
-                            };
-                            write_frame(&mut stream, &response);
-                        }
-                    }));
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    thread::sleep(Duration::from_millis(10));
-                }
-                Err(_) => break,
-            }
-        }
-        for handle in conn_handles {
-            let _ = handle.join();
-        }
-    });
+    let server = Server::start();
+    let proxy = RealTcpProxy::start(server.port, None, None);
+    let qname = unique_queue("tags-wire");
 
     let base_connection = ConnectionOptions {
         host: "127.0.0.1".into(),
-        port,
+        port: proxy.port,
         ..Default::default()
     };
 
     let untagged = Worker::new(
-        "tags-wire",
+        qname.clone(),
         |_| Ok(Value::Nil),
         WorkerOptions {
             connection: base_connection.clone(),
@@ -216,7 +137,7 @@ fn wire_omits_empty_tags_and_sends_deduplicated_tags_on_pullb() {
     untagged.close();
 
     let tagged = Worker::new(
-        "tags-wire",
+        qname,
         |_| Ok(Value::Nil),
         WorkerOptions {
             connection: base_connection,
@@ -234,12 +155,11 @@ fn wire_omits_empty_tags_and_sends_deduplicated_tags_on_pullb() {
     assert_eq!(tagged.run_once().expect("tagged pull"), 0);
     tagged.close();
 
-    stop.store(true, Ordering::Release);
-    server_handle.join().expect("join wire mock");
-
-    let frames = pullb_frames
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let frames: Vec<Value> = proxy
+        .recorded_commands()
+        .into_iter()
+        .filter(|c| frame_cmd(c) == "PULLB")
+        .collect();
     assert_eq!(frames.len(), 2, "expected two PULLB frames");
     assert_eq!(
         field(&frames[0], "tags"),

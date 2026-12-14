@@ -9,36 +9,14 @@
  */
 
 import { describe, expect, test } from 'bun:test';
-import type { Connection } from '../src/connection.js';
 import { Worker } from '../src/worker.js';
 import type { WorkerOptions } from '../src/worker-types.js';
+import { getSharedBrokerPort, startRealTcpProxy, uniqueQueue } from './real-tcp-proxy.js';
 
 const processor = async () => 'ok';
 
 function make(opts: WorkerOptions): Worker {
   return new Worker('durations', processor, { autorun: false, ...opts });
-}
-
-/**
- * Replace the worker's connection with an in-memory broker that never has jobs. An
- * empty PULLB answers after `pullDelayMs`, or on the next macrotask when 0 (as a socket
- * reply would), so a loop without a pause spins instead of blocking the test.
- */
-function stubBroker(worker: Worker, pullDelayMs = 10): string[] {
-  const commands: string[] = [];
-  (worker.connection as unknown as { call: Connection['call'] }).call = (async (command: {
-    cmd: string;
-  }) => {
-    commands.push(command.cmd);
-    if (command.cmd === 'PULLB') {
-      await new Promise((resolve) =>
-        pullDelayMs > 0 ? setTimeout(resolve, pullDelayMs) : setImmediate(resolve)
-      );
-      return { ok: true, jobs: [], tokens: [] };
-    }
-    return { ok: true };
-  }) as Connection['call'];
-  return commands;
 }
 
 describe('legacy Worker option validation', () => {
@@ -124,67 +102,99 @@ describe('legacy Worker option validation', () => {
 
 describe('legacy Worker heartbeat timer', () => {
   test('a NaN or infinite heartbeat interval sends no Heartbeat (disabled, not a spin)', async () => {
+    const brokerPort = await getSharedBrokerPort();
     for (const heartbeatIntervalS of [Number.NaN, Number.POSITIVE_INFINITY, -5]) {
-      const worker = make({ heartbeatIntervalS, pollTimeoutMs: 0 });
-      const commands = stubBroker(worker);
+      const proxy = await startRealTcpProxy({ upstreamPort: brokerPort });
+      const worker = new Worker(uniqueQueue('dur-hb-off'), processor, {
+        host: '127.0.0.1',
+        port: proxy.port,
+        autorun: false,
+        heartbeatIntervalS,
+        pollTimeoutMs: 0,
+      });
       worker.run();
       try {
         await worker.waitUntilReady();
         await new Promise((resolve) => setTimeout(resolve, 60));
-        expect(commands.filter((cmd) => cmd === 'Heartbeat')).toHaveLength(0);
+        expect(proxy.commands.filter((c) => c.cmd === 'Heartbeat')).toHaveLength(0);
       } finally {
         await worker.close(true);
+        await proxy.close();
       }
     }
   });
 
   test('a heartbeat period beyond the timer limit does not tick every millisecond', async () => {
     // 2_147_484 s = 2_147_484_000 ms, just above 2^31 - 1 ms.
-    const worker = make({ heartbeatIntervalS: 2_147_484, pollTimeoutMs: 0 });
-    const commands = stubBroker(worker);
+    const brokerPort = await getSharedBrokerPort();
+    const proxy = await startRealTcpProxy({ upstreamPort: brokerPort });
+    const worker = new Worker(uniqueQueue('dur-hb-max'), processor, {
+      host: '127.0.0.1',
+      port: proxy.port,
+      autorun: false,
+      heartbeatIntervalS: 2_147_484,
+      pollTimeoutMs: 0,
+    });
     worker.run();
     try {
       await worker.waitUntilReady();
       await new Promise((resolve) => setTimeout(resolve, 100));
-      expect(commands.filter((cmd) => cmd === 'Heartbeat')).toHaveLength(0);
+      expect(proxy.commands.filter((c) => c.cmd === 'Heartbeat')).toHaveLength(0);
     } finally {
       await worker.close(true);
+      await proxy.close();
     }
   });
 
   test('a short heartbeat period still beats', async () => {
-    const worker = make({ heartbeatIntervalS: 0.02, pollTimeoutMs: 0 });
-    const commands = stubBroker(worker);
+    const brokerPort = await getSharedBrokerPort();
+    const proxy = await startRealTcpProxy({ upstreamPort: brokerPort });
+    const worker = new Worker(uniqueQueue('dur-hb-short'), processor, {
+      host: '127.0.0.1',
+      port: proxy.port,
+      autorun: false,
+      heartbeatIntervalS: 0.02,
+      pollTimeoutMs: 0,
+    });
     worker.run();
     try {
       await worker.waitUntilReady();
       await new Promise((resolve) => setTimeout(resolve, 150));
-      const beats = commands.filter((cmd) => cmd === 'Heartbeat').length;
+      const beats = proxy.commands.filter((c) => c.cmd === 'Heartbeat').length;
       expect(beats).toBeGreaterThanOrEqual(2);
       expect(beats).toBeLessThan(20);
     } finally {
       await worker.close(true);
+      await proxy.close();
     }
   });
 });
 
 describe('legacy Worker empty-pull pacing', () => {
   test('after an empty pull: 50 ms with pollTimeoutMs 0, 10 ms with a long poll', async () => {
+    const brokerPort = await getSharedBrokerPort();
     for (const [pollTimeoutMs, ceiling] of [
       [0, 8], // 200 ms / 50 ms, plus the first pull
       [1, 30], // 200 ms / 10 ms, plus slack
     ]) {
-      const worker = make({ pollTimeoutMs, heartbeatIntervalS: 0 });
-      const commands = stubBroker(worker, 0);
+      const proxy = await startRealTcpProxy({ upstreamPort: brokerPort });
+      const worker = new Worker(uniqueQueue('dur-pace'), processor, {
+        host: '127.0.0.1',
+        port: proxy.port,
+        autorun: false,
+        pollTimeoutMs,
+        heartbeatIntervalS: 0,
+      });
       worker.run();
       try {
         await worker.waitUntilReady();
         await new Promise((resolve) => setTimeout(resolve, 200));
-        const pulls = commands.filter((cmd) => cmd === 'PULLB').length;
+        const pulls = proxy.commands.filter((c) => c.cmd === 'PULLB').length;
         expect(pulls).toBeGreaterThanOrEqual(2);
         expect(pulls).toBeLessThanOrEqual(ceiling);
       } finally {
         await worker.close(true);
+        await proxy.close();
       }
     }
   });

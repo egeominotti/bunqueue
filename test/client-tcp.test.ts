@@ -10,7 +10,10 @@ import { CommandQueue } from '../src/client/tcp/connection';
 import { TcpClient } from '../src/client/tcp/client';
 import { TcpConnectionPool, getSharedPool, closeAllSharedPools } from '../src/client/tcpPool';
 import { Queue, shutdownManager } from '../src/client';
+import { QueueManager } from '../src/application/queueManager';
+import { createTcpServer } from '../src/infrastructure/server/tcp';
 import { safeTimeout, type SafeTimer } from '../src/shared/timers';
+import { RealTcpFaultProxy } from './support/real-tcp-fault-proxy';
 
 // ---------------------------------------------------------------------------
 // HealthTracker (health.ts) - pure unit tests
@@ -712,39 +715,61 @@ describe('TcpClient', () => {
 
   describe('Hello', () => {
     it('should advertise the current Bun client protocol contract', async () => {
-      const client = new TcpClient({ autoReconnect: false, pingInterval: 0 });
-      const commands: Record<string, unknown>[] = [];
-      client.send = async (command) => {
-        commands.push(command);
-        return {
-          ok: true,
-          protocolVersion: 3,
-          capabilities: ['pipelining', 'separate-job-name'],
-          server: 'bunqueue',
-          version: 'test',
-        };
-      };
+      const qm = new QueueManager();
+      const server = createTcpServer(qm, { hostname: '127.0.0.1', port: 0 });
+      const proxy = new RealTcpFaultProxy({ upstreamPort: server.server.port });
+      const client = new TcpClient({
+        host: '127.0.0.1',
+        port: proxy.port,
+        autoReconnect: false,
+        pingInterval: 0,
+      });
 
-      const response = await client.hello();
+      try {
+        await client.connect();
+        const response = await client.hello();
 
-      expect(commands).toEqual([
-        {
+        const helloCmd = proxy.commands.find((c) => c.cmd === 'Hello')?.payload;
+        expect(helloCmd).toMatchObject({
           cmd: 'Hello',
           protocolVersion: 3,
           capabilities: ['pipelining', 'separate-job-name'],
-        },
-      ]);
-      expect(response.protocolVersion).toBe(3);
-      expect(response.capabilities).toContain('separate-job-name');
-      client.close();
+        });
+        expect(response.protocolVersion).toBe(3);
+        expect(response.capabilities).toContain('separate-job-name');
+        expect(response.server).toBe('bunqueue');
+      } finally {
+        client.close();
+        proxy.stop();
+        server.stop();
+        qm.shutdown();
+      }
     });
 
     it('should surface a rejected Hello response', async () => {
-      const client = new TcpClient({ autoReconnect: false, pingInterval: 0 });
-      client.send = async () => ({ ok: false, error: 'Unsupported protocol' });
+      const qm = new QueueManager();
+      const server = createTcpServer(qm, { hostname: '127.0.0.1', port: 0 });
+      const proxy = new RealTcpFaultProxy({
+        upstreamPort: server.server.port,
+        onRequest: (cmd) =>
+          cmd === 'Hello' ? { reply: { ok: false, error: 'Unsupported protocol' } } : 'forward',
+      });
+      const client = new TcpClient({
+        host: '127.0.0.1',
+        port: proxy.port,
+        autoReconnect: false,
+        pingInterval: 0,
+      });
 
-      await expect(client.hello()).rejects.toThrow('Unsupported protocol');
-      client.close();
+      try {
+        await client.connect();
+        await expect(client.hello()).rejects.toThrow('Unsupported protocol');
+      } finally {
+        client.close();
+        proxy.stop();
+        server.stop();
+        qm.shutdown();
+      }
     });
   });
 

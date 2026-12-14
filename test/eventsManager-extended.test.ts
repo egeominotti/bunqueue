@@ -3,17 +3,37 @@
  * Tests for clear(), needsBroadcast(), mapEventToWebhook(), and webhook integration
  */
 
-import { describe, test, expect, beforeEach } from 'bun:test';
+import { describe, test, expect, beforeAll, afterAll, beforeEach } from 'bun:test';
 import { EventsManager } from '../src/application/eventsManager';
 import { WebhookManager } from '../src/application/webhookManager';
 import { EventType } from '../src/domain/types/queue';
 import type { JobId } from '../src/domain/types/jobs/model';
+import type { WebhookPayload } from '../src/domain/types/webhook';
 
-/** Helper to create an EventsManager with a real or mock WebhookManager */
+interface ReceivedWebhook {
+  path: string;
+  eventHeader: string | null;
+  payload: WebhookPayload;
+}
+
+/** Helper to create an EventsManager with a real WebhookManager */
 function createEventsManager(webhookManager?: WebhookManager) {
-  const wm = webhookManager ?? new WebhookManager();
+  const wm = webhookManager ?? new WebhookManager({ validateUrls: false });
+  wm.setDeliveryPolicy({ maxRetries: 1, retryDelayMs: 0 });
   const em = new EventsManager(wm);
   return { em, wm };
+}
+
+async function waitForDeliveries(
+  received: ReceivedWebhook[],
+  expectedCount: number,
+  timeoutMs = 2_000
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (received.length < expectedCount && Date.now() < deadline) {
+    await Bun.sleep(5);
+  }
+  expect(received.length).toBe(expectedCount);
 }
 
 /** Helper to build a minimal broadcast event */
@@ -34,8 +54,39 @@ function makeEvent(
 describe('EventsManager - extended', () => {
   let em: EventsManager;
   let wm: WebhookManager;
+  let server: ReturnType<typeof Bun.serve>;
+  let hookUrl: string;
+  let failHookUrl: string;
+  const received: ReceivedWebhook[] = [];
+
+  beforeAll(() => {
+    server = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      async fetch(req) {
+        const url = new URL(req.url);
+        if (url.pathname === '/fail') {
+          return new Response('Webhook receiver failure', { status: 500 });
+        }
+        const payload = (await req.json()) as WebhookPayload;
+        received.push({
+          path: url.pathname,
+          eventHeader: req.headers.get('x-webhook-event'),
+          payload,
+        });
+        return Response.json({ ok: true });
+      },
+    });
+    hookUrl = `${server.url.origin}/hook`;
+    failHookUrl = `${server.url.origin}/fail`;
+  });
+
+  afterAll(async () => {
+    await server.stop(true);
+  });
 
   beforeEach(() => {
+    received.length = 0;
     const ctx = createEventsManager();
     em = ctx.em;
     wm = ctx.wm;
@@ -198,172 +249,114 @@ describe('EventsManager - extended', () => {
   });
 
   // ─────────────────────────────────────────────
-  // mapEventToWebhook() - tested via broadcast + webhook integration
+  // mapEventToWebhook() - tested via broadcast + real HTTP webhook delivery
   // ─────────────────────────────────────────────
   describe('mapEventToWebhook() via broadcast webhook integration', () => {
-    // mapEventToWebhook is private, so we test it indirectly through broadcast.
-    // We register a webhook listening for all events and check which events trigger it.
-
     test('Completed event should trigger job.completed webhook', async () => {
-      let triggered = false;
-      wm.add('https://example.com/hook', ['job.completed']);
-
-      // Override trigger to capture calls without making real HTTP requests
-      const originalTrigger = wm.trigger.bind(wm);
-      wm.trigger = async (event, _jobId, _queue, _extra) => {
-        triggered = true;
-        expect(event).toBe('job.completed');
-      };
+      wm.add(hookUrl, ['job.completed']);
 
       em.broadcast(makeEvent(EventType.Completed));
-      // Allow async trigger to execute
-      await Bun.sleep(10);
-      expect(triggered).toBe(true);
-
-      wm.trigger = originalTrigger;
+      await waitForDeliveries(received, 1);
+      expect(received[0].payload.event).toBe('job.completed');
+      expect(received[0].eventHeader).toBe('job.completed');
     });
 
     test('Failed event should trigger job.failed webhook', async () => {
-      let triggeredEvent = null as string | null;
-      wm.add('https://example.com/hook', ['job.failed']);
-
-      wm.trigger = async (event) => {
-        triggeredEvent = event;
-      };
+      wm.add(hookUrl, ['job.failed']);
 
       em.broadcast(makeEvent(EventType.Failed, { error: 'something went wrong' }));
-      await Bun.sleep(10);
-      expect(triggeredEvent).toBe('job.failed');
+      await waitForDeliveries(received, 1);
+      expect(received[0].payload.event).toBe('job.failed');
+      expect(received[0].payload.error).toBe('something went wrong');
     });
 
     test('Pushed event should trigger job.pushed webhook', async () => {
-      let triggeredEvent = null as string | null;
-      wm.add('https://example.com/hook', ['job.pushed']);
-
-      wm.trigger = async (event) => {
-        triggeredEvent = event;
-      };
+      wm.add(hookUrl, ['job.pushed']);
 
       em.broadcast(makeEvent(EventType.Pushed));
-      await Bun.sleep(10);
-      expect(triggeredEvent).toBe('job.pushed');
+      await waitForDeliveries(received, 1);
+      expect(received[0].payload.event).toBe('job.pushed');
     });
 
     test('Pulled event should trigger job.started webhook', async () => {
-      let triggeredEvent = null as string | null;
-      wm.add('https://example.com/hook', ['job.started']);
-
-      wm.trigger = async (event) => {
-        triggeredEvent = event;
-      };
+      wm.add(hookUrl, ['job.started']);
 
       em.broadcast(makeEvent(EventType.Pulled));
-      await Bun.sleep(10);
-      expect(triggeredEvent).toBe('job.started');
+      await waitForDeliveries(received, 1);
+      expect(received[0].payload.event).toBe('job.started');
     });
 
-    test('Progress event should NOT trigger any webhook', async () => {
-      let triggered = false;
-      wm.add('https://example.com/hook', ['job.progress']);
+    const ALL_WEBHOOK_EVENTS = [
+      'job.completed',
+      'job.failed',
+      'job.pushed',
+      'job.started',
+      'job.progress',
+      'job.stalled',
+    ];
 
-      wm.trigger = async () => {
-        triggered = true;
-      };
+    test('Progress event should NOT trigger any webhook', async () => {
+      wm.add(hookUrl, ALL_WEBHOOK_EVENTS);
 
       em.broadcast(makeEvent(EventType.Progress));
-      await Bun.sleep(10);
-      expect(triggered).toBe(false);
+      await Bun.sleep(30);
+      expect(received).toHaveLength(0);
     });
 
     test('Stalled event should NOT trigger any webhook', async () => {
-      let triggered = false;
-      wm.add('https://example.com/hook', ['job.stalled']);
-
-      wm.trigger = async () => {
-        triggered = true;
-      };
+      wm.add(hookUrl, ALL_WEBHOOK_EVENTS);
 
       em.broadcast(makeEvent(EventType.Stalled));
-      await Bun.sleep(10);
-      expect(triggered).toBe(false);
+      await Bun.sleep(30);
+      expect(received).toHaveLength(0);
     });
 
     test('Delayed event should NOT trigger any webhook', async () => {
-      let triggered = false;
-      wm.add('https://example.com/hook', ['job.completed', 'job.failed']);
-
-      wm.trigger = async () => {
-        triggered = true;
-      };
+      wm.add(hookUrl, ALL_WEBHOOK_EVENTS);
 
       em.broadcast(makeEvent(EventType.Delayed));
-      await Bun.sleep(10);
-      expect(triggered).toBe(false);
+      await Bun.sleep(30);
+      expect(received).toHaveLength(0);
     });
 
     test('Removed event should NOT trigger any webhook', async () => {
-      let triggered = false;
-      wm.add('https://example.com/hook', ['job.completed']);
-
-      wm.trigger = async () => {
-        triggered = true;
-      };
+      wm.add(hookUrl, ALL_WEBHOOK_EVENTS);
 
       em.broadcast(makeEvent(EventType.Removed));
-      await Bun.sleep(10);
-      expect(triggered).toBe(false);
+      await Bun.sleep(30);
+      expect(received).toHaveLength(0);
     });
 
     test('Duplicated event should NOT trigger any webhook', async () => {
-      let triggered = false;
-      wm.add('https://example.com/hook', ['job.completed']);
-
-      wm.trigger = async () => {
-        triggered = true;
-      };
+      wm.add(hookUrl, ALL_WEBHOOK_EVENTS);
 
       em.broadcast(makeEvent(EventType.Duplicated));
-      await Bun.sleep(10);
-      expect(triggered).toBe(false);
+      await Bun.sleep(30);
+      expect(received).toHaveLength(0);
     });
 
     test('Retried event should NOT trigger any webhook', async () => {
-      let triggered = false;
-      wm.add('https://example.com/hook', ['job.completed']);
-
-      wm.trigger = async () => {
-        triggered = true;
-      };
+      wm.add(hookUrl, ALL_WEBHOOK_EVENTS);
 
       em.broadcast(makeEvent(EventType.Retried));
-      await Bun.sleep(10);
-      expect(triggered).toBe(false);
+      await Bun.sleep(30);
+      expect(received).toHaveLength(0);
     });
 
     test('WaitingChildren event should NOT trigger any webhook', async () => {
-      let triggered = false;
-      wm.add('https://example.com/hook', ['job.completed']);
-
-      wm.trigger = async () => {
-        triggered = true;
-      };
+      wm.add(hookUrl, ALL_WEBHOOK_EVENTS);
 
       em.broadcast(makeEvent(EventType.WaitingChildren));
-      await Bun.sleep(10);
-      expect(triggered).toBe(false);
+      await Bun.sleep(30);
+      expect(received).toHaveLength(0);
     });
 
     test('Drained event should NOT trigger any webhook', async () => {
-      let triggered = false;
-      wm.add('https://example.com/hook', ['job.completed']);
-
-      wm.trigger = async () => {
-        triggered = true;
-      };
+      wm.add(hookUrl, ALL_WEBHOOK_EVENTS);
 
       em.broadcast(makeEvent(EventType.Drained));
-      await Bun.sleep(10);
-      expect(triggered).toBe(false);
+      await Bun.sleep(30);
+      expect(received).toHaveLength(0);
     });
   });
 
@@ -372,62 +365,45 @@ describe('EventsManager - extended', () => {
   // ─────────────────────────────────────────────
   describe('broadcast() webhook integration', () => {
     test('should not call webhook trigger when no webhooks are registered', async () => {
-      let triggered = false;
-      wm.trigger = async () => {
-        triggered = true;
-      };
-
       em.broadcast(makeEvent(EventType.Completed));
-      await Bun.sleep(10);
-      expect(triggered).toBe(false);
+      await Bun.sleep(30);
+      expect(received).toHaveLength(0);
     });
 
     test('should pass correct jobId and queue to webhook trigger', async () => {
-      let capturedJobId = null as string | null;
-      let capturedQueue = null as string | null;
-
-      wm.add('https://example.com/hook', ['job.completed']);
-      wm.trigger = async (_event, jobId, queue) => {
-        capturedJobId = jobId;
-        capturedQueue = queue;
-      };
+      wm.add(hookUrl, ['job.completed']);
 
       em.broadcast(makeEvent(EventType.Completed, { jobId: 'my-job-42', queue: 'emails' }));
-      await Bun.sleep(10);
+      await waitForDeliveries(received, 1);
 
-      expect(capturedJobId).toBe('my-job-42');
-      expect(capturedQueue).toBe('emails');
+      expect(received[0].payload.jobId).toBe('my-job-42');
+      expect(received[0].payload.queue).toBe('emails');
     });
 
     test('should pass data and error in extra to webhook trigger', async () => {
-      let capturedExtra: { data?: unknown; error?: string } | undefined;
-
-      wm.add('https://example.com/hook', ['job.failed']);
-      wm.trigger = async (_event, _jobId, _queue, extra) => {
-        capturedExtra = extra;
-      };
+      wm.add(hookUrl, ['job.failed']);
 
       em.broadcast(makeEvent(EventType.Failed, { error: 'timeout', data: { attempt: 3 } }));
-      await Bun.sleep(10);
+      await waitForDeliveries(received, 1);
 
-      expect(capturedExtra).toBeDefined();
-      expect(capturedExtra!.error).toBe('timeout');
-      expect(capturedExtra!.data).toEqual({ attempt: 3 });
+      expect(received[0].payload.error).toBe('timeout');
+      expect(received[0].payload.data).toEqual({ attempt: 3 });
     });
 
-    test('broadcast should not throw even if webhook trigger fails', async () => {
-      wm.add('https://example.com/hook', ['job.completed']);
-      wm.trigger = async () => {
-        throw new Error('Network error');
-      };
+    test('broadcast should not throw even if webhook delivery fails', async () => {
+      const hook = wm.add(failHookUrl, ['job.completed']);
 
-      // Should not throw
+      // Should not throw synchronously
       expect(() => {
         em.broadcast(makeEvent(EventType.Completed));
       }).not.toThrow();
 
-      // Wait for the async error to be caught
-      await Bun.sleep(10);
+      // Wait for real HTTP 500 failure to be recorded cleanly without unhandled rejection
+      const deadline = Date.now() + 2_000;
+      while ((wm.get(hook.id)?.failureCount ?? 0) < 1 && Date.now() < deadline) {
+        await Bun.sleep(5);
+      }
+      expect(wm.get(hook.id)?.failureCount).toBe(1);
     });
 
     test('broadcast fast path: does nothing when no subscribers, webhooks, or waiters', () => {

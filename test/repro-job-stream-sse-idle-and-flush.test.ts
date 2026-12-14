@@ -1,14 +1,20 @@
+import type { Database } from 'bun:sqlite';
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { QueueManager } from '../src/application/queueManager';
 import { Queue, Worker } from '../src/client';
+import { sanitizeServerError, serverErrorDiagnostics } from '../src/infrastructure/server/errors';
 import { handleCommand } from '../src/infrastructure/server/handler';
 import { createHttpServer } from '../src/infrastructure/server/http';
 import { createTcpServer } from '../src/infrastructure/server/tcp';
 import type { HandlerContext } from '../src/infrastructure/server/types';
 import { Logger } from '../src/shared/logger';
+import {
+  installJobsInsertAbortTrigger,
+  removeJobsInsertAbortTrigger,
+} from './support/real-sqlite-fault';
 
 interface ParsedSseEvent {
   id?: string;
@@ -254,6 +260,7 @@ describe('SSE initial header flush, >10s idleTimeout survival, and PUSH/PUSHB di
       expect(eventsOutcome.error).toBeUndefined();
       expect(eventsOutcome.completedSeen).toBe(true);
     } finally {
+      subscribeSpy.mockRestore();
       releaseWorker();
       eventsAbort.abort();
       await worker.close();
@@ -266,28 +273,29 @@ describe('SSE initial header flush, >10s idleTimeout survival, and PUSH/PUSHB di
   }, 25_000);
 
   test('handlePush and handlePushBatch redact wire error while logging serverErrorDiagnostics', async () => {
-    const infraError = Object.assign(new Error('PostgreSQL operation queue is saturated'), {
+    // Pure production-code verification for PostgreSQL infrastructure error diagnostics
+    const pgError = Object.assign(new Error('PostgreSQL operation queue is saturated'), {
       code: 'ERR_POSTGRES_SERVER_ERROR',
       errno: '53300',
       name: 'PostgresError',
       routine: 'InitProcess',
       where: 'bunqueue_enqueue_batch()',
     });
+    expect(sanitizeServerError(pgError)).toBe('Internal server error');
+    expect(serverErrorDiagnostics(pgError)).toEqual({
+      error: 'PostgreSQL operation queue is saturated',
+      name: 'PostgresError',
+      code: 'ERR_POSTGRES_SERVER_ERROR',
+      sqlState: '53300',
+      where: 'bunqueue_enqueue_batch()',
+      routine: 'InitProcess',
+    });
 
-    let pushErrorToThrow: Error = infraError;
-    const manager = {
-      push: async () => {
-        throw pushErrorToThrow;
-      },
-      pushBatch: async () => {
-        throw infraError;
-      },
-      findMissingDependenciesDurable: async () => [],
-      emitDashboardEvent: () => undefined,
-    } as unknown as QueueManager;
-
+    const tempDir = await mkdtemp(join(tmpdir(), 'bq-push-diag-'));
+    const qm = new QueueManager({ dataPath: join(tempDir, 'queue.db') });
+    const db = (qm as unknown as { storage: { db: Database } }).storage.db;
     const context: HandlerContext = {
-      queueManager: manager,
+      queueManager: qm,
       authTokens: new Set<string>(),
       authenticated: true,
       clientId: 'push-diagnostics-client',
@@ -295,8 +303,13 @@ describe('SSE initial header flush, >10s idleTimeout survival, and PUSH/PUSHB di
 
     const logged = spyOn(console, 'error').mockImplementation(() => undefined);
     try {
+      installJobsInsertAbortTrigger(
+        db,
+        'SQLITE_FULL: database or disk is full at db.internal:5432'
+      );
+
       const pushRes = await handleCommand(
-        { cmd: 'PUSH', queue: 'orders', data: { amount: 42 }, reqId: 'req-push-1' },
+        { cmd: 'PUSH', queue: 'orders', data: { amount: 42 }, durable: true, reqId: 'req-push-1' },
         context
       );
       expect(pushRes).toEqual({
@@ -304,22 +317,25 @@ describe('SSE initial header flush, >10s idleTimeout survival, and PUSH/PUSHB di
         error: 'Internal server error',
         reqId: 'req-push-1',
       });
-      expect(JSON.stringify(pushRes)).not.toContain('PostgreSQL');
-      expect(JSON.stringify(pushRes)).not.toContain('53300');
+      expect(JSON.stringify(pushRes)).not.toContain('SQLITE_FULL');
+      expect(JSON.stringify(pushRes)).not.toContain('db.internal');
 
-      expect(logged).toHaveBeenCalledTimes(1);
-      const pushDiag = String(logged.mock.calls[0]?.[0]);
-      expect(pushDiag).toContain('[TCP] PUSH failed');
-      expect(pushDiag).toContain('PostgreSQL operation queue is saturated');
-      expect(pushDiag).toContain('"sqlState":"53300"');
-      expect(pushDiag).toContain('"queue":"orders"');
-      expect(pushDiag).toContain('"reqId":"req-push-1"');
+      const pushLogs = logged.mock.calls
+        .map((call) => String(call[0]))
+        .filter((line) => line.includes('[TCP] PUSH failed'));
+      expect(pushLogs).toHaveLength(1);
+      expect(pushLogs[0]).toContain('SQLITE_FULL: database or disk is full at db.internal:5432');
+      expect(pushLogs[0]).toContain('"queue":"orders"');
+      expect(pushLogs[0]).toContain('"reqId":"req-push-1"');
 
       const pushBatchRes = await handleCommand(
         {
           cmd: 'PUSHB',
           queue: 'orders-batch',
-          jobs: [{ data: { item: 1 } }, { data: { item: 2 } }],
+          jobs: [
+            { data: { item: 1 }, durable: true },
+            { data: { item: 2 }, durable: true },
+          ],
           reqId: 'req-pushb-1',
         },
         context
@@ -329,31 +345,57 @@ describe('SSE initial header flush, >10s idleTimeout survival, and PUSH/PUSHB di
         error: 'Internal server error',
         reqId: 'req-pushb-1',
       });
-      expect(JSON.stringify(pushBatchRes)).not.toContain('PostgreSQL');
+      expect(JSON.stringify(pushBatchRes)).not.toContain('SQLITE_FULL');
+      expect(JSON.stringify(pushBatchRes)).not.toContain('db.internal');
 
-      expect(logged).toHaveBeenCalledTimes(2);
-      const pushBatchDiag = String(logged.mock.calls[1]?.[0]);
-      expect(pushBatchDiag).toContain('[TCP] PUSHB failed');
-      expect(pushBatchDiag).toContain('PostgreSQL operation queue is saturated');
-      expect(pushBatchDiag).toContain('"sqlState":"53300"');
-      expect(pushBatchDiag).toContain('"queue":"orders-batch"');
-      expect(pushBatchDiag).toContain('"batchSize":2');
-      expect(pushBatchDiag).toContain('"reqId":"req-pushb-1"');
+      const pushBatchLogs = logged.mock.calls
+        .map((call) => String(call[0]))
+        .filter((line) => line.includes('[TCP] PUSHB failed'));
+      expect(pushBatchLogs).toHaveLength(1);
+      expect(pushBatchLogs[0]).toContain(
+        'SQLITE_FULL: database or disk is full at db.internal:5432'
+      );
+      expect(pushBatchLogs[0]).toContain('"queue":"orders-batch"');
+      expect(pushBatchLogs[0]).toContain('"batchSize":2');
+      expect(pushBatchLogs[0]).toContain('"reqId":"req-pushb-1"');
 
-      // Domain errors are returned directly without logging infrastructure errors
-      pushErrorToThrow = new Error('Custom domain rejection');
+      // Remove the SQLite fault: real domain rejections pass through without logging infra errors
+      removeJobsInsertAbortTrigger(db);
+      const countBeforeDomain = logged.mock.calls.length;
+      const firstOk = await handleCommand(
+        {
+          cmd: 'PUSH',
+          queue: 'orders-domain',
+          data: { amount: 1 },
+          groupId: 'g1',
+          groupMaxSize: 1,
+          reqId: 'req-push-ok',
+        },
+        context
+      );
+      expect(firstOk.ok).toBe(true);
+
       const domainRes = await handleCommand(
-        { cmd: 'PUSH', queue: 'orders', data: { amount: 99 }, reqId: 'req-push-2' },
+        {
+          cmd: 'PUSH',
+          queue: 'orders-domain',
+          data: { amount: 99 },
+          groupId: 'g1',
+          groupMaxSize: 1,
+          reqId: 'req-push-2',
+        },
         context
       );
       expect(domainRes).toEqual({
         ok: false,
-        error: 'Custom domain rejection',
+        error: 'Group g1 has reached its maximum size of 1',
         reqId: 'req-push-2',
       });
-      expect(logged).toHaveBeenCalledTimes(2);
+      expect(logged.mock.calls.length).toBe(countBeforeDomain);
     } finally {
       logged.mockRestore();
+      qm.shutdown();
+      await rm(tempDir, { recursive: true, force: true });
     }
   });
 });

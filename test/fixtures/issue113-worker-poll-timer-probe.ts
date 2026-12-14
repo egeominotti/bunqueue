@@ -38,6 +38,8 @@ globalThis.clearTimeout = ((handle: ReturnType<typeof setTimeout>) => {
 
 let worker: Worker | undefined;
 let concurrentWorker: Worker | undefined;
+let idleQueueManager: QueueManager | undefined;
+let idleTcpServer: ReturnType<typeof createTcpServer> | undefined;
 
 try {
   await queue.addBulk(
@@ -68,30 +70,29 @@ try {
   await worker.close(true);
   worker = undefined;
 
+  idleQueueManager = new QueueManager();
+  idleTcpServer = createTcpServer(idleQueueManager, { hostname: '127.0.0.1', port: 0 });
   concurrentWorker = new Worker('issue113-concurrent-scheduling', async () => undefined, {
-    embedded: true,
+    connection: {
+      host: '127.0.0.1',
+      port: idleTcpServer.server.port,
+      poolSize: 2,
+      pingInterval: 0,
+    },
+    embedded: false,
     autorun: false,
     concurrency: 2,
-    pollTimeout: 3_000,
+    batchSize: 1,
+    pollTimeout: 50,
     heartbeatInterval: 0,
+    skipStalledCheck: true,
   });
+  await concurrentWorker.waitUntilReady();
   const internals = concurrentWorker as unknown as {
     running: boolean;
     tryProcess: () => Promise<void>;
-    doPullBatch: () => Promise<[]>;
     schedulePoll: (delay: number) => void;
     clearPollTimer: () => void;
-  };
-  let releasePulls!: () => void;
-  const pullsReleased = new Promise<void>((resolve) => {
-    releasePulls = resolve;
-  });
-  let waitingPulls = 0;
-  internals.doPullBatch = async () => {
-    waitingPulls++;
-    if (waitingPulls === 2) releasePulls();
-    await pullsReleased;
-    return [];
   };
   internals.running = true;
   await Promise.all([internals.tryProcess(), internals.tryProcess()]);
@@ -117,6 +118,8 @@ try {
   await concurrentWorker?.close(true);
   await worker?.close(true);
   await queue.close();
+  idleTcpServer?.stop();
+  idleQueueManager?.shutdown();
   tcpServer.stop();
   queueManager.shutdown();
   shutdownManager();

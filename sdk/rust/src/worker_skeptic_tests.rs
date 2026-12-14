@@ -1,46 +1,15 @@
-use std::io::{Read, Write};
-use std::net::TcpListener;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use rmpv::{Value, decode::read_value, encode::write_value};
+use rmpv::Value;
 
+use crate::real_test_broker::{RealBroker, RealTcpProxy, frame_cmd, unique_queue};
+use crate::wire::{command, get, map};
+use crate::worker_outcome::extract_pulled_batch;
 use crate::worker_state::WorkerSync;
-use crate::{ConnectionOptions, Worker, WorkerOptions};
-
-fn read_frame(stream: &mut std::net::TcpStream) -> Option<Value> {
-    let mut hdr = [0_u8; 4];
-    stream.read_exact(&mut hdr).ok()?;
-    let mut body = vec![0_u8; u32::from_be_bytes(hdr) as usize];
-    stream.read_exact(&mut body).ok()?;
-    read_value(&mut body.as_slice()).ok()
-}
-
-fn write_ok(stream: &mut std::net::TcpStream, req_id: String) {
-    let reply = Value::Map(vec![
-        (Value::from("ok"), Value::from(true)),
-        (Value::from("reqId"), Value::from(req_id)),
-        (Value::from("data"), Value::Map(Vec::new())),
-    ]);
-    let mut body = Vec::new();
-    write_value(&mut body, &reply).expect("encode reply");
-    let mut frame = Vec::with_capacity(4 + body.len());
-    frame.extend_from_slice(&(body.len() as u32).to_be_bytes());
-    frame.extend_from_slice(&body);
-    let _ = stream.write_all(&frame);
-    let _ = stream.flush();
-}
-
-fn field<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
-    value.as_map().and_then(|entries| {
-        entries
-            .iter()
-            .find(|(k, _)| k.as_str() == Some(key))
-            .map(|(_, v)| v)
-    })
-}
+use crate::{Connection, ConnectionOptions, JobOptions, Queue, Worker, WorkerOptions};
 
 #[test]
 fn skeptic_r1_1_wait_heartbeat_tick_sleeps_while_batch_in_flight_and_exits_on_force_close() {
@@ -84,52 +53,16 @@ fn skeptic_r1_1_wait_heartbeat_tick_sleeps_while_batch_in_flight_and_exits_on_fo
 
 #[test]
 fn skeptic_r1_1_batch_heartbeat_exits_on_force_close_instead_of_spinning() {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind mock");
-    let port = listener.local_addr().expect("addr").port();
-    listener.set_nonblocking(true).expect("nb");
-    let stop_srv = Arc::new(AtomicBool::new(false));
-    let jhb_count = Arc::new(AtomicUsize::new(0));
-    let (stop_s, jhb_s) = (stop_srv.clone(), jhb_count.clone());
-    let server = thread::spawn(move || {
-        let mut conns = Vec::new();
-        while !stop_s.load(Ordering::Acquire) {
-            match listener.accept() {
-                Ok((mut stream, _)) => {
-                    let _ = stream.set_nonblocking(false);
-                    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-                    let jhb = jhb_s.clone();
-                    conns.push(thread::spawn(move || {
-                        while let Some(req) = read_frame(&mut stream) {
-                            let cmd = field(&req, "cmd").and_then(Value::as_str).unwrap_or("");
-                            let id = field(&req, "reqId")
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .to_owned();
-                            if cmd == "JobHeartbeatB" {
-                                jhb.fetch_add(1, Ordering::SeqCst);
-                            }
-                            write_ok(&mut stream, id);
-                        }
-                    }));
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    thread::sleep(Duration::from_millis(5));
-                }
-                Err(_) => break,
-            }
-        }
-        for c in conns {
-            let _ = c.join();
-        }
-    });
+    let broker = RealBroker::start();
+    let proxy = RealTcpProxy::start(broker.port, None, None);
 
     let worker = Worker::new(
-        "batch-hb-spin",
+        unique_queue("batch-hb-spin"),
         |_| Ok(Value::Nil),
         WorkerOptions {
             connection: ConnectionOptions {
                 host: "127.0.0.1".into(),
-                port,
+                port: proxy.port,
                 ..Default::default()
             },
             heartbeat_interval: Some(Duration::from_millis(60)),
@@ -153,72 +86,63 @@ fn skeptic_r1_1_batch_heartbeat_exits_on_force_close_instead_of_spinning() {
     let exited_before_drop = hb.handle.as_ref().expect("hb handle").is_finished();
     drop(hb);
     worker.job_heartbeat_connection.close();
-    stop_srv.store(true, Ordering::Release);
-    server.join().expect("mock server");
 
+    let jhb_count = proxy
+        .recorded_commands()
+        .iter()
+        .filter(|cmd| frame_cmd(cmd) == "JobHeartbeatB")
+        .count();
     assert!(
         exited_before_drop,
         "start_batch_job_heartbeat thread must exit promptly on force_closing before guard drop"
     );
     assert_eq!(
-        jhb_count.load(Ordering::SeqCst),
-        0,
+        jhb_count, 0,
         "start_batch_job_heartbeat must exit immediately on force_closing instead of spinning JobHeartbeatB"
     );
 }
 
 #[test]
 fn skeptic_r1_2_stop_before_lease_registration_keeps_worker_heartbeat_alive() {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind mock");
-    let port = listener.local_addr().expect("addr").port();
-    listener.set_nonblocking(true).expect("nb");
-    let stop_srv = Arc::new(AtomicBool::new(false));
-    let late_jhb = Arc::new(AtomicUsize::new(0));
-    let (stop_s, late_s) = (stop_srv.clone(), late_jhb.clone());
-    let server = thread::spawn(move || {
-        let mut conns = Vec::new();
-        while !stop_s.load(Ordering::Acquire) {
-            match listener.accept() {
-                Ok((mut stream, _)) => {
-                    let _ = stream.set_nonblocking(false);
-                    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-                    let late = late_s.clone();
-                    conns.push(thread::spawn(move || {
-                        while let Some(req) = read_frame(&mut stream) {
-                            let cmd = field(&req, "cmd").and_then(Value::as_str).unwrap_or("");
-                            let id = field(&req, "reqId")
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .to_owned();
-                            if cmd == "JobHeartbeatB" {
-                                if let Some(ids) = field(&req, "ids").and_then(Value::as_array) {
-                                    if ids.iter().any(|v| v.as_str() == Some("j-late")) {
-                                        late.fetch_add(1, Ordering::SeqCst);
-                                    }
-                                }
-                            }
-                            write_ok(&mut stream, id);
-                        }
-                    }));
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    thread::sleep(Duration::from_millis(5));
-                }
-                Err(_) => break,
-            }
-        }
-        for c in conns {
-            let _ = c.join();
-        }
-    });
+    let broker = RealBroker::start();
+    let proxy = RealTcpProxy::start(broker.port, None, None);
+    let qname = unique_queue("stop-before-lease");
+    let direct_opts = ConnectionOptions {
+        host: "127.0.0.1".into(),
+        port: broker.port,
+        ..Default::default()
+    };
+    let queue = Queue::new(qname.clone(), direct_opts.clone());
+    queue
+        .add("j-late", Value::Nil, JobOptions::default())
+        .expect("enqueue j-late");
+    let pull_conn = Connection::new(direct_opts);
+    let pull_resp = pull_conn
+        .call(command(
+            "PULLB",
+            map([
+                ("queue", Value::from(qname.clone())),
+                ("count", Value::from(1_i64)),
+                ("timeout", Value::from(500_i64)),
+                ("owner", Value::from("stop-before-lease-owner")),
+                ("lockTtl", Value::from(30_000_i64)),
+            ]),
+        ))
+        .expect("real PULLB");
+    let batch = extract_pulled_batch(pull_resp).expect("extract lease");
+    let late_id = get(&batch[0].0, "id")
+        .and_then(Value::as_str)
+        .expect("job id")
+        .to_owned();
+    let late_tok = batch[0].1.clone();
 
     let worker = Worker::new(
-        "stop-before-lease",
+        qname,
         |_| Ok(Value::Nil),
         WorkerOptions {
             connection: ConnectionOptions {
                 host: "127.0.0.1".into(),
-                port,
+                port: proxy.port,
                 ..Default::default()
             },
             heartbeat_interval: Some(Duration::from_millis(30)),
@@ -233,9 +157,7 @@ fn skeptic_r1_2_stop_before_lease_registration_keeps_worker_heartbeat_alive() {
     worker.stop();
     // Let at least one heartbeat tick fire while active_leases is still empty.
     thread::sleep(Duration::from_millis(70));
-    let (lease_guard, _, _) = worker
-        .sync
-        .register_active_lease("j-late".into(), "tok-late".into());
+    let (lease_guard, _, _) = worker.sync.register_active_lease(late_id.clone(), late_tok);
     thread::sleep(Duration::from_millis(120));
     drop(lease_guard);
     drop(batch_guard);
@@ -246,15 +168,29 @@ fn skeptic_r1_2_stop_before_lease_registration_keeps_worker_heartbeat_alive() {
     let exited_after_drain = hb.handle.as_ref().expect("hb handle").is_finished();
     drop(hb);
     worker.close();
-    stop_srv.store(true, Ordering::Release);
-    server.join().expect("mock server");
+    pull_conn.close();
+
+    let late_jhb = proxy
+        .recorded_commands()
+        .iter()
+        .filter(|cmd| frame_cmd(cmd) == "JobHeartbeatB")
+        .filter(|cmd| {
+            cmd.as_map()
+                .and_then(|m| get(m, "ids"))
+                .and_then(Value::as_array)
+                .is_some_and(|ids| ids.iter().any(|v| v.as_str() == Some(late_id.as_str())))
+        })
+        .count();
 
     assert!(
         exited_after_drain,
         "worker heartbeat thread must exit promptly once stopped and in_flight_batches drops to 0"
     );
     assert!(
-        late_jhb.load(Ordering::SeqCst) >= 1,
+        late_jhb >= 1,
         "worker heartbeat thread must stay alive after stop() while in_flight_batches > 0"
     );
+
+    queue.obliterate().expect("cleanup queue");
+    queue.close();
 }

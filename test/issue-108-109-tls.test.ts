@@ -4,8 +4,8 @@
  * handler, and the whole server shut down (pre-auth remote DoS on the TLS port).
  * Fix: lazy, idempotent per-socket init shared by `open`/`data`; guarded
  * `close`/`drain`. This test hammers concurrent TLS connections that write a
- * frame the instant the socket opens and asserts (a) no "Cannot destructure …
- * socket.data" unhandledRejection fires, and (b) the server still answers.
+ * frame the instant the socket opens (plus abrupt early-abort TLS peers) and
+ * asserts (a) no unhandledRejection fires, and (b) the server still answers.
  *
  * Issue #109 — TLS: the TCP client never authenticated the server. Bun.connect
  * does not reject an unauthorized peer, so a wrong pinned CA (even with
@@ -24,7 +24,7 @@ import { createTcpServer, type TcpServer } from '../src/infrastructure/server/tc
 import { FrameParser } from '../src/infrastructure/server/protocol';
 import { createConnection } from '../src/client/tcp/connection';
 
-const TLS_PORT = 18811;
+let tlsPort: number;
 let certDir: string;
 let CERT: string;
 let KEY: string;
@@ -64,10 +64,11 @@ beforeAll(() => {
 
   qm = new QueueManager();
   server = createTcpServer(qm, {
-    port: TLS_PORT,
+    port: 0,
     hostname: '127.0.0.1',
     tls: { certFile: CERT, keyFile: KEY },
   });
+  tlsPort = server.server.port;
 });
 
 afterAll(() => {
@@ -76,24 +77,10 @@ afterAll(() => {
   rmSync(certDir, { recursive: true, force: true });
 });
 
-// A minimal Bun-socket stand-in that records writes and terminate/end calls, so
-// we can drive the server's `data` handler directly with an uninitialised
-// `socket.data` (the exact data-before-open state TLS produces). #108
-function makeFakeSocket() {
-  const writes: Uint8Array[] = [];
-  return {
-    data: undefined as unknown, // NOT yet set — as if `open` never ran
-    write(d: Uint8Array) {
-      writes.push(d);
-      return d.length;
-    },
-    end() {},
-    terminate() {},
-    _writes: writes,
-  };
-}
-
-async function rawTlsPing(rejectUnauthorized = false): Promise<Record<string, unknown> | null> {
+async function rawTlsPing(
+  rejectUnauthorized = false,
+  reqId = 'r'
+): Promise<Record<string, unknown> | null> {
   return new Promise((resolve) => {
     const parser = new FrameParser();
     let settled = false;
@@ -108,14 +95,14 @@ async function rawTlsPing(rejectUnauthorized = false): Promise<Record<string, un
       }
       resolve(v);
     };
-    const t = setTimeout(() => finish(null), 2000);
+    const t = setTimeout(() => finish(null), 3000);
     void (Bun.connect as (o: unknown) => Promise<unknown>)({
       hostname: '127.0.0.1',
-      port: TLS_PORT,
+      port: tlsPort,
       tls: { rejectUnauthorized },
       socket: {
         open(s: { write: (d: Uint8Array) => void }) {
-          s.write(FrameParser.frame(pack({ cmd: 'Ping', reqId: 'r' })));
+          s.write(FrameParser.frame(pack({ cmd: 'Ping', reqId })));
         },
         data(s: { end: () => void }, d: Buffer) {
           for (const f of parser.addData(d)) {
@@ -134,53 +121,56 @@ async function rawTlsPing(rejectUnauthorized = false): Promise<Record<string, un
   });
 }
 
-describe('#108 TLS data-before-open must not crash the server', () => {
-  // Bun can fire `data` before `open` under TLS; the old handler destructured a
-  // null `socket.data` and the TypeError escalated to a full server shutdown.
-  const getHandlers = () =>
-    (
-      server as unknown as {
-        _socketHandlers: {
-          data: (s: unknown, d: Buffer) => Promise<void>;
-          close: (s: unknown) => void;
-          drain: (s: unknown) => void;
-        };
-      }
-    )._socketHandlers;
-
-  test('data() handles an uninitialised socket.data (lazy init, no throw)', async () => {
-    const handlers = getHandlers();
-    const sock = makeFakeSocket();
-    const frame = Buffer.from(FrameParser.frame(pack({ cmd: 'Ping', reqId: 'x' })));
-
-    // OLD code: throws "Cannot destructure property 'frameParser' from null".
-    await handlers.data(sock, frame);
-
-    // Lazy init populated the per-socket state and the Ping got a response.
-    expect(sock.data).toBeDefined();
-    expect(sock._writes.length).toBeGreaterThan(0);
-    const resp = unpack(new Uint8Array((sock._writes[0] as Uint8Array).slice(4))) as {
-      ok?: boolean;
+describe('#108 TLS concurrent burst and early-close connections must not crash the server', () => {
+  test('concurrent immediate-write TLS connections and abrupt pre-data closes produce zero unhandledRejections', async () => {
+    const rejections: unknown[] = [];
+    const onRejection = (reason: unknown) => {
+      rejections.push(reason);
     };
-    expect(resp.ok).toBe(true);
+    process.on('unhandledRejection', onRejection);
+
+    try {
+      // Launch concurrent TLS clients that immediately write Ping on open alongside
+      // raw TCP peers that connect and disconnect immediately before completing TLS.
+      const pings = Array.from({ length: 16 }, (_, i) => rawTlsPing(false, `burst-${i}`));
+      const earlyAborts = Array.from({ length: 8 }, () =>
+        Bun.connect({
+          hostname: '127.0.0.1',
+          port: tlsPort,
+          socket: {
+            open(sock) {
+              sock.terminate();
+            },
+            data() {},
+            close() {},
+            error() {},
+          },
+        }).catch(() => undefined)
+      );
+
+      const [pingResults] = await Promise.all([Promise.all(pings), Promise.all(earlyAborts)]);
+      await Bun.sleep(50);
+
+      expect(rejections).toEqual([]);
+      for (let i = 0; i < pingResults.length; i++) {
+        expect(pingResults[i]?.ok).toBe(true);
+        expect(pingResults[i]?.reqId).toBe(`burst-${i}`);
+      }
+    } finally {
+      process.off('unhandledRejection', onRejection);
+    }
   });
 
-  test('close() and drain() tolerate a socket that never initialised', () => {
-    const handlers = getHandlers();
-    const sock = makeFakeSocket();
-    expect(() => handlers.close(sock)).not.toThrow();
-    expect(() => handlers.drain(sock)).not.toThrow();
-  });
-
-  test('server still answers after a data-before-open connection', async () => {
-    const resp = await rawTlsPing(false);
+  test('server still answers cleanly after concurrent TLS burst', async () => {
+    const resp = await rawTlsPing(false, 'after-burst');
     expect(resp?.ok).toBe(true);
+    expect(resp?.reqId).toBe('after-burst');
   });
 });
 
 describe('#109 TLS client must authenticate the server certificate', () => {
   const connect = (tls: unknown) =>
-    createConnection({ host: 'localhost', port: TLS_PORT, tls } as never, 3000, {
+    createConnection({ host: 'localhost', port: tlsPort, tls } as never, 3000, {
       onData: () => {},
       onClose: () => {},
       onError: () => {},
@@ -219,7 +209,7 @@ describe('#109 TLS client must authenticate the server certificate', () => {
     const held: Array<{ end?: () => void }> = [];
     const muteServer = Bun.listen({
       hostname: '127.0.0.1',
-      port: 18812,
+      port: 0,
       socket: {
         open(s: { end?: () => void }) {
           held.push(s);
@@ -232,7 +222,7 @@ describe('#109 TLS client must authenticate the server certificate', () => {
       const start = Date.now();
       await expect(
         createConnection(
-          { host: '127.0.0.1', port: 18812, tls: { rejectUnauthorized: false } } as never,
+          { host: '127.0.0.1', port: muteServer.port, tls: { rejectUnauthorized: false } } as never,
           600,
           { onData: () => {}, onClose: () => {}, onError: () => {} }
         )

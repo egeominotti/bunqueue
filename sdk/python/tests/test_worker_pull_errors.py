@@ -1,4 +1,4 @@
-"""Worker pull-loop failure policy (broker-free, deterministic).
+"""Worker pull-loop failure policy over real TCP broker + RealTcpProxy.
 
 Mirror of the main client (src/client/worker/runtime/polling.ts
 ``handlePullError`` + workerPull.ts ``isTransientPullError``):
@@ -15,176 +15,469 @@ Runs with pytest or standalone: ``python tests/test_worker_pull_errors.py``.
 
 from __future__ import annotations
 
+import _thread
 import logging
+import os
 import sys
+import threading
+import time
+import traceback
+from typing import Any, Callable, Dict, List, Optional
 
-from worker_fakes import (
-    LogCapture,
-    ScriptedConnection,
-    ThreadCrashes,
-    job,
-    make_worker,
-    run_blocking,
-    run_module,
-    wait_until,
-)
+_SDK_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if _SDK_ROOT not in sys.path:
+    sys.path.insert(0, _SDK_ROOT)
 
-from bunqueue import AuthError, CommandError, CommandTimeoutError, ConnectionClosedError
+from tests.real_tcp_proxy import RealTcpProxy, shared_server, unique_queue
+
+from bunqueue import AuthError, CommandError, CommandTimeoutError, ConnectionClosedError, Queue, Worker
+from bunqueue.worker_errors import is_transient_pull_error, pull_backoff_s, report_pull_error
+
+
+class _LogCapture(logging.Handler):
+    def __init__(self) -> None:
+        super().__init__(level=logging.DEBUG)
+        self.records: List[logging.LogRecord] = []
+        self._logger = logging.getLogger("bunqueue")
+        self._previous_level = self._logger.level
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.records.append(record)
+
+    def at_least(self, level: int) -> List[str]:
+        return [r.getMessage() for r in self.records if r.levelno >= level]
+
+    def below(self, level: int) -> List[str]:
+        return [r.getMessage() for r in self.records if r.levelno < level]
+
+    def __enter__(self) -> "_LogCapture":
+        self._logger.addHandler(self)
+        self._logger.setLevel(logging.DEBUG)
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        self._logger.removeHandler(self)
+        self._logger.setLevel(self._previous_level)
+
+
+class _ThreadCrashes:
+    def __init__(self) -> None:
+        self.errors: List[BaseException] = []
+        self._previous = threading.excepthook
+
+    def __enter__(self) -> "_ThreadCrashes":
+        threading.excepthook = lambda args: self.errors.append(args.exc_value)
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        threading.excepthook = self._previous
+
+
+def _wait_until(predicate: Callable[[], bool], timeout: float = 10.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.01)
+    return predicate()
+
+
+def _run_blocking(worker: Worker, timeout: float = 10.0) -> Optional[BaseException]:
+    outcome: List[BaseException] = []
+
+    def target() -> None:
+        try:
+            worker.run()
+        except BaseException as exc:  # noqa: BLE001
+            outcome.append(exc)
+
+    thread = threading.Thread(target=target, daemon=True)
+    thread.start()
+    thread.join(timeout)
+    if thread.is_alive():
+        worker.close(timeout=5.0, force=True)
+        thread.join(5.0)
+        raise AssertionError("run() kept looping instead of ending")
+    return outcome[0] if outcome else None
 
 
 def test_transient_failures_are_retried_without_a_listener() -> None:
     """Before: a rate limit, lock timeout or redacted storage error ended the loop."""
-    conn = ScriptedConnection(
-        [
-            CommandError("Rate limit exceeded"),
-            CommandError("Internal server error"),
-            ConnectionClosedError("connection lost"),
-            CommandTimeoutError("no response for PULLB within timeout"),
-            CommandError("Write lock acquisition timed out"),
-            job("j1"),
-        ]
-    )
-    worker = make_worker(conn)
-    completed: list = []
-    worker.on("completed", lambda j, _r: completed.append(j.id))
-    with LogCapture() as logs:
-        worker.start()
-        try:
-            assert wait_until(lambda: completed == ["j1"] or worker.is_closed())
-            assert completed == ["j1"] and worker.is_running()
-            # 0.5 s doubling to a 5 s cap: the 0.2.0 reconnect schedule.
-            assert worker._stop.backoffs() == [0.5, 1.0, 2.0, 5.0, 5.0]
-        finally:
-            assert worker.close(timeout=5)
+    srv = shared_server()
+    qname = unique_queue("pull-err-transient")
+    pull_count = {"n": 0}
+    pull_times: List[float] = []
+
+    def on_request(cmd: str, _payload: Dict[str, Any]) -> Any:
+        if cmd == "PULLB":
+            pull_count["n"] += 1
+            pull_times.append(time.monotonic())
+            n = pull_count["n"]
+            if n == 1:
+                return ("reply", {"ok": False, "error": "Rate limit exceeded"})
+            if n == 2:
+                return ("reply", {"ok": False, "error": "Internal server error"})
+            if n == 3:
+                return "drop"
+            if n == 5:
+                return ("reply", {"ok": False, "error": "Write lock acquisition timed out"})
+        return "forward"
+
+    with RealTcpProxy(srv.port, on_request=on_request) as proxy:
+        with Queue(qname, host="127.0.0.1", port=srv.port) as queue:
+            j1 = queue.add("t", {"n": 1})
+            j2 = queue.add("t", {"n": 2})
+            worker = Worker(
+                qname,
+                lambda j: f"ok-{j.id}",
+                host="127.0.0.1",
+                port=proxy.port,
+                concurrency=1,
+                batch_size=1,
+                poll_timeout_ms=100,
+                heartbeat_interval_s=0,
+                autorun=False,
+            )
+            completed: List[str] = []
+            worker.on("completed", lambda j, _r: completed.append(j.id))
+            with _LogCapture() as logs:
+                worker.start()
+                try:
+                    assert _wait_until(
+                        lambda: len(completed) == 2 or worker.is_closed(), timeout=15.0
+                    ), f"completed={completed}, pull_count={pull_count['n']}"
+                    assert sorted(completed) == sorted([j1.id, j2.id]) and worker.is_running()
+                    assert _wait_until(
+                        lambda: queue.get_state(j1.id) == "completed"
+                        and queue.get_state(j2.id) == "completed",
+                        5.0,
+                    )
+                    # Backoffs between 1->2 (~0.5s), 2->3 (~1.0s), 3->4 (~2.0s), reset after j1, 5->6 (~0.5s)
+                    assert pull_times[1] - pull_times[0] >= 0.35
+                    assert pull_times[2] - pull_times[1] >= 0.75
+                    assert pull_times[3] - pull_times[2] >= 1.6
+                    assert pull_times[5] - pull_times[4] >= 0.35
+                finally:
+                    assert worker.close(timeout=5.0)
+                    queue.obliterate()
     assert logs.at_least(logging.WARNING) == [], "transient failures are reported quietly"
     assert sum("Rate limit exceeded" in m for m in logs.below(logging.WARNING)) == 1
 
 
 def test_permanent_refusal_with_a_listener_is_emitted_and_retried() -> None:
-    conn = ScriptedConnection(
-        [
-            CommandError("Rate limit exceeded"),
-            CommandError("Write lock acquisition timed out"),
-            AuthError("Invalid token"),
-            job("j1"),
-            CommandError("Rate limit exceeded"),
-        ]
-    )
-    worker = make_worker(conn, lambda j: {"done": j.id})
-    errors: list = []
-    completed: list = []
-    worker.on("error", errors.append)
-    worker.on("completed", lambda j, result: completed.append((j.id, result)))
-    with LogCapture() as logs:
-        worker.start()
-        try:
-            assert wait_until(lambda: len(errors) >= 4 or worker.is_closed()), errors
-            assert not worker.is_closed(), "a listened refusal must not shut the worker down"
-            assert worker.is_running() and worker._run_thread.is_alive()
-            assert [str(e) for e in errors] == [
-                "Rate limit exceeded",
-                "Write lock acquisition timed out",
-                "Invalid token",
-                "Rate limit exceeded",
-            ]
-            assert completed == [("j1", {"done": "j1"})]
-            assert [a["token"] for a in conn.sent("ACK")] == ["tok-j1"]
-            # The answered pull that delivered j1 resets the schedule.
-            assert worker._stop.backoffs() == [0.5, 1.0, 2.0, 0.5]
-        finally:
-            assert worker.close(timeout=5)
+    srv = shared_server()
+    qname = unique_queue("pull-err-perm-listened")
+    pull_count = {"n": 0}
+
+    def on_request(cmd: str, _payload: Dict[str, Any]) -> Any:
+        if cmd == "PULLB":
+            pull_count["n"] += 1
+            n = pull_count["n"]
+            if n == 1:
+                return ("reply", {"ok": False, "error": "Rate limit exceeded"})
+            if n == 2:
+                return ("reply", {"ok": False, "error": "Write lock acquisition timed out"})
+            if n == 3:
+                return ("reply", {"ok": False, "error": "Invalid token"})
+            if n == 5:
+                return ("reply", {"ok": False, "error": "Rate limit exceeded"})
+        return "forward"
+
+    with RealTcpProxy(srv.port, on_request=on_request) as proxy:
+        with Queue(qname, host="127.0.0.1", port=srv.port) as queue:
+            j1 = queue.add("t", {"n": 1})
+            worker = Worker(
+                qname,
+                lambda j: {"done": j.id},
+                host="127.0.0.1",
+                port=proxy.port,
+                concurrency=1,
+                batch_size=1,
+                poll_timeout_ms=100,
+                heartbeat_interval_s=0,
+                autorun=False,
+            )
+            errors: List[BaseException] = []
+            completed: List[tuple] = []
+            worker.on("error", errors.append)
+            worker.on("completed", lambda j, result: completed.append((j.id, result)))
+            with _LogCapture() as logs:
+                worker.start()
+                try:
+                    assert _wait_until(
+                        lambda: len(errors) >= 4 or worker.is_closed(), timeout=15.0
+                    ), errors
+                    assert not worker.is_closed(), "a listened refusal must not shut the worker down"
+                    assert worker.is_running() and worker._run_thread is not None and worker._run_thread.is_alive()
+                    assert [str(e) for e in errors[:4]] == [
+                        "Rate limit exceeded",
+                        "Write lock acquisition timed out",
+                        "Invalid token",
+                        "Rate limit exceeded",
+                    ]
+                    assert completed == [(j1.id, {"done": j1.id})]
+                    acks = [c for c in proxy.commands if c.get("cmd") == "ACK"]
+                    assert len(acks) == 1 and acks[0]["id"] == j1.id and acks[0].get("token")
+                    assert _wait_until(lambda: queue.get_state(j1.id) == "completed", 5.0)
+                finally:
+                    assert worker.close(timeout=5.0)
+                    queue.obliterate()
     warnings = logs.at_least(logging.WARNING)
     assert len(warnings) == 1 and "Invalid token" in warnings[0], warnings
 
 
 def test_permanent_refusal_without_a_listener_ends_run() -> None:
     """0.2.0 behavior: a validation or auth refusal is raised from run()."""
-    refusal = CommandError("Not authenticated")
-    conn = ScriptedConnection([refusal, job("never")])
-    worker = make_worker(conn)
-    closed: list = []
-    worker.on("closed", lambda: closed.append(True))
-    assert run_blocking(worker) is refusal, "run() must raise the permanent refusal"
-    assert worker.is_closed() and closed == [True] and not worker.is_running()
-    assert len(conn.sent("PULLB")) == 1, "the refused pull is not retried"
-    assert len(conn.sent("UnregisterWorker")) == 1
+    srv = shared_server()
+    qname = unique_queue("pull-err-perm-stop")
+
+    def on_request(cmd: str, _payload: Dict[str, Any]) -> Any:
+        if cmd == "PULLB":
+            return ("reply", {"ok": False, "error": "Not authenticated"})
+        return "forward"
+
+    with RealTcpProxy(srv.port, on_request=on_request) as proxy:
+        with Queue(qname, host="127.0.0.1", port=srv.port) as queue:
+            j1 = queue.add("t", {"never": True})
+            worker = Worker(
+                qname,
+                lambda _j: "ok",
+                host="127.0.0.1",
+                port=proxy.port,
+                concurrency=1,
+                poll_timeout_ms=100,
+                heartbeat_interval_s=0,
+                autorun=False,
+            )
+            closed: List[bool] = []
+            worker.on("closed", lambda: closed.append(True))
+            try:
+                err = _run_blocking(worker)
+                assert isinstance(err, CommandError) and "Not authenticated" in str(err), err
+                assert worker.is_closed() and closed == [True] and not worker.is_running()
+                pullbs = [c for c in proxy.commands if c.get("cmd") == "PULLB"]
+                unregs = [c for c in proxy.commands if c.get("cmd") == "UnregisterWorker"]
+                assert len(pullbs) == 1, "the refused pull is not retried"
+                assert len(unregs) == 1
+                assert queue.get_state(j1.id) == "waiting"
+            finally:
+                worker.close(timeout=2.0)
+                queue.obliterate()
 
 
 def test_auth_error_without_a_listener_ends_the_background_loop() -> None:
-    refusal = AuthError("Invalid token")
-    conn = ScriptedConnection([refusal, job("never")])
-    worker = make_worker(conn)
-    with ThreadCrashes() as crashes:
-        worker.start()
-        ended = wait_until(worker.is_closed, 5)
-        if not ended:
-            worker.close(timeout=5)
-        elif worker._run_thread is not None:
-            worker._run_thread.join(5)  # let the excepthook run before restoring it
-    assert ended, "the background loop kept running"
-    assert crashes.errors == [refusal], crashes.errors
-    assert not worker.is_running() and len(conn.sent("PULLB")) == 1
+    srv = shared_server()
+    qname = unique_queue("pull-err-auth-bg")
+
+    def on_request(cmd: str, _payload: Dict[str, Any]) -> Any:
+        if cmd == "Auth":
+            return ("reply", {"ok": False, "error": "Invalid token"})
+        return "forward"
+
+    with RealTcpProxy(srv.port, on_request=on_request) as proxy:
+        worker = Worker(
+            qname,
+            lambda _j: "ok",
+            host="127.0.0.1",
+            port=proxy.port,
+            token="bad-token",
+            concurrency=1,
+            poll_timeout_ms=100,
+            heartbeat_interval_s=0,
+            autorun=False,
+        )
+        with _ThreadCrashes() as crashes:
+            worker.start()
+            ended = _wait_until(worker.is_closed, timeout=10.0)
+            if not ended:
+                worker.close(timeout=5.0)
+            elif worker._run_thread is not None:
+                worker._run_thread.join(5.0)
+        assert ended, "the background loop kept running"
+        assert len(crashes.errors) == 1 and isinstance(crashes.errors[0], AuthError), crashes.errors
+        assert "Invalid token" in str(crashes.errors[0])
+        assert not worker.is_running()
+        assert [c for c in proxy.commands if c.get("cmd") == "PULLB"] == []
 
 
 def test_unexpected_exception_without_a_listener_ends_run() -> None:
-    boom = RuntimeError("malformed PULLB response")
-    conn = ScriptedConnection([boom, job("never")])
-    worker = make_worker(conn)
-    assert run_blocking(worker) is boom, "run() must raise the unexpected exception"
-    assert worker.is_closed() and len(conn.sent("PULLB")) == 1
+    srv = shared_server()
+    qname = unique_queue("pull-err-malformed-stop")
+
+    def on_request(cmd: str, _payload: Dict[str, Any]) -> Any:
+        if cmd == "PULLB":
+            return ("reply", {"ok": True, "jobs": "not-a-list"})
+        return "forward"
+
+    with RealTcpProxy(srv.port, on_request=on_request) as proxy:
+        worker = Worker(
+            qname,
+            lambda _j: "ok",
+            host="127.0.0.1",
+            port=proxy.port,
+            concurrency=1,
+            poll_timeout_ms=100,
+            heartbeat_interval_s=0,
+            autorun=False,
+        )
+        try:
+            err = _run_blocking(worker)
+            assert isinstance(err, CommandError) and "Invalid PULLB response" in str(err), err
+            assert worker.is_closed()
+            assert len([c for c in proxy.commands if c.get("cmd") == "PULLB"]) == 1
+        finally:
+            worker.close(timeout=2.0)
+
+    # Non-BunqueueError unexpected exception with no error listener also signals run() to stop.
+    w_check = Worker(qname, lambda _j: "ok", host="127.0.0.1", port=srv.port, autorun=False)
+    try:
+        assert report_pull_error(w_check, RuntimeError("unexpected pull defect"), 1) is None
+    finally:
+        w_check.close(timeout=2.0)
 
 
 def test_unexpected_exception_with_a_listener_is_reported_and_retried() -> None:
+    srv = shared_server()
+    qname = unique_queue("pull-err-malformed-retry")
+    pull_count = {"n": 0}
+
+    def on_request(cmd: str, _payload: Dict[str, Any]) -> Any:
+        if cmd == "PULLB":
+            pull_count["n"] += 1
+            if pull_count["n"] == 1:
+                return ("reply", {"ok": True, "jobs": "not-a-list"})
+        return "forward"
+
+    with RealTcpProxy(srv.port, on_request=on_request) as proxy:
+        with Queue(qname, host="127.0.0.1", port=srv.port) as queue:
+            j1 = queue.add("t", {"v": 1})
+            worker = Worker(
+                qname,
+                lambda _j: "ok",
+                host="127.0.0.1",
+                port=proxy.port,
+                concurrency=1,
+                poll_timeout_ms=100,
+                heartbeat_interval_s=0,
+                autorun=False,
+            )
+            errors: List[BaseException] = []
+            completed: List[str] = []
+            worker.on("error", errors.append)
+            worker.on("completed", lambda j, _r: completed.append(j.id))
+            worker.start()
+            try:
+                assert _wait_until(lambda: completed == [j1.id] or worker.is_closed(), timeout=10.0)
+                assert completed == [j1.id] and worker.is_running()
+                assert len(errors) == 1 and isinstance(errors[0], CommandError)
+                assert "Invalid PULLB response" in str(errors[0])
+                assert _wait_until(lambda: queue.get_state(j1.id) == "completed", 5.0)
+            finally:
+                assert worker.close(timeout=5.0)
+                queue.obliterate()
+
+    # Non-BunqueueError with a listener logs at ERROR with exc_info and returns backoff delay.
+    w_log = Worker(qname, lambda _j: "ok", host="127.0.0.1", port=srv.port, autorun=False)
+    seen_boom: List[BaseException] = []
+    w_log.on("error", seen_boom.append)
     boom = RuntimeError("malformed PULLB response")
-    conn = ScriptedConnection([boom, job("j1")])
-    worker = make_worker(conn)
-    errors: list = []
-    completed: list = []
-    worker.on("error", errors.append)
-    worker.on("completed", lambda j, _r: completed.append(j.id))
-    with LogCapture() as logs:
-        worker.start()
-        try:
-            assert wait_until(lambda: completed == ["j1"] or worker.is_closed())
-            assert completed == ["j1"] and worker.is_running()
-            assert errors == [boom]
-            assert worker._stop.backoffs() == [0.5]
-        finally:
-            assert worker.close(timeout=5)
-    records = [r for r in logs.records if r.levelno >= logging.ERROR]
-    assert len(records) == 1 and records[0].exc_info is not None
-    assert "malformed PULLB response" in records[0].getMessage()
+    try:
+        with _LogCapture() as logs:
+            delay = report_pull_error(w_log, boom, 1)
+        assert delay == 0.5
+        assert seen_boom == [boom]
+        records = [r for r in logs.records if r.levelno >= logging.ERROR]
+        assert len(records) == 1 and records[0].exc_info is not None
+        assert "malformed PULLB response" in records[0].getMessage()
+    finally:
+        w_log.close(timeout=2.0)
 
 
 def test_a_once_listener_covers_a_single_failure() -> None:
-    first, second = AuthError("Invalid token"), AuthError("Invalid token")
-    conn = ScriptedConnection([first, second])
-    worker = make_worker(conn)
-    seen: list = []
-    worker.once("error", seen.append)
-    assert run_blocking(worker) is second, "the second refusal has no listener left"
-    assert seen == [first] and worker.is_closed()
+    srv = shared_server()
+    qname = unique_queue("pull-err-once")
+
+    def on_request(cmd: str, _payload: Dict[str, Any]) -> Any:
+        if cmd == "PULLB":
+            return ("reply", {"ok": False, "error": "Not authenticated"})
+        return "forward"
+
+    with RealTcpProxy(srv.port, on_request=on_request) as proxy:
+        worker = Worker(
+            qname,
+            lambda _j: "ok",
+            host="127.0.0.1",
+            port=proxy.port,
+            concurrency=1,
+            poll_timeout_ms=100,
+            heartbeat_interval_s=0,
+            autorun=False,
+        )
+        seen: List[BaseException] = []
+        worker.once("error", seen.append)
+        try:
+            err = _run_blocking(worker)
+            assert isinstance(err, CommandError) and "Not authenticated" in str(err), err
+            assert len(seen) == 1 and isinstance(seen[0], CommandError)
+            assert worker.is_closed()
+            assert len([c for c in proxy.commands if c.get("cmd") == "PULLB"]) == 2
+        finally:
+            worker.close(timeout=2.0)
 
 
 def test_base_exception_still_ends_a_blocking_run() -> None:
     """KeyboardInterrupt/SystemExit are not pull failures: Ctrl-C stops run()."""
-    conn = ScriptedConnection([KeyboardInterrupt()])
-    worker = make_worker(conn)
-    worker.on("error", lambda e: None)
-    closed: list = []
-    worker.on("closed", lambda: closed.append(True))
-    try:
-        worker.run()
-        raise AssertionError("run() must propagate KeyboardInterrupt")
-    except KeyboardInterrupt:
-        pass
-    assert worker.is_closed() and closed == [True]
-    assert len(conn.sent("UnregisterWorker")) == 1
+    srv = shared_server()
+    qname = unique_queue("pull-err-sigint")
+    pullb_seen = threading.Event()
+    done_run = threading.Event()
+
+    def on_request(cmd: str, _payload: Dict[str, Any]) -> Any:
+        if cmd == "PULLB":
+            pullb_seen.set()
+        return "forward"
+
+    with RealTcpProxy(srv.port, on_request=on_request) as proxy:
+        worker = Worker(
+            qname,
+            lambda _j: "ok",
+            host="127.0.0.1",
+            port=proxy.port,
+            concurrency=1,
+            poll_timeout_ms=5000,
+            heartbeat_interval_s=0,
+            autorun=False,
+        )
+        worker.on("error", lambda _e: None)
+        closed: List[bool] = []
+        worker.on("closed", lambda: closed.append(True))
+
+        def trigger_interrupt() -> None:
+            if pullb_seen.wait(5.0) and not done_run.is_set():
+                time.sleep(0.05)
+                if not done_run.is_set():
+                    _thread.interrupt_main()
+
+        interrupter = threading.Thread(target=trigger_interrupt, daemon=True)
+        interrupter.start()
+        try:
+            try:
+                worker.run()
+                raise AssertionError("run() must propagate KeyboardInterrupt")
+            except KeyboardInterrupt:
+                pass
+            finally:
+                done_run.set()
+            assert worker.is_closed() and closed == [True]
+            unregs = [c for c in proxy.commands if c.get("cmd") == "UnregisterWorker"]
+            assert len(unregs) == 1
+        finally:
+            done_run.set()
+            interrupter.join(2.0)
+            worker.close(timeout=2.0)
 
 
 def test_classification_and_backoff_schedule() -> None:
-    from bunqueue.worker_errors import is_transient_pull_error, pull_backoff_s
-
     transient = [
         ConnectionClosedError("connection lost"),
         CommandTimeoutError("no response for PULLB within timeout"),
@@ -207,7 +500,20 @@ def test_classification_and_backoff_schedule() -> None:
     assert pull_backoff_s(0) == 0.5
 
 
+def _run_standalone() -> int:
+    tests = [(n, fn) for n, fn in sorted(globals().items()) if n.startswith("test_")]
+    failed = 0
+    for name, fn in tests:
+        try:
+            fn()
+            print(f"PASS {name}")
+        except Exception:  # noqa: BLE001
+            failed += 1
+            print(f"FAIL {name}")
+            traceback.print_exc()
+    print(f"\n{len(tests) - failed}/{len(tests)} passed")
+    return 1 if failed else 0
+
+
 if __name__ == "__main__":
-    total, failed = run_module(sys.modules[__name__])
-    print(f"\n{total - failed}/{total} passed")
-    sys.exit(1 if failed else 0)
+    sys.exit(_run_standalone())

@@ -6,96 +6,73 @@
  * runPostgresTransactionWithRetry must reject before COMMIT so PostgreSQL executes ROLLBACK
  * and commits ZERO ghost jobs, ZERO row mutations, and ZERO ghost events.
  */
-import { afterAll, describe, expect, test } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
 import { SQL } from 'bun';
 import { PostgresQueueManager } from '../src/application/postgresQueueManager';
-import type { PostgresContext } from '../src/infrastructure/persistence/postgres/context';
+import { PostgresQueueStore } from '../src/infrastructure/persistence/postgres';
 import { runPostgresTransactionWithRetry } from '../src/infrastructure/persistence/postgres/transactionRetry';
-import type { ResolvedPostgresStorageConfig } from '../src/infrastructure/persistence/postgres/types';
 import { cleanupPostgresNamespace, deferred } from './support/postgres-event-race';
 
 const postgresUrl = Bun.env.BUNQUEUE_TEST_POSTGRES_URL;
-const namespaces: string[] = [];
-
-function makeFakeContext(beginImpl: (fn: (tx: unknown) => Promise<unknown>) => Promise<unknown>) {
-  return {
-    sql: { begin: beginImpl } as unknown as SQL,
-    config: {
-      url: 'postgres://unused',
-      namespace: 'repro-precommit-abort',
-      brokerId: 'broker-precommit',
-      brokerSessionId: 'session-1',
-      poolSize: 2,
-      leaseDurationMs: 30_000,
-      pollIntervalMs: 100,
-      statementTimeoutMs: 30_000,
-      lockTimeoutMs: 100,
-      idleTransactionTimeoutMs: 30_000,
-      maxConcurrentOperations: 16,
-      maxQueuedOperations: 128,
-      maxSnapshotJobs: 10_000,
-      maxSnapshotPayloadBytes: 64 * 1024 * 1024,
-      maxCompletedPayloadBytes: 16 * 1024 * 1024,
-      maxQueueEvents: 100,
-      maxMetricDataPoints: 60,
-      maxCompletedJobs: 1000,
-      maxJobResults: 1000,
-    } as ResolvedPostgresStorageConfig,
-  } as PostgresContext;
-}
 
 describe('runPostgresTransactionWithRetry pre-COMMIT AbortSignal guard', () => {
-  test('rolls back instead of committing when signal aborts during operation(tx)', async () => {
-    let committed = false;
-    let rolledBack = false;
-    const controller = new AbortController();
-    const ctx = makeFakeContext(async (fn) => {
+  test.skipIf(!postgresUrl)(
+    'rolls back instead of committing when signal aborts during operation(tx)',
+    async () => {
+      const namespace = `repro-pg-precommit-tx-${Date.now()}-${crypto.randomUUID()}`;
+      const store = new PostgresQueueStore({
+        url: postgresUrl!,
+        namespace,
+        brokerId: `precommit-tx-${crypto.randomUUID().slice(0, 8)}`,
+        poolSize: 2,
+      });
+      const inspector = new SQL(postgresUrl!, { max: 1 });
+      const controller = new AbortController();
+
       try {
-        const result = await fn({});
-        committed = true;
-        return result;
-      } catch (error) {
-        rolledBack = true;
-        throw error;
+        await store.initialize();
+
+        await expect(
+          runPostgresTransactionWithRetry(
+            store.context,
+            async (tx) => {
+              await tx`
+                INSERT INTO bunqueue_queue_state (namespace, queue, paused)
+                VALUES (${namespace}, 'ghost-precommit-q', TRUE)
+              `;
+              controller.abort();
+              return 'ghost-commit';
+            },
+            { signal: controller.signal }
+          )
+        ).rejects.toThrow(/aborted/i);
+
+        // Real PostgreSQL ROLLBACK must have discarded the uncommitted INSERT.
+        const [row] = await inspector<Array<{ count: number }>>`
+          SELECT COUNT(*)::int AS count FROM bunqueue_queue_state
+          WHERE namespace = ${namespace} AND queue = 'ghost-precommit-q'
+        `;
+        expect(row.count).toBe(0);
+      } finally {
+        await Promise.allSettled([store.close(), inspector.close({ timeout: 5 })]);
+        await cleanupPostgresNamespace(postgresUrl!, namespace);
       }
-    });
-
-    await expect(
-      runPostgresTransactionWithRetry(
-        ctx,
-        async () => {
-          controller.abort();
-          return 'ghost-commit';
-        },
-        { signal: controller.signal }
-      )
-    ).rejects.toThrow(/aborted/i);
-
-    expect(committed).toBe(false);
-    expect(rolledBack).toBe(true);
-  });
+    }
+  );
 });
 
-describe.if(Boolean(postgresUrl))(
-  'Pre-COMMIT rollback when client aborts after lock acquisition inside PG transaction',
-  () => {
-    afterAll(async () => {
-      if (!postgresUrl) return;
-      for (const ns of namespaces) {
-        await cleanupPostgresNamespace(postgresUrl, ns);
-      }
-    });
-
-    test('rolls back replacement push blocked on real PG row lock (findById FOR UPDATE) after signal aborts', async () => {
+describe('Pre-COMMIT rollback when client aborts after lock acquisition inside PG transaction', () => {
+  test.skipIf(!postgresUrl)(
+    'rolls back replacement push blocked on real PG row lock (findById FOR UPDATE) after signal aborts',
+    async () => {
       const namespace = `repro-pg-precommit-${Date.now()}-${crypto.randomUUID()}`;
-      namespaces.push(namespace);
       const queue = 'precommit-abort-q';
       const customId = 'reusable-terminal-job-1';
       const manager = new PostgresQueueManager({
         postgres: {
           url: postgresUrl!,
           namespace,
-          brokerId: 'repro-precommit-broker',
+          brokerId: `repro-precommit-${crypto.randomUUID().slice(0, 8)}`,
           poolSize: 4,
           pollIntervalMs: 50,
           leaseDurationMs: 30_000,
@@ -127,7 +104,7 @@ describe.if(Boolean(postgresUrl))(
         `;
 
         // Hold ONLY the row lock on bunqueue_jobs (no advisory locks), so admitPostgresJob passes
-        // line 173 (databaseNow + pre-write abort check) and blocks on real PG row lock in findById.
+        // databaseNow + pre-write abort check and blocks on real PG row lock in findById.
         blockerTx = blocker.begin(async (tx) => {
           const locked = await tx<Array<{ id: string; state: string }>>`
             SELECT id, state FROM bunqueue_jobs
@@ -199,7 +176,8 @@ describe.if(Boolean(postgresUrl))(
           blocker.close({ timeout: 5 }),
           inspector.close({ timeout: 5 }),
         ]);
+        await cleanupPostgresNamespace(postgresUrl!, namespace);
       }
-    });
-  }
-);
+    }
+  );
+});

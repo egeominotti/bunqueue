@@ -1,18 +1,79 @@
 import { expect, test } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { QueueManager } from '../src/application/queueManager';
+import { shutdownManager } from '../src/client/manager';
+import { createTcpServer } from '../src/infrastructure/server/tcp';
+import { TcpBackend } from '../src/mcp/adapter';
+import { HttpHandlerRegistry } from '../src/mcp/httpHandler';
+import { setupTools } from '../src/mcp/toolSetup';
 import { startMcp } from './mcp-harness';
+import { RealTcpFaultProxy } from './support/real-tcp-fault-proxy';
+
+async function startProxiedMcp(
+  targetCmd: string,
+  corruptReply: (reply: Record<string, unknown>) => Record<string, unknown>
+) {
+  shutdownManager();
+  const dir = mkdtempSync(join(tmpdir(), 'bunqueue-mcp-uncertain-'));
+  const qm = new QueueManager({ dataPath: join(dir, 'broker.db') });
+  const tcp = createTcpServer(qm, { hostname: '127.0.0.1', port: 0 });
+  const pendingReqIds = new Set<unknown>();
+  let corruptedCount = 0;
+  const proxy = new RealTcpFaultProxy({
+    upstreamPort: tcp.server.port,
+    onRequest: (cmd, req) => {
+      if (cmd === targetCmd && req.reqId !== undefined) pendingReqIds.add(req.reqId);
+      return 'forward';
+    },
+    onResponse: (res) => {
+      if (res.reqId !== undefined && pendingReqIds.delete(res.reqId)) {
+        corruptedCount++;
+        return { reply: corruptReply(res) };
+      }
+      return 'forward';
+    },
+  });
+  const backend = new TcpBackend({ host: '127.0.0.1', port: proxy.port });
+  await backend.connect();
+  const handlers = new HttpHandlerRegistry({ host: '127.0.0.1', port: proxy.port });
+  const server = new McpServer({ name: 'bunqueue-mcp', version: 'test' });
+  setupTools(server, backend, handlers, { env: {}, decision: null });
+  const client = new Client({ name: 'test-client', version: '1.0.0' });
+  const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
+  await server.connect(serverSide);
+  await client.connect(clientSide);
+
+  return {
+    backend,
+    client,
+    corruptedCount: () => corruptedCount,
+    close: async () => {
+      await client.close();
+      await server.close();
+      handlers.shutdown();
+      backend.shutdown();
+      proxy.stop();
+      tcp.stop();
+      qm.shutdown();
+      rmSync(dir, { recursive: true, force: true });
+      shutdownManager();
+    },
+  };
+}
 
 test('an invalid broker reply after PUSH preserves the admitted job and reports uncertainty', async () => {
-  const m = await startMcp({ mode: 'tcp' });
+  const m = await startProxiedMcp('PUSH', (res) => ({ ok: true, reqId: res.reqId }));
   try {
-    const add = m.backend.addJob.bind(m.backend);
-    m.backend.addJob = async (...args) => {
-      await add(...args);
-      throw new Error('Invalid PUSH response from broker: missing job id');
-    };
     const result = await m.client.callTool({
       name: 'bunqueue_add_job',
       arguments: { queue: 'uncertain-push', name: 'task', data: {} },
     });
+    expect(m.corruptedCount()).toBe(1);
     expect((await m.backend.getJobCounts('uncertain-push')).waiting).toBe(1);
     expect(result.isError).toBe(true);
     const envelope = result.structuredContent as {
@@ -54,36 +115,40 @@ test('a dispatcher refusal before loading a write tool reports definite non-exec
 
 for (const operation of ['bulk', 'webhook', 'worker'] as const) {
   test(`malformed ${operation} replies after a real write require reconciliation`, async () => {
-    const m = await startMcp({ mode: 'tcp' });
+    const config =
+      operation === 'bulk'
+        ? {
+            cmd: 'PUSHB',
+            corrupt: (res: Record<string, unknown>) => ({ ok: true, reqId: res.reqId }),
+            name: 'bunqueue_add_jobs_bulk',
+            args: { queue: 'uncertain-bulk', jobs: [{ name: 'task', data: {} }] },
+          }
+        : operation === 'webhook'
+          ? {
+              cmd: 'AddWebhook',
+              corrupt: (res: Record<string, unknown>) => ({
+                ok: true,
+                data: {},
+                reqId: res.reqId,
+              }),
+              name: 'bunqueue_add_webhook',
+              args: { url: 'https://example.com/unused', events: ['job.completed'] },
+            }
+          : {
+              cmd: 'RegisterWorker',
+              corrupt: (res: Record<string, unknown>) => ({
+                ok: true,
+                data: {},
+                reqId: res.reqId,
+              }),
+              name: 'bunqueue_register_worker',
+              args: { name: 'uncertain-worker', queues: ['uncertain-worker'] },
+            };
+
+    const m = await startProxiedMcp(config.cmd, config.corrupt);
     try {
-      let name: string;
-      let args: Record<string, unknown>;
-      if (operation === 'bulk') {
-        const original = m.backend.addJobsBulk.bind(m.backend);
-        m.backend.addJobsBulk = async (...values) => {
-          await original(...values);
-          throw new Error('Invalid PUSHB response from broker: missing job ids');
-        };
-        name = 'bunqueue_add_jobs_bulk';
-        args = { queue: 'uncertain-bulk', jobs: [{ name: 'task', data: {} }] };
-      } else if (operation === 'webhook') {
-        const original = m.backend.addWebhook.bind(m.backend);
-        m.backend.addWebhook = async (...values) => {
-          await original(...values);
-          throw new Error('Invalid AddWebhook response from broker: missing webhookId');
-        };
-        name = 'bunqueue_add_webhook';
-        args = { url: 'https://example.com/unused', events: ['job.completed'] };
-      } else {
-        const original = m.backend.registerWorker.bind(m.backend);
-        m.backend.registerWorker = async (...values) => {
-          await original(...values);
-          throw new Error('Invalid RegisterWorker response from broker: missing workerId');
-        };
-        name = 'bunqueue_register_worker';
-        args = { name: 'uncertain-worker', queues: ['uncertain-worker'] };
-      }
-      const result = await m.client.callTool({ name, arguments: args });
+      const result = await m.client.callTool({ name: config.name, arguments: config.args });
+      expect(m.corruptedCount()).toBe(1);
       if (operation === 'bulk')
         expect((await m.backend.getJobCounts('uncertain-bulk')).waiting).toBe(1);
       else if (operation === 'webhook') expect(await m.backend.listWebhooks()).toHaveLength(1);

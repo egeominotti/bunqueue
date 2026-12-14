@@ -1,14 +1,16 @@
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use rmpv::{Value, encode::write_value};
 
 use crate::connection_frame::read_frame_with_deadline;
+use crate::real_test_broker::{ProxyAction, RealBroker, RealTcpProxy, ResponseHook, unique_queue};
 use crate::transport::DeadlineTcpStream;
 use crate::wire::get;
-use crate::{Connection, ConnectionOptions, Error, JobOptions};
+use crate::{ConnectionOptions, Error, JobOptions, Queue};
 
 #[test]
 fn deadline_tcp_stream_skips_noop_flush_and_caches_unchanged_timeouts() {
@@ -141,56 +143,63 @@ fn default_job_options_to_wire_and_buffered_framing_preserve_exact_parity() {
     assert_eq!(get(&single, "removeOnComplete"), Some(&Value::from(true)));
 
     // Buffered Socket::Plain must decode coalesced multi-frame packets and >16KiB payloads without loss.
-    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind frame mock");
-    let port = listener.local_addr().expect("port").port();
+    let broker = RealBroker::start();
+    let qname = unique_queue("coalesced-frame");
+    let direct_queue = Queue::new(
+        qname.clone(),
+        ConnectionOptions {
+            host: "127.0.0.1".into(),
+            port: broker.port,
+            command_timeout: Duration::from_secs(5),
+            ..Default::default()
+        },
+    );
     let big_blob = "x".repeat(40_000);
-    let big_expected = big_blob.clone();
-    let server = thread::spawn(move || {
-        let (mut s, _) = listener.accept().expect("accept");
-        let mut req_hdr = [0_u8; 4];
-        s.read_exact(&mut req_hdr).expect("hdr");
-        let mut req_body = vec![0_u8; u32::from_be_bytes(req_hdr) as usize];
-        s.read_exact(&mut req_body).expect("body");
-        let req = rmpv::decode::read_value(&mut req_body.as_slice()).expect("decode");
-        let req_id = req
-            .as_map()
-            .and_then(|m| get(m, "reqId"))
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_owned();
+    let added = direct_queue
+        .add(
+            "big-job",
+            Value::Map(vec![(Value::from("blob"), Value::from(big_blob.clone()))]),
+            JobOptions::default(),
+        )
+        .expect("enqueue 40KiB job");
 
+    let on_response: ResponseHook = Arc::new(|resp| {
         let mut coalesced = Vec::new();
         for frame_val in [
             Value::Map(vec![(Value::from("type"), Value::from("event"))]),
-            Value::Map(vec![
-                (Value::from("ok"), Value::from(true)),
-                (Value::from("reqId"), Value::from(req_id)),
-                (Value::from("blob"), Value::from(big_blob)),
-            ]),
+            resp.clone(),
         ] {
             let mut body = Vec::new();
             write_value(&mut body, &frame_val).expect("encode");
             coalesced.extend_from_slice(&(body.len() as u32).to_be_bytes());
             coalesced.extend_from_slice(&body);
         }
-        s.write_all(&coalesced).expect("write coalesced frames");
+        ProxyAction::RawBytes(coalesced)
     });
-
-    let conn = Connection::new(ConnectionOptions {
-        host: "127.0.0.1".into(),
-        port,
-        command_timeout: Duration::from_secs(2),
-        ..Default::default()
-    });
-    let resp = conn
-        .call(vec![(Value::from("cmd"), Value::from("Ping"))])
-        .expect("coalesced event + >16KiB reply");
-    assert_eq!(
-        get(&resp, "blob").and_then(Value::as_str),
-        Some(big_expected.as_str())
+    let proxy = RealTcpProxy::start(broker.port, None, Some(on_response));
+    let proxied_queue = Queue::new(
+        qname,
+        ConnectionOptions {
+            host: "127.0.0.1".into(),
+            port: proxy.port,
+            command_timeout: Duration::from_secs(5),
+            ..Default::default()
+        },
     );
-    conn.close();
-    server.join().expect("server");
+    let fetched = proxied_queue
+        .get_job(&added.id())
+        .expect("coalesced event + >16KiB GetJob reply")
+        .expect("job exists on real broker");
+    let fetched_blob = fetched
+        .data()
+        .as_map()
+        .and_then(|m| get(m, "blob"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    assert_eq!(fetched_blob.as_deref(), Some(big_blob.as_str()));
+    proxied_queue.close();
+    direct_queue.obliterate().expect("cleanup queue");
+    direct_queue.close();
 
     // Expired deadline on read_frame_with_deadline must return Error::Timeout immediately.
     let (a, _b) = {

@@ -46,8 +46,12 @@ describe('Workflow internal job retention', () => {
 
   afterEach(async () => {
     await engine?.close(true);
+    engine = undefined;
     shutdownManager();
-    if (directory) rmSync(directory, { recursive: true, force: true });
+    if (directory) {
+      rmSync(directory, { recursive: true, force: true });
+      directory = undefined;
+    }
   });
 
   test('completed executions retain workflow results without completed internal jobs', async () => {
@@ -116,7 +120,13 @@ describe('Workflow internal job retention', () => {
 
   test('failed internal jobs remain available for diagnostics', async () => {
     directory = mkdtempSync(join(tmpdir(), 'bunqueue-workflow-failure-retention-'));
-    const workflow = new Workflow('failure-retention').step('unreached', async () => null);
+    const workflow = new Workflow('failure-retention').step(
+      'failing-step',
+      async () => {
+        throw new Error('expected internal processor failure');
+      },
+      { retry: 1 }
+    );
     engine = new Engine({
       embedded: true,
       dataPath: join(directory, 'workflow.db'),
@@ -128,18 +138,14 @@ describe('Workflow internal job retention', () => {
     };
     if (!queueState.opts.defaultJobOptions) throw new Error('missing workflow queue defaults');
     queueState.opts.defaultJobOptions.attempts = 1;
-    const executor = (
-      engine as unknown as {
-        executor: { processStep(data: unknown): Promise<unknown> };
-      }
-    ).executor;
-    executor.processStep = async () => {
-      throw new Error('expected internal processor failure');
-    };
 
-    await engine.start('failure-retention');
+    const run = await engine.start('failure-retention');
     const counts = await waitForFailedInternalJob(engine);
 
+    expect(engine.getExecution(run.id)?.state).toBe('failed');
+    expect(engine.getExecution(run.id)?.failureReason).toContain(
+      'expected internal processor failure'
+    );
     expect(counts.active).toBe(0);
     expect(counts.waiting).toBe(0);
     expect(counts.delayed).toBe(0);

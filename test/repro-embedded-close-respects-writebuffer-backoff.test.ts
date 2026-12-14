@@ -19,18 +19,20 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Queue, shutdownManager } from '../src/client';
 import { peekSharedManager } from '../src/client/manager';
-import type { Job } from '../src/domain/types/job';
+import {
+  installSqliteFullJobsTrigger,
+  removeSqliteFullJobsTrigger,
+} from './support/real-sqlite-fault';
 
 interface StorageInternals {
+  db: Database;
+  readonly diskFull: boolean;
   writeBuffer: {
     timer: ReturnType<typeof setInterval> | null;
     backoffTimer: ReturnType<typeof setTimeout> | null;
     readonly pendingCount: number;
     flush(): number;
     getRetryState(): { retryCount: number };
-  };
-  batchManager: {
-    insertJobsBatch(jobs: Job[]): { transient: Job[]; conflicts: Job[]; error?: Error };
   };
   getCriticalLosses(): readonly unknown[];
 }
@@ -49,41 +51,38 @@ test('close() during a WriteBuffer backoff keeps the retry budget and the rows',
   const queue = new Queue('tasks', { embedded: true, dataPath });
   const storage = (peekSharedManager() as unknown as { storage: StorageInternals }).storage;
   const buffer = storage.writeBuffer;
-  // Only the injected failure and the backoff retry may write: no 10 ms interval flush.
+  // Only the real SQLITE_FULL fault and the backoff retry may write: no 10 ms interval flush.
   if (buffer.timer) clearInterval(buffer.timer);
   buffer.timer = null;
 
-  const original = storage.batchManager.insertJobsBatch;
-  let attempts = 0;
-  storage.batchManager.insertJobsBatch = (jobs) => {
-    attempts++;
-    return { transient: jobs, conflicts: [], error: new Error('SQLITE_BUSY (simulated)') };
-  };
+  installSqliteFullJobsTrigger(storage.db);
+  try {
+    await queue.add('job', { i: 1 });
+    buffer.flush(); // the first failed attempt, as the interval flush would make it
+    expect(storage.diskFull).toBe(true);
+    expect(buffer.getRetryState().retryCount).toBe(1);
+    expect(buffer.backoffTimer).not.toBeNull();
 
-  await queue.add('job', { i: 1 });
-  buffer.flush(); // the first failed attempt, as the interval flush would make it
-  expect(attempts).toBe(1);
-  expect(buffer.getRetryState().retryCount).toBe(1);
-  expect(buffer.backoffTimer).not.toBeNull();
+    for (let i = 0; i < 20; i++) new Queue('tasks', { embedded: true }).close();
+    queue.close();
 
-  for (let i = 0; i < 20; i++) new Queue('tasks', { embedded: true }).close();
-  queue.close();
+    expect({
+      retryCount: buffer.getRetryState().retryCount,
+      backoffArmed: buffer.backoffTimer !== null,
+      pending: buffer.pendingCount,
+      criticalLosses: storage.getCriticalLosses().length,
+    }).toEqual({ retryCount: 1, backoffArmed: true, pending: 1, criticalLosses: 0 });
+  } finally {
+    // Storage recovers: the scheduled backoff retry, not close(), writes the row.
+    removeSqliteFullJobsTrigger(storage.db);
+  }
 
-  expect({
-    attempts,
-    retryCount: buffer.getRetryState().retryCount,
-    backoffArmed: buffer.backoffTimer !== null,
-    pending: buffer.pendingCount,
-    criticalLosses: storage.getCriticalLosses().length,
-  }).toEqual({ attempts: 1, retryCount: 1, backoffArmed: true, pending: 1, criticalLosses: 0 });
-
-  // Storage recovers: the scheduled backoff retry, not close(), writes the row.
-  storage.batchManager.insertJobsBatch = original;
   const deadline = Date.now() + 5_000;
   while (buffer.pendingCount > 0 && Date.now() < deadline) await Bun.sleep(10);
 
   expect(buffer.pendingCount).toBe(0);
   expect(buffer.getRetryState().retryCount).toBe(0);
+  expect(storage.diskFull).toBe(false);
   expect(storage.getCriticalLosses().length).toBe(0);
   const db = new Database(dataPath, { readonly: true });
   try {

@@ -160,11 +160,10 @@ describe('Issue #73: cron job re-queued on client disconnect', () => {
     );
     (scheduler as any).lastFiredAt.clear();
 
-    // Temporarily make hasWorkers return true (simulates stale worker within 30s timeout)
-    const origHasWorkers = scheduler.hasWorkers;
-    scheduler.hasWorkers = () => true;
+    // Register a real worker on the queue (simulates stale worker within 30s timeout)
+    const registeredWorker = manager.registerWorker('stale-cron-worker', [queueName]);
     await (scheduler as any).tick();
-    scheduler.hasWorkers = origHasWorkers;
+    manager.unregisterWorker(registeredWorker.id);
     flushStorage(manager);
 
     // Job is now sitting in queue with uniqueKey 'cron:start-new-test-job'

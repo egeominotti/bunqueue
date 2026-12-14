@@ -12,6 +12,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import {
   Bunqueue,
   DelayedError,
+  Queue,
   RateLimitError,
   UNRECOVERABLE_ERROR_BRAND,
   UnrecoverableError,
@@ -22,7 +23,7 @@ import {
 import { BatchAccumulator } from '../src/client/bunqueue/batch';
 import { executeWithRetry } from '../src/client/bunqueue/retry';
 import { planFlows } from '../src/client/flowPlan';
-import type { FlowJobData, Job } from '../src/client/types';
+import type { FlowJobData } from '../src/client/types';
 
 const cleanups: Array<() => void | Promise<void>> = [];
 
@@ -235,10 +236,20 @@ describe('Item #8c: Bunqueue.close(false) drains active jobs vs close(true) abor
 });
 
 describe('Item #8d: BatchAccumulator preserves null results and supports destroy(force)', () => {
-  const fakeJob = (id: string) => ({ id, name: 'j', data: { id } }) as unknown as Job<FlowJobData>;
+  type BatchPayload = { tag: string } & FlowJobData;
 
   test('preserves valid null return values while still mapping missing slots to undefined', async () => {
-    const acc = new BatchAccumulator<unknown, unknown>({
+    const queue = new Queue<BatchPayload>('bq-batch-acc-null', { embedded: true });
+    track(() => queue.close());
+    await queue.obliterateAsync();
+    const [j1, j2, j3, j4] = await Promise.all([
+      queue.add('j', { tag: '1' }),
+      queue.add('j', { tag: '2' }),
+      queue.add('j', { tag: '3' }),
+      queue.add('j', { tag: '4' }),
+    ]);
+
+    const acc = new BatchAccumulator<{ tag: string }, unknown>({
       size: 4,
       timeout: 5_000,
       processor: async () => [null, 0, false],
@@ -246,18 +257,28 @@ describe('Item #8d: BatchAccumulator preserves null results and supports destroy
     const run = acc.buildProcessor();
     const signal = new AbortController().signal;
     const results = await Promise.all([
-      run(fakeJob('1'), { signal }),
-      run(fakeJob('2'), { signal }),
-      run(fakeJob('3'), { signal }),
-      run(fakeJob('4'), { signal }),
+      run(j1, { signal }),
+      run(j2, { signal }),
+      run(j3, { signal }),
+      run(j4, { signal }),
     ]);
     expect(results).toEqual([null, 0, false, undefined]);
     expect(results[0]).toBeNull();
   });
 
   test('destroy(true) rejects buffered items immediately without invoking processor; destroy(false) flushes', async () => {
+    const queue = new Queue<BatchPayload>('bq-batch-acc-destroy', { embedded: true });
+    track(() => queue.close());
+    await queue.obliterateAsync();
+    const [f1, f2, g1Job, g2Job] = await Promise.all([
+      queue.add('j', { tag: 'f1' }),
+      queue.add('j', { tag: 'f2' }),
+      queue.add('j', { tag: 'g1' }),
+      queue.add('j', { tag: 'g2' }),
+    ]);
+
     let forceProcessorCalls = 0;
-    const forceAcc = new BatchAccumulator<unknown, string>({
+    const forceAcc = new BatchAccumulator<{ tag: string }, string>({
       size: 5,
       timeout: 60_000,
       processor: async (jobs) => {
@@ -267,8 +288,8 @@ describe('Item #8d: BatchAccumulator preserves null results and supports destroy
     });
     const forceRun = forceAcc.buildProcessor();
     const signal = new AbortController().signal;
-    const p1 = Promise.resolve(forceRun(fakeJob('f1'), { signal }));
-    const p2 = Promise.resolve(forceRun(fakeJob('f2'), { signal }));
+    const p1 = Promise.resolve(forceRun(f1, { signal }));
+    const p2 = Promise.resolve(forceRun(f2, { signal }));
 
     forceAcc.destroy(true);
 
@@ -277,7 +298,7 @@ describe('Item #8d: BatchAccumulator preserves null results and supports destroy
     expect(forceProcessorCalls).toBe(0);
 
     let gracefulProcessorCalls = 0;
-    const gracefulAcc = new BatchAccumulator<unknown, string>({
+    const gracefulAcc = new BatchAccumulator<{ tag: string }, string>({
       size: 5,
       timeout: 60_000,
       processor: async (jobs) => {
@@ -286,12 +307,12 @@ describe('Item #8d: BatchAccumulator preserves null results and supports destroy
       },
     });
     const gracefulRun = gracefulAcc.buildProcessor();
-    const g1 = Promise.resolve(gracefulRun(fakeJob('g1'), { signal }));
-    const g2 = Promise.resolve(gracefulRun(fakeJob('g2'), { signal }));
+    const g1 = Promise.resolve(gracefulRun(g1Job, { signal }));
+    const g2 = Promise.resolve(gracefulRun(g2Job, { signal }));
 
     gracefulAcc.destroy(false);
 
-    expect(await Promise.all([g1, g2])).toEqual(['done:g1', 'done:g2']);
+    expect(await Promise.all([g1, g2])).toEqual([`done:${g1Job.id}`, `done:${g2Job.id}`]);
     expect(gracefulProcessorCalls).toBe(1);
   });
 });

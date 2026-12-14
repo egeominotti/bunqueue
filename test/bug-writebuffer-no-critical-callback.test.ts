@@ -2,156 +2,136 @@
  * Regression: SqliteStorage must wire a critical-loss callback into its
  * WriteBuffer so jobs that hit max retries are surfaced for ops recovery.
  *
- * Bug history: src/infrastructure/persistence/sqlite.ts previously constructed
- *   new WriteBuffer(batchManager, size, flushMs, onError /*no 5th arg*\/)
- * without onCriticalError. When max retries (10) were exhausted in
- * sqliteBatch.ts:209-223, the dropped jobs were wiped from activeBuffer and
- * silently discarded — no logs with full job data, no programmatic access.
- *
- * Fix: SqliteStorage now passes its own handler that
- *   1. logs each lost job with id/queue/customId/priority/data preview;
- *   2. retains the last N loss records for inspection via getCriticalLosses();
- *   3. forwards to a user-supplied onCriticalLoss callback if provided.
+ * Uses a real SqliteStorage, real WriteBuffer, real BatchInsertManager, and a
+ * genuine SQLite SQLITE_FULL fault on `jobs` inserts so critical-loss records,
+ * DLQ fallback persistence, and user callbacks execute end-to-end.
  */
 
-import { describe, test, expect } from 'bun:test';
-import {
-  WriteBuffer,
-  type BatchInsertManager,
-} from '../src/infrastructure/persistence/sqliteBatch';
+import { afterEach, describe, expect, test } from 'bun:test';
+import type { Database } from 'bun:sqlite';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createJob, jobId, type Job } from '../src/domain/types/job';
 import { SqliteStorage } from '../src/infrastructure/persistence/sqlite';
-import type { Job, JobId } from '../src/domain/types/job';
-import { tmpdir } from 'os';
-import { join } from 'path';
-import { randomUUID } from 'crypto';
-import { unlinkSync } from 'fs';
 
-function mockJob(id: number): Job {
-  return {
-    // Foreign value: a bigint id, not the branded string JobId.
-    id: BigInt(id) as unknown as JobId,
-    queue: 'q',
-    data: { i: id },
-    priority: 0,
-    createdAt: Date.now(),
-    runAt: Date.now(),
-    attempts: 0,
-    maxAttempts: 3,
-    backoff: 1000,
-    ttl: null,
-    timeout: null,
-    uniqueKey: null,
-    customId: null,
-    dependsOn: [],
-    parentId: null,
-    childrenIds: [],
-    tags: [],
-    lifo: false,
-    groupId: null,
-    removeOnComplete: false,
-    removeOnFail: false,
-    stallTimeout: null,
-    startedAt: null,
-    completedAt: null,
-    failedReason: null,
-    progress: null,
-    lastHeartbeat: null,
-    lockToken: null,
-    lockExpiresAt: null,
-    timeline: [],
-  } as unknown as Job;
+const DISK_FULL_VOL = 'bq_crit_full_vol';
+const DISK_FULL_TRIGGER = 'bq_crit_disk_full_jobs_insert';
+
+function createTestJob(id: number): Job {
+  return createJob(jobId(`crit-loss-${id}`), 'q', { data: { i: id } });
+}
+
+function installJobsInsertDiskFullTrigger(db: Database): void {
+  removeJobsInsertDiskFullTrigger(db);
+  db.run(`ATTACH DATABASE ':memory:' AS ${DISK_FULL_VOL}`);
+  db.run(`CREATE TABLE ${DISK_FULL_VOL}.fill (blob BLOB)`);
+  db.run(`PRAGMA ${DISK_FULL_VOL}.max_page_count = 2`);
+  db.run(
+    `CREATE TEMP TRIGGER ${DISK_FULL_TRIGGER} BEFORE INSERT ON jobs
+     BEGIN
+       INSERT INTO ${DISK_FULL_VOL}.fill VALUES (zeroblob(200000));
+     END;`
+  );
+}
+
+function removeJobsInsertDiskFullTrigger(db: Database): void {
+  db.run(`DROP TRIGGER IF EXISTS temp.${DISK_FULL_TRIGGER}`);
+  try {
+    db.run(`DETACH DATABASE ${DISK_FULL_VOL}`);
+  } catch {
+    // Volume was not attached.
+  }
+}
+
+function exhaustWriteBufferRetries(storage: SqliteStorage): void {
+  for (let i = 0; i < 11; i++) {
+    try {
+      storage.flushWriteBuffer();
+    } catch {
+      // Attempts 1..9 keep jobs pending and throw from flushWriteBuffer().
+    }
+  }
 }
 
 describe('WriteBuffer critical-loss handling at SqliteStorage', () => {
+  const dirs: string[] = [];
+  const storages: SqliteStorage[] = [];
+
+  function tempDb(): string {
+    const dir = mkdtempSync(join(tmpdir(), 'bq-crit-loss-'));
+    dirs.push(dir);
+    return join(dir, 'queue.db');
+  }
+
+  afterEach(() => {
+    while (storages.length > 0) {
+      const storage = storages.pop()!;
+      try {
+        removeJobsInsertDiskFullTrigger((storage as unknown as { db: Database }).db);
+      } catch {
+        // Ignore if already closed.
+      }
+      storage.close();
+    }
+    while (dirs.length > 0) rmSync(dirs.pop()!, { recursive: true, force: true });
+  });
+
   // WriteBuffer itself reporting every buffered job after the last retry is in
   // bug-writebuffer-swap-dataloss.test.ts.
   test('SqliteStorage exposes critical-loss records when WriteBuffer drops jobs', () => {
-    // Spin up a real SqliteStorage, then inject a failing BatchInsertManager
-    // into its WriteBuffer to force the loss path.
-    const dbPath = join(tmpdir(), `bunq-fix-${randomUUID()}.db`);
     const storage = new SqliteStorage({
-      path: dbPath,
+      path: tempDb(),
       writeBufferSize: 1000,
       writeBufferFlushMs: 60_000,
     });
+    storages.push(storage);
 
-    // Swap the internal batch manager for a failing one
-    const buffer = (storage as unknown as { writeBuffer: WriteBuffer }).writeBuffer;
-    const failingMgr = {
-      insertJobsBatch: () => {
-        throw new Error('Simulated disk-full');
-      },
-    } as unknown as BatchInsertManager;
-    (buffer as unknown as { batchManager: BatchInsertManager }).batchManager = failingMgr;
+    const db = (storage as unknown as { db: Database }).db;
+    installJobsInsertDiskFullTrigger(db);
 
-    storage.insertJob(mockJob(1));
-    storage.insertJob(mockJob(2));
+    const job1 = createTestJob(1);
+    const job2 = createTestJob(2);
+    storage.insertJob(job1);
+    storage.insertJob(job2);
 
-    for (let i = 0; i < 11; i++) {
-      try {
-        buffer.flush();
-      } catch {
-        // expected
-      }
-    }
+    exhaustWriteBufferRetries(storage);
 
     const losses = storage.getCriticalLosses();
     expect(losses.length).toBe(1);
-    expect(losses[0].jobs.length).toBe(2);
-    expect(losses[0].error).toContain('Simulated disk-full');
-    expect(losses[0].attempts).toBeGreaterThanOrEqual(10);
-
-    // Cleanup
-    (storage as unknown as { db: { close: (b: boolean) => void } }).db.close(false);
-    try {
-      unlinkSync(dbPath);
-    } catch {
-      // ignore
-    }
+    expect(losses[0].jobs.map((j) => j.id)).toEqual([job1.id, job2.id]);
+    expect(losses[0].error).toContain('database or disk is full');
+    expect(losses[0].attempts).toBe(10);
+    expect(storage.diskFull).toBe(true);
+    expect(storage.getJob(job1.id)).toBeNull();
+    expect(storage.getJob(job2.id)).toBeNull();
   });
 
   test('user-supplied onCriticalLoss callback receives the dropped jobs', () => {
     const captured: Array<{ jobs: Job[]; error: Error; attempts: number }> = [];
 
-    const dbPath = join(tmpdir(), `bunq-fix-${randomUUID()}.db`);
     const storage = new SqliteStorage({
-      path: dbPath,
+      path: tempDb(),
       writeBufferSize: 1000,
       writeBufferFlushMs: 60_000,
       onCriticalLoss: (jobs, error, attempts) => {
         captured.push({ jobs, error, attempts });
       },
     });
+    storages.push(storage);
 
-    const buffer = (storage as unknown as { writeBuffer: WriteBuffer }).writeBuffer;
-    const failingMgr = {
-      insertJobsBatch: () => {
-        throw new Error('Boom');
-      },
-    } as unknown as BatchInsertManager;
-    (buffer as unknown as { batchManager: BatchInsertManager }).batchManager = failingMgr;
+    const db = (storage as unknown as { db: Database }).db;
+    installJobsInsertDiskFullTrigger(db);
 
-    storage.insertJob(mockJob(42));
+    const job = createTestJob(42);
+    storage.insertJob(job);
 
-    for (let i = 0; i < 11; i++) {
-      try {
-        buffer.flush();
-      } catch {
-        // expected
-      }
-    }
+    exhaustWriteBufferRetries(storage);
 
     expect(captured.length).toBe(1);
     expect(captured[0].jobs.length).toBe(1);
-    // Foreign value: a bigint id, not the branded string JobId.
-    expect(captured[0].jobs[0].id).toBe(BigInt(42) as unknown as JobId);
-    expect(captured[0].error.message).toBe('Boom');
-
-    (storage as unknown as { db: { close: (b: boolean) => void } }).db.close(false);
-    try {
-      unlinkSync(dbPath);
-    } catch {
-      // ignore
-    }
+    expect(captured[0].jobs[0].id).toBe(job.id);
+    expect(captured[0].error.message).toContain('database or disk is full');
+    expect(captured[0].attempts).toBe(10);
   });
 });

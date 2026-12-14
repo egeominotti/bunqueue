@@ -3,9 +3,12 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as storeCodec from '../src/client/workflow/storeCodec';
-import { shutdownManager, type Queue } from '../src/client';
+import { QueueManager } from '../src/application/queueManager';
+import { closeAllSharedPools, shutdownManager } from '../src/client';
 import { Engine, Workflow, type Execution } from '../src/client/workflow';
 import { WorkflowStore } from '../src/client/workflow/store';
+import { createTcpServer } from '../src/infrastructure/server/tcp';
+import { RealTcpFaultProxy } from './support/real-tcp-fault-proxy';
 import { waitForWorkflowState } from './workflowTestUtils';
 
 const close: Array<() => void | Promise<void>> = [];
@@ -275,24 +278,42 @@ test('a failed publication of an overdue child gate leaves it reachable under it
   } finally {
     store.close();
   }
-  const engine = new Engine({ embedded: true, dataPath: path });
+  const qm = new QueueManager();
+  const server = createTcpServer(qm, { hostname: '127.0.0.1', port: 0 });
+  let rejectedFirstPush = false;
+  const attempted = Promise.withResolvers<void>();
+  const proxy = new RealTcpFaultProxy({
+    upstreamPort: server.server.port,
+    onRequest: (cmd) => {
+      if (cmd === 'PUSH' && !rejectedFirstPush) {
+        rejectedFirstPush = true;
+        attempted.resolve();
+        return { reply: { ok: false, error: 'gate publication failed' } };
+      }
+      return 'forward';
+    },
+  });
+  close.push(() => {
+    proxy.stop();
+    server.stop();
+    qm.shutdown();
+    closeAllSharedPools();
+  });
+
+  const engine = new Engine({
+    embedded: false,
+    connection: { host: '127.0.0.1', port: proxy.port },
+    dataPath: path,
+    queueName: `__wf:owned-child-gate:${Bun.randomUUIDv7()}`,
+  });
   close.push(() => engine.close(true));
   engine.register(new Workflow('child').waitFor('approval', { timeout: 60_000 }));
-  const attempted = Promise.withResolvers<void>();
-  const queue = (engine as unknown as { queue: Queue }).queue;
-  const publish = spyOn(queue, 'add').mockImplementationOnce(async () => {
-    attempted.resolve();
-    throw new Error('gate publication failed');
-  });
-  try {
-    await engine.recover().catch((error) => {
-      expect(String(error)).toContain('gate publication failed');
-    });
-    await attempted.promise;
-    expect(engine.getExecution('child')?.state).toBe('waiting');
-  } finally {
-    publish.mockRestore();
-  }
+
+  await engine.recover();
+  await attempted.promise;
+  await Bun.sleep(25);
+  expect(engine.getExecution('child')?.state).toBe('waiting');
+
   await engine.signal('child', 'approval');
   const finished = await waitForWorkflowState(engine, 'child', 'completed');
   expect(finished?.state).toBe('completed');

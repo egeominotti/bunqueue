@@ -6,9 +6,9 @@
 import { describe, expect, test } from 'bun:test';
 import { Bunqueue as CanonicalBunqueue, Worker as CanonicalWorker } from '../dist/index.js';
 import { Bunqueue } from '../src/bunqueue/bunqueue.js';
-import type { Connection } from '../src/connection.js';
 import { Worker } from '../src/worker.js';
 import { buildPullCommand, type WorkerOptions } from '../src/worker-types.js';
+import { getSharedBrokerPort, startRealTcpProxy, uniqueQueue } from './real-tcp-proxy.js';
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const noop = async () => 'ok';
@@ -88,24 +88,27 @@ describe('legacy Worker capability tags: validation & wire framing', () => {
   });
 
   test('live Worker pull loop sends deduplicated tags on PULLB and omits when empty/unset', async () => {
+    const brokerPort = await getSharedBrokerPort();
     const capture = async (opts: WorkerOptions) => {
-      const worker = make({ pollTimeoutMs: 0, heartbeatIntervalS: 0, ...opts });
-      const pulls: Array<Record<string, unknown>> = [];
-      (worker.connection as unknown as { call: Connection['call'] }).call = (async (
-        cmd: Record<string, unknown>
-      ) => {
-        if (cmd.cmd === 'PULLB') {
-          pulls.push(cmd);
-          return { ok: true, jobs: [], tokens: [] };
-        }
-        return { ok: true };
-      }) as Connection['call'];
+      const proxy = await startRealTcpProxy({ upstreamPort: brokerPort });
+      const worker = new Worker(uniqueQueue('pull-tags'), noop, {
+        host: '127.0.0.1',
+        port: proxy.port,
+        autorun: false,
+        pollTimeoutMs: 50,
+        heartbeatIntervalS: 0,
+        ...opts,
+      });
       worker.run();
       try {
-        await waitFor(() => pulls.length >= 1);
-        return pulls[0];
+        await worker.waitUntilReady();
+        await waitFor(() => proxy.commands.some((c) => c.cmd === 'PULLB'));
+        const pull = proxy.commands.find((c) => c.cmd === 'PULLB');
+        if (!pull) throw new Error('expected PULLB command');
+        return pull.payload;
       } finally {
         await worker.close(true);
+        await proxy.close();
       }
     };
 
@@ -158,7 +161,8 @@ describe('legacy Bunqueue and compiled canonical tags forwarding & validation', 
   });
 
   test('compiled canonical Worker & Bunqueue validate tags at construction', async () => {
-    const connection = { host: '127.0.0.1', port: 6789, poolSize: 1 };
+    const brokerPort = await getSharedBrokerPort();
+    const connection = { host: '127.0.0.1', port: brokerPort, poolSize: 1 };
     const worker = new CanonicalWorker('canon-tags-unit', noop, {
       embedded: false,
       autorun: false,

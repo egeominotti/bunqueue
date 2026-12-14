@@ -1,6 +1,12 @@
+import type { Database } from 'bun:sqlite';
 import { afterEach, describe, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import fc from 'fast-check';
-import type { DlqFilter } from '../../src/client';
+import { QueueManager } from '../../src/application/queueManager';
+import { Queue, type DlqFilter } from '../../src/client';
+import { createTcpServer } from '../../src/infrastructure/server/tcp';
 import {
   closeTcpHarness,
   completeJob,
@@ -113,17 +119,42 @@ describe('TCP DLQ async facade returns authoritative results', () => {
   });
 
   test('removeDlqJob rejects broker failures instead of reporting a missing entry', async () => {
-    const h = setup();
-    const queue = makeTcpQueue(h, name('remove-dlq-job-error'));
-    const originalRemove = h.manager.removeDlqJob;
-    h.manager.removeDlqJob = () => {
-      throw new Error('forced removal failure');
-    };
+    const dir = mkdtempSync(join(tmpdir(), 'bq-tcp-dlq-delete-fault-'));
+    const manager = new QueueManager({ dataPath: join(dir, 'queue.db') });
+    const server = createTcpServer(manager, { hostname: '127.0.0.1', port: 0 });
+    const queueName = name('remove-dlq-job-error');
+    const queue = new Queue(queueName, {
+      embedded: false,
+      connection: {
+        host: '127.0.0.1',
+        port: server.server.port,
+        poolSize: 1,
+        pingInterval: 0,
+      },
+      autoBatch: { enabled: false },
+    });
 
     try {
-      await expect(queue.removeDlqJob('failure-id')).rejects.toThrow('forced removal failure');
+      const added = await queue.add('fail', { failed: true }, { attempts: 1, backoff: 0 });
+      const pulled = await manager.pull(queueName);
+      expect(pulled?.id).toBe(added.id as never);
+      await manager.fail(pulled!.id, 'stub-contract failure');
+
+      const db = (manager as unknown as { storage: { db: Database } }).storage.db;
+      db.run(
+        `CREATE TEMP TRIGGER bq_test_abort_dlq_delete BEFORE DELETE ON dlq
+         BEGIN
+           SELECT RAISE(ABORT, 'forced removal failure');
+         END;`
+      );
+
+      await expect(queue.removeDlqJob(added.id)).rejects.toThrow('Internal server error');
+      expect((await queue.getDlqAsync()).map((entry) => entry.job.id)).toContain(added.id);
     } finally {
-      h.manager.removeDlqJob = originalRemove;
+      await queue.close();
+      server.stop();
+      manager.shutdown();
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 

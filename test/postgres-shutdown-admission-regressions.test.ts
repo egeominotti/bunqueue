@@ -5,6 +5,7 @@ import { PostgresQueueStore } from '../src/infrastructure/persistence/postgres';
 import {
   cleanupPostgresNamespace,
   deferred,
+  eventually,
   postgresManagerStore,
 } from './support/postgres-event-race';
 
@@ -89,29 +90,35 @@ describe('PostgreSQL shutdown admission boundaries', () => {
     'does not let an empty long poll hold shutdown open',
     async () => {
       const value = namespace('long-poll');
-      const broker = manager(value, 'long-poll-manager');
-      const waitEntered = deferred<undefined>();
-      const releaseWait = deferred<undefined>();
+      const broker = new PostgresQueueManager({
+        postgres: {
+          url: postgresUrl!,
+          namespace: value,
+          brokerId: 'long-poll-manager',
+          pollIntervalMs: 60_000,
+        },
+      });
       let shutdown: Promise<void> | null = null;
 
       try {
         await broker.waitUntilReady();
         const brokerStore = postgresManagerStore(broker);
-        brokerStore.waitForWork = async () => {
-          waitEntered.resolve(undefined);
-          await releaseWait.promise;
-        };
+        const waiters = Reflect.get(brokerStore.events, 'waiters') as Map<string, Set<unknown>>;
 
         const delivery = broker.pull('empty-long-poll', 60_000);
         void delivery.catch(() => undefined);
-        await waitEntered.promise;
+        expect(await eventually(() => (waiters.get('empty-long-poll')?.size ?? 0) === 1)).toBe(
+          true
+        );
+        const internals = broker as unknown as { operations: { active: number } };
+        expect(internals.operations.active).toBe(0);
 
+        const started = performance.now();
         shutdown = broker.shutdownPostgres();
         await expect(shutdown).resolves.toBeUndefined();
-        releaseWait.resolve(undefined);
+        expect(performance.now() - started).toBeLessThan(5_000);
         await expect(delivery).rejects.toThrow('PostgreSQL queue manager is shutting down');
       } finally {
-        releaseWait.resolve(undefined);
         await Promise.allSettled([shutdown ?? broker.shutdownPostgres()]);
       }
     },

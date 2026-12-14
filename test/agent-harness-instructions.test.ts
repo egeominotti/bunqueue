@@ -77,6 +77,8 @@ const SHARED_RULES = [
   'before the sandbox',
   'TLA+ / TLC',
   'docs/testing.md#tla-formal-verification-rules',
+  'Zero mocks (real code only)',
+  'docs/testing.md#zero-mock-testing-policy',
   'Do not create commits, push',
 ] as const;
 

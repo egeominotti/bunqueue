@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path';
 import { benchmarkMixedGroupPath } from '../bench/fix-impact/group-paths';
 import { Harness } from '../bench/fix-impact/harness';
 import { SMOKE_PROFILE, type RuntimeModules } from '../bench/fix-impact/types';
+import { QueueManager } from '../src/application/queueManager';
 
 interface BenchmarkReport {
   metadata: { profile: string };
@@ -20,46 +21,20 @@ interface BenchmarkReport {
 
 describe('fix-impact benchmark harness', () => {
   test('rejects mixed-path samples with the right counts but the wrong exact order', async () => {
-    class WrongOrderQueueManager {
-      async pushBatch(_queue: string, inputs: Array<Record<string, unknown>>): Promise<string[]> {
-        return inputs.map((_, index) => `job-${index}`);
+    class ReversedOrderQueueManager extends QueueManager {
+      override async pullBatch(
+        ...args: Parameters<QueueManager['pullBatch']>
+      ): ReturnType<QueueManager['pullBatch']> {
+        const jobs = await super.pullBatch(...args);
+        // Keep the exact plain/grouped counts from the real QueueManager, but reverse order.
+        const plain = jobs.filter((job) => job.groupId === null || job.groupId === undefined);
+        const grouped = jobs.filter((job) => job.groupId !== null && job.groupId !== undefined);
+        return [...plain.reverse(), ...grouped.reverse()];
       }
-
-      async pullBatch(): Promise<
-        Array<{
-          id: string;
-          priority: number;
-          createdAt: number;
-          data: unknown;
-          groupId?: string;
-        }>
-      > {
-        return [
-          { id: 'plain-4', priority: 0, createdAt: 4, data: { grouped: false, index: 4 } },
-          { id: 'plain-2', priority: 0, createdAt: 2, data: { grouped: false, index: 2 } },
-          { id: 'plain-0', priority: 0, createdAt: 0, data: { grouped: false, index: 0 } },
-          {
-            id: 'tenant-0-later',
-            priority: 0,
-            createdAt: 5,
-            data: { grouped: true, index: 5 },
-            groupId: 'tenant-0',
-          },
-          {
-            id: 'tenant-1-first',
-            priority: 0,
-            createdAt: 3,
-            data: { grouped: true, index: 3 },
-            groupId: 'tenant-1',
-          },
-        ];
-      }
-
-      shutdown(): void {}
     }
 
     const runtime = {
-      QueueManager: WrongOrderQueueManager,
+      QueueManager: ReversedOrderQueueManager,
     } as unknown as RuntimeModules;
     const harness = new Harness(
       runtime,

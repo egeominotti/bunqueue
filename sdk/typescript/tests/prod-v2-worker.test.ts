@@ -5,53 +5,61 @@
  */
 
 import { describe, expect, test } from 'bun:test';
-import { createServer, type Socket } from 'node:net';
-import { decodeMessagePackFrame } from '../src/msgpack-decode.js';
-import { encodeMessagePack as pack } from '../src/msgpack-encode.js';
 import { AuthError } from '../src/errors.js';
-import { FrameParser, frame } from '../src/frame.js';
-import { serializeCommand } from '../src/serialization.js';
+import { Queue } from '../src/queue.js';
 import { Worker } from '../src/worker.js';
 import { nextPollErrorBackoff } from '../src/worker-heartbeat.js';
+import { getSharedBrokerPort, startRealTcpProxy, uniqueQueue } from './real-tcp-proxy.js';
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
-type Cmd = Record<string, unknown>;
-type CallFn = (cmd: Cmd, t?: number) => Promise<Cmd>;
 
-function stubWorker(w: Worker, fn: CallFn): Cmd[] {
-  const sent: Cmd[] = [];
-  (w.connection as unknown as { call: CallFn }).call = async (c, t) => {
-    serializeCommand(c as { cmd: string }, '1');
-    sent.push(c);
-    return fn(c, t);
-  };
-  return sent;
+async function waitFor(check: () => boolean, timeoutMs = 5000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!check()) {
+    if (Date.now() >= deadline) throw new Error('waitFor timed out');
+    await sleep(10);
+  }
 }
 
 describe('Prod v2 #2: Post-startup register failure & AuthError backoff', () => {
   test('post-startup register() failures apply exponential backoff instead of 50ms storm', async () => {
-    let regCalls = 0;
-    const w = new Worker('storm-q', async () => 'ok', {
+    const brokerPort = await getSharedBrokerPort();
+    let authCalls = 0;
+    const proxy = await startRealTcpProxy({
+      upstreamPort: brokerPort,
+      onRequest: (cmd) => {
+        if (cmd === 'Auth') {
+          authCalls += 1;
+          return authCalls === 1
+            ? { reply: { ok: true } }
+            : { reply: { ok: false, error: 'invalid token' } };
+        }
+        return 'forward';
+      },
+    });
+    const w = new Worker(uniqueQueue('storm-q'), async () => 'ok', {
+      host: '127.0.0.1',
+      port: proxy.port,
+      token: 'secret-token',
       autorun: false,
       heartbeatIntervalS: 0,
       pollTimeoutMs: 0,
     });
     w.on('error', () => {});
-    stubWorker(w, async (c) => {
-      if (c.cmd === 'RegisterWorker') {
-        regCalls += 1;
-        if (regCalls === 1) return { ok: true };
-        throw new AuthError('invalid token');
-      }
-      return { ok: true, jobs: [], tokens: [] };
-    });
 
-    w.run();
-    await w.waitUntilReady();
-    (w.connection as unknown as { connectGeneration: number }).connectGeneration = 2;
-    await sleep(360);
-    await w.close(true);
-    expect(regCalls).toBeLessThanOrEqual(3);
+    try {
+      w.run();
+      await w.waitUntilReady();
+      w.connection.disconnect();
+      await waitFor(() => authCalls >= 2, 1500);
+      await sleep(360);
+      await w.close(true);
+      expect(authCalls).toBeGreaterThanOrEqual(2);
+      expect(authCalls).toBeLessThanOrEqual(3);
+    } finally {
+      await w.close(true);
+      await proxy.close();
+    }
   });
 
   test('nextPollErrorBackoff treats AuthError with escalating backoff and needsReregister', () => {
@@ -67,108 +75,129 @@ describe('Prod v2 #2: Post-startup register failure & AuthError backoff', () => 
 
 describe('Prod v2 #8: Worker close(false) idle long-poll, dead-broker unregister, self-close, run() race', () => {
   test('8a: run() is ignored once close() has started', async () => {
-    const w = new Worker('run-race', async () => 'ok', { autorun: false, heartbeatIntervalS: 0 });
-    const sent = stubWorker(w, async () => ({ ok: true, jobs: [], tokens: [] }));
-    const closing = w.close(false);
-    w.run();
-    expect(w.isRunning()).toBe(false);
-    await closing;
-    expect(sent).toHaveLength(0);
+    const brokerPort = await getSharedBrokerPort();
+    const proxy = await startRealTcpProxy({ upstreamPort: brokerPort });
+    const w = new Worker(uniqueQueue('run-race'), async () => 'ok', {
+      host: '127.0.0.1',
+      port: proxy.port,
+      autorun: false,
+      heartbeatIntervalS: 0,
+    });
+    try {
+      const closing = w.close(false);
+      w.run();
+      expect(w.isRunning()).toBe(false);
+      await closing;
+      expect(proxy.commands).toHaveLength(0);
+    } finally {
+      await w.close(true);
+      await proxy.close();
+    }
   });
 
   test('8b & 8d: close(false) aborts idle 30s long-poll promptly and skips UnregisterWorker on dead broker', async () => {
-    const sockets: Socket[] = [];
-    const seenCmds: string[] = [];
-    const srv = createServer((sock) => {
-      sockets.push(sock);
-      const p = new FrameParser();
-      sock.on('data', (chunk) => {
-        for (const payload of p.addData(chunk)) {
-          const msg = decodeMessagePackFrame(payload) as { cmd: string; reqId: string };
-          seenCmds.push(msg.cmd);
-          if (msg.cmd !== 'PULLB') sock.write(frame(pack({ ok: true, reqId: msg.reqId })));
-        }
-      });
-    });
-    await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
-    const port = (srv.address() as { port: number }).port;
+    const brokerPort = await getSharedBrokerPort();
 
+    const idleProxy = await startRealTcpProxy({
+      upstreamPort: brokerPort,
+      onRequest: (cmd) => (cmd === 'PULLB' ? 'hold' : 'forward'),
+    });
+    const wIdle = new Worker(uniqueQueue('idle-poll'), async () => 'ok', {
+      host: '127.0.0.1',
+      port: idleProxy.port,
+      pollTimeoutMs: 30_000,
+      heartbeatIntervalS: 0,
+    });
     try {
-      const wIdle = new Worker('idle-poll', async () => 'ok', {
-        host: '127.0.0.1',
-        port,
-        pollTimeoutMs: 30_000,
-        heartbeatIntervalS: 0,
-      });
       await wIdle.waitUntilReady();
-      await sleep(30);
+      await waitFor(() => idleProxy.commands.some((c) => c.cmd === 'PULLB'));
       const t0 = performance.now();
       await wIdle.close(false);
       expect(performance.now() - t0).toBeLessThan(600);
-      expect(seenCmds).toContain('UnregisterWorker');
-
-      seenCmds.length = 0;
-      const wDead = new Worker('dead-broker', async () => 'ok', {
-        host: '127.0.0.1',
-        port,
-        pollTimeoutMs: 30_000,
-        heartbeatIntervalS: 0,
-      });
-      wDead.on('error', () => {});
-      await wDead.waitUntilReady();
-      for (const s of sockets) s.destroy();
-      await sleep(30);
-      expect(wDead.connection.isConnected).toBe(false);
-      let dialCount = 0;
-      const origConnect = wDead.connection.connect.bind(wDead.connection);
-      (wDead.connection as unknown as { connect: () => Promise<void> }).connect = async () => {
-        dialCount += 1;
-        return origConnect();
-      };
-      await wDead.close(false);
-      expect(dialCount).toBe(0);
+      expect(idleProxy.commands.some((c) => c.cmd === 'UnregisterWorker')).toBe(true);
     } finally {
-      for (const s of sockets) s.destroy();
-      await new Promise<void>((r) => srv.close(() => r()));
+      await wIdle.close(true);
+      await idleProxy.close();
+    }
+
+    const deadProxy = await startRealTcpProxy({
+      upstreamPort: brokerPort,
+      onRequest: (cmd) => (cmd === 'PULLB' ? 'hold' : 'forward'),
+    });
+    let connectAttempts = 0;
+    const wDead = new Worker(uniqueQueue('dead-broker'), async () => 'ok', {
+      host: '127.0.0.1',
+      port: deadProxy.port,
+      pollTimeoutMs: 30_000,
+      heartbeatIntervalS: 0,
+      onTelemetry: (e) => {
+        if (e.type === 'connect' || (e.type === 'error' && e.operation === 'connect')) {
+          connectAttempts += 1;
+        }
+      },
+    });
+    wDead.on('error', () => {});
+    try {
+      await wDead.waitUntilReady();
+      await waitFor(() => deadProxy.commands.some((c) => c.cmd === 'PULLB'));
+      await deadProxy.close();
+      await waitFor(() => !wDead.connection.isConnected);
+      const attemptsBeforeClose = connectAttempts;
+      await wDead.close(false);
+      expect(connectAttempts).toBe(attemptsBeforeClose);
+      expect(deadProxy.commands.filter((c) => c.cmd === 'UnregisterWorker')).toHaveLength(0);
+    } finally {
+      await wDead.close(true);
+      await deadProxy.close().catch(() => {});
     }
   });
 
   test('8c: awaiting worker.close(false) inside processor (incl. concurrency=2 mutual self-close) never deadlocks', async () => {
-    let pulled = false;
-    const acked: string[] = [];
+    const brokerPort = await getSharedBrokerPort();
+    const queueName = uniqueQueue('self-close');
+    const proxy = await startRealTcpProxy({ upstreamPort: brokerPort });
+    const q = new Queue(queueName, { host: '127.0.0.1', port: brokerPort });
+
     const w = new Worker(
-      'self-close',
+      queueName,
       async (job) => {
         await w.close(false);
         return `ok:${job.id}`;
       },
-      { autorun: false, concurrency: 2, heartbeatIntervalS: 0, pollTimeoutMs: 0 }
-    );
-    stubWorker(w, async (c) => {
-      if (c.cmd === 'PULLB' && !pulled) {
-        pulled = true;
-        return {
-          ok: true,
-          jobs: [
-            { id: 's1', queue: 'self-close', data: {} },
-            { id: 's2', queue: 'self-close', data: {} },
-          ],
-          tokens: ['t1', 't2'],
-        };
+      {
+        host: '127.0.0.1',
+        port: proxy.port,
+        autorun: false,
+        concurrency: 2,
+        heartbeatIntervalS: 0,
+        pollTimeoutMs: 50,
       }
-      if (c.cmd === 'ACK') acked.push(`${c.id}=${c.result}`);
-      return c.cmd === 'PULLB' ? { ok: true, jobs: [], tokens: [] } : { ok: true };
-    });
+    );
 
-    w.run();
-    await w.waitUntilReady();
-    const closed = new Promise<void>((r) => w.once('closed', r));
-    const outcome = await Promise.race([
-      closed.then(() => 'closed'),
-      sleep(600).then(() => 'deadlocked'),
-    ]);
-    expect(outcome).toBe('closed');
-    expect(acked.sort()).toEqual(['s1=ok:s1', 's2=ok:s2']);
-    expect(w.isClosed()).toBe(true);
+    try {
+      const [j1, j2] = await q.addBulk([
+        { name: 's1', data: { i: 1 } },
+        { name: 's2', data: { i: 2 } },
+      ]);
+      w.run();
+      await w.waitUntilReady();
+      const closed = new Promise<void>((r) => w.once('closed', r));
+      const outcome = await Promise.race([
+        closed.then(() => 'closed'),
+        sleep(2000).then(() => 'deadlocked'),
+      ]);
+      expect(outcome).toBe('closed');
+      const acked = proxy.commands
+        .filter((c) => c.cmd === 'ACK')
+        .map((c) => `${c.payload.id}=${c.payload.result}`);
+      expect(acked.sort()).toEqual([`${j1.id}=ok:${j1.id}`, `${j2.id}=ok:${j2.id}`].sort());
+      expect(w.isClosed()).toBe(true);
+      expect(await q.getResult<string>(j1.id)).toBe(`ok:${j1.id}`);
+      expect(await q.getResult<string>(j2.id)).toBe(`ok:${j2.id}`);
+    } finally {
+      await w.close(true);
+      q.close();
+      await proxy.close();
+    }
   });
 });

@@ -20,6 +20,7 @@ import {
   eventually,
   postgresManagerStore,
 } from './support/postgres-event-race';
+import { createPgError, wrapRealPgWithFaultProxy } from './support/real-pg-fault-proxy';
 
 const postgresUrl = Bun.env.BUNQUEUE_TEST_POSTGRES_URL;
 const namespaces: string[] = [];
@@ -109,21 +110,31 @@ describe('PostgreSQL manager waits', () => {
     async () => {
       const manager = await openManager('refresh-retry', 60_000);
       const store = postgresManagerStore(manager);
+      const origSql = store.context.sql;
       let failures = 0;
-      store.loadQueueReadModel = async () => {
-        failures++;
-        throw new Error('injected queue refresh failure');
-      };
-      (manager as unknown as { scheduleQueueRefresh(queue: string): void }).scheduleQueueRefresh(
-        'refresh-retry'
-      );
-      expect(await eventually(() => failures === 1)).toBe(true);
+      store.context.sql = wrapRealPgWithFaultProxy(origSql, {
+        onQuery: (sqlText) => {
+          if (sqlText.includes('AS payload_bytes')) {
+            failures++;
+            return { throwError: createPgError('injected queue refresh failure', '08006') };
+          }
+          return 'forward';
+        },
+      }).sql;
+      try {
+        (manager as unknown as { scheduleQueueRefresh(queue: string): void }).scheduleQueueRefresh(
+          'refresh-retry'
+        );
+        expect(await eventually(() => failures === 1)).toBe(true);
 
-      const started = performance.now();
-      await manager.shutdownPostgres();
+        const started = performance.now();
+        await manager.shutdownPostgres();
 
-      expect(performance.now() - started).toBeLessThan(5_000);
-      expect(failures).toBe(1);
+        expect(performance.now() - started).toBeLessThan(5_000);
+        expect(failures).toBe(1);
+      } finally {
+        store.context.sql = origSql;
+      }
     },
     20_000
   );

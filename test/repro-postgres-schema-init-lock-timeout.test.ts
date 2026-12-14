@@ -10,36 +10,45 @@ import {
   initializePostgresSchema,
   schemaInitLockTimeoutMs,
 } from '../src/infrastructure/persistence/postgres/schemaInitialization';
-import type { ResolvedPostgresStorageConfig } from '../src/infrastructure/persistence/postgres/types';
 import { cleanupPostgresNamespace, eventually } from './support/postgres-event-race';
 
 const postgresUrl = Bun.env.BUNQUEUE_TEST_POSTGRES_URL;
 const SCHEMA_LOCK = postgresAdvisoryLockName('schema');
 
 function configContext(
+  sql: SQL,
   lockTimeoutMs: number | undefined,
   statementTimeoutMs: number | undefined
 ): PostgresContext {
+  const base = resolvePostgresRuntimeConfig({
+    url: postgresUrl ?? 'postgres://127.0.0.1:1/bunqueue',
+  });
   return {
-    sql: {} as SQL,
+    sql,
     config: {
-      lockTimeoutMs,
-      statementTimeoutMs,
-    } as ResolvedPostgresStorageConfig,
+      ...base,
+      lockTimeoutMs: lockTimeoutMs as number,
+      statementTimeoutMs: statementTimeoutMs as number,
+    },
   };
 }
 
-test('computes the schema-init lock_timeout floor without shrinking configured or statement-bounded values', () => {
-  expect(schemaInitLockTimeoutMs(configContext(75, 30_000))).toBe(5_000);
-  expect(schemaInitLockTimeoutMs(configContext(75, 300))).toBe(300);
-  expect(schemaInitLockTimeoutMs(configContext(75, 250.9))).toBe(250);
-  expect(schemaInitLockTimeoutMs(configContext(75, undefined))).toBe(5_000);
-  expect(schemaInitLockTimeoutMs(configContext(5_000, 30_000))).toBeNull();
-  expect(schemaInitLockTimeoutMs(configContext(6_000, 30_000))).toBeNull();
-  expect(schemaInitLockTimeoutMs(configContext(75, 50))).toBeNull();
-  expect(schemaInitLockTimeoutMs(configContext(undefined, undefined))).toBeNull();
-  expect(schemaInitLockTimeoutMs(configContext(0, 30_000))).toBeNull();
-  expect(schemaInitLockTimeoutMs(configContext(Number.NaN, 30_000))).toBeNull();
+test('computes the schema-init lock_timeout floor without shrinking configured or statement-bounded values', async () => {
+  const sql = new SQL(postgresUrl ?? 'postgres://127.0.0.1:1/bunqueue', { max: 1 });
+  try {
+    expect(schemaInitLockTimeoutMs(configContext(sql, 75, 30_000))).toBe(5_000);
+    expect(schemaInitLockTimeoutMs(configContext(sql, 75, 300))).toBe(300);
+    expect(schemaInitLockTimeoutMs(configContext(sql, 75, 250.9))).toBe(250);
+    expect(schemaInitLockTimeoutMs(configContext(sql, 75, undefined))).toBe(5_000);
+    expect(schemaInitLockTimeoutMs(configContext(sql, 5_000, 30_000))).toBeNull();
+    expect(schemaInitLockTimeoutMs(configContext(sql, 6_000, 30_000))).toBeNull();
+    expect(schemaInitLockTimeoutMs(configContext(sql, 75, 50))).toBeNull();
+    expect(schemaInitLockTimeoutMs(configContext(sql, undefined, undefined))).toBeNull();
+    expect(schemaInitLockTimeoutMs(configContext(sql, 0, 30_000))).toBeNull();
+    expect(schemaInitLockTimeoutMs(configContext(sql, Number.NaN, 30_000))).toBeNull();
+  } finally {
+    await sql.close({ timeout: 0 }).catch(() => undefined);
+  }
 });
 
 test.skipIf(!postgresUrl)(

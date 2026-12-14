@@ -51,6 +51,7 @@ network clients for other runtimes. Map:
   fix with the passing regression test (exercising the public/persistence path and
   asserting both returned results and affected counters/state).
 - **Verify findings before reporting**: never report an unverified theory as a bug, missing index, or bottleneck; confirm `file:line`, real callers, migrations, intentional security/concurrency invariants, and raw error logs first.
+- **Zero mocks (real code only)**: never mock bunqueue components (`QueueManager`, `TcpClient`, `Connection`, `Queue`, `Worker`, `Job`, `Storage`, SQLite/PG, `S3Client`) or use `mock()`/`mock.module()`; test real code ([docs/testing.md](docs/testing.md#zero-mock-testing-policy)).
 - Preserve user changes. Never run `git reset`, `git checkout`, `git clean`, or
   discard unrelated edits unless the user explicitly requests it.
 - Keep all repository content in English, including source comments, tests,

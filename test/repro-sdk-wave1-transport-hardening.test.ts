@@ -1,12 +1,14 @@
 import { afterAll, describe, expect, test } from 'bun:test';
-import { createServer, type Socket } from 'node:net';
+import { connect, createServer, type Socket } from 'node:net';
 import { createServer as createTlsServer, createSecureContext } from 'node:tls';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
+import { QueueManager } from '../src/application/queueManager';
 import { decodeMessagePack as unpack, encodeMessagePack as pack } from '../src/shared/msgpack';
 import { FrameParser } from '../src/infrastructure/server/protocol/frameParser';
+import { createTcpServer } from '../src/infrastructure/server/tcp';
 import { createConnection as nativeConnection } from '../src/client/tcp/transport';
 import { getPoolKey } from '../src/client/tcp/poolKey';
 import { Queue } from '../src/client/queue';
@@ -15,6 +17,26 @@ import { FlowProducer } from '../src/client/flow';
 import { QueueEvents } from '../src/client/events';
 import { closeAllSharedPools } from '../src/client/tcpPool';
 import { createConnection as portableConnection } from '../sdk/typescript/src/canonical-transport/transport';
+import { RealTcpFaultProxy } from './support/real-tcp-fault-proxy';
+
+/** Forward raw bytes verbatim from a TLS/mTLS/UDS listener to a real bunqueue TCP broker. */
+function pipeToBroker(client: Socket, upstreamPort: number, sockets: Set<Socket>): void {
+  sockets.add(client);
+  const upstream = connect({ host: '127.0.0.1', port: upstreamPort });
+  sockets.add(upstream);
+  const cleanup = () => {
+    sockets.delete(client);
+    sockets.delete(upstream);
+    if (!client.destroyed) client.destroy();
+    if (!upstream.destroyed) upstream.destroy();
+  };
+  client.on('error', cleanup);
+  upstream.on('error', cleanup);
+  client.on('close', cleanup);
+  upstream.on('close', cleanup);
+  client.pipe(upstream);
+  upstream.pipe(client);
+}
 
 const tempDirs: string[] = [];
 
@@ -157,16 +179,9 @@ describe('transport hardening (W1-2, W1-3)', () => {
   });
 
   test('portable transport enforces MAX_WRITE_QUEUE_BYTES before writing and destroys with an explicit Error', async () => {
-    const receivedBytes: number[] = [];
-    const sockets = new Set<Socket>();
-    const server = createServer((socket) => {
-      sockets.add(socket);
-      socket.on('close', () => sockets.delete(socket));
-      socket.on('data', (chunk) => receivedBytes.push(chunk.length));
-    });
-    server.listen(0, '127.0.0.1');
-    await once(server, 'listening');
-    const port = (server.address() as { port: number }).port;
+    const qm = new QueueManager();
+    const broker = createTcpServer(qm, { hostname: '127.0.0.1', port: 0 });
+    const proxy = new RealTcpFaultProxy({ upstreamPort: broker.server.port });
 
     let observedError: Error | undefined;
     let resolveClose!: () => void;
@@ -175,7 +190,7 @@ describe('transport hardening (W1-2, W1-3)', () => {
     });
 
     try {
-      const conn = await portableConnection({ host: '127.0.0.1', port }, 2000, {
+      const conn = await portableConnection({ host: '127.0.0.1', port: proxy.port }, 2000, {
         onData: () => {},
         onClose: () => resolveClose(),
         onError: (err) => {
@@ -188,11 +203,11 @@ describe('transport hardening (W1-2, W1-3)', () => {
       await closed;
       expect(observedError).toBeInstanceOf(Error);
       expect(observedError?.message).toMatch(/write queue|overflow|exceeds/i);
-      expect(receivedBytes.reduce((a, b) => a + b, 0)).toBe(0);
+      expect(proxy.commands.length).toBe(0);
     } finally {
-      for (const s of sockets) s.destroy();
-      server.close();
-      await once(server, 'close');
+      proxy.stop();
+      broker.stop();
+      qm.shutdown();
     }
   });
 });
@@ -207,6 +222,9 @@ describe('full TLS, SNI, mTLS, and Unix socketPath support (W1-6)', () => {
     '%s supports inline ca, caFile, rejectUnauthorized:false, untrusted rejection, and SNI servername',
     async (_name, connect) => {
       const seenSni: string[] = [];
+      const qm = new QueueManager();
+      const broker = createTcpServer(qm, { hostname: '127.0.0.1', port: 0 });
+      const sockets = new Set<Socket>();
       const server = createTlsServer(
         {
           cert: certs.serverCertPem,
@@ -222,16 +240,7 @@ describe('full TLS, SNI, mTLS, and Unix socketPath support (W1-6)', () => {
             );
           },
         },
-        (socket) => {
-          socket.on('error', () => {});
-          const parser = new FrameParser();
-          socket.on('data', (chunk) => {
-            for (const frame of parser.addData(chunk as Buffer)) {
-              const cmd = unpack<{ reqId?: string }>(frame);
-              socket.write(FrameParser.frame(pack({ ok: true, reqId: cmd.reqId })));
-            }
-          });
-        }
+        (socket) => pipeToBroker(socket, broker.server.port, sockets)
       );
       server.listen(0, '127.0.0.1');
       await once(server, 'listening');
@@ -255,6 +264,12 @@ describe('full TLS, SNI, mTLS, and Unix socketPath support (W1-6)', () => {
         }
       };
 
+      const expectBrokerPong = (res: Record<string, unknown>, reqId: string) => {
+        expect(res.ok).toBe(true);
+        expect(res.reqId).toBe(reqId);
+        expect((res.data as { pong?: boolean } | undefined)?.pong).toBe(true);
+      };
+
       try {
         // 1. Untrusted rejected by default
         await expect(
@@ -266,23 +281,23 @@ describe('full TLS, SNI, mTLS, and Unix socketPath support (W1-6)', () => {
         ).rejects.toThrow();
 
         // 2. Inline CA string + explicit SNI servername
-        expect(await pingWith({ ca: certs.caPem, servername: 'sni.example.test' })).toEqual({
-          ok: true,
-          reqId: 'p1',
-        });
+        expectBrokerPong(await pingWith({ ca: certs.caPem, servername: 'sni.example.test' }), 'p1');
         expect(seenSni).toContain('sni.example.test');
 
         // 3. Inline CA Buffer
-        expect(await pingWith({ ca: Buffer.from(certs.caPem) })).toEqual({ ok: true, reqId: 'p1' });
+        expectBrokerPong(await pingWith({ ca: Buffer.from(certs.caPem) }), 'p1');
 
         // 4. caFile
-        expect(await pingWith({ caFile: certs.caFile })).toEqual({ ok: true, reqId: 'p1' });
+        expectBrokerPong(await pingWith({ caFile: certs.caFile }), 'p1');
 
         // 5. rejectUnauthorized: false
-        expect(await pingWith({ rejectUnauthorized: false })).toEqual({ ok: true, reqId: 'p1' });
+        expectBrokerPong(await pingWith({ rejectUnauthorized: false }), 'p1');
       } finally {
+        for (const s of sockets) s.destroy();
         server.close();
         await once(server, 'close');
+        broker.stop();
+        qm.shutdown();
       }
     }
   );
@@ -291,6 +306,9 @@ describe('full TLS, SNI, mTLS, and Unix socketPath support (W1-6)', () => {
     ['native', nativeConnection],
     ['portable', portableConnection],
   ] as const)('%s supports mTLS client cert/key (inline and file)', async (_name, connect) => {
+    const qm = new QueueManager();
+    const broker = createTcpServer(qm, { hostname: '127.0.0.1', port: 0 });
+    const sockets = new Set<Socket>();
     const server = createTlsServer(
       {
         cert: certs.serverCertPem,
@@ -299,16 +317,7 @@ describe('full TLS, SNI, mTLS, and Unix socketPath support (W1-6)', () => {
         requestCert: true,
         rejectUnauthorized: true,
       },
-      (socket) => {
-        socket.on('error', () => {});
-        const parser = new FrameParser();
-        socket.on('data', (chunk) => {
-          for (const frame of parser.addData(chunk as Buffer)) {
-            const cmd = unpack<{ reqId?: string }>(frame);
-            socket.write(FrameParser.frame(pack({ ok: true, reqId: cmd.reqId })));
-          }
-        });
-      }
+      (socket) => pipeToBroker(socket, broker.server.port, sockets)
     );
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
@@ -330,14 +339,20 @@ describe('full TLS, SNI, mTLS, and Unix socketPath support (W1-6)', () => {
         });
         try {
           conn.socket.write(FrameParser.frame(pack({ cmd: 'Ping', reqId: 'mtls' })));
-          expect(await reply).toEqual({ ok: true, reqId: 'mtls' });
+          const res = await reply;
+          expect(res.ok).toBe(true);
+          expect(res.reqId).toBe('mtls');
+          expect((res.data as { pong?: boolean } | undefined)?.pong).toBe(true);
         } finally {
           conn.socket.end();
         }
       }
     } finally {
+      for (const s of sockets) s.destroy();
       server.close();
       await once(server, 'close');
+      broker.stop();
+      qm.shutdown();
     }
   });
 
@@ -347,18 +362,10 @@ describe('full TLS, SNI, mTLS, and Unix socketPath support (W1-6)', () => {
   ] as const)('%s connects over real Unix domain socketPath', async (_name, connect) => {
     const dir = makeTempDir('bq-wave1-unix-');
     const socketPath = join(dir, 'broker.sock');
+    const qm = new QueueManager();
+    const broker = createTcpServer(qm, { hostname: '127.0.0.1', port: 0 });
     const sockets = new Set<Socket>();
-    const server = createServer((socket) => {
-      sockets.add(socket);
-      socket.on('close', () => sockets.delete(socket));
-      const parser = new FrameParser();
-      socket.on('data', (chunk) => {
-        for (const frame of parser.addData(chunk as Buffer)) {
-          const cmd = unpack<{ reqId?: string }>(frame);
-          socket.write(FrameParser.frame(pack({ ok: true, reqId: cmd.reqId, transport: 'unix' })));
-        }
-      });
-    });
+    const server = createServer((socket) => pipeToBroker(socket, broker.server.port, sockets));
     server.listen(socketPath);
     await once(server, 'listening');
 
@@ -374,7 +381,10 @@ describe('full TLS, SNI, mTLS, and Unix socketPath support (W1-6)', () => {
       });
       try {
         conn.socket.write(FrameParser.frame(pack({ cmd: 'Ping', reqId: 'u1' })));
-        expect(await reply).toEqual({ ok: true, reqId: 'u1', transport: 'unix' });
+        const res = await reply;
+        expect(res.ok).toBe(true);
+        expect(res.reqId).toBe('u1');
+        expect((res.data as { pong?: boolean } | undefined)?.pong).toBe(true);
       } finally {
         conn.socket.end();
       }
@@ -382,6 +392,8 @@ describe('full TLS, SNI, mTLS, and Unix socketPath support (W1-6)', () => {
       for (const s of sockets) s.destroy();
       server.close();
       await once(server, 'close');
+      broker.stop();
+      qm.shutdown();
     }
   });
 

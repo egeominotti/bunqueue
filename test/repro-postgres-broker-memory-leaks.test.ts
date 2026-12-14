@@ -1,27 +1,23 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import { PostgresQueueManager } from '../src/application/postgresQueueManager';
-import { PostgresQueueManagerControl } from '../src/application/postgres-queue-manager/control';
-import { PostgresOperationGate } from '../src/application/postgres-queue-manager/operationGate';
-import { PostgresQueueManagerOperations } from '../src/application/postgres-queue-manager/operations';
-import { PostgresQueueManagerServices } from '../src/application/postgres-queue-manager/services';
 import { PostgresQueueSnapshot } from '../src/application/postgres-queue-manager/snapshot';
-import { WorkerManager } from '../src/application/workerManager';
+import type { WorkerManager } from '../src/application/workerManager';
 import { createDlqEntry, FailureReason } from '../src/domain/types/dlq';
 import { createJob, jobId, type JobId } from '../src/domain/types/job';
+import { PostgresQueueStore } from '../src/infrastructure/persistence/postgres';
 import {
   decodePostgresEvent,
   decodePostgresJob,
   encodePostgresValue,
   eventPayload,
 } from '../src/infrastructure/persistence/postgres/codec';
-import { PostgresEventStream } from '../src/infrastructure/persistence/postgres/events';
-import { PostgresEventCatchupCursors } from '../src/infrastructure/persistence/postgres/eventCatchupCursors';
+import type { PostgresEventCatchupCursors } from '../src/infrastructure/persistence/postgres/eventCatchupCursors';
 import type {
   PostgresJobRow,
   PostgresQueueState,
   PostgresStoredJob,
 } from '../src/infrastructure/persistence/postgres/types';
-import { cleanupPostgresNamespace } from './support/postgres-event-race';
+import { cleanupPostgresNamespace, eventually } from './support/postgres-event-race';
 
 const postgresUrl = Bun.env.BUNQUEUE_TEST_POSTGRES_URL;
 const namespaces: string[] = [];
@@ -207,173 +203,179 @@ describe('PostgreSQL broker zero-business-logic memory leak hardening (Onda 2)',
     expect(hydrated.get(hRow.job.id)?.result).toBeUndefined();
   });
 
-  test('PostgresQueueManagerServices cleans workerRegistrationSeq on client disconnect and stale sweep', () => {
-    const workerManager = new WorkerManager();
-    try {
-      const stub = Object.create(PostgresQueueManagerServices.prototype) as Record<string, unknown>;
-      stub.workerManager = workerManager;
-      stub.workerRegistrationSeq = new Map<string, number>();
-      stub.nextWorkerRegSeq = 0;
-      stub.operations = new PostgresOperationGate(8, 32);
-      stub.postgresStore = {
-        saveWorker: async () => true,
-        removeWorker: async () => true,
-        removeClientWorkers: async () => 0,
-      };
-      stub.enqueueWrite = () => undefined;
-
-      const services = stub as unknown as PostgresQueueManagerServices;
-      const w1 = services.registerWorker('w1', ['q'], 1, { clientId: 'c1' });
-      const w2 = services.registerWorker('w2', ['q'], 1, { clientId: 'c1' });
-      const w3 = services.registerWorker('w3', ['q'], 1, { clientId: 'c2' });
-      const seqMap = stub.workerRegistrationSeq as Map<string, number>;
-      expect(seqMap.size).toBe(3);
-
-      expect(services.unregisterWorkersByClientId('c1')).toBe(2);
-      expect(seqMap.has(w1.id)).toBe(false);
-      expect(seqMap.has(w2.id)).toBe(false);
-      expect(seqMap.has(w3.id)).toBe(true);
-      expect(seqMap.size).toBe(1);
-
-      // Simulate stale expiration in WorkerManager.cleanupStale().
-      const liveW3 = workerManager.get(w3.id);
-      expect(liveW3).toBeDefined();
-      liveW3!.lastSeen = 0;
-      (workerManager as unknown as { cleanupStale: () => void }).cleanupStale();
-      expect(workerManager.get(w3.id)).toBeUndefined();
-      expect(seqMap.has(w3.id)).toBe(false);
-      expect(seqMap.size).toBe(0);
-    } finally {
-      workerManager.stop();
-    }
-  });
-
-  test('PostgresQueueManagerOperations.forceReleaseClientJobs does not leak 0-lease sessions', () => {
-    const stub = Object.create(PostgresQueueManagerOperations.prototype) as Record<string, unknown>;
-    stub.operations = new PostgresOperationGate(8, 32);
-    stub.clientReleaseSessions = new Map();
-    stub.clientJobs = new Map();
-    stub.activeTokens = new Map();
-    stub.postgresSnapshot = new PostgresQueueSnapshot(10, 10, 100_000);
-    stub.enqueueWrite = () => undefined;
-    stub.unregisterClientJob = () => undefined;
-
-    const ops = stub as unknown as PostgresQueueManagerOperations;
-    for (let i = 0; i < 50; i++) {
-      expect(ops.forceReleaseClientJobs(`idle-client-${i}`)).toBe(0);
-    }
-    const sessions = stub.clientReleaseSessions as Map<string, unknown>;
-    expect(sessions.size).toBe(0);
-  });
-
-  test('PostgresQueueManagerControl.obliterate forgets active lease tokens before removing snapshot rows', () => {
-    const snapshot = new PostgresQueueSnapshot(10, 10, 100_000);
-    const activeTokens = new Map<JobId, string>();
-    const detached: JobId[] = [];
-    const stub = Object.create(PostgresQueueManagerControl.prototype) as Record<string, unknown>;
-    stub.operations = new PostgresOperationGate(8, 32);
-    stub.postgresSnapshot = snapshot;
-    stub.activeTokens = activeTokens;
-    stub.postgresStore = { obliterate: async () => undefined };
-    stub.enqueueWrite = () => undefined;
-    stub.detachClient = (id: JobId) => detached.push(id);
-    stub.forgetToken = (id: JobId) => {
-      activeTokens.delete(id);
-      detached.push(id);
-    };
-
-    const victimJob = createJob(jobId('victim-active'), 'ephemeral', { data: 1 }, 100);
-    const survivorJob = createJob(jobId('survivor-active'), 'keep-me', { data: 2 }, 100);
-    snapshot.claim({
-      job: victimJob,
-      token: 'tok-victim',
-      owner: 'w1',
-      brokerId: 'b1',
-      leaseUntil: 999_999,
-    });
-    snapshot.claim({
-      job: survivorJob,
-      token: 'tok-survivor',
-      owner: 'w1',
-      brokerId: 'b1',
-      leaseUntil: 999_999,
-    });
-    activeTokens.set(victimJob.id, 'tok-victim');
-    activeTokens.set(survivorJob.id, 'tok-survivor');
-
-    const ctrl = stub as unknown as PostgresQueueManagerControl;
-    ctrl.obliterate('ephemeral');
-
-    expect(activeTokens.has(victimJob.id)).toBe(false);
-    expect(activeTokens.has(survivorJob.id)).toBe(true);
-    expect(activeTokens.size).toBe(1);
-    expect(detached).toContain(victimJob.id);
-    expect(snapshot.get(victimJob.id)).toBeNull();
-  });
-
-  test('PostgresEventCatchupCursors and PostgresEventStream reclaim queue state on queue-obliterated safely', () => {
-    const cursors = new PostgresEventCatchupCursors();
-    cursors.reset(10);
-
-    const streamStub = Object.create(PostgresEventStream.prototype) as Record<string, unknown>;
-    streamStub.journalCursor = { commitSeq: 10, eventId: 0 };
-    streamStub.cursor = 0;
-    streamStub.queueCursors = cursors;
-    streamStub.listeners = new Set();
-    streamStub.invalidationListeners = new Set();
-
-    const applyEvent = (
-      streamStub as unknown as {
-        applyEvent: (entry: {
-          commitSeq: number;
-          event: { id: number; queue: string; type: string; jobId: JobId; occurredAt: number };
-        }) => void;
-      }
-    ).applyEvent.bind(streamStub);
-
-    for (let i = 0; i < 25; i++) {
-      const q = `ephemeral-${i}`;
-      applyEvent({
-        commitSeq: 20 + i * 2,
-        event: { id: 100 + i * 2, queue: q, type: 'pushed', jobId: jobId(`j-${i}`), occurredAt: 1 },
-      });
-      cursors.remember({
-        queue: q,
-        commitSeq: 20 + i * 2,
-        prunedCommitSeq: 19 + i * 2,
-        prunedThrough: 99 + i * 2,
-        sourceEventId: 100 + i * 2,
-        selfPrunedCommitSeq: 0,
-      });
-      applyEvent({
-        commitSeq: 21 + i * 2,
-        event: {
-          id: 101 + i * 2,
-          queue: q,
-          type: 'queue-obliterated',
-          jobId: jobId(`ob-${i}`),
-          occurredAt: 2,
+  test.skipIf(!postgresUrl)(
+    'PostgresQueueManagerServices cleans workerRegistrationSeq on client disconnect and stale sweep',
+    async () => {
+      const ns = namespace('worker-reg-seq');
+      const manager = new PostgresQueueManager({
+        postgres: {
+          url: postgresUrl!,
+          namespace: ns,
+          brokerId: 'mem-wreg',
+          pollIntervalMs: 60_000,
         },
       });
-    }
+      try {
+        await manager.waitUntilReady();
+        const workerManager = Reflect.get(manager, 'workerManager') as WorkerManager;
+        const seqMap = Reflect.get(manager, 'workerRegistrationSeq') as Map<string, number>;
 
-    const appliedMap = Reflect.get(cursors, 'appliedCommitSeqs') as Map<string, number>;
-    const watermarkMap = Reflect.get(cursors, 'handledPruneWatermarks') as Map<string, unknown>;
-    expect(appliedMap.size).toBe(0);
-    expect(watermarkMap.size).toBe(0);
+        const w1 = manager.registerWorker('w1', ['q'], 1, { clientId: 'c1' });
+        const w2 = manager.registerWorker('w2', ['q'], 1, { clientId: 'c1' });
+        const w3 = manager.registerWorker('w3', ['q'], 1, { clientId: 'c2' });
+        expect(seqMap.size).toBe(3);
 
-    // Recreating a previously obliterated queue and observing a newer prune watermark MUST still trigger refresh.
-    expect(
-      cursors.requiresRefresh({
-        queue: 'ephemeral-0',
-        commitSeq: 200,
-        prunedCommitSeq: 199,
-        prunedThrough: 500,
-        sourceEventId: 501,
-        selfPrunedCommitSeq: 0,
-      })
-    ).toBe(true);
-  });
+        expect(manager.unregisterWorkersByClientId('c1')).toBe(2);
+        expect(seqMap.has(w1.id)).toBe(false);
+        expect(seqMap.has(w2.id)).toBe(false);
+        expect(seqMap.has(w3.id)).toBe(true);
+        expect(seqMap.size).toBe(1);
+
+        // Simulate stale expiration in WorkerManager.cleanupStale().
+        const liveW3 = workerManager.get(w3.id);
+        expect(liveW3).toBeDefined();
+        liveW3!.lastSeen = 0;
+        (workerManager as unknown as { cleanupStale: () => void }).cleanupStale();
+        expect(workerManager.get(w3.id)).toBeUndefined();
+        expect(seqMap.has(w3.id)).toBe(false);
+        expect(seqMap.size).toBe(0);
+        await manager.flushPostgresWrites();
+      } finally {
+        await manager.shutdownPostgres();
+      }
+    },
+    20_000
+  );
+
+  test.skipIf(!postgresUrl)(
+    'PostgresQueueManagerOperations.forceReleaseClientJobs does not leak 0-lease sessions',
+    async () => {
+      const ns = namespace('zero-lease-release');
+      const manager = new PostgresQueueManager({
+        postgres: {
+          url: postgresUrl!,
+          namespace: ns,
+          brokerId: 'mem-zero-rel',
+          pollIntervalMs: 60_000,
+        },
+      });
+      try {
+        await manager.waitUntilReady();
+        for (let i = 0; i < 50; i++) {
+          expect(manager.forceReleaseClientJobs(`idle-client-${i}`)).toBe(0);
+        }
+        const sessions = Reflect.get(manager, 'clientReleaseSessions') as Map<string, unknown>;
+        expect(sessions.size).toBe(0);
+      } finally {
+        await manager.shutdownPostgres();
+      }
+    },
+    20_000
+  );
+
+  test.skipIf(!postgresUrl)(
+    'PostgresQueueManagerControl.obliterate forgets active lease tokens before removing snapshot rows',
+    async () => {
+      const ns = namespace('obliterate-tokens');
+      const manager = new PostgresQueueManager({
+        postgres: {
+          url: postgresUrl!,
+          namespace: ns,
+          brokerId: 'mem-oblit-tok',
+          pollIntervalMs: 60_000,
+        },
+      });
+      try {
+        await manager.waitUntilReady();
+        const snapshot = Reflect.get(manager, 'postgresSnapshot') as PostgresQueueSnapshot;
+        const activeTokens = Reflect.get(manager, 'activeTokens') as Map<JobId, string>;
+        const clientJobs = Reflect.get(manager, 'clientJobs') as Map<string, Set<JobId>>;
+
+        const victimJob = await manager.push('ephemeral', { data: 1 });
+        const survivorJob = await manager.push('keep-me', { data: 2 });
+        const victimClaim = await manager.pullWithLock('ephemeral', 'w1', 0, 30_000);
+        const survivorClaim = await manager.pullWithLock('keep-me', 'w1', 0, 30_000);
+        expect(victimClaim.job?.id).toBe(victimJob.id);
+        expect(survivorClaim.job?.id).toBe(survivorJob.id);
+        manager.registerClientJob('c-ob', victimJob.id);
+
+        manager.obliterate('ephemeral');
+
+        expect(activeTokens.has(victimJob.id)).toBe(false);
+        expect(activeTokens.has(survivorJob.id)).toBe(true);
+        expect(activeTokens.size).toBe(1);
+        expect(clientJobs.get('c-ob')?.has(victimJob.id) ?? false).toBe(false);
+        expect(snapshot.get(victimJob.id)).toBeNull();
+
+        await manager.flushPostgresWrites();
+        expect(await manager.getJobState(survivorJob.id)).toBe('active');
+      } finally {
+        await manager.shutdownPostgres();
+      }
+    },
+    20_000
+  );
+
+  test.skipIf(!postgresUrl)(
+    'PostgresEventCatchupCursors and PostgresEventStream reclaim queue state on queue-obliterated safely',
+    async () => {
+      const ns = namespace('event-cursors-oblit');
+      const store = new PostgresQueueStore({
+        url: postgresUrl!,
+        namespace: ns,
+        brokerId: 'mem-cursors',
+        maxQueueEvents: 2,
+        pollIntervalMs: 40,
+      });
+      try {
+        await store.initialize();
+        const cursors = Reflect.get(store.events, 'queueCursors') as PostgresEventCatchupCursors;
+        const appliedMap = Reflect.get(cursors, 'appliedCommitSeqs') as Map<string, number>;
+        const watermarkMap = Reflect.get(cursors, 'handledPruneWatermarks') as Map<string, unknown>;
+        const drainStream = () => (store.events as unknown as { drain(): Promise<void> }).drain();
+
+        const queues = Array.from({ length: 12 }, (_, i) => `ephemeral-${i}`);
+        for (const q of queues) {
+          // Insert 4 jobs (> maxQueueEvents=2) so PG records both events and a prune watermark for q.
+          await store.insertMany(
+            Array.from({ length: 4 }, (_, j) => createJob(jobId(`${q}-j-${j}`), q, { data: j }))
+          );
+        }
+        expect(
+          await eventually(async () => {
+            await drainStream();
+            return appliedMap.size >= queues.length && watermarkMap.size >= queues.length;
+          }, 5_000)
+        ).toBe(true);
+
+        for (const q of queues) {
+          await store.obliterate(q);
+        }
+
+        expect(
+          await eventually(async () => {
+            await drainStream();
+            return appliedMap.size === 0 && watermarkMap.size === 0;
+          }, 5_000)
+        ).toBe(true);
+
+        // Recreating a previously obliterated queue and observing a newer prune watermark MUST still trigger refresh.
+        expect(
+          cursors.requiresRefresh({
+            queue: 'ephemeral-0',
+            commitSeq: 1_000_000,
+            prunedCommitSeq: 999_999,
+            prunedThrough: 500_000,
+            sourceEventId: 500_001,
+            selfPrunedCommitSeq: 0,
+          })
+        ).toBe(true);
+      } finally {
+        await store.close();
+      }
+    },
+    30_000
+  );
 
   test.skipIf(!postgresUrl)(
     'real PostgreSQL: snapshot boot avoids double-budgeting completion results and shares dlqEntry.job',

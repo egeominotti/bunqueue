@@ -3,8 +3,9 @@ import { createServer, type Socket } from 'node:net';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
+import { QueueManager } from '../src/application/queueManager';
+import { createTcpServer } from '../src/infrastructure/server/tcp';
 import { FrameParser } from '../src/infrastructure/server/protocol';
-import { decodeMessagePack, encodeMessagePack } from '../src/shared/msgpack';
 import { TcpClient } from '../src/client/tcpClient';
 import { QueueEvents } from '../src/client/events';
 import { Queue } from '../src/client/queue';
@@ -16,44 +17,23 @@ import { WorkerCircuitBreaker } from '../src/client/bunqueue/circuitBreaker';
 import { ReadScheduler } from '../src/client/job-wait/readScheduler';
 import { createWrapperScript, cleanupWrapperScript } from '../src/client/sandboxed/wrapper';
 import { createConnection as createPortableConnection } from '../sdk/typescript/src/canonical-transport/transport';
+import { RealTcpFaultProxy, type RealTcpFaultProxyOptions } from './support/real-tcp-fault-proxy';
 
-interface FakeBroker {
-  port: number;
-  sockets: Set<Socket>;
-  sendFrame(socket: Socket, payload: Record<string, unknown>): void;
-  close(): Promise<void>;
-}
-
-async function startFakeBroker(
-  onCommand: (cmd: Record<string, unknown>, socket: Socket, connIndex: number) => void
-): Promise<FakeBroker> {
-  const sockets = new Set<Socket>();
-  let connCounter = 0;
-  const server = createServer((socket) => {
-    const connIndex = ++connCounter;
-    sockets.add(socket);
-    const parser = new FrameParser();
-    socket.on('data', (chunk: Buffer) => {
-      for (const frame of parser.addData(chunk)) {
-        const cmd = decodeMessagePack<Record<string, unknown>>(frame);
-        onCommand(cmd, socket, connIndex);
-      }
-    });
-    socket.on('close', () => sockets.delete(socket));
-    socket.on('error', () => sockets.delete(socket));
-  });
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const address = server.address();
-  const port = typeof address === 'object' && address ? address.port : 0;
+function startRealBroker(options?: Omit<RealTcpFaultProxyOptions, 'upstreamPort'>) {
+  const qm = new QueueManager();
+  const server = createTcpServer(qm, { port: 0, hostname: '127.0.0.1' });
+  const proxy = options
+    ? new RealTcpFaultProxy({ upstreamPort: server.server.port, ...options })
+    : null;
   return {
-    port,
-    sockets,
-    sendFrame(socket, payload) {
-      if (!socket.destroyed) socket.write(FrameParser.frame(encodeMessagePack(payload)));
-    },
-    async close() {
-      for (const s of sockets) s.destroy();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+    qm,
+    server,
+    proxy,
+    port: proxy ? proxy.port : server.server.port,
+    close() {
+      proxy?.stop();
+      server.stop();
+      qm.shutdown();
     },
   };
 }
@@ -70,31 +50,29 @@ async function unusedPort(): Promise<number> {
 describe('production stability regressions (canonical client + portable transport)', () => {
   test('T1: forceReconnect emits disconnected and QueueEvents re-subscribes after half-open recovery', async () => {
     let subscribeCount = 0;
-    let dropPingsOnConn1 = true;
-    const broker = await startFakeBroker((cmd, socket, connIndex) => {
-      if (cmd.cmd === 'SubscribeEvents') {
-        subscribeCount++;
-        broker.sendFrame(socket, { ok: true, reqId: cmd.reqId });
-        if (subscribeCount === 2) {
-          broker.sendFrame(socket, {
-            type: 'event',
-            event: {
-              eventType: 'completed',
-              queue: 'q-resub',
-              jobId: 'job-after-recovery',
-              timestamp: Date.now(),
-              data: { ok: true },
-            },
-          });
+    let dropPings = true;
+    let pendingSubReqId: unknown = null;
+    let resubscribeAcked = false;
+    const broker = startRealBroker({
+      onRequest: (cmd, payload) => {
+        if (cmd === 'SubscribeEvents') {
+          subscribeCount++;
+          if (subscribeCount >= 2) {
+            dropPings = false;
+            pendingSubReqId = payload.reqId;
+          }
+          return 'forward';
         }
-        return;
-      }
-      if (cmd.cmd === 'Ping') {
-        if (connIndex === 1 && dropPingsOnConn1) return; // simulate half-open blackhole
-        broker.sendFrame(socket, { ok: true, reqId: cmd.reqId, data: { pong: true } });
-        return;
-      }
-      broker.sendFrame(socket, { ok: true, reqId: cmd.reqId });
+        if (cmd === 'Ping' && dropPings) return 'hold'; // simulate half-open blackhole
+        return 'forward';
+      },
+      onResponse: (payload) => {
+        if (pendingSubReqId !== null && payload.reqId === pendingSubReqId && payload.ok === true) {
+          resubscribeAcked = true;
+          pendingSubReqId = null;
+        }
+        return 'forward';
+      },
     });
 
     const events = new QueueEvents('q-resub', {
@@ -119,37 +97,32 @@ describe('production stability regressions (canonical client + portable transpor
       await events.waitUntilReady();
       expect(subscribeCount).toBe(1);
 
+      const resubDeadline = Date.now() + 2000;
+      while (!resubscribeAcked && Date.now() < resubDeadline) {
+        await Bun.sleep(20);
+      }
+      expect(subscribeCount).toBeGreaterThanOrEqual(2);
+      expect(resubscribeAcked).toBe(true);
+
+      const job = await broker.qm.push('q-resub', { data: { ok: true } });
+      const pulled = await broker.qm.pull('q-resub');
+      expect(pulled).not.toBeNull();
+      await broker.qm.ack(pulled!.id, { ok: true });
+
       const deadline = Date.now() + 2000;
       while (received.length === 0 && Date.now() < deadline) {
         await Bun.sleep(25);
       }
-      expect(subscribeCount).toBeGreaterThanOrEqual(2);
-      expect(received).toContain('job-after-recovery');
+      expect(received).toContain(String(job.id));
     } finally {
-      dropPingsOnConn1 = false;
+      dropPings = false;
       events.close();
-      await broker.close();
+      broker.close();
     }
   });
 
   test('T2: throwing queueEvent listener does not emit malformed_frame or tear down TcpClient', async () => {
-    const broker = await startFakeBroker((cmd, socket) => {
-      if (cmd.cmd === 'SubscribeEvents') {
-        broker.sendFrame(socket, { ok: true, reqId: cmd.reqId });
-        broker.sendFrame(socket, {
-          type: 'event',
-          event: {
-            eventType: 'waiting',
-            queue: 'q-iso',
-            jobId: 'j1',
-            timestamp: Date.now(),
-          },
-        });
-        return;
-      }
-      broker.sendFrame(socket, { ok: true, reqId: cmd.reqId, data: { pong: true } });
-    });
-
+    const broker = startRealBroker();
     const client = new TcpClient({
       host: '127.0.0.1',
       port: broker.port,
@@ -157,22 +130,29 @@ describe('production stability regressions (canonical client + portable transpor
       commandTimeout: 1000,
     });
     const warnings: Array<{ type: string }> = [];
+    let listenerRan = false;
     client.on('warning', (w) => warnings.push(w as { type: string }));
     client.on('queueEvent', () => {
+      listenerRan = true;
       throw new Error('user listener boom');
     });
 
     try {
       await client.connect();
       await client.send({ cmd: 'SubscribeEvents', queue: 'q-iso' });
-      await Bun.sleep(50);
+      await broker.qm.push('q-iso', { data: { name: 'j1' } });
+      const deadline = Date.now() + 1000;
+      while (!listenerRan && Date.now() < deadline) {
+        await Bun.sleep(10);
+      }
+      expect(listenerRan).toBe(true);
       expect(client.isConnected()).toBe(true);
       expect(warnings.some((w) => w.type === 'malformed_frame')).toBe(false);
       const ping = await client.send({ cmd: 'Ping' });
       expect(ping.ok).toBe(true);
     } finally {
       client.close();
-      await broker.close();
+      broker.close();
     }
   });
 
@@ -198,9 +178,7 @@ describe('production stability regressions (canonical client + portable transpor
   });
 
   test('T4: throwing connected listener does not leave queued commands stuck', async () => {
-    const broker = await startFakeBroker((cmd, socket) => {
-      broker.sendFrame(socket, { ok: true, reqId: cmd.reqId, data: { pong: true } });
-    });
+    const broker = startRealBroker();
     const client = new TcpClient({
       host: '127.0.0.1',
       port: broker.port,
@@ -215,14 +193,12 @@ describe('production stability regressions (canonical client + portable transpor
       expect(reply.ok).toBe(true);
     } finally {
       client.close();
-      await broker.close();
+      broker.close();
     }
   });
 
   test('T5: TcpClient health totalCommands does not double-count successful commands', async () => {
-    const broker = await startFakeBroker((cmd, socket) => {
-      broker.sendFrame(socket, { ok: true, reqId: cmd.reqId, data: { pong: true } });
-    });
+    const broker = startRealBroker();
     const client = new TcpClient({
       host: '127.0.0.1',
       port: broker.port,
@@ -236,29 +212,17 @@ describe('production stability regressions (canonical client + portable transpor
       expect(client.getHealth().totalCommands).toBe(3);
     } finally {
       client.close();
-      await broker.close();
+      broker.close();
     }
   });
 
   test('T6: Worker TCP long-poll grants timeout headroom over short commandTimeout', async () => {
-    let connCount = 0;
     let pollReplies = 0;
-    const broker = await startFakeBroker((cmd, socket, connIndex) => {
-      if (connIndex > connCount) connCount = connIndex;
-      if (cmd.cmd === 'PULL' || cmd.cmd === 'PULLB') {
-        const wait = typeof cmd.timeout === 'number' ? cmd.timeout : 0;
-        setTimeout(() => {
-          pollReplies++;
-          broker.sendFrame(
-            socket,
-            cmd.cmd === 'PULL'
-              ? { ok: true, reqId: cmd.reqId, job: null, token: null }
-              : { ok: true, reqId: cmd.reqId, jobs: [], tokens: [] }
-          );
-        }, wait);
-        return;
-      }
-      broker.sendFrame(socket, { ok: true, reqId: cmd.reqId, data: { ok: true } });
+    const broker = startRealBroker({
+      onResponse: (payload) => {
+        if ('jobs' in payload || 'job' in payload) pollReplies++;
+        return 'forward';
+      },
     });
 
     const errors: Error[] = [];
@@ -283,54 +247,22 @@ describe('production stability regressions (canonical client + portable transpor
       expect(pollReplies).toBeGreaterThanOrEqual(2);
       expect(errors.filter((e) => e.message.includes('Command timeout'))).toHaveLength(0);
       // 1 worker pool socket + 1 stalled subscription socket = at most 2 connections (no reconnect storm)
-      expect(connCount).toBeLessThanOrEqual(2);
+      expect(broker.server.getConnectionCount()).toBeLessThanOrEqual(2);
+      const health = worker.getHealth();
+      expect(health).not.toBeNull();
+      expect(health!.totalErrors).toBe(0);
+      expect(health!.clients[0]?.consecutiveCommandTimeouts).toBe(0);
     } finally {
       await worker.close(true);
-      await broker.close();
+      broker.close();
     }
   });
 
   test('T7: Worker caps buffered jobs when groupLimiter blocks a hot group', async () => {
-    let pulledCount = 0;
-    let nextId = 1;
-    const broker = await startFakeBroker((cmd, socket) => {
-      if (cmd.cmd === 'PULLB' || cmd.cmd === 'PULL') {
-        const count = cmd.cmd === 'PULL' ? 1 : Number(cmd.count ?? 1);
-        const jobs: Array<Record<string, unknown>> = [];
-        const tokens: string[] = [];
-        for (let i = 0; i < count && nextId <= 300; i++) {
-          const id = String(nextId++);
-          pulledCount++;
-          jobs.push({
-            id,
-            name: 'hot-job',
-            queue: 'q-group-cap',
-            data: { tenant: 'hot' },
-            priority: 0,
-            createdAt: Date.now(),
-            runAt: Date.now(),
-            startedAt: Date.now(),
-            attempts: 0,
-            maxAttempts: 3,
-            backoff: 1000,
-            lifo: false,
-          });
-          tokens.push(`tok-${id}`);
-        }
-        if (cmd.cmd === 'PULL') {
-          broker.sendFrame(socket, {
-            ok: true,
-            reqId: cmd.reqId,
-            job: jobs[0] ?? null,
-            token: tokens[0] ?? null,
-          });
-        } else {
-          broker.sendFrame(socket, { ok: true, reqId: cmd.reqId, jobs, tokens });
-        }
-        return;
-      }
-      broker.sendFrame(socket, { ok: true, reqId: cmd.reqId, data: { ok: true } });
-    });
+    const broker = startRealBroker();
+    for (let i = 0; i < 300; i++) {
+      await broker.qm.push('q-group-cap', { data: { name: 'hot-job', tenant: 'hot' } });
+    }
 
     let releaseFirst!: () => void;
     const firstBlocked = new Promise<void>((r) => (releaseFirst = r));
@@ -353,59 +285,23 @@ describe('production stability regressions (canonical client + portable transpor
 
     try {
       await Bun.sleep(350);
+      const pulledCount = broker.qm.getQueueJobCounts('q-group-cap').active;
+      expect(pulledCount).toBeGreaterThan(0);
       // Without a cap this drains all 300 jobs in ~300ms; bounded pull-ahead must cap buffered jobs.
       expect(pulledCount).toBeLessThanOrEqual(80);
     } finally {
       releaseFirst();
       await worker.close(true);
-      await broker.close();
+      broker.close();
     }
   });
 
   test('T8: Worker without error listener does not throw unhandled error on FAIL/RegisterWorker rejections', async () => {
-    let sentJob = false;
-    const broker = await startFakeBroker((cmd, socket) => {
-      if (cmd.cmd === 'FAIL') {
-        broker.sendFrame(socket, { ok: false, reqId: cmd.reqId, error: 'transient broker error' });
-        return;
-      }
-      if ((cmd.cmd === 'PULL' || cmd.cmd === 'PULLB') && !sentJob) {
-        sentJob = true;
-        const job = {
-          id: 'fail-err-1',
-          name: 'boom',
-          queue: 'q-no-err-listener',
-          data: {},
-          priority: 0,
-          createdAt: Date.now(),
-          runAt: Date.now(),
-          startedAt: Date.now(),
-          attempts: 0,
-          maxAttempts: 3,
-          backoff: 1000,
-          lifo: false,
-        };
-        broker.sendFrame(
-          socket,
-          cmd.cmd === 'PULL'
-            ? { ok: true, reqId: cmd.reqId, job, token: 'tok-1' }
-            : { ok: true, reqId: cmd.reqId, jobs: [job], tokens: ['tok-1'] }
-        );
-        return;
-      }
-      if (cmd.cmd === 'PULL' || cmd.cmd === 'PULLB') {
-        broker.sendFrame(socket, {
-          ok: true,
-          reqId: cmd.reqId,
-          jobs: [],
-          tokens: [],
-          job: null,
-          token: null,
-        });
-        return;
-      }
-      broker.sendFrame(socket, { ok: true, reqId: cmd.reqId, data: { ok: true } });
+    const broker = startRealBroker({
+      onRequest: (cmd) =>
+        cmd === 'FAIL' ? { reply: { ok: false, error: 'transient broker error' } } : 'forward',
     });
+    await broker.qm.push('q-no-err-listener', { data: { name: 'boom' } });
 
     let uncaught: unknown = null;
     const onUncaught = (err: unknown) => {
@@ -429,40 +325,33 @@ describe('production stability regressions (canonical client + portable transpor
     );
 
     try {
+      const deadline = Date.now() + 2000;
+      while (!broker.proxy!.commands.some((c) => c.cmd === 'FAIL') && Date.now() < deadline) {
+        await Bun.sleep(15);
+      }
       await Bun.sleep(150);
+      expect(broker.proxy!.commands.some((c) => c.cmd === 'FAIL')).toBe(true);
       expect(uncaught).toBeNull();
     } finally {
       process.off('uncaughtException', onUncaught);
       await worker.close(true);
-      await broker.close();
+      broker.close();
     }
   });
 
   test('T9: Worker retries RegisterWorker after initial registration failure and reconnect', async () => {
     let registerCalls = 0;
-    const broker = await startFakeBroker((cmd, socket) => {
-      if (cmd.cmd === 'RegisterWorker') {
-        registerCalls++;
-        if (registerCalls === 1) {
-          // Drop connection before replying so RegisterWorker rejects and leaves registered=false
-          socket.destroy();
-          return;
+    const broker = startRealBroker({
+      onRequest: (cmd) => {
+        if (cmd === 'RegisterWorker') {
+          registerCalls++;
+          if (registerCalls === 1) {
+            // Drop connection before replying so RegisterWorker rejects and leaves registered=false
+            return 'drop';
+          }
         }
-        broker.sendFrame(socket, { ok: true, reqId: cmd.reqId, data: { ok: true } });
-        return;
-      }
-      if (cmd.cmd === 'PULL' || cmd.cmd === 'PULLB') {
-        broker.sendFrame(socket, {
-          ok: true,
-          reqId: cmd.reqId,
-          jobs: [],
-          tokens: [],
-          job: null,
-          token: null,
-        });
-        return;
-      }
-      broker.sendFrame(socket, { ok: true, reqId: cmd.reqId, data: { ok: true } });
+        return 'forward';
+      },
     });
 
     const worker = new Worker('q-reregister', async () => ({ ok: true }), {
@@ -482,14 +371,14 @@ describe('production stability regressions (canonical client + portable transpor
     worker.on('error', () => {});
 
     try {
-      const deadline = Date.now() + 800;
+      const deadline = Date.now() + 1500;
       while (registerCalls < 2 && Date.now() < deadline) {
         await Bun.sleep(25);
       }
       expect(registerCalls).toBeGreaterThanOrEqual(2);
     } finally {
       await worker.close(true);
-      await broker.close();
+      broker.close();
     }
   });
 
@@ -559,30 +448,41 @@ describe('production stability regressions (canonical client + portable transpor
   });
 
   test('T12: AddBatcher bounds concurrent flushes under stalled broker so maxPending protects memory', async () => {
-    let activeFlushes = 0;
-    let peakFlushes = 0;
-    const resolvers: Array<() => void> = [];
+    const broker = startRealBroker({
+      onRequest: (cmd) => (cmd === 'PUSHB' ? 'hold' : 'forward'),
+    });
+    const queue = new Queue<{ i: number }>('q-add-batcher-bound', {
+      embedded: false,
+      autoBatch: { enabled: false },
+      connection: {
+        host: '127.0.0.1',
+        port: broker.port,
+        poolSize: 1,
+        pingInterval: 0,
+        commandTimeout: 2000,
+      },
+    });
     const batcher = new AddBatcher<{ i: number }>(
       { maxSize: 2, maxDelayMs: 5, maxPending: 10 },
-      async (jobs) => {
-        activeFlushes++;
-        peakFlushes = Math.max(peakFlushes, activeFlushes);
-        await new Promise<void>((r) => resolvers.push(r));
-        activeFlushes--;
-        return jobs.map((j, idx) => ({ id: `${idx}`, name: j.name, data: j.data }) as never);
-      }
+      (jobs) => queue.addBulk(jobs)
     );
 
     const promises: Array<Promise<unknown>> = [];
-    for (let i = 0; i < 30; i++) {
-      promises.push(batcher.enqueue('j', { i }).catch((e) => e));
+    try {
+      for (let i = 0; i < 30; i++) {
+        promises.push(batcher.enqueue('j', { i }).catch((e) => e));
+      }
+      await Bun.sleep(40);
+      const inFlightPushb = broker.proxy!.commands.filter((c) => c.cmd === 'PUSHB').length;
+      // Bounded concurrent flushes must NOT spawn 15 unbounded concurrent PUSHB flushes.
+      expect(inFlightPushb).toBeGreaterThanOrEqual(1);
+      expect(inFlightPushb).toBeLessThanOrEqual(4);
+    } finally {
+      batcher.stop();
+      queue.close();
+      broker.close();
+      await Promise.all(promises);
     }
-    await Bun.sleep(20);
-    // Bounded concurrent flushes must NOT spawn 15 unbounded concurrent flushes.
-    expect(peakFlushes).toBeLessThanOrEqual(4);
-    batcher.stop();
-    while (resolvers.length > 0) resolvers.shift()?.();
-    await Promise.all(promises);
   });
 
   test('T13: SandboxedWorker createWrapperScript sanitizes colon and slash in queueName', async () => {
@@ -603,38 +503,19 @@ describe('production stability regressions (canonical client + portable transpor
   });
 
   test('T14: BatchAccumulator rejects post-destroy jobs and WorkerCircuitBreaker survives throwing onOpen', async () => {
-    const acc = new BatchAccumulator<{ n: number }, number>({
-      size: 10,
-      timeout: 500,
-      processor: async (jobs) => jobs.map((j) => j.data.n),
+    const broker = startRealBroker();
+    const queue = new Queue<{ n: number }>('q-t14-batch', {
+      embedded: false,
+      connection: { host: '127.0.0.1', port: broker.port, poolSize: 1, pingInterval: 0 },
     });
-    const proc = acc.buildProcessor();
-    acc.destroy();
-    const postDestroy = await Promise.race([
-      Promise.resolve()
-        .then(() => proc({ id: '1', name: 'x', data: { n: 1 } } as never))
-        .then(
-          () => 'resolved',
-          (err: Error) => `rejected:${err.message}`
-        ),
-      Bun.sleep(100).then(() => 'hung'),
-    ]);
-    expect(postDestroy).toMatch(/^rejected:.*destroyed/i);
+    const worker = new Worker('q-t14-cb', async () => 'ok', {
+      embedded: false,
+      heartbeatInterval: 0,
+      skipStalledCheck: true,
+      connection: { host: '127.0.0.1', port: broker.port, poolSize: 1, pingInterval: 0 },
+    });
+    worker.on('error', () => {});
 
-    let paused = false;
-    let resumed = false;
-    const fakeWorker = {
-      pause() {
-        paused = true;
-      },
-      resume() {
-        resumed = true;
-        paused = false;
-      },
-      isPaused() {
-        return paused;
-      },
-    } as never;
     const cb = new WorkerCircuitBreaker(
       {
         threshold: 1,
@@ -643,17 +524,41 @@ describe('production stability regressions (canonical client + portable transpor
           throw new Error('onOpen user hook threw');
         },
       },
-      fakeWorker
+      worker
     );
+
     try {
+      const realJob = await queue.add('x', { n: 1 }, { durable: true });
+      const acc = new BatchAccumulator<{ n: number }, number>({
+        size: 10,
+        timeout: 500,
+        processor: async (jobs) => jobs.map((j) => j.data.n),
+      });
+      const proc = acc.buildProcessor();
+      acc.destroy();
+      const postDestroy = await Promise.race([
+        Promise.resolve()
+          .then(() => proc(realJob))
+          .then(
+            () => 'resolved',
+            (err: Error) => `rejected:${err.message}`
+          ),
+        Bun.sleep(100).then(() => 'hung'),
+      ]);
+      expect(postDestroy).toMatch(/^rejected:.*destroyed/i);
+
+      expect(worker.isPaused()).toBe(false);
       expect(() => cb.onFailure()).not.toThrow();
       expect(cb.currentState).toBe('open');
-      expect(paused).toBe(true);
+      expect(worker.isPaused()).toBe(true);
       await Bun.sleep(60);
       expect(cb.currentState).toBe('half-open');
-      expect(resumed).toBe(true);
+      expect(worker.isPaused()).toBe(false);
     } finally {
       cb.destroy();
+      await worker.close(true);
+      queue.close();
+      broker.close();
     }
   });
 
@@ -675,27 +580,26 @@ describe('production stability regressions (canonical client + portable transpor
 
   test('T16: TcpEventSubscription retries transient SubscribeEvents failure on an open connection', async () => {
     let attempts = 0;
-    const broker = await startFakeBroker((cmd, socket) => {
-      if (cmd.cmd === 'SubscribeEvents') {
-        attempts++;
-        if (attempts === 1) {
-          broker.sendFrame(socket, { ok: false, reqId: cmd.reqId, error: 'Rate limit exceeded' });
-          return;
+    let secondReqId: unknown = null;
+    let subAcked = false;
+    const broker = startRealBroker({
+      onRequest: (cmd, payload) => {
+        if (cmd === 'SubscribeEvents') {
+          attempts++;
+          if (attempts === 1) {
+            return { reply: { ok: false, error: 'Rate limit exceeded' } };
+          }
+          secondReqId = payload.reqId;
         }
-        broker.sendFrame(socket, { ok: true, reqId: cmd.reqId });
-        broker.sendFrame(socket, {
-          type: 'event',
-          event: {
-            eventType: 'completed',
-            queue: 'q-sub-retry',
-            jobId: 'j-recovered',
-            timestamp: Date.now(),
-            data: {},
-          },
-        });
-        return;
-      }
-      broker.sendFrame(socket, { ok: true, reqId: cmd.reqId, data: { pong: true } });
+        return 'forward';
+      },
+      onResponse: (payload) => {
+        if (secondReqId !== null && payload.reqId === secondReqId && payload.ok === true) {
+          subAcked = true;
+          secondReqId = null;
+        }
+        return 'forward';
+      },
     });
 
     const events = new QueueEvents('q-sub-retry', {
@@ -707,32 +611,43 @@ describe('production stability regressions (canonical client + portable transpor
     events.on('completed', ({ jobId }) => received.push(jobId));
 
     try {
+      const ackDeadline = Date.now() + 2000;
+      while (!subAcked && Date.now() < ackDeadline) {
+        await Bun.sleep(20);
+      }
+      expect(attempts).toBeGreaterThanOrEqual(2);
+      expect(subAcked).toBe(true);
+
+      const job = await broker.qm.push('q-sub-retry', { data: {} });
+      const pulled = await broker.qm.pull('q-sub-retry');
+      expect(pulled).not.toBeNull();
+      await broker.qm.ack(pulled!.id, {});
+
       const deadline = Date.now() + 2000;
       while (received.length === 0 && Date.now() < deadline) {
         await Bun.sleep(25);
       }
-      expect(attempts).toBeGreaterThanOrEqual(2);
-      expect(received).toContain('j-recovered');
+      expect(received).toContain(String(job.id));
     } finally {
       events.close();
-      await broker.close();
+      broker.close();
     }
   });
 
   test('T17: portable transport destroys socket immediately on pending TLS/connect error (no socket leak)', async () => {
-    let serverSocketClosed = false;
-    const serverSockets = new Set<Socket>();
-    const server = createServer((socket) => {
-      serverSockets.add(socket);
+    let peerSocketClosed = false;
+    const peerSockets = new Set<Socket>();
+    const nonTlsPeer = createServer((socket) => {
+      peerSockets.add(socket);
       socket.resume();
       socket.on('close', () => {
-        serverSocketClosed = true;
-        serverSockets.delete(socket);
+        peerSocketClosed = true;
+        peerSockets.delete(socket);
       });
       socket.write('NOT_TLS_DATA');
     });
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-    const addr = server.address();
+    await new Promise<void>((resolve) => nonTlsPeer.listen(0, '127.0.0.1', resolve));
+    const addr = nonTlsPeer.address();
     const port = typeof addr === 'object' && addr ? addr.port : 0;
 
     try {
@@ -748,29 +663,18 @@ describe('production stability regressions (canonical client + portable transpor
         )
       ).rejects.toThrow();
       const deadline = Date.now() + 500;
-      while (!serverSocketClosed && Date.now() < deadline) {
+      while (!peerSocketClosed && Date.now() < deadline) {
         await Bun.sleep(10);
       }
-      expect(serverSocketClosed).toBe(true);
+      expect(peerSocketClosed).toBe(true);
     } finally {
-      for (const s of serverSockets) s.destroy();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      for (const s of peerSockets) s.destroy();
+      await new Promise<void>((resolve) => nonTlsPeer.close(() => resolve()));
     }
   });
 
   test('T18: mutating returned job.opts does not corrupt Queue defaultJobOptions or reused caller opts', async () => {
-    const broker = await startFakeBroker((cmd, socket) => {
-      if (cmd.cmd === 'PUSH') {
-        broker.sendFrame(socket, { ok: true, id: `j-${cmd.reqId}`, reqId: cmd.reqId });
-      } else if (cmd.cmd === 'PUSHB') {
-        const jobs = (cmd.jobs as unknown[]) ?? [];
-        broker.sendFrame(socket, {
-          ok: true,
-          ids: jobs.map((_, i) => `jb-${cmd.reqId}-${i}`),
-          reqId: cmd.reqId,
-        });
-      }
-    });
+    const broker = startRealBroker();
     const defaults = { attempts: 3 };
     const queue = new Queue('q-opts-isolation', {
       embedded: false,
@@ -799,14 +703,12 @@ describe('production stability regressions (canonical client + portable transpor
     } finally {
       await queue.disconnect();
       await queueNoDefaults.disconnect();
-      await broker.close();
+      broker.close();
     }
   });
 
   test('T19: concurrent TcpClient.connect() calls both resolve when a connected listener throws', async () => {
-    const broker = await startFakeBroker((cmd, socket) => {
-      broker.sendFrame(socket, { ok: true, reqId: cmd.reqId });
-    });
+    const broker = startRealBroker();
     const client = new TcpClient({
       host: '127.0.0.1',
       port: broker.port,
@@ -838,17 +740,20 @@ describe('production stability regressions (canonical client + portable transpor
       expect(siblingFired).toBe(true);
     } finally {
       client.close();
-      await broker.close();
+      broker.close();
     }
   });
 
   test('T20: throwing disconnected and health listeners do not halt reconnect or double-count ping failures', async () => {
-    let accepted = 0;
-    const broker = await startFakeBroker((cmd, socket, connIndex) => {
-      accepted = Math.max(accepted, connIndex);
-      if (cmd.cmd === 'Ping' && connIndex >= 2) {
-        broker.sendFrame(socket, { ok: true, data: { pong: true }, reqId: cmd.reqId });
-      }
+    let pingCount = 0;
+    const broker = startRealBroker({
+      onRequest: (cmd) => {
+        if (cmd === 'Ping') {
+          pingCount++;
+          if (pingCount <= 2) return 'hold';
+        }
+        return 'forward';
+      },
     });
     const client = new TcpClient({
       host: '127.0.0.1',
@@ -860,6 +765,10 @@ describe('production stability regressions (canonical client + portable transpor
       reconnectDelay: 25,
       maxReconnectDelay: 50,
     });
+    let connectCount = 0;
+    client.on('connected', () => {
+      connectCount++;
+    });
     client.on('disconnected', () => {
       throw new Error('disconnected listener boom');
     });
@@ -868,24 +777,25 @@ describe('production stability regressions (canonical client + portable transpor
     });
     try {
       await client.connect();
+      expect(connectCount).toBe(1);
       // First ping failure must increment consecutivePingFailures exactly once (not twice!)
       const firstOk = await client.ping();
       expect(firstOk).toBe(false);
-      expect(accepted).toBe(1);
+      expect(connectCount).toBe(1);
       expect(client.getHealth().consecutivePingFailures).toBe(1);
       // Second ping failure triggers forceReconnect even though health + disconnected listeners throw
       const secondOk = await client.ping();
       expect(secondOk).toBe(false);
       const deadline = Date.now() + 1500;
-      while (!client.isConnected() && Date.now() < deadline) {
+      while ((!client.isConnected() || connectCount < 2) && Date.now() < deadline) {
         await Bun.sleep(20);
       }
       expect(client.isConnected()).toBe(true);
       expect(await client.ping()).toBe(true);
-      expect(accepted).toBeGreaterThanOrEqual(2);
+      expect(connectCount).toBeGreaterThanOrEqual(2);
     } finally {
       client.close();
-      await broker.close();
+      broker.close();
     }
   });
 

@@ -1,7 +1,9 @@
 import { describe, expect, test } from 'bun:test';
 import { offlineDriver } from '../scripts/mcp-eval/offline-driver';
 import { openTaskHarness } from '../scripts/mcp-eval/task-harness';
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { peekSharedManager } from '../src/client/manager';
 
 import * as evaluation from '../scripts/mcp-eval/task-eval';
@@ -26,15 +28,42 @@ test('aggregation fails when a task fails or no tasks were evaluated', () => {
   expect(evaluation.aggregateTaskResults([])).toMatchObject({ passed: false, exitCode: 1 });
 });
 
-test('cleanup releases the fixture database even when backend shutdown throws', async () => {
+test('cleanup releases the fixture database on normal close and failed startup', async () => {
   const harness = await openTaskHarness('embedded');
-  const shutdown = harness.backend.shutdown.bind(harness.backend);
-  harness.backend.shutdown = () => {
-    shutdown();
-    throw new Error('cleanup interrupted');
-  };
-  await expect(harness.close()).rejects.toThrow('cleanup');
+  expect(existsSync(harness.dir)).toBe(true);
+  expect(peekSharedManager()).not.toBeNull();
+  await expect(openTaskHarness('embedded')).rejects.toThrow(
+    'Task evaluation requires no active embedded manager'
+  );
+  await harness.close();
   expect(existsSync(harness.dir)).toBe(false);
+  expect(peekSharedManager()).toBeNull();
+  // Repeated close is idempotent.
+  await harness.close();
+  expect(peekSharedManager()).toBeNull();
+
+  // Mid-open failure after acquiring the shared manager must still run cleanup.
+  const beforeDirs = new Set(
+    readdirSync(tmpdir()).filter((entry) => entry.startsWith('bunqueue-task-eval-'))
+  );
+  const missingDb = join(tmpdir(), `bunqueue-missing-wf-${crypto.randomUUID()}.db`);
+  await expect(
+    openTaskHarness('embedded', { BUNQUEUE_MCP_WORKFLOW_DB: missingDb })
+  ).rejects.toThrow(/does not exist/);
+  expect(peekSharedManager()).toBeNull();
+  const leakedDirs = readdirSync(tmpdir()).filter(
+    (entry) => entry.startsWith('bunqueue-task-eval-') && !beforeDirs.has(entry)
+  );
+  expect(leakedDirs).toEqual([]);
+
+  // A subsequent embedded harness opens and closes cleanly.
+  const reopened = await openTaskHarness('embedded');
+  try {
+    expect(existsSync(reopened.dir)).toBe(true);
+  } finally {
+    await reopened.close();
+  }
+  expect(existsSync(reopened.dir)).toBe(false);
   expect(peekSharedManager()).toBeNull();
 });
 

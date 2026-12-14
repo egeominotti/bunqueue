@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from 'bun:test';
-import { SQL, type TransactionSQL } from 'bun';
+import { SQL } from 'bun';
 import { createJob, generateJobId, jobId, type Job } from '../src/domain/types/job';
 import { PostgresQueueManager } from '../src/application/postgresQueueManager';
 import { admitPostgresJob } from '../src/infrastructure/persistence/postgres/admission';
@@ -8,11 +8,13 @@ import { decodePostgresValue } from '../src/infrastructure/persistence/postgres/
 import type { PostgresContext } from '../src/infrastructure/persistence/postgres/context';
 import { lockPostgresDependencyCompletions } from '../src/infrastructure/persistence/postgres/dependencyPromotion';
 import { completePostgresJob } from '../src/infrastructure/persistence/postgres/outcomes';
+import { resolvePostgresRuntimeConfig } from '../src/infrastructure/persistence/postgres/runtimeConfig';
 import {
   cleanupPostgresNamespace,
   eventually as eventuallyCondition,
   postgresRaceContext,
 } from './support/postgres-event-race';
+import { wrapRealPgWithFaultProxy } from './support/real-pg-fault-proxy';
 
 const postgresUrl = Bun.env.BUNQUEUE_TEST_POSTGRES_URL;
 const namespaces: string[] = [];
@@ -172,32 +174,80 @@ afterAll(async () => {
 });
 
 describe('PostgreSQL dependency promotion', () => {
-  test('plans a multi-dependency advisory lock as one ordered query', async () => {
-    let queryCount = 0;
-    let plannedIds: unknown[] = [];
-    const tx = Object.assign(
-      async (_strings: TemplateStringsArray, ..._values: unknown[]) => {
-        queryCount++;
-        return [];
-      },
-      {
-        array(values: readonly unknown[]) {
-          plannedIds = [...values];
-          return values;
-        },
-      }
-    ) as unknown as TransactionSQL;
-    const context = { config: { namespace: 'lock-plan' } } as unknown as PostgresContext;
+  test.skipIf(!postgresUrl)(
+    'plans a multi-dependency advisory lock as one ordered query',
+    async () => {
+      const namespace = `lock-plan-${Date.now()}-${crypto.randomUUID()}`;
+      const realSql = new SQL(postgresUrl!, { max: 1 });
+      const probeSql = new SQL(postgresUrl!, { max: 1 });
+      const { sql, queries } = wrapRealPgWithFaultProxy(realSql);
+      const context: PostgresContext = {
+        sql,
+        config: resolvePostgresRuntimeConfig({
+          url: postgresUrl!,
+          namespace,
+          brokerId: `lock-plan-${crypto.randomUUID().slice(0, 8)}`,
+          poolSize: 1,
+        }),
+      };
+      const expectedNames = [
+        postgresAdvisoryLockName('dependency-completion', namespace, 'a'),
+        postgresAdvisoryLockName('dependency-completion', namespace, 'z'),
+      ];
 
-    await lockPostgresDependencyCompletions(tx, context, []);
-    expect(queryCount).toBe(0);
-    await lockPostgresDependencyCompletions(tx, context, [jobId('z'), jobId('a'), jobId('z')]);
-    expect(queryCount).toBe(1);
-    expect(plannedIds).toEqual([
-      postgresAdvisoryLockName('dependency-completion', 'lock-plan', 'a'),
-      postgresAdvisoryLockName('dependency-completion', 'lock-plan', 'z'),
-    ]);
-  });
+      try {
+        await sql.begin(async (tx) => {
+          queries.length = 0;
+          await lockPostgresDependencyCompletions(tx, context, []);
+          expect(queries).toHaveLength(0);
+
+          await lockPostgresDependencyCompletions(tx, context, [
+            jobId('z'),
+            jobId('a'),
+            jobId('z'),
+          ]);
+          expect(queries).toHaveLength(1);
+          expect(queries[0]).toContain('ORDER BY lock_key');
+          expect(queries[0]).toContain('pg_advisory_xact_lock');
+
+          const expectedKeys = await tx<Array<{ lock_key: string }>>`
+            SELECT hashtextextended(name, 0)::text AS lock_key
+            FROM unnest(${tx.array(expectedNames, 'TEXT')}) AS t(name)
+            ORDER BY hashtextextended(name, 0)
+          `;
+          const heldKeys = await tx<Array<{ lock_key: string }>>`
+            SELECT ((classid::bigint << 32) | (objid::bigint & 4294967295))::text AS lock_key
+            FROM pg_locks
+            WHERE pid = pg_backend_pid() AND locktype = 'advisory' AND objsubid = 1 AND granted = true
+            ORDER BY ((classid::bigint << 32) | (objid::bigint & 4294967295))
+          `;
+          expect(heldKeys.map((row) => row.lock_key)).toEqual(
+            expectedKeys.map((row) => row.lock_key)
+          );
+
+          // A second PostgreSQL session observes both exact advisory locks held concurrently.
+          await probeSql.begin(async (probeTx) => {
+            const [probeRow] = await probeTx<Array<{ any_acquired: boolean }>>`
+              SELECT BOOL_OR(pg_try_advisory_xact_lock(hashtextextended(name, 0))) AS any_acquired
+              FROM unnest(${probeTx.array(expectedNames, 'TEXT')}) AS t(name)
+            `;
+            expect(probeRow.any_acquired).toBe(false);
+          });
+        });
+
+        // Once the transaction commits, both advisory xact locks are released in PostgreSQL.
+        await probeSql.begin(async (probeTx) => {
+          const [probeRow] = await probeTx<Array<{ all_acquired: boolean }>>`
+            SELECT BOOL_AND(pg_try_advisory_xact_lock(hashtextextended(name, 0))) AS all_acquired
+            FROM unnest(${probeTx.array(expectedNames, 'TEXT')}) AS t(name)
+          `;
+          expect(probeRow.all_acquired).toBe(true);
+        });
+      } finally {
+        await Promise.allSettled([realSql.close({ timeout: 5 }), probeSql.close({ timeout: 5 })]);
+      }
+    }
+  );
 
   test.skipIf(!postgresUrl)(
     'commits parent payload, timeline, event and removeOnComplete evidence atomically',

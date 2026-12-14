@@ -36,16 +36,35 @@
  */
 
 import { afterEach, describe, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { shutdownManager } from '../src/client/manager';
 import { Engine, Workflow } from '../src/client/workflow';
 import { abandonCompensation, runCompensation } from '../src/client/workflow/compensator';
+import { WorkflowStore } from '../src/client/workflow/store';
 import type { Execution } from '../src/client/workflow/types';
 import { waitForWorkflowState } from './workflowTestUtils';
 
 let engine: Engine | undefined;
+const stores: WorkflowStore[] = [];
+const tempDirs: string[] = [];
+
 afterEach(async () => {
   await engine?.close(true).catch(() => {});
   engine = undefined;
+  while (stores.length > 0) stores.pop()?.close();
+  shutdownManager();
+  while (tempDirs.length > 0) rmSync(tempDirs.pop()!, { recursive: true, force: true });
 });
+
+function createTempStore(prefix: string): WorkflowStore {
+  const dir = mkdtempSync(join(tmpdir(), `bq-wf-child-park-${prefix}-`));
+  tempDirs.push(dir);
+  const store = new WorkflowStore(join(dir, 'wf.db'));
+  stores.push(store);
+  return store;
+}
 
 /** Wait for any of several terminal-ish states, so a wrong one is reported rather than timing out. */
 async function settleAny(e: Engine, id: string, want: string[], ms = 20_000): Promise<string> {
@@ -254,10 +273,9 @@ describe('a live child is never rolled back under its own feet', () => {
       createdAt: 0,
       updatedAt: 0,
     };
-    const store = {
-      update() {},
-      get: (id: string) => (id === 'child-1' ? child : parent),
-    } as never;
+    const store = createTempStore('live-child');
+    store.save(child);
+    store.save(parent);
 
     await runCompensation(
       parent,
@@ -271,9 +289,12 @@ describe('a live child is never rolled back under its own feet', () => {
     ).catch(() => {});
 
     expect(released, 'a live child was rolled back while it was still running').toEqual([]);
-    expect(child.state, 'and its own state must not have been rewritten').toBe('running');
+    expect(store.get(child.id)?.state, 'and its own state must not have been rewritten').toBe(
+      'running'
+    );
     // The parent still refuses to claim a clean rollback: it parks for an operator.
     expect(parent.rollbackStatus).toBe('stuck');
+    expect(store.get(parent.id)?.rollbackStatus).toBe('stuck');
     expect(parent.steps['sub:live-child']?.compensation?.status).toBe('compensation-failed');
     expect(parent.steps['sub:live-child']?.compensation?.error ?? '').toContain('running');
   });
@@ -310,10 +331,9 @@ describe('a live child is never rolled back under its own feet', () => {
       createdAt: 0,
       updatedAt: 0,
     };
-    const store = {
-      update() {},
-      get: (id: string) => (id === 'child-2' ? child : parent),
-    } as never;
+    const store = createTempStore('done-child');
+    store.save(child);
+    store.save(parent);
 
     await runCompensation(
       parent,
@@ -328,6 +348,7 @@ describe('a live child is never rolled back under its own feet', () => {
 
     expect(released).toEqual(['reserve']);
     expect(parent.rollbackStatus).toBe('completed');
+    expect(store.get(parent.id)?.rollbackStatus).toBe('completed');
   });
 });
 
@@ -379,10 +400,9 @@ describe('the operator exits the guide names actually work', () => {
       createdAt: 0,
       updatedAt: 0,
     };
-    const store = {
-      update() {},
-      get: (id: string) => (id === 'exit-c1' ? child : parent),
-    } as never;
+    const store = createTempStore('parked-exit');
+    store.save(child);
+    store.save(parent);
     const registry = new Map<string, Workflow>([
       ['exit-parent', parentWf],
       ['exit-child', childWf],
@@ -403,6 +423,7 @@ describe('the operator exits the guide names actually work', () => {
 
     // The child finishes on its own, and the operator resumes.
     live.child.state = 'failed';
+    live.store.update(live.child);
     await runCompensation(live.parent, live.parentWf, live.store, null, live.registry, {
       retryFailed: true,
     });
@@ -412,6 +433,7 @@ describe('the operator exits the guide names actually work', () => {
       'parent-prep',
     ]);
     expect(live.parent.rollbackStatus).toBe('completed');
+    expect(live.store.get(live.parent.id)?.rollbackStatus).toBe('completed');
   });
 
   test('abandoning the parent is the exit for a child that never stops', async () => {
@@ -426,6 +448,7 @@ describe('the operator exits the guide names actually work', () => {
     expect(live.released, 'abandoning must not run anything').toEqual([]);
     expect(live.parent.state, 'the run becomes terminal').toBe('failed');
     expect(live.parent.rollbackStatus).toBe('stuck');
+    expect(live.store.get(live.parent.id)?.state).toBe('failed');
     // Nothing is left owed: the blocked record keeps its real reason, the one behind it
     // is recorded skipped.
     expect(live.parent.steps['sub:exit-child']?.compensation?.status).toBe('compensation-failed');

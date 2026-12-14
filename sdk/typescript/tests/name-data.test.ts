@@ -1,60 +1,69 @@
 import { describe, expect, test } from 'bun:test';
-import type { Connection } from '../src/connection.js';
+import { Connection } from '../src/connection.js';
 import { Job } from '../src/job.js';
 import { Queue } from '../src/queue.js';
-
-class RecordingConnection {
-  readonly commands: Array<Record<string, unknown>> = [];
-
-  async call(command: Record<string, unknown>): Promise<Record<string, unknown>> {
-    this.commands.push(command);
-    return command.cmd === 'PUSHB'
-      ? { ok: true, ids: ['bulk-a', 'bulk-b'] }
-      : { ok: true, id: 'single' };
-  }
-}
+import type { PulledJobsResponse } from '../src/responses.js';
+import { getSharedBrokerPort, startRealTcpProxy, uniqueQueue } from './real-tcp-proxy.js';
 
 describe('name and data wire separation', () => {
   test('PUSH and producer stubs keep an object data.name as user data', async () => {
-    const connection = new RecordingConnection();
-    const queue = new Queue('named', { connection: connection as unknown as Connection });
+    const brokerPort = await getSharedBrokerPort();
+    const proxy = await startRealTcpProxy({ upstreamPort: brokerPort });
+    const connection = new Connection({ host: '127.0.0.1', port: proxy.port });
+    const queueName = uniqueQueue('named');
+    const queue = new Queue(queueName, { connection });
     const data = { name: 'customer-visible', to: 'a@b.c' };
 
-    const job = await queue.add('send-email', data);
+    try {
+      const job = await queue.add('send-email', data);
 
-    expect(connection.commands[0]).toEqual({
-      cmd: 'PUSH',
-      queue: 'named',
-      name: 'send-email',
-      data,
-    });
-    expect(job.name).toBe('send-email');
-    expect(job.data).toEqual(data);
+      expect(proxy.commands[0]?.payload).toMatchObject({
+        cmd: 'PUSH',
+        queue: queueName,
+        name: 'send-email',
+        data,
+      });
+      expect(job.name).toBe('send-email');
+      expect(job.data).toEqual(data);
+
+      const fetched = await queue.getJob(job.id);
+      expect(fetched?.name).toBe('send-email');
+      expect(fetched?.data).toEqual(data);
+    } finally {
+      connection.close();
+      await proxy.close();
+    }
   });
 
   test('PUSHB preserves names and primitive payloads without wrapping', async () => {
-    const connection = new RecordingConnection();
-    const queue = new Queue<unknown>('named-bulk', {
-      connection: connection as unknown as Connection,
-    });
+    const brokerPort = await getSharedBrokerPort();
+    const proxy = await startRealTcpProxy({ upstreamPort: brokerPort });
+    const connection = new Connection({ host: '127.0.0.1', port: proxy.port });
+    const queueName = uniqueQueue('named-bulk');
+    const queue = new Queue<unknown>(queueName, { connection });
 
-    const jobs = await queue.addBulk([
-      { name: 'object-job', data: { name: 'user-name', value: 1 } },
-      { name: 'scalar-job', data: 42 },
-    ]);
-
-    expect(connection.commands[0]).toEqual({
-      cmd: 'PUSHB',
-      queue: 'named-bulk',
-      jobs: [
+    try {
+      const jobs = await queue.addBulk([
         { name: 'object-job', data: { name: 'user-name', value: 1 } },
         { name: 'scalar-job', data: 42 },
-      ],
-    });
-    expect(jobs.map((job) => [job.name, job.data])).toEqual([
-      ['object-job', { name: 'user-name', value: 1 }],
-      ['scalar-job', 42],
-    ]);
+      ]);
+
+      expect(proxy.commands[0]?.payload).toMatchObject({
+        cmd: 'PUSHB',
+        queue: queueName,
+        jobs: [
+          { name: 'object-job', data: { name: 'user-name', value: 1 } },
+          { name: 'scalar-job', data: 42 },
+        ],
+      });
+      expect(jobs.map((job) => [job.name, job.data])).toEqual([
+        ['object-job', { name: 'user-name', value: 1 }],
+        ['scalar-job', 42],
+      ]);
+    } finally {
+      connection.close();
+      await proxy.close();
+    }
   });
 
   test('Job prefers top-level name and only unwraps a legacy data envelope', () => {
@@ -68,23 +77,53 @@ describe('name and data wire separation', () => {
   });
 
   test('worker-owned Job mutations forward the delivery token', async () => {
-    const connection = new RecordingConnection();
-    const job = new Job(
-      { id: 'leased-job', queue: 'leased' },
-      connection as unknown as Connection,
-      'lease-token'
-    );
+    const brokerPort = await getSharedBrokerPort();
+    const proxy = await startRealTcpProxy({ upstreamPort: brokerPort });
+    const queueName = uniqueQueue('leased');
+    const setupQueue = new Queue(queueName, { host: '127.0.0.1', port: brokerPort });
+    const pullConn = new Connection({ host: '127.0.0.1', port: brokerPort });
+    const mutationConn = new Connection({ host: '127.0.0.1', port: proxy.port });
 
-    await job.retry();
-    await job.changeDelay(30_000);
-    await job.moveToDelayed(60_000);
-    await job.discard();
+    try {
+      await setupQueue.addBulk([
+        { name: 'm1', data: { i: 1 } },
+        { name: 'm2', data: { i: 2 } },
+        { name: 'm3', data: { i: 3 } },
+        { name: 'm4', data: { i: 4 } },
+      ]);
+      const pulled = await pullConn.call<PulledJobsResponse>({
+        cmd: 'PULLB',
+        queue: queueName,
+        count: 4,
+        owner: 'leased-owner',
+        timeout: 2000,
+      });
+      const rawJobs = pulled.jobs ?? [];
+      const tokens = pulled.tokens ?? [];
+      expect(rawJobs).toHaveLength(4);
 
-    expect(connection.commands).toEqual([
-      { cmd: 'MoveToWait', id: 'leased-job', token: 'lease-token' },
-      { cmd: 'ChangeDelay', id: 'leased-job', delay: 30_000, token: 'lease-token' },
-      { cmd: 'MoveToDelayed', id: 'leased-job', delay: 60_000, token: 'lease-token' },
-      { cmd: 'Discard', id: 'leased-job', token: 'lease-token' },
-    ]);
+      const [j1, j2, j3, j4] = rawJobs.map((raw, i) => new Job(raw, mutationConn, tokens[i]));
+
+      await j1.retry();
+      await j2.changeDelay(30_000);
+      await j3.moveToDelayed(60_000);
+      await j4.discard();
+
+      expect(proxy.commands.map((c) => c.payload)).toMatchObject([
+        { cmd: 'MoveToWait', id: j1.id, token: j1.token },
+        { cmd: 'ChangeDelay', id: j2.id, delay: 30_000, token: j2.token },
+        { cmd: 'MoveToDelayed', id: j3.id, delay: 60_000, token: j3.token },
+        { cmd: 'Discard', id: j4.id, token: j4.token },
+      ]);
+      expect(await setupQueue.getJobState(j1.id)).toBe('waiting');
+      expect(await setupQueue.getJobState(j2.id)).toBe('delayed');
+      expect(await setupQueue.getJobState(j3.id)).toBe('delayed');
+      expect(await setupQueue.getJobState(j4.id)).toBe('failed');
+    } finally {
+      mutationConn.close();
+      pullConn.close();
+      setupQueue.close();
+      await proxy.close();
+    }
   });
 });

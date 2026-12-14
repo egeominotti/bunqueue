@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Testing
+
+- **Zero-mock Python SDK test suite (`sdk/python/tests/real_tcp_proxy.py`):** Deleted `tests/worker_fakes.py` and eliminated all `ScriptedConnection`, `FakeSock`, fake `Queue`/`Worker` stubs, inline scripted MsgPack/TLS servers, and `monkeypatch` usages across `42` Python SDK test files, running all `pytest` and `run_e2e.py` tests against real spawned `bunqueue` brokers (including real TLS and auth brokers), real OS `socketpair()`/`F_DUPFD` sockets, and transparent `RealTcpProxy` wire fault injection.
+
 ### Added
 
 - BullMQ-compatible custom `backoff_strategy` / `settings={"backoff_strategy": ...}` (and camelCase `backoffStrategy`) on `Worker` and `Bunqueue` Simple Mode, custom `backoff.type` and `backoff.jitter` (`[0, 1]`) validation and forwarding across `PUSH`, `PUSHB`, `PUSHF`, and `Cron` (`validate_backoff`), `FAIL.retryDelay` / `unrecoverable` handling in `build_fail_command` and `bunqueue.backoff_strategy`, and `backoffStrategy` (`linear150`, `zero`, `abort`) support in `sdk/conformance/drivers/python.py`.

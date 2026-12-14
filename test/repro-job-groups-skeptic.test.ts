@@ -24,24 +24,30 @@ function backgroundContext(manager: QueueManager): BackgroundContext {
 
 interface GroupPolicyStorage {
   db: { exec(sql: string): void };
-  saveGroupRateLimit(queue: string, groupId: string, max: number, duration: number): void;
-  removeGroupRateLimit(queue: string, groupId: string): void;
-  saveGroupConcurrency(queue: string, groupId: string, concurrency: number): void;
-  removeGroupConcurrency(queue: string, groupId: string): void;
 }
 
 function groupPolicyStorage(manager: QueueManager): GroupPolicyStorage {
   return (manager as unknown as { storage: GroupPolicyStorage }).storage;
 }
 
-function failGroupStateDeletes(manager: QueueManager): void {
+function failGroupStateOp(
+  manager: QueueManager,
+  event: 'INSERT' | 'UPDATE' | 'DELETE',
+  message: string
+): void {
+  const safeMessage = message.replaceAll("'", "''");
   groupPolicyStorage(manager).db.exec(`
-    CREATE TEMP TRIGGER fail_group_state_delete
-    BEFORE DELETE ON group_state
+    DROP TRIGGER IF EXISTS temp.fail_group_state_op;
+    CREATE TEMP TRIGGER fail_group_state_op
+    BEFORE ${event} ON group_state
     BEGIN
-      SELECT RAISE(ABORT, 'injected group state delete failure');
+      SELECT RAISE(ABORT, '${safeMessage}');
     END
   `);
+}
+
+function failGroupStateDeletes(manager: QueueManager): void {
+  failGroupStateOp(manager, 'DELETE', 'injected group state delete failure');
 }
 
 afterEach(() => {
@@ -305,9 +311,7 @@ describe('job group regressions', () => {
     const queue = queueName('concurrency-save-failure');
     const shard = backgroundContext(manager).shards[shardIndex(queue)];
     const notify = spyOn(shard, 'notifyBatch');
-    groupPolicyStorage(manager).saveGroupConcurrency = () => {
-      throw new Error('injected concurrency save failure');
-    };
+    failGroupStateOp(manager, 'INSERT', 'injected concurrency save failure');
     try {
       await expect(
         Promise.resolve().then(() => manager.setGroupConcurrency(queue, 'A', 2))
@@ -325,9 +329,7 @@ describe('job group regressions', () => {
     const queue = queueName('concurrency-remove-failure');
     try {
       await manager.setGroupConcurrency(queue, 'A', 2);
-      groupPolicyStorage(manager).removeGroupConcurrency = () => {
-        throw new Error('injected concurrency remove failure');
-      };
+      failGroupStateOp(manager, 'UPDATE', 'injected concurrency remove failure');
 
       await expect(
         Promise.resolve().then(() => manager.removeGroupConcurrency(queue, 'A'))
@@ -342,9 +344,7 @@ describe('job group regressions', () => {
     const manager = new QueueManager({ dataPath: ':memory:' });
     const queue = queueName('rate-save-failure');
     try {
-      groupPolicyStorage(manager).saveGroupRateLimit = () => {
-        throw new Error('injected rate save failure');
-      };
+      failGroupStateOp(manager, 'INSERT', 'injected rate save failure');
 
       await expect(
         Promise.resolve().then(() => manager.setGroupRateLimit(queue, 'A', 2, 1_000))
@@ -360,9 +360,7 @@ describe('job group regressions', () => {
     const queue = queueName('rate-remove-failure');
     try {
       await manager.setGroupRateLimit(queue, 'A', 2, 1_000);
-      groupPolicyStorage(manager).removeGroupRateLimit = () => {
-        throw new Error('injected rate remove failure');
-      };
+      failGroupStateOp(manager, 'UPDATE', 'injected rate remove failure');
 
       await expect(
         Promise.resolve().then(() => manager.removeGroupRateLimit(queue, 'A'))

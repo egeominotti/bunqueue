@@ -6,9 +6,11 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import pytest
 
+from bunqueue import Connection
 from bunqueue.ack_batcher import AckBatcher, AckItem
 from bunqueue.ack_outcome import ignored_ack_indices, transition_was_applied
 from bunqueue.errors import CommandError
+from tests.real_tcp_proxy import RealTcpProxy, shared_server
 
 
 def test_single_transition_accepts_historical_and_ignored_outcomes() -> None:
@@ -58,30 +60,49 @@ def test_ackb_rejects_ambiguous_ignored_ids_only_evidence() -> None:
 
 
 def test_ack_batcher_settles_ignored_position_without_error() -> None:
-    class Connection:
-        def call(self, _command: Dict[str, Any]) -> Dict[str, Any]:
-            return {
-                "ok": True,
-                "data": {"ignoredIds": ["same"], "ignoredIndices": [1]},
-            }
+    srv = shared_server()
 
-    settled: List[Tuple[Optional[BaseException], bool]] = []
-    batcher = AckBatcher(Connection(), max_size=2, max_delay_ms=60_000)
-    batcher.add(AckItem("same", "old", None, lambda err, applied: settled.append((err, applied))))
-    batcher.add(AckItem("same", "new", None, lambda err, applied: settled.append((err, applied))))
+    def on_request(cmd: str, _payload: Dict[str, Any]) -> Any:
+        if cmd == "ACKB":
+            return (
+                "reply",
+                {
+                    "ok": True,
+                    "data": {"ignoredIds": ["same"], "ignoredIndices": [1]},
+                },
+            )
+        return "forward"
 
-    assert settled == [(None, True), (None, False)]
+    with RealTcpProxy(srv.port, on_request=on_request) as proxy:
+        conn = Connection(host="127.0.0.1", port=proxy.port)
+        batcher = AckBatcher(conn, max_size=2, max_delay_ms=60_000)
+        settled: List[Tuple[Optional[BaseException], bool]] = []
+        try:
+            batcher.add(AckItem("same", "old", None, lambda err, applied: settled.append((err, applied))))
+            batcher.add(AckItem("same", "new", None, lambda err, applied: settled.append((err, applied))))
+            assert settled == [(None, True), (None, False)]
+        finally:
+            batcher.close()
+            conn.close()
 
 
 def test_ack_batcher_rejects_ids_only_evidence_for_every_position() -> None:
-    class Connection:
-        def call(self, _command: Dict[str, Any]) -> Dict[str, Any]:
-            return {"ok": True, "data": {"ignoredIds": ["same"]}}
+    srv = shared_server()
 
-    settled: List[Tuple[Optional[BaseException], bool]] = []
-    batcher = AckBatcher(Connection(), max_size=2, max_delay_ms=60_000)
-    batcher.add(AckItem("same", "old", None, lambda err, applied: settled.append((err, applied))))
-    batcher.add(AckItem("same", "new", None, lambda err, applied: settled.append((err, applied))))
+    def on_request(cmd: str, _payload: Dict[str, Any]) -> Any:
+        if cmd == "ACKB":
+            return ("reply", {"ok": True, "data": {"ignoredIds": ["same"]}})
+        return "forward"
 
-    assert len(settled) == 2
-    assert all(isinstance(error, CommandError) and applied is False for error, applied in settled)
+    with RealTcpProxy(srv.port, on_request=on_request) as proxy:
+        conn = Connection(host="127.0.0.1", port=proxy.port)
+        batcher = AckBatcher(conn, max_size=2, max_delay_ms=60_000)
+        settled: List[Tuple[Optional[BaseException], bool]] = []
+        try:
+            batcher.add(AckItem("same", "old", None, lambda err, applied: settled.append((err, applied))))
+            batcher.add(AckItem("same", "new", None, lambda err, applied: settled.append((err, applied))))
+            assert len(settled) == 2
+            assert all(isinstance(error, CommandError) and applied is False for error, applied in settled)
+        finally:
+            batcher.close()
+            conn.close()

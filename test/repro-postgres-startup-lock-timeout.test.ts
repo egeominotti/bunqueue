@@ -5,7 +5,7 @@
  * in initializePostgresSchema, registerPostgresBroker, sweepPostgresEventRetention, or
  * runPostgresStartupMaintenance.
  */
-import { afterAll, describe, expect, test } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
 import { SQL } from 'bun';
 import { createJob, jobId } from '../src/domain/types/job';
 import { PostgresQueueStore } from '../src/infrastructure/persistence/postgres';
@@ -16,174 +16,297 @@ import {
 } from '../src/infrastructure/persistence/postgres/brokerSessions';
 import type { PostgresContext } from '../src/infrastructure/persistence/postgres/context';
 import { PostgresFlowFailureMaintenance } from '../src/infrastructure/persistence/postgres/flowFailureMaintenance';
+import { resolvePostgresRuntimeConfig } from '../src/infrastructure/persistence/postgres/runtimeConfig';
 import { runPostgresStartupMaintenance } from '../src/infrastructure/persistence/postgres/runtimeMaintenance';
 import { initializePostgresSchema } from '../src/infrastructure/persistence/postgres/schemaInitialization';
 import { sweepPostgresEventRetention } from '../src/infrastructure/persistence/postgres/telemetry';
-import type { ResolvedPostgresStorageConfig } from '../src/infrastructure/persistence/postgres/types';
-import { cleanupPostgresNamespace } from './support/postgres-event-race';
+import { cleanupPostgresNamespace, deferred } from './support/postgres-event-race';
+import { createPgError, wrapRealPgWithFaultProxy } from './support/real-pg-fault-proxy';
 
 const postgresUrl = Bun.env.BUNQUEUE_TEST_POSTGRES_URL;
-const namespaces: string[] = [];
 
-function pgLockTimeoutError(): Error & { sqlState: string; errno: string } {
-  const err = new Error('canceling statement due to lock timeout') as Error & {
-    sqlState: string;
-    errno: string;
-  };
-  err.sqlState = '55P03';
-  err.errno = '55P03';
-  return err;
-}
-
-function makeFakeContext(beginImpl: (fn: (tx: unknown) => Promise<unknown>) => Promise<unknown>) {
-  const queries: string[] = [];
-  const sql = Object.assign(
-    async (strings: TemplateStringsArray, ..._values: unknown[]) => {
-      const q = strings.join('?');
-      queries.push(q);
-      if (q.includes('FROM bunqueue_brokers')) return [];
-      if (q.includes('FROM bunqueue_event_retention_state')) return [{ queue: 'hot-q' }];
-      if (q.includes('clock_timestamp')) return [{ now_ms: Date.now() }];
-      return [];
-    },
-    { begin: beginImpl }
-  );
-  const ctx: PostgresContext = {
-    sql: sql as unknown as SQL,
-    config: {
-      url: 'postgres://unused',
-      namespace: 'repro-startup-55p03',
-      brokerId: 'broker-boot',
-      brokerSessionId: 'session-1',
+function makeRealContext(
+  sql: SQL,
+  namespace: string,
+  overrides: {
+    brokerId?: string;
+    statementTimeoutMs?: number;
+    lockTimeoutMs?: number;
+    maxQueueEvents?: number;
+  } = {}
+): PostgresContext {
+  return {
+    sql,
+    config: resolvePostgresRuntimeConfig({
+      url: postgresUrl!,
+      namespace,
+      brokerId: overrides.brokerId ?? `broker-boot-${crypto.randomUUID().slice(0, 8)}`,
       poolSize: 2,
-      leaseDurationMs: 30_000,
-      pollIntervalMs: 100,
-      statementTimeoutMs: 30_000,
-      lockTimeoutMs: 100,
-      idleTransactionTimeoutMs: 30_000,
-      maxConcurrentOperations: 16,
-      maxQueuedOperations: 128,
-      maxSnapshotJobs: 10_000,
-      maxSnapshotPayloadBytes: 64 * 1024 * 1024,
-      maxCompletedPayloadBytes: 16 * 1024 * 1024,
-      maxQueueEvents: 2,
-      maxMetricDataPoints: 60,
-      maxCompletedJobs: 1000,
-      maxJobResults: 1000,
-    } as ResolvedPostgresStorageConfig,
+      statementTimeoutMs: overrides.statementTimeoutMs ?? 30_000,
+      lockTimeoutMs: overrides.lockTimeoutMs ?? 100,
+      maxQueueEvents: overrides.maxQueueEvents ?? 2,
+    }),
   };
-  return { ctx, queries };
 }
 
 describe('PostgreSQL startup lock_timeout (55P03) resilience', () => {
-  test('initializePostgresSchema retries transient 55P03 lock timeout and succeeds', async () => {
-    let attempts = 0;
-    const { ctx } = makeFakeContext(async () => {
-      attempts++;
-      if (attempts < 3) throw pgLockTimeoutError();
-      return undefined;
-    });
+  test.skipIf(!postgresUrl)(
+    'initializePostgresSchema retries transient 55P03 lock timeout and succeeds',
+    async () => {
+      const namespace = `repro-pg-schema-55p03-${Date.now()}-${crypto.randomUUID()}`;
+      const realSql = new SQL(postgresUrl!, { max: 2 });
+      try {
+        // Ensure shared schema exists first so the proxied run executes real catalog checks.
+        await initializePostgresSchema(makeRealContext(realSql, namespace));
 
-    await expect(initializePostgresSchema(ctx)).resolves.toBeUndefined();
-    expect(attempts).toBe(3);
-  });
+        let attempts = 0;
+        const { sql } = wrapRealPgWithFaultProxy(realSql, {
+          onBegin: () => {
+            attempts++;
+            if (attempts < 3) {
+              return {
+                throwError: createPgError(
+                  'canceling statement due to lock timeout',
+                  '55P03',
+                  '55P03'
+                ),
+              };
+            }
+            return 'forward';
+          },
+        });
 
-  test('registerPostgresBroker retries transient 55P03 lock timeout while still failing immediately on active duplicate brokerId', async () => {
-    let attempts = 0;
-    const { ctx } = makeFakeContext(async () => {
-      attempts++;
-      if (attempts < 3) throw pgLockTimeoutError();
-      return [{ broker_id: 'broker-boot' }];
-    });
+        await expect(
+          initializePostgresSchema(makeRealContext(sql, namespace))
+        ).resolves.toBeUndefined();
+        expect(attempts).toBe(3);
+      } finally {
+        await realSql.close({ timeout: 5 });
+        await cleanupPostgresNamespace(postgresUrl!, namespace);
+      }
+    }
+  );
 
-    await expect(registerPostgresBroker(ctx)).resolves.toBeUndefined();
-    expect(attempts).toBe(3);
+  test.skipIf(!postgresUrl)(
+    'registerPostgresBroker retries transient 55P03 lock timeout while still failing immediately on active duplicate brokerId',
+    async () => {
+      const namespace = `repro-pg-register-55p03-${Date.now()}-${crypto.randomUUID()}`;
+      const realSql = new SQL(postgresUrl!, { max: 2 });
+      const brokerId = `broker-boot-${crypto.randomUUID().slice(0, 8)}`;
 
-    // Non-retryable duplicate active brokerId must fail on attempt 1 without retrying.
-    let dupAttempts = 0;
-    const dupCtx = makeFakeContext(async () => {
-      dupAttempts++;
-      return [];
-    }).ctx;
-    await expect(registerPostgresBroker(dupCtx)).rejects.toBeInstanceOf(
-      PostgresBrokerIdentityInUseError
-    );
-    expect(dupAttempts).toBe(1);
+      try {
+        await initializePostgresSchema(makeRealContext(realSql, namespace, { brokerId }));
 
-    // Bounded by statementTimeoutMs so a slow 55P03 does not multiply lockTimeoutMs beyond budget.
-    let budgetAttempts = 0;
-    const { ctx: tightCtx } = makeFakeContext(async () => {
-      budgetAttempts++;
-      await Bun.sleep(15);
-      throw pgLockTimeoutError();
-    });
-    (tightCtx.config as { statementTimeoutMs: number }).statementTimeoutMs = 10;
-    await expect(registerPostgresBroker(tightCtx)).rejects.toThrow(/lock timeout/i);
-    expect(budgetAttempts).toBe(1);
-  });
+        // 1. Retries transient 55P03 lock timeout and registers real broker row on attempt 3.
+        let attempts = 0;
+        const { sql: retrySql } = wrapRealPgWithFaultProxy(realSql, {
+          onBegin: () => {
+            attempts++;
+            if (attempts < 3) {
+              return {
+                throwError: createPgError(
+                  'canceling statement due to lock timeout',
+                  '55P03',
+                  '55P03'
+                ),
+              };
+            }
+            return 'forward';
+          },
+        });
+        const bootCtx = makeRealContext(retrySql, namespace, { brokerId });
+        await expect(registerPostgresBroker(bootCtx)).resolves.toBeUndefined();
+        expect(attempts).toBe(3);
 
-  test('sweepPostgresEventRetention uses non-blocking try-lock instead of blocking on contended queue', async () => {
-    const txQueries: string[] = [];
-    const { ctx } = makeFakeContext(async (fn) => {
-      const tx = Object.assign(
-        async (strings: TemplateStringsArray) => {
-          const q = strings.join('?');
-          txQueries.push(q);
-          if (q.includes('pg_try_advisory_xact_lock')) return [{ acquired: false }];
-          if (q.includes('pg_advisory_xact_lock')) throw pgLockTimeoutError();
-          return [];
-        },
-        { notify: async () => undefined }
-      );
-      return await fn(tx);
-    });
+        const [registered] = await realSql<Array<{ broker_id: string; session_id: string }>>`
+          SELECT broker_id, session_id FROM bunqueue_brokers
+          WHERE namespace = ${namespace} AND broker_id = ${brokerId}
+        `;
+        expect(registered?.broker_id).toBe(brokerId);
+        expect(registered?.session_id).toBe(bootCtx.config.brokerSessionId);
 
-    await expect(sweepPostgresEventRetention(ctx)).resolves.toBe(0);
-    expect(txQueries.some((q) => q.includes('pg_try_advisory_xact_lock'))).toBe(true);
-    expect(txQueries.some((q) => q.includes('DELETE FROM bunqueue_events'))).toBe(false);
-  });
+        // 2. Active duplicate brokerId fails immediately without retrying on pre-check or TOCTOU conflict.
+        let directDupBegins = 0;
+        const { sql: directDupSql } = wrapRealPgWithFaultProxy(realSql, {
+          onBegin: () => {
+            directDupBegins++;
+            return 'forward';
+          },
+        });
+        await expect(
+          registerPostgresBroker(makeRealContext(directDupSql, namespace, { brokerId }))
+        ).rejects.toBeInstanceOf(PostgresBrokerIdentityInUseError);
+        expect(directDupBegins).toBe(0);
 
-  test('runPostgresStartupMaintenance defers transient 55P03 contention instead of crashing broker boot', async () => {
-    const { ctx } = makeFakeContext(async () => {
-      throw pgLockTimeoutError();
-    });
-    const flowFailures = new PostgresFlowFailureMaintenance(ctx, async () => undefined);
+        const raceBrokerId = `broker-race-${crypto.randomUUID().slice(0, 8)}`;
+        const enteredRaceBegin = deferred<undefined>();
+        const releaseRaceBegin = deferred<undefined>();
+        let raceDupAttempts = 0;
+        const { sql: raceDupSql } = wrapRealPgWithFaultProxy(realSql, {
+          onBegin: () => {
+            raceDupAttempts++;
+            enteredRaceBegin.resolve(undefined);
+            return { beforeWait: releaseRaceBegin.promise };
+          },
+        });
+        const racePromise = registerPostgresBroker(
+          makeRealContext(raceDupSql, namespace, { brokerId: raceBrokerId })
+        );
+        await enteredRaceBegin.promise;
+        // Peer claims raceBrokerId after racer's pre-check passed, forcing 0 rows returned inside BEGIN.
+        await registerPostgresBroker(
+          makeRealContext(realSql, namespace, { brokerId: raceBrokerId })
+        );
+        releaseRaceBegin.resolve(undefined);
+        await expect(racePromise).rejects.toBeInstanceOf(PostgresBrokerIdentityInUseError);
+        expect(raceDupAttempts).toBe(1);
 
-    await expect(runPostgresStartupMaintenance(ctx, flowFailures)).resolves.toBeUndefined();
-  });
+        // 3. Bounded by statementTimeoutMs so a slow 55P03 does not multiply lockTimeoutMs beyond budget.
+        let budgetAttempts = 0;
+        const { sql: tightSql } = wrapRealPgWithFaultProxy(realSql, {
+          onBegin: async () => {
+            budgetAttempts++;
+            await Bun.sleep(15);
+            return {
+              throwError: createPgError(
+                'canceling statement due to lock timeout',
+                '55P03',
+                '55P03'
+              ),
+            };
+          },
+        });
+        const tightCtx = makeRealContext(tightSql, namespace, {
+          brokerId: `broker-tight-${crypto.randomUUID().slice(0, 8)}`,
+          statementTimeoutMs: 10,
+        });
+        await expect(registerPostgresBroker(tightCtx)).rejects.toThrow(/lock timeout/i);
+        expect(budgetAttempts).toBe(1);
+      } finally {
+        await realSql.close({ timeout: 5 });
+        await cleanupPostgresNamespace(postgresUrl!, namespace);
+      }
+    }
+  );
 
-  test('runPostgresStartupMaintenance still throws non-retryable fatal errors', async () => {
-    const { ctx } = makeFakeContext(async () => {
-      throw new Error('fatal database corruption');
-    });
-    const flowFailures = new PostgresFlowFailureMaintenance(ctx, async () => undefined);
+  test.skipIf(!postgresUrl)(
+    'sweepPostgresEventRetention uses non-blocking try-lock instead of blocking on contended queue',
+    async () => {
+      const namespace = `repro-pg-sweep-trylock-${Date.now()}-${crypto.randomUUID()}`;
+      const queue = 'hot-q';
+      const peer = new PostgresQueueStore({
+        url: postgresUrl!,
+        namespace,
+        brokerId: `peer-${crypto.randomUUID().slice(0, 8)}`,
+        poolSize: 2,
+        maxQueueEvents: 100,
+      });
+      const blocker = new SQL(postgresUrl!, { max: 1 });
+      const sweepSql = new SQL(postgresUrl!, { max: 2 });
+      const eventLock = postgresAdvisoryLockName('event-retention', namespace, queue);
+      let lockHeld = false;
 
-    await expect(runPostgresStartupMaintenance(ctx, flowFailures)).rejects.toThrow(
-      'fatal database corruption'
-    );
-  });
+      try {
+        await peer.initialize();
+        for (let i = 0; i < 3; i++) {
+          await peer.insert(createJob(jobId(`hot-${i}`), queue, { data: { i } }));
+        }
+
+        await blocker`SELECT pg_advisory_lock(hashtextextended(${eventLock}, 0))`;
+        lockHeld = true;
+
+        const { sql: proxiedSql, queries } = wrapRealPgWithFaultProxy(sweepSql);
+        const sweepCtx = makeRealContext(proxiedSql, namespace, { maxQueueEvents: 2 });
+
+        await expect(sweepPostgresEventRetention(sweepCtx)).resolves.toBe(0);
+        expect(queries.some((q) => q.includes('pg_try_advisory_xact_lock'))).toBe(true);
+        expect(queries.some((q) => q.includes('DELETE FROM bunqueue_events'))).toBe(false);
+      } finally {
+        if (lockHeld) {
+          await blocker`SELECT pg_advisory_unlock_all()`.catch(() => undefined);
+        }
+        await Promise.allSettled([
+          peer.close(),
+          blocker.close({ timeout: 5 }),
+          sweepSql.close({ timeout: 5 }),
+        ]);
+        await cleanupPostgresNamespace(postgresUrl!, namespace);
+      }
+    }
+  );
+
+  test.skipIf(!postgresUrl)(
+    'runPostgresStartupMaintenance defers transient 55P03 contention instead of crashing broker boot',
+    async () => {
+      const namespace = `repro-pg-maint-defer-${Date.now()}-${crypto.randomUUID()}`;
+      const realSql = new SQL(postgresUrl!, { max: 2 });
+
+      try {
+        await initializePostgresSchema(makeRealContext(realSql, namespace));
+
+        let lockTimeoutsInjected = 0;
+        const { sql } = wrapRealPgWithFaultProxy(realSql, {
+          onBegin: () => {
+            lockTimeoutsInjected++;
+            return {
+              throwError: createPgError(
+                'canceling statement due to lock timeout',
+                '55P03',
+                '55P03'
+              ),
+            };
+          },
+        });
+        const ctx = makeRealContext(sql, namespace);
+        const flowFailures = new PostgresFlowFailureMaintenance(ctx, async () => undefined);
+
+        await expect(runPostgresStartupMaintenance(ctx, flowFailures)).resolves.toBeUndefined();
+        expect(lockTimeoutsInjected).toBeGreaterThan(0);
+      } finally {
+        await realSql.close({ timeout: 5 });
+        await cleanupPostgresNamespace(postgresUrl!, namespace);
+      }
+    }
+  );
+
+  test.skipIf(!postgresUrl)(
+    'runPostgresStartupMaintenance still throws non-retryable fatal errors',
+    async () => {
+      const namespace = `repro-pg-maint-fatal-${Date.now()}-${crypto.randomUUID()}`;
+      const realSql = new SQL(postgresUrl!, { max: 2 });
+
+      try {
+        await initializePostgresSchema(makeRealContext(realSql, namespace));
+
+        const { sql } = wrapRealPgWithFaultProxy(realSql, {
+          onBegin: () => ({ throwError: new Error('fatal database corruption') }),
+        });
+        const ctx = makeRealContext(sql, namespace);
+        const flowFailures = new PostgresFlowFailureMaintenance(ctx, async () => undefined);
+
+        await expect(runPostgresStartupMaintenance(ctx, flowFailures)).rejects.toThrow(
+          'fatal database corruption'
+        );
+      } finally {
+        await realSql.close({ timeout: 5 });
+        await cleanupPostgresNamespace(postgresUrl!, namespace);
+      }
+    }
+  );
 });
 
-describe.if(Boolean(postgresUrl))(
-  'PostgreSQL startup lock_timeout resilience against real PostgreSQL',
-  () => {
-    afterAll(async () => {
-      if (!postgresUrl) return;
-      for (const ns of namespaces) {
-        await cleanupPostgresNamespace(postgresUrl, ns);
-      }
-    });
-
-    test('second broker boots cleanly when peer holds event-retention, completion-retention, and cron-startup advisory locks longer than lockTimeoutMs', async () => {
+describe('PostgreSQL startup lock_timeout resilience against real PostgreSQL', () => {
+  test.skipIf(!postgresUrl)(
+    'second broker boots cleanly when peer holds event-retention, completion-retention, and cron-startup advisory locks longer than lockTimeoutMs',
+    async () => {
       const namespace = `repro-pg-startup-locks-${Date.now()}-${crypto.randomUUID()}`;
-      namespaces.push(namespace);
       const queue = 'contended-startup-q';
 
       // High retention caps on peer so seeded events and completion tombstones are NOT pruned inline.
       const peer = new PostgresQueueStore({
         url: postgresUrl!,
         namespace,
-        brokerId: 'peer-broker',
+        brokerId: `peer-broker-${crypto.randomUUID().slice(0, 8)}`,
         poolSize: 2,
         maxQueueEvents: 100,
         maxCompletedJobs: 100,
@@ -192,7 +315,7 @@ describe.if(Boolean(postgresUrl))(
       const booting = new PostgresQueueStore({
         url: postgresUrl!,
         namespace,
-        brokerId: 'booting-broker',
+        brokerId: `booting-broker-${crypto.randomUUID().slice(0, 8)}`,
         poolSize: 2,
         lockTimeoutMs: 100,
         maxQueueEvents: 2,
@@ -255,7 +378,8 @@ describe.if(Boolean(postgresUrl))(
           await blocker`SELECT pg_advisory_unlock_all()`.catch(() => undefined);
         }
         await Promise.allSettled([booting.close(), peer.close(), blocker.close({ timeout: 5 })]);
+        await cleanupPostgresNamespace(postgresUrl!, namespace);
       }
-    });
-  }
-);
+    }
+  );
+});

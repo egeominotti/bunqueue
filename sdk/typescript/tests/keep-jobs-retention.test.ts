@@ -8,9 +8,7 @@ import { describe, expect, test } from 'bun:test';
 import { AckBatcher } from '../src/ack-batcher.js';
 import { BrokerAdmin } from '../src/admin.js';
 import { Bunqueue } from '../src/bunqueue/bunqueue.js';
-import type { Connection } from '../src/connection.js';
-import type { ConnectionLike, Response } from '../src/connection-types.js';
-import { CommandError } from '../src/errors.js';
+import { Connection } from '../src/connection.js';
 import { planFlows } from '../src/flow-plan.js';
 import { Job } from '../src/job.js';
 import {
@@ -22,10 +20,12 @@ import {
   validateKeepJobs,
 } from '../src/keep-jobs.js';
 import { Queue } from '../src/queue.js';
+import type { PulledJobsResponse } from '../src/responses.js';
 import { wireJobOptions } from '../src/types.js';
 import { Worker } from '../src/worker.js';
 import { buildAckCommand } from '../src/worker-heartbeat.js';
 import { buildFailCommand, type WorkerOptions } from '../src/worker-types.js';
+import { getSharedBrokerPort, startRealTcpProxy, uniqueQueue } from './real-tcp-proxy.js';
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const noop = async () => 'ok';
@@ -56,28 +56,12 @@ const INVALID_POLICIES: unknown[] = [
   { limit: '100' },
 ];
 
-async function waitFor(check: () => boolean, timeoutMs = 3000): Promise<void> {
+async function waitFor(check: () => boolean, timeoutMs = 5000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (!check()) {
     if (Date.now() >= deadline) throw new Error('waitFor timed out');
     await sleep(15);
   }
-}
-
-function mockConnection(responder: (cmd: Record<string, unknown>) => Response) {
-  const sent: Array<Record<string, unknown>> = [];
-  const conn: ConnectionLike = {
-    isConnected: true,
-    generation: 1,
-    connect: async () => {},
-    ping: async () => true,
-    close: () => {},
-    call: async <R = Response>(cmd: Record<string, unknown> & { cmd: string }) => {
-      sent.push(cmd);
-      return responder(cmd) as R;
-    },
-  };
-  return { conn, sent };
 }
 
 describe('KeepJobs validation and normalization', () => {
@@ -138,116 +122,138 @@ describe('KeepJobs validation and normalization', () => {
 
 describe('KeepJobs wire encoding for PUSH, PUSHB, PUSHF, and Cron', () => {
   test('forwards normalized policies on Queue.add, addBulk, FlowProducer, scheduler, and BrokerAdmin.addCron', async () => {
-    let seq = 0;
-    const { conn, sent } = mockConnection((cmd) => {
-      if (cmd.cmd === 'PUSH') return { ok: true, id: `j-${++seq}` };
-      if (cmd.cmd === 'PUSHB') {
-        return {
-          ok: true,
-          ids: Array.from({ length: (cmd.jobs as unknown[]).length }, () => `j-${++seq}`),
-        };
-      }
-      if (cmd.cmd === 'Cron') return { ok: true, cron: { name: cmd.name, queue: cmd.queue } };
-      return { ok: true };
-    });
-    const queue = new Queue('keep-wire', { connection: conn });
+    const brokerPort = await getSharedBrokerPort();
+    const proxy = await startRealTcpProxy({ upstreamPort: brokerPort });
+    const conn = new Connection({ host: '127.0.0.1', port: proxy.port });
+    const queueName = uniqueQueue('keep-wire');
+    const schedName = uniqueQueue('keep-sched');
+    const cronName = uniqueQueue('keep-cron');
+    const queue = new Queue(queueName, { connection: conn });
     const admin = new BrokerAdmin(conn);
+    let seq = 0;
 
-    await queue.add('zero', { a: 1 }, { removeOnComplete: 0, removeOnFail: -1 });
-    await queue.add(
-      'obj',
-      { a: 2 },
-      {
-        removeOnComplete: { age: 3600, count: 100, limit: 250 },
-        removeOnFail: { count: 20 },
-      }
-    );
-    expect(sent[0].removeOnComplete).toBe(0);
-    expect(sent[0].removeOnFail).toBe(false);
-    expect(sent[1].removeOnComplete).toEqual({ age: 3600, count: 100, limit: 250 });
-    expect(sent[1].removeOnFail).toEqual({ count: 20 });
-
-    await queue.addBulk([
-      { name: 'b1', data: 1, opts: { removeOnComplete: 5 } },
-      { name: 'b2', data: 2, opts: { removeOnFail: { age: 60, limit: 10 } } },
-    ]);
-    const bulkJobs = sent[2].jobs as Array<Record<string, unknown>>;
-    expect(bulkJobs[0].removeOnComplete).toBe(5);
-    expect(bulkJobs[1].removeOnFail).toEqual({ age: 60, limit: 10 });
-
-    const plan = planFlows(
-      [
+    try {
+      await queue.add('zero', { a: 1 }, { removeOnComplete: 0, removeOnFail: -1 });
+      await queue.add(
+        'obj',
+        { a: 2 },
         {
-          name: 'parent',
-          queueName: 'keep-wire',
-          opts: { removeOnComplete: { count: 10 } },
-          children: [{ name: 'child', queueName: 'keep-wire', opts: { removeOnFail: 3 } }],
-        },
-      ],
-      undefined,
-      () => `fid-${++seq}`
-    );
-    expect(plan.jobs[0].input.removeOnFail).toBe(3);
-    expect(plan.jobs[1].input.removeOnComplete).toEqual({ count: 10 });
+          removeOnComplete: { age: 3600, count: 100, limit: 250 },
+          removeOnFail: { count: 20 },
+        }
+      );
+      expect(proxy.commands[0]?.payload.removeOnComplete).toBe(0);
+      expect(proxy.commands[0]?.payload.removeOnFail).toBe(false);
+      expect(proxy.commands[1]?.payload.removeOnComplete).toEqual({
+        age: 3600,
+        count: 100,
+        limit: 250,
+      });
+      expect(proxy.commands[1]?.payload.removeOnFail).toEqual({ count: 20 });
 
-    await queue.upsertJobScheduler(
-      'sched-1',
-      { every: 60_000 },
-      { name: 'tick', opts: { removeOnComplete: { count: 5 }, removeOnFail: 2 } }
-    );
-    expect((sent[3].jobOptions as Record<string, unknown>).removeOnComplete).toEqual({ count: 5 });
-    expect((sent[3].jobOptions as Record<string, unknown>).removeOnFail).toBe(2);
+      await queue.addBulk([
+        { name: 'b1', data: 1, opts: { removeOnComplete: 5 } },
+        { name: 'b2', data: 2, opts: { removeOnFail: { age: 60, limit: 10 } } },
+      ]);
+      const bulkJobs = proxy.commands[2]?.payload.jobs as Array<Record<string, unknown>>;
+      expect(bulkJobs[0].removeOnComplete).toBe(5);
+      expect(bulkJobs[1].removeOnFail).toEqual({ age: 60, limit: 10 });
 
-    await admin.addCron({
-      name: 'cron-1',
-      queue: 'keep-wire',
-      repeatEvery: 60_000,
-      jobOptions: { removeOnComplete: 0, removeOnFail: { age: 300, count: 10 } },
-    });
-    expect((sent[4].jobOptions as Record<string, unknown>).removeOnComplete).toBe(0);
-    expect((sent[4].jobOptions as Record<string, unknown>).removeOnFail).toEqual({
-      age: 300,
-      count: 10,
-    });
+      const plan = planFlows(
+        [
+          {
+            name: 'parent',
+            queueName,
+            opts: { removeOnComplete: { count: 10 } },
+            children: [{ name: 'child', queueName, opts: { removeOnFail: 3 } }],
+          },
+        ],
+        undefined,
+        () => `fid-${++seq}`
+      );
+      expect(plan.jobs[0].input.removeOnFail).toBe(3);
+      expect(plan.jobs[1].input.removeOnComplete).toEqual({ count: 10 });
 
-    const reflected = new Job({
-      id: '99',
-      queue: 'keep-wire',
-      data: {},
-      removeOnComplete: { count: 7 },
-      removeOnFail: 0,
-    });
-    expect(reflected.opts.removeOnComplete).toEqual({ count: 7 });
-    expect(reflected.opts.removeOnFail).toBe(0);
+      await queue.upsertJobScheduler(
+        schedName,
+        { every: 60_000 },
+        { name: 'tick', opts: { removeOnComplete: { count: 5 }, removeOnFail: 2 } }
+      );
+      expect(
+        (proxy.commands[3]?.payload.jobOptions as Record<string, unknown>).removeOnComplete
+      ).toEqual({ count: 5 });
+      expect((proxy.commands[3]?.payload.jobOptions as Record<string, unknown>).removeOnFail).toBe(
+        2
+      );
+
+      await admin.addCron({
+        name: cronName,
+        queue: queueName,
+        repeatEvery: 60_000,
+        jobOptions: { removeOnComplete: 0, removeOnFail: { age: 300, count: 10 } },
+      });
+      expect(
+        (proxy.commands[4]?.payload.jobOptions as Record<string, unknown>).removeOnComplete
+      ).toBe(0);
+      expect(
+        (proxy.commands[4]?.payload.jobOptions as Record<string, unknown>).removeOnFail
+      ).toEqual({
+        age: 300,
+        count: 10,
+      });
+
+      const reflected = new Job({
+        id: '99',
+        queue: queueName,
+        data: {},
+        removeOnComplete: { count: 7 },
+        removeOnFail: 0,
+      });
+      expect(reflected.opts.removeOnComplete).toEqual({ count: 7 });
+      expect(reflected.opts.removeOnFail).toBe(0);
+    } finally {
+      await admin.deleteCron(schedName).catch(() => {});
+      await admin.deleteCron(cronName).catch(() => {});
+      conn.close();
+      await proxy.close();
+    }
   });
 
   test('rejects invalid retention policies before sending any command', async () => {
-    const { conn, sent } = mockConnection(() => ({ ok: true, id: '1', ids: ['1'] }));
-    const queue = new Queue('keep-invalid', { connection: conn });
+    const brokerPort = await getSharedBrokerPort();
+    const proxy = await startRealTcpProxy({ upstreamPort: brokerPort });
+    const conn = new Connection({ host: '127.0.0.1', port: proxy.port });
+    const queueName = uniqueQueue('keep-invalid');
+    const queue = new Queue(queueName, { connection: conn });
     const admin = new BrokerAdmin(conn);
 
-    for (const bad of INVALID_POLICIES) {
-      const policy = bad as KeepJobsPolicy;
-      expect(() => wireJobOptions({ removeOnComplete: policy })).toThrow(/removeOnComplete/);
-      await expect(queue.add('a', 1, { removeOnComplete: policy })).rejects.toThrow(
-        /removeOnComplete/
-      );
-      await expect(
-        queue.addBulk([{ name: 'a', data: 1, opts: { removeOnFail: policy } }])
-      ).rejects.toThrow(/jobs\[0\]: removeOnFail/);
-      expect(() =>
-        planFlows([{ name: 'p', queueName: 'keep-invalid', opts: { removeOnFail: policy } }])
-      ).toThrow(/removeOnFail/);
-      await expect(
-        admin.addCron({
-          name: 'c',
-          queue: 'keep-invalid',
-          repeatEvery: 1000,
-          jobOptions: { removeOnComplete: policy },
-        })
-      ).rejects.toThrow(/jobOptions\.removeOnComplete/);
+    try {
+      for (const bad of INVALID_POLICIES) {
+        const policy = bad as KeepJobsPolicy;
+        expect(() => wireJobOptions({ removeOnComplete: policy })).toThrow(/removeOnComplete/);
+        await expect(queue.add('a', 1, { removeOnComplete: policy })).rejects.toThrow(
+          /removeOnComplete/
+        );
+        await expect(
+          queue.addBulk([{ name: 'a', data: 1, opts: { removeOnFail: policy } }])
+        ).rejects.toThrow(/jobs\[0\]: removeOnFail/);
+        expect(() => planFlows([{ name: 'p', queueName, opts: { removeOnFail: policy } }])).toThrow(
+          /removeOnFail/
+        );
+        await expect(
+          admin.addCron({
+            name: uniqueQueue('bad-keep-cron'),
+            queue: queueName,
+            repeatEvery: 1000,
+            jobOptions: { removeOnComplete: policy },
+          })
+        ).rejects.toThrow(/jobOptions\.removeOnComplete/);
+      }
+      expect(proxy.commands).toHaveLength(0);
+    } finally {
+      conn.close();
+      await proxy.close();
     }
-    expect(sent).toHaveLength(0);
   });
 });
 
@@ -273,91 +279,135 @@ describe('KeepJobs wire encoding for ACK, ACKB, and FAIL', () => {
   });
 
   test('AckBatcher sends aligned removeOnCompletes when active and preserves policy on ACK fallback', async () => {
-    const sent: Array<Record<string, unknown>> = [];
+    const brokerPort = await getSharedBrokerPort();
+    const queueName = uniqueQueue('keep-ackb');
     let failBatchOnce = false;
-    const fakeConn = {
-      call: async (cmd: Record<string, unknown>) => {
-        sent.push(cmd);
-        if (cmd.cmd === 'ACKB' && failBatchOnce) {
+    const proxy = await startRealTcpProxy({
+      upstreamPort: brokerPort,
+      onRequest: (cmd) => {
+        if (cmd === 'ACKB' && failBatchOnce) {
           failBatchOnce = false;
-          throw new CommandError('Job not found');
+          return { reply: { ok: false, error: 'Job not found' } };
         }
-        return { ok: true };
+        return 'forward';
       },
-    } as unknown as Connection;
+    });
+    const setupQueue = new Queue(queueName, { host: '127.0.0.1', port: brokerPort });
+    const pullConn = new Connection({ host: '127.0.0.1', port: brokerPort });
+    const ackConn = new Connection({ host: '127.0.0.1', port: proxy.port });
 
-    const batcher = new AckBatcher(fakeConn, 10, 5000);
-    const noopSettled = () => {};
+    const leaseJobs = async (count: number) => {
+      await setupQueue.addBulk(
+        Array.from({ length: count }, (_, i) => ({ name: `j-${i}`, data: { i } }))
+      );
+      const pulled = await pullConn.call<PulledJobsResponse>({
+        cmd: 'PULLB',
+        queue: queueName,
+        count,
+        owner: 'keep-ackb-owner',
+        timeout: 2000,
+      });
+      const jobs = pulled.jobs ?? [];
+      const tokens = pulled.tokens ?? [];
+      expect(jobs).toHaveLength(count);
+      return jobs.map((j, i) => ({ id: String(j.id), token: tokens[i] }));
+    };
 
-    // Inactive policies omit removeOnCompletes
-    batcher.add({ id: 'a1', token: 't1', result: undefined, onSettled: noopSettled });
-    batcher.add({
-      id: 'a2',
-      token: 't2',
-      result: undefined,
-      removeOnComplete: false,
-      onSettled: noopSettled,
-    });
-    await batcher.flush();
-    expect(sent[0].cmd).toBe('ACKB');
-    expect('removeOnCompletes' in sent[0]).toBe(false);
+    try {
+      const batcher = new AckBatcher(ackConn, 10, 5000);
+      const noopSettled = () => {};
 
-    // Mixed active + inactive policies send aligned array with null for inactive slots
-    batcher.add({
-      id: 'b1',
-      token: 't1',
-      result: 'r1',
-      removeOnComplete: 0,
-      onSettled: noopSettled,
-    });
-    batcher.add({
-      id: 'b2',
-      token: 't2',
-      result: 'r2',
-      removeOnComplete: false,
-      onSettled: noopSettled,
-    });
-    batcher.add({
-      id: 'b3',
-      token: 't3',
-      result: 'r3',
-      removeOnComplete: { count: 2 },
-      onSettled: noopSettled,
-    });
-    await batcher.flush();
-    expect(sent[1].cmd).toBe('ACKB');
-    expect(sent[1].removeOnCompletes).toEqual([0, null, { count: 2 }]);
+      // Inactive policies omit removeOnCompletes
+      const [a1, a2] = await leaseJobs(2);
+      batcher.add({ id: a1.id, token: a1.token, result: undefined, onSettled: noopSettled });
+      batcher.add({
+        id: a2.id,
+        token: a2.token,
+        result: undefined,
+        removeOnComplete: false,
+        onSettled: noopSettled,
+      });
+      await batcher.flush();
+      expect(proxy.commands[0]?.cmd).toBe('ACKB');
+      expect('removeOnCompletes' in (proxy.commands[0]?.payload ?? {})).toBe(false);
 
-    // Fallback to individual ACK preserves per-item removeOnComplete
-    failBatchOnce = true;
-    batcher.add({
-      id: 'c1',
-      token: 't1',
-      result: undefined,
-      removeOnComplete: { age: 30 },
-      onSettled: noopSettled,
-    });
-    batcher.add({ id: 'c2', token: 't2', result: undefined, onSettled: noopSettled });
-    await batcher.flush();
-    expect(sent[2].cmd).toBe('ACKB');
-    expect(sent[2].removeOnCompletes).toEqual([{ age: 30 }, null]);
-    expect(sent[3]).toMatchObject({ cmd: 'ACK', id: 'c1', removeOnComplete: { age: 30 } });
-    expect(sent[4].cmd).toBe('ACK');
-    expect('removeOnComplete' in sent[4]).toBe(false);
+      // Mixed active + inactive policies send aligned array with null for inactive slots
+      const [b1, b2, b3] = await leaseJobs(3);
+      batcher.add({
+        id: b1.id,
+        token: b1.token,
+        result: 'r1',
+        removeOnComplete: 0,
+        onSettled: noopSettled,
+      });
+      batcher.add({
+        id: b2.id,
+        token: b2.token,
+        result: 'r2',
+        removeOnComplete: false,
+        onSettled: noopSettled,
+      });
+      batcher.add({
+        id: b3.id,
+        token: b3.token,
+        result: 'r3',
+        removeOnComplete: { count: 2 },
+        onSettled: noopSettled,
+      });
+      await batcher.flush();
+      expect(proxy.commands[1]?.cmd).toBe('ACKB');
+      expect(proxy.commands[1]?.payload.removeOnCompletes).toEqual([0, null, { count: 2 }]);
+
+      // Fallback to individual ACK preserves per-item removeOnComplete
+      const [c1, c2] = await leaseJobs(2);
+      failBatchOnce = true;
+      batcher.add({
+        id: c1.id,
+        token: c1.token,
+        result: undefined,
+        removeOnComplete: { age: 30 },
+        onSettled: noopSettled,
+      });
+      batcher.add({ id: c2.id, token: c2.token, result: undefined, onSettled: noopSettled });
+      await batcher.flush();
+      expect(proxy.commands[2]?.cmd).toBe('ACKB');
+      expect(proxy.commands[2]?.payload.removeOnCompletes).toEqual([{ age: 30 }, null]);
+      expect(proxy.commands[3]?.payload).toMatchObject({
+        cmd: 'ACK',
+        id: c1.id,
+        removeOnComplete: { age: 30 },
+      });
+      expect(proxy.commands[4]?.cmd).toBe('ACK');
+      expect('removeOnComplete' in (proxy.commands[4]?.payload ?? {})).toBe(false);
+    } finally {
+      ackConn.close();
+      pullConn.close();
+      setupQueue.close();
+      await proxy.close();
+    }
   });
 });
 
 describe('Worker and Bunqueue retention options', () => {
   const make = (opts: WorkerOptions) => new Worker('ret-unit', noop, { autorun: false, ...opts });
 
-  test('Worker validates removeOnComplete/removeOnFail and normalizes -1 to false', () => {
-    expect(make({ removeOnComplete: 0 }).removeOnComplete).toBe(0);
-    expect(make({ removeOnComplete: -1 }).removeOnComplete).toBe(false);
-    expect(make({ removeOnFail: { age: 60, count: 10, limit: 50 } }).removeOnFail).toEqual({
-      age: 60,
-      count: 10,
-      limit: 50,
-    });
+  test('Worker validates removeOnComplete/removeOnFail and normalizes -1 to false', async () => {
+    const w0 = make({ removeOnComplete: 0 });
+    const wNeg = make({ removeOnComplete: -1 });
+    const wObj = make({ removeOnFail: { age: 60, count: 10, limit: 50 } });
+    try {
+      expect(w0.removeOnComplete).toBe(0);
+      expect(wNeg.removeOnComplete).toBe(false);
+      expect(wObj.removeOnFail).toEqual({
+        age: 60,
+        count: 10,
+        limit: 50,
+      });
+    } finally {
+      await w0.close(true);
+      await wNeg.close(true);
+      await wObj.close(true);
+    }
 
     for (const bad of INVALID_POLICIES) {
       expect(() => make({ removeOnComplete: bad as KeepJobsPolicy })).toThrow(
@@ -368,65 +418,61 @@ describe('Worker and Bunqueue retention options', () => {
   });
 
   test('live Worker sends removeOnComplete on ACK/ACKB and removeOnFail on FAIL', async () => {
+    const brokerPort = await getSharedBrokerPort();
     const runOne = async (
+      prefix: string,
       opts: WorkerOptions,
       processor: () => Promise<unknown>
     ): Promise<Array<Record<string, unknown>>> => {
-      const worker = new Worker('ret-live', processor, {
+      const queueName = uniqueQueue(prefix);
+      const proxy = await startRealTcpProxy({ upstreamPort: brokerPort });
+      const queue = new Queue(queueName, { host: '127.0.0.1', port: brokerPort });
+      const worker = new Worker(queueName, processor, {
+        host: '127.0.0.1',
+        port: proxy.port,
         autorun: false,
-        pollTimeoutMs: 0,
+        pollTimeoutMs: 50,
         heartbeatIntervalS: 0,
         ...opts,
       });
-      const sent: Array<Record<string, unknown>> = [];
-      let pulled = false;
-      (worker.connection as unknown as { call: Connection['call'] }).call = (async (
-        cmd: Record<string, unknown>
-      ) => {
-        sent.push(cmd);
-        if (cmd.cmd === 'PULLB') {
-          if (!pulled) {
-            pulled = true;
-            return {
-              ok: true,
-              jobs: [{ id: 'j-live', queue: 'ret-live', data: {} }],
-              tokens: ['tok-1'],
-            };
-          }
-          return { ok: true, jobs: [], tokens: [] };
-        }
-        return { ok: true };
-      }) as Connection['call'];
-      worker.run();
       try {
+        await queue.add('ret-job', { ok: true }, { attempts: 1 });
+        worker.run();
         await waitFor(() =>
-          sent.some((c) => c.cmd === 'ACK' || c.cmd === 'ACKB' || c.cmd === 'FAIL')
+          proxy.commands.some((c) => c.cmd === 'ACK' || c.cmd === 'ACKB' || c.cmd === 'FAIL')
         );
-        return sent;
+        return proxy.commands.map((c) => c.payload);
       } finally {
         await worker.close(true);
+        queue.close();
+        await proxy.close();
       }
     };
 
-    const ackSent = await runOne({ removeOnComplete: { count: 2 } }, async () => 'done');
+    const ackSent = await runOne('ret-ack', { removeOnComplete: { count: 2 } }, async () => 'done');
     const ackCmd = ackSent.find((c) => c.cmd === 'ACK');
     expect(ackCmd?.removeOnComplete).toEqual({ count: 2 });
 
     const ackbSent = await runOne(
+      'ret-ackb',
       { removeOnComplete: 0, ackBatch: { enabled: true, maxSize: 1, maxDelayMs: 5 } },
       async () => 'done'
     );
     const ackbCmd = ackbSent.find((c) => c.cmd === 'ACKB');
     expect(ackbCmd?.removeOnCompletes).toEqual([0]);
 
-    const failSent = await runOne({ removeOnFail: { age: 120, count: 5 } }, async () => {
-      throw new Error('fail-live');
-    });
+    const failSent = await runOne(
+      'ret-fail',
+      { removeOnFail: { age: 120, count: 5 } },
+      async () => {
+        throw new Error('fail-live');
+      }
+    );
     const failCmd = failSent.find((c) => c.cmd === 'FAIL');
     expect(failCmd?.removeOnFail).toEqual({ age: 120, count: 5 });
   });
 
-  test('Bunqueue validates and forwards KeepJobs retention to worker and add()', () => {
+  test('Bunqueue validates and forwards KeepJobs retention to worker and add()', async () => {
     const app = new Bunqueue('simple-keep', {
       processor: noop,
       autorun: false,
@@ -437,7 +483,7 @@ describe('Worker and Bunqueue retention options', () => {
       expect(app.worker.removeOnComplete).toEqual({ count: 5, age: 60 });
       expect(app.worker.removeOnFail).toBe(0);
     } finally {
-      void app.close(true);
+      await app.close(true);
     }
 
     expect(

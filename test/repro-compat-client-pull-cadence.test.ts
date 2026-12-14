@@ -15,29 +15,50 @@
  * recycled, `idleTimeout` counted, as on 2.9.10), then waits `pollInterval` before the
  * next pull: 2.9.10 re-pulled at once, a request flood against a rate-limiting broker.
  */
-import { afterEach, describe, expect, test } from 'bun:test';
-import { Worker } from '../src/client';
-import { PullRefusedError } from '../src/client/worker/workerPull';
-import { closeHarness, startHarness, waitUntil, type CoreE2eHarness } from './docs-guide-support';
-import { SandboxedProbe, fakeBroker, until } from './sandboxed-timers-support';
-import { cleanup, closedPort } from './tcp-client-support';
+import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { QueueManager } from '../src/application/queueManager';
+import { Queue, Worker } from '../src/client';
+import { SandboxedWorker } from '../src/client/sandboxed';
+import { createTcpServer } from '../src/infrastructure/server/tcp';
 import { installFakeTimers, restoreTimers } from './shared-timers-support';
+import { RealTcpFaultProxy, type ProxyAction } from './support/real-tcp-fault-proxy';
 
-const workers: Worker[] = [];
-const probes: SandboxedProbe[] = [];
-let harness: CoreE2eHarness | null = null;
+const realSetTimeout = globalThis.setTimeout;
+const realNow = performance.now.bind(performance);
+const realDateNow = Date.now.bind(Date);
+
+let dir = '';
+let processor = '';
+const cleanups: Array<() => Promise<void> | void> = [];
+
+beforeAll(() => {
+  dir = mkdtempSync(join(tmpdir(), 'bunqueue-compat-cadence-'));
+  processor = join(dir, 'processor.ts');
+  writeFileSync(processor, 'export default async () => "ok";\n');
+});
 
 afterEach(async () => {
   restoreTimers();
-  for (const worker of workers.splice(0)) await worker.close(true);
-  for (const probe of probes.splice(0)) await probe.stop(true);
-  await closeHarness(harness);
-  harness = null;
-  cleanup();
+  while (cleanups.length > 0) await cleanups.pop()!();
+});
+
+afterAll(() => {
+  rmSync(dir, { recursive: true, force: true });
 });
 
 type Options = ConstructorParameters<typeof Worker>[2];
 type PullError = Error & { context?: string; consecutiveErrors?: number };
+
+async function until(check: () => boolean, label: string, timeoutMs = 3_000): Promise<void> {
+  const deadline = realNow() + timeoutMs;
+  while (!check()) {
+    if (realNow() > deadline) throw new Error(`timed out waiting for ${label}`);
+    await new Promise((resolve) => realSetTimeout(resolve, 2));
+  }
+}
 
 /** Observe real loop decisions, advancing only after a pull has armed its wait. */
 async function expectCadence(
@@ -63,32 +84,54 @@ async function expectCadence(
   expect(timers.invalid).toEqual([]);
 }
 
-/** A TCP Worker whose nth PULL/PULLB is answered by `reply(n)`; other commands succeed. */
-function stubbedWorker(reply: (n: number) => string, options: Options = {}) {
+function startProxyBroker(
+  onRequest: (cmd: string, payload: Record<string, unknown>) => ProxyAction
+) {
+  const manager = new QueueManager();
+  cleanups.push(() => manager.shutdown());
+  const server = createTcpServer(manager, { hostname: '127.0.0.1', port: 0 });
+  cleanups.push(() => server.stop());
+  const proxy = new RealTcpFaultProxy({
+    upstreamPort: server.server.port,
+    onRequest: (cmd, payload) => onRequest(cmd, payload),
+  });
+  cleanups.push(() => proxy.stop());
+  const connection = {
+    host: '127.0.0.1',
+    port: proxy.port,
+    poolSize: 1,
+    pingInterval: 0,
+    commandTimeout: Infinity,
+  };
+  return { manager, server, proxy, connection };
+}
+
+/** A real TCP Worker behind RealTcpFaultProxy whose nth PULL/PULLB is answered by `reply(n)`. */
+async function startRefusedWorker(reply: (n: number) => string, options: Options = {}) {
+  let pulls = 0;
+  const { connection } = startProxyBroker((cmd) => {
+    if (cmd !== 'PULL' && cmd !== 'PULLB') return 'forward';
+    pulls++;
+    return { reply: { ok: false, error: reply(pulls) } };
+  });
   const worker = new Worker('cadence', async () => 1, {
     embedded: false,
     autorun: false,
     heartbeatInterval: 0,
     skipStalledCheck: true,
-    connection: { host: '127.0.0.1', port: closedPort() },
+    connection,
     ...options,
   });
-  workers.push(worker);
-  let pulls = 0;
-  const pool = worker as unknown as { tcp: { send: (command: { cmd: string }) => unknown } };
-  pool.tcp.send = (command) => {
-    if (command.cmd !== 'PULL' && command.cmd !== 'PULLB') return Promise.resolve({ ok: true });
-    pulls++;
-    return Promise.resolve({ ok: false, error: reply(pulls) });
-  };
+  cleanups.push(() => worker.close(true));
   const errors: PullError[] = [];
   worker.on('error', (error: PullError) => errors.push(error));
+  await worker.waitUntilReady();
   return { worker, errors, pulls: () => pulls };
 }
 
 describe.each([0, 50])('Worker pull cadence with %i ms callback lateness', (lateness) => {
   test('drainDelay (50 ms by default) without a long-poll, as on 2.9.10', async () => {
-    const { worker, errors, pulls } = stubbedWorker(() => 'Rate limit exceeded');
+    const { worker, errors, pulls } = await startRefusedWorker(() => 'Rate limit exceeded');
     const timers = installFakeTimers();
     worker.run();
     await expectCadence(timers, pulls, Array(8).fill(50), 1, lateness);
@@ -96,7 +139,7 @@ describe.each([0, 50])('Worker pull cadence with %i ms callback lateness', (late
   });
 
   test('10 ms with a long-poll (pollTimeout > 0), as on 2.9.10', async () => {
-    const { worker, errors, pulls } = stubbedWorker(() => 'Lock acquisition timed out', {
+    const { worker, errors, pulls } = await startRefusedWorker(() => 'Lock acquisition timed out', {
       pollTimeout: 1_000,
     });
     const timers = installFakeTimers();
@@ -106,7 +149,7 @@ describe.each([0, 50])('Worker pull cadence with %i ms callback lateness', (late
   });
 
   test('transient refusals do not escalate the backoff of a later permanent one', async () => {
-    const { worker, errors, pulls } = stubbedWorker((n) =>
+    const { worker, errors, pulls } = await startRefusedWorker((n) =>
       n <= 4 ? 'Internal server error' : 'Not authenticated'
     );
     const timers = installFakeTimers();
@@ -118,7 +161,7 @@ describe.each([0, 50])('Worker pull cadence with %i ms callback lateness', (late
   });
 
   test('a permanent refusal still backs off from 100 ms', async () => {
-    const { worker, errors, pulls } = stubbedWorker(() => 'Not authenticated');
+    const { worker, errors, pulls } = await startRefusedWorker(() => 'Not authenticated');
     const timers = installFakeTimers();
     worker.run();
     await expectCadence(timers, pulls, [100, 200, 400, 800], 1, lateness);
@@ -126,77 +169,99 @@ describe.each([0, 50])('Worker pull cadence with %i ms callback lateness', (late
   });
 
   test('a native batch refill retries a transient refusal on its 10 ms refill timer', async () => {
-    harness = await startHarness('pull-cadence', 'tcp');
-    const queue = harness.queue('refill');
-    const worker = new Worker(
-      queue.name,
-      async () => 'done',
-      harness.workerOptions({
-        autorun: false,
-        heartbeatInterval: 0,
-        skipStalledCheck: true,
-        batch: { size: 4, minSize: 2 },
-      })
-    );
-    harness.addCleanup(() => worker.close(true));
-    const pool = worker as unknown as {
-      tcp: { send: (command: { cmd?: string }, ...args: unknown[]) => unknown };
-    };
-    const send = pool.tcp.send.bind(pool.tcp);
     let pulls = 0;
     let timers: ReturnType<typeof installFakeTimers> | undefined;
-    const errors: Error[] = [];
-    worker.on('error', (error) => errors.push(error));
-    pool.tcp.send = (command: { cmd?: string }, ...rest: unknown[]) => {
-      if (command.cmd === 'PULL' || command.cmd === 'PULLB') {
+    const { connection } = startProxyBroker((cmd) => {
+      if (cmd === 'PULL' || cmd === 'PULLB') {
         pulls++;
         if (pulls > 1) {
           timers ??= installFakeTimers();
-          return Promise.resolve({ ok: false, error: 'Rate limit exceeded' });
+          return { reply: { ok: false, error: 'Rate limit exceeded' } };
         }
       }
-      return send(command, ...rest);
-    };
+      return 'forward';
+    });
+    const queue = new Queue('refill', { embedded: false, connection });
+    cleanups.push(() => queue.close());
+    const worker = new Worker('refill', async () => 'done', {
+      embedded: false,
+      autorun: false,
+      heartbeatInterval: 0,
+      skipStalledCheck: true,
+      connection,
+      batch: { size: 4, minSize: 2 },
+    });
+    cleanups.push(() => worker.close(true));
+    const errors: Error[] = [];
+    worker.on('error', (error) => errors.push(error));
     await queue.add('job', {});
+    await worker.waitUntilReady();
     worker.run();
-    await waitUntil(() => pulls >= 2, 'the first refill', 2_000);
-    expect(timers).toBeDefined();
+    await until(() => pulls >= 2 && timers !== undefined, 'the first refill', 2_000);
     await expectCadence(timers!, () => pulls, Array(12).fill(10), 2, lateness);
     expect(errors).toEqual([]);
   });
 });
 
 describe('SandboxedWorker: a transient refusal is an empty pull', () => {
-  const refusals = (count: number) =>
-    Array.from(
-      { length: count },
-      () => new PullRefusedError('PULL', { ok: false, error: 'Rate limit exceeded' })
-    );
-
   test.each([0, 50])('pollInterval stays 10 ms with %i ms callback lateness', async (lateness) => {
-    const { calls, manager } = fakeBroker();
-    calls.script.push(...refusals(100));
-    const probe = new SandboxedProbe({ manager, pollInterval: 10 });
-    probes.push(probe);
+    let pulls = 0;
+    let timers: ReturnType<typeof installFakeTimers> | undefined;
+    const { connection } = startProxyBroker((cmd) => {
+      if (cmd === 'PULL' || cmd === 'PULLB') {
+        pulls++;
+        timers ??= installFakeTimers();
+        return { reply: { ok: false, error: 'Rate limit exceeded' } };
+      }
+      return 'forward';
+    });
+    const worker = new SandboxedWorker('cadence-sandboxed', {
+      processor,
+      connection,
+      pollInterval: 10,
+      heartbeatInterval: 0,
+      skipStalledCheck: true,
+    });
+    cleanups.push(() => worker.stop(true));
     const errors: Error[] = [];
-    probe.on('error', (error) => errors.push(error));
-    probe.addThread(false);
-    const timers = installFakeTimers();
-    probe.runPullLoop();
-    await expectCadence(timers, () => calls.pulls, Array(12).fill(10), 1, lateness);
+    worker.on('error', (error) => errors.push(error));
+    await worker.start();
+    await until(() => pulls >= 1 && timers !== undefined, 'first refused pull', 3_000);
+    await expectCadence(timers!, () => pulls, Array(12).fill(10), 1, lateness);
     expect(errors).toEqual([]);
   });
 
   test('it counts toward idleTimeout, as an empty pull did on 2.9.10', async () => {
-    const { calls, manager } = fakeBroker();
-    calls.script.push(...refusals(1));
-    const probe = new SandboxedProbe({ manager, idleTimeout: 1 });
-    probes.push(probe);
-    const timers = installFakeTimers();
-    probe.runPullLoopIdle();
+    let pulls = 0;
+    let timers: ReturnType<typeof installFakeTimers> | undefined;
+    const { connection } = startProxyBroker((cmd) => {
+      if (cmd === 'PULL' || cmd === 'PULLB') {
+        pulls++;
+        if (!timers) {
+          const wall = realDateNow();
+          timers = installFakeTimers();
+          timers.clock.wall = wall + 200;
+        }
+        return { reply: { ok: false, error: 'Rate limit exceeded' } };
+      }
+      return 'forward';
+    });
+    const worker = new SandboxedWorker('cadence-sandboxed-idle', {
+      processor,
+      connection,
+      idleTimeout: 50,
+      heartbeatInterval: 0,
+      skipStalledCheck: true,
+    });
+    cleanups.push(() => worker.stop(true));
+    let delaysAtClosing: number[] | null = null;
+    worker.on('closing', () => {
+      delaysAtClosing = timers ? [...timers.delays()] : [];
+    });
+    await worker.start();
     // No retry timer may fire: the refused pull itself must take the idle-stop path.
-    await until(() => !probe.isRunning(), 'the idle stop');
-    expect(calls.pulls).toBe(1);
-    expect(timers.delays()).toEqual([]);
+    await until(() => !worker.isRunning() && delaysAtClosing !== null, 'the idle stop', 3_000);
+    expect(pulls).toBe(1);
+    expect(delaysAtClosing!).toEqual([]);
   });
 });

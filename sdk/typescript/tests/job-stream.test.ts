@@ -1,69 +1,16 @@
-/** Unit & wire tests for job.stream(), queue.getJobStream(), and queue.streamJob(). */
+/** Real-broker & wire tests for job.stream(), queue.getJobStream(), and queue.streamJob(). */
 
 import { describe, expect, test } from 'bun:test';
-import { createServer, type Socket } from 'node:net';
-import { encodeMessagePack } from '../src/msgpack-encode.js';
 import { Bunqueue as CanonicalBunqueue, Queue as CanonicalQueue } from '../dist/index.js';
 import { Bunqueue } from '../src/bunqueue/bunqueue.js';
 import { Connection } from '../src/connection.js';
 import { ConnectionPool } from '../src/connection-pool.js';
-import type { ConnectionLike, Response } from '../src/connection-types.js';
 import { ConnectionClosedError } from '../src/errors.js';
-import { decodeFrame, FrameParser, frame } from '../src/frame.js';
 import { Job } from '../src/job.js';
 import { Queue } from '../src/queue.js';
-
-const pack = (msg: Record<string, unknown>) => frame(encodeMessagePack(msg));
-const chunkFrame = (jobId: string, seq: number, data: unknown, timestamp = 10) =>
-  pack({ type: 'stream', jobId, chunk: { seq, event: 't', data, timestamp } });
-
-function mockConn(responder: (cmd: Record<string, unknown>) => Response) {
-  const sent: Array<Record<string, unknown>> = [];
-  const conn: ConnectionLike = {
-    isConnected: true,
-    generation: 1,
-    connect: async () => {},
-    ping: async () => true,
-    close: () => {},
-    on: () => conn,
-    call: async <R = Response>(cmd: Record<string, unknown> & { cmd: string }) => {
-      sent.push(cmd);
-      return responder(cmd) as R;
-    },
-  };
-  return { conn, sent };
-}
-
-async function startMockBroker(onCommand: (msg: Record<string, unknown>, socket: Socket) => void) {
-  const received: Array<Record<string, unknown>> = [];
-  const sockets = new Set<Socket>();
-  const state = { port: 0, received, opened: 0, closed: 0, close: async () => {} };
-  const server = createServer((socket) => {
-    sockets.add(socket);
-    state.opened += 1;
-    const parser = new FrameParser();
-    socket.on('data', (chunk: Buffer) => {
-      parser.forEachFrame(chunk, (payload) => {
-        const msg = decodeFrame(payload) as Record<string, unknown>;
-        received.push(msg);
-        onCommand(msg, socket);
-      });
-    });
-    socket.on('close', () => {
-      sockets.delete(socket);
-      state.closed += 1;
-    });
-  });
-  state.close = () =>
-    new Promise<void>((resolve) => {
-      for (const s of sockets) s.destroy();
-      server.close(() => resolve());
-    });
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const addr = server.address();
-  state.port = typeof addr === 'object' && addr ? addr.port : 0;
-  return state;
-}
+import { Worker } from '../src/worker.js';
+import { startServer } from './harness.js';
+import { getSharedBrokerPort, startRealTcpProxy, uniqueQueue } from './real-tcp-proxy.js';
 
 async function drain<T>(iter: AsyncIterable<T>): Promise<T[]> {
   const out: T[] = [];
@@ -71,7 +18,7 @@ async function drain<T>(iter: AsyncIterable<T>): Promise<T[]> {
   return out;
 }
 
-async function waitUntil(fn: () => boolean, timeoutMs = 2000): Promise<void> {
+async function waitUntil(fn: () => boolean, timeoutMs = 4000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (!fn()) {
     if (Date.now() >= deadline) throw new Error('waitUntil timed out');
@@ -79,150 +26,321 @@ async function waitUntil(fn: () => boolean, timeoutMs = 2000): Promise<void> {
   }
 }
 
+async function killProcess(proc: {
+  exitCode: number | null;
+  kill: (sig?: NodeJS.Signals) => boolean;
+  once: (event: string, listener: () => void) => unknown;
+}): Promise<void> {
+  if (proc.exitCode !== null) return;
+  await new Promise<void>((resolve) => {
+    proc.once('exit', () => resolve());
+    proc.kill('SIGTERM');
+    setTimeout(() => {
+      if (proc.exitCode === null) proc.kill('SIGKILL');
+      resolve();
+    }, 3000).unref();
+  });
+}
+
 describe('legacy job.stream() & queue.getJobStream()', () => {
   test('job.stream() validates event/data before I/O and sends StreamChunk with optional token', async () => {
-    const { conn, sent } = mockConn((cmd) => ({
-      ok: true,
-      data: { seq: sent.length, event: String(cmd.event), timestamp: 1234 },
-    }));
-    const job = new Job({ id: 'j-1', queue: 'q', data: {} }, conn, 'tok-abc');
-    const noTok = new Job({ id: 'j-2', queue: 'q', data: {} }, conn);
+    const brokerPort = await getSharedBrokerPort();
+    const proxy = await startRealTcpProxy({ upstreamPort: brokerPort });
+    const qName = uniqueQueue('stream-chunk');
+    const conn = new Connection({ host: '127.0.0.1', port: proxy.port });
+    const queue = new Queue(qName, { host: '127.0.0.1', port: brokerPort });
 
-    for (const bad of ['', '   ', 'x'.repeat(65), 'a\nb', 'a\rb', 'a\0b', 'done', ' done ', 42]) {
-      await expect(job.stream('hi', { event: bad as never })).rejects.toThrow(/event/i);
-    }
-    for (const bad of [undefined, () => {}, BigInt(1), '€'.repeat(22_000)]) {
-      await expect(job.stream(bad)).rejects.toThrow(/data/i);
-    }
-    expect(sent).toHaveLength(0);
+    try {
+      await queue.addBulk([
+        { name: 'j1', data: {} },
+        { name: 'j2', data: {} },
+      ]);
+      const pulled = await conn.call<{ jobs: Array<Record<string, unknown>>; tokens: string[] }>({
+        cmd: 'PULLB',
+        queue: qName,
+        count: 2,
+        owner: 'stream-owner',
+        timeout: 2000,
+      });
+      expect(pulled.jobs).toHaveLength(2);
+      const job = new Job(pulled.jobs[0], conn, pulled.tokens[0]);
+      const noTok = new Job(pulled.jobs[1], conn);
 
-    expect(await job.stream('Hello', { event: ' token ' })).toEqual({
-      seq: 1,
-      event: 'token',
-      timestamp: 1234,
-    });
-    expect(await noTok.stream(null)).toEqual({ seq: 2, event: 'chunk', timestamp: 1234 });
-    expect(await noTok.stream(false)).toEqual({ seq: 3, event: 'chunk', timestamp: 1234 });
-    expect(sent).toEqual([
-      { cmd: 'StreamChunk', id: 'j-1', data: 'Hello', event: 'token', token: 'tok-abc' },
-      { cmd: 'StreamChunk', id: 'j-2', data: null, event: 'chunk' },
-      { cmd: 'StreamChunk', id: 'j-2', data: false, event: 'chunk' },
-    ]);
-    expect('token' in sent[1]).toBe(false);
-    await expect(new Job({ id: 'j-3', queue: 'q', data: {} }).stream('ok')).rejects.toThrow(
-      /not bound/i
-    );
+      const mark = proxy.commands.length;
+      for (const bad of ['', '   ', 'x'.repeat(65), 'a\nb', 'a\rb', 'a\0b', 'done', ' done ', 42]) {
+        await expect(job.stream('hi', { event: bad as never })).rejects.toThrow(/event/i);
+      }
+      for (const bad of [undefined, () => {}, BigInt(1), '€'.repeat(22_000)]) {
+        await expect(job.stream(bad)).rejects.toThrow(/data/i);
+      }
+      expect(proxy.commands.slice(mark)).toHaveLength(0);
+
+      const r1 = await job.stream('Hello', { event: ' token ' });
+      const r2 = await noTok.stream(null);
+      const r3 = await noTok.stream(false);
+      expect(r1).toMatchObject({ seq: 1, event: 'token' });
+      expect(typeof r1.timestamp).toBe('number');
+      expect(r2).toMatchObject({ seq: 1, event: 'chunk' });
+      expect(r3).toMatchObject({ seq: 2, event: 'chunk' });
+
+      const sent = proxy.commands.slice(mark).map((c) => c.payload);
+      expect(sent[0]).toMatchObject({
+        cmd: 'StreamChunk',
+        id: job.id,
+        data: 'Hello',
+        event: 'token',
+        token: pulled.tokens[0],
+      });
+      expect(sent[1]).toMatchObject({
+        cmd: 'StreamChunk',
+        id: noTok.id,
+        data: null,
+        event: 'chunk',
+      });
+      expect(sent[2]).toMatchObject({
+        cmd: 'StreamChunk',
+        id: noTok.id,
+        data: false,
+        event: 'chunk',
+      });
+      expect('token' in sent[1]).toBe(false);
+      expect('token' in sent[2]).toBe(false);
+
+      await expect(new Job({ id: 'j-3', queue: qName, data: {} }).stream('ok')).rejects.toThrow(
+        /not bound/i
+      );
+
+      await conn.call({ cmd: 'ACK', id: job.id, token: pulled.tokens[0] });
+      await conn.call({ cmd: 'ACK', id: noTok.id, token: pulled.tokens[1] });
+    } finally {
+      queue.close();
+      conn.close();
+      await proxy.close();
+    }
   });
 
   test('queue.getJobStream() validates afterSeq/limit before I/O and parses result', async () => {
-    const sample = {
-      chunks: [{ seq: 2, event: 'token', data: 'world', timestamp: 99 }],
-      closed: true,
-      state: 'completed',
-      result: 'Hello world',
-      truncated: false,
-    };
-    const { conn, sent } = mockConn(() => ({ ok: true, data: sample }));
-    const queue = new Queue('q', { connection: conn });
+    const brokerPort = await getSharedBrokerPort();
+    const proxy = await startRealTcpProxy({ upstreamPort: brokerPort });
+    const qName = uniqueQueue('stream-get');
+    const queue = new Queue(qName, { host: '127.0.0.1', port: proxy.port });
+    const setupConn = new Connection({ host: '127.0.0.1', port: brokerPort });
 
-    for (const bad of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, '1']) {
-      await expect(queue.getJobStream('j-1', { afterSeq: bad as never })).rejects.toThrow(
-        /afterSeq/i
-      );
-    }
-    for (const bad of [0, -5, 1.2, Number.NaN, '5']) {
-      await expect(queue.getJobStream('j-1', { limit: bad as never })).rejects.toThrow(/limit/i);
-    }
-    expect(sent).toHaveLength(0);
+    try {
+      const added = await queue.add('gen', {});
+      const pulled = await setupConn.call<{ job: Record<string, unknown> | null; token?: string }>({
+        cmd: 'PULL',
+        queue: qName,
+        owner: 'stream-get-owner',
+        timeout: 2000,
+      });
+      expect(pulled.job).not.toBeNull();
+      const activeJob = new Job(pulled.job!, setupConn, pulled.token);
+      await activeJob.stream('Hello', { event: 'token' });
+      await activeJob.stream('world', { event: 'token' });
+      await setupConn.call({
+        cmd: 'ACK',
+        id: added.id,
+        token: pulled.token,
+        result: 'Hello world',
+      });
 
-    expect(await queue.getJobStream('j-1', { afterSeq: 1, limit: 5000 })).toEqual(sample);
-    await queue.getJobStream('j-1');
-    expect(sent).toEqual([
-      { cmd: 'GetJobStream', id: 'j-1', afterSeq: 1, limit: 1024 },
-      { cmd: 'GetJobStream', id: 'j-1', afterSeq: 0 },
-    ]);
-    expect('limit' in sent[1]).toBe(false);
+      const mark = proxy.commands.length;
+      for (const bad of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, '1']) {
+        await expect(queue.getJobStream(added.id, { afterSeq: bad as never })).rejects.toThrow(
+          /afterSeq/i
+        );
+      }
+      for (const bad of [0, -5, 1.2, Number.NaN, '5']) {
+        await expect(queue.getJobStream(added.id, { limit: bad as never })).rejects.toThrow(
+          /limit/i
+        );
+      }
+      expect(proxy.commands.slice(mark)).toHaveLength(0);
+
+      const partial = await queue.getJobStream(added.id, { afterSeq: 1, limit: 5000 });
+      expect(partial.chunks).toHaveLength(1);
+      expect(partial.chunks[0]).toMatchObject({ seq: 2, event: 'token', data: 'world' });
+      expect(partial.closed).toBe(true);
+      expect(partial.state).toBe('completed');
+      expect(partial.result).toBe('Hello world');
+      expect(partial.truncated).toBe(false);
+
+      const full = await queue.getJobStream(added.id);
+      expect(full.chunks.map((c) => c.data)).toEqual(['Hello', 'world']);
+
+      const sent = proxy.commands.slice(mark).map((c) => c.payload);
+      expect(sent[0]).toMatchObject({
+        cmd: 'GetJobStream',
+        id: added.id,
+        afterSeq: 1,
+        limit: 1024,
+      });
+      expect(sent[1]).toMatchObject({
+        cmd: 'GetJobStream',
+        id: added.id,
+        afterSeq: 0,
+      });
+      expect('limit' in sent[1]).toBe(false);
+    } finally {
+      setupConn.close();
+      queue.close();
+      await proxy.close();
+    }
   });
 });
 
 describe('legacy queue.streamJob(), Bunqueue delegation, and canonical surface', () => {
-  test('deduplicates chunks on dedicated auth socket, yields done, unsubscribes & closes', async () => {
-    const broker = await startMockBroker((msg, socket) => {
-      if (msg.cmd === 'Auth') socket.write(pack({ ok: msg.token === 's3cr3t', reqId: msg.reqId }));
-      else if (msg.cmd === 'UnsubscribeJobStream')
-        socket.write(pack({ ok: true, reqId: msg.reqId }));
-      else if (msg.cmd === 'SubscribeJobStream') {
-        for (const f of [
-          pack({ ok: true, reqId: msg.reqId, data: { subscribed: true } }),
-          chunkFrame('other', 1, 'x'),
-          chunkFrame('j-9', 1, 'old'),
-          chunkFrame('j-9', 2, 'A'),
-          chunkFrame('j-9', 2, 'dup'),
-          pack({ type: 'streamEnd', jobId: 'j-9', state: 'completed', result: 'ok' }),
-        ])
-          socket.write(f);
+  test('replays and streams chunks on dedicated auth socket, yields done, and leaves pool untouched', async () => {
+    const { port: authPort, proc } = await startServer({ AUTH_TOKENS: 's3cr3t' });
+    const proxy = await startRealTcpProxy({ upstreamPort: authPort });
+    const qName = uniqueQueue('stream-auth');
+    const pool = new ConnectionPool(2, { host: '127.0.0.1', port: proxy.port, token: 's3cr3t' });
+    const queue = new Queue(qName, { connection: pool });
+    const producer = new Queue(qName, { host: '127.0.0.1', port: authPort, token: 's3cr3t' });
+
+    let firstChunkSent!: () => void;
+    const readyForSub = new Promise<void>((r) => (firstChunkSent = r));
+    let releaseWorker!: () => void;
+    const proceedWorker = new Promise<void>((r) => (releaseWorker = r));
+
+    const worker = new Worker(
+      qName,
+      async (job) => {
+        await job.stream('old', { event: 't' });
+        firstChunkSent();
+        await proceedWorker;
+        await job.stream('A', { event: 't' });
+        await job.stream('B', { event: 't' });
+        return 'ok';
+      },
+      {
+        host: '127.0.0.1',
+        port: authPort,
+        token: 's3cr3t',
+        pollTimeoutMs: 50,
+        heartbeatIntervalS: 0,
       }
-    });
-    const pool = new ConnectionPool(2, { host: '127.0.0.1', port: broker.port, token: 's3cr3t' });
-    const queue = new Queue('q', { connection: pool });
+    );
+
     try {
-      const events = await drain(queue.streamJob('j-9', { afterSeq: 1 }));
-      await waitUntil(() => broker.closed >= 1);
-      expect(events).toEqual([
-        { type: 'chunk', seq: 2, event: 't', data: 'A', timestamp: 10 },
-        { type: 'done', jobId: 'j-9', state: 'completed', result: 'ok' },
-      ]);
-      expect(broker.received.map((m) => m.cmd)).toEqual(['Auth', 'SubscribeJobStream']);
+      await worker.waitUntilReady();
+      const job = await producer.add('stream-me', {});
+      await readyForSub;
+
+      const streamPromise = drain(queue.streamJob(job.id, { afterSeq: 1 }));
+      await waitUntil(() => proxy.commands.some((c) => c.cmd === 'SubscribeJobStream'));
+      releaseWorker();
+
+      const events = await streamPromise;
+      expect(events).toHaveLength(3);
+      expect(events[0]).toMatchObject({ type: 'chunk', seq: 2, event: 't', data: 'A' });
+      expect(events[1]).toMatchObject({ type: 'chunk', seq: 3, event: 't', data: 'B' });
+      expect(events[2]).toEqual({
+        type: 'done',
+        jobId: job.id,
+        state: 'completed',
+        result: 'ok',
+      });
+      expect(proxy.commands.map((m) => m.cmd)).toEqual(['Auth', 'SubscribeJobStream']);
       expect(pool.isConnected).toBe(false);
     } finally {
+      releaseWorker();
+      await worker.close(true);
+      producer.close();
       queue.close();
       pool.close();
-      await broker.close();
+      await proxy.close();
+      await killProcess(proc);
     }
   });
 
-  test('cleans up on break/abort, skips I/O on pre-abort/bad afterSeq, fails on drop/malformed', async () => {
-    let mode: 'open' | 'drop' | 'malformed' = 'open';
-    const broker = await startMockBroker((msg, socket) => {
-      if (msg.cmd === 'UnsubscribeJobStream') socket.write(pack({ ok: true, reqId: msg.reqId }));
-      else if (msg.cmd === 'SubscribeJobStream') {
-        socket.write(pack({ ok: true, reqId: msg.reqId, data: { subscribed: true } }));
-        if (mode === 'drop') return void setTimeout(() => socket.destroy(), 15);
-        if (mode === 'malformed') return void socket.write(pack({ type: 'stream', jobId: 123 }));
-        socket.write(chunkFrame(String(msg.id), 1, 'first'));
-      }
+  test('cleans up on break/abort against real broker, skips I/O on pre-abort/bad afterSeq, fails on drop/malformed', async () => {
+    const brokerPort = await getSharedBrokerPort();
+    let faultMode: 'none' | 'drop' | 'malformed' = 'none';
+    const proxy = await startRealTcpProxy({
+      upstreamPort: brokerPort,
+      onResponse: (payload) => {
+        if (payload.type === 'stream') {
+          if (faultMode === 'drop') return 'drop';
+          if (faultMode === 'malformed') return { reply: { type: 'stream', jobId: 123 } };
+        }
+        return 'forward';
+      },
     });
-    const conn = new Connection({ host: '127.0.0.1', port: broker.port });
-    const queue = new Queue('q', { connection: conn });
-    const hasUnsub = (id: string) =>
-      broker.received.some((m) => m.cmd === 'UnsubscribeJobStream' && m.id === id);
+    const qName = uniqueQueue('stream-cleanup');
+    const producer = new Queue(qName, { host: '127.0.0.1', port: brokerPort });
+    const conn = new Connection({ host: '127.0.0.1', port: proxy.port });
+    const queue = new Queue(qName, { connection: conn });
+
+    let chunkReady!: () => void;
+    const waitChunk = new Promise<void>((r) => (chunkReady = r));
+    let releaseWorker!: () => void;
+    const holdWorker = new Promise<void>((r) => (releaseWorker = r));
+
+    const worker = new Worker(
+      qName,
+      async (job) => {
+        await job.stream('first', { event: 't' });
+        chunkReady();
+        await holdWorker;
+        return 'done';
+      },
+      {
+        host: '127.0.0.1',
+        port: brokerPort,
+        pollTimeoutMs: 50,
+        heartbeatIntervalS: 0,
+      }
+    );
+
+    const unsubCount = (id: string) =>
+      proxy.commands.filter((m) => m.cmd === 'UnsubscribeJobStream' && m.payload.id === id).length;
+
     try {
+      await worker.waitUntilReady();
+
+      // Pre-abort and invalid args must skip all I/O.
       const pre = new AbortController();
       pre.abort();
       expect(await drain(queue.streamJob('j-pre', { signal: pre.signal }))).toEqual([]);
       await expect(drain(queue.streamJob('', { afterSeq: 0 }))).rejects.toThrow(/job id/i);
       await expect(drain(queue.streamJob('j-bad', { afterSeq: -1 }))).rejects.toThrow(/afterSeq/i);
-      expect(broker.opened).toBe(0);
+      expect(proxy.commands).toHaveLength(0);
 
-      for await (const _ of queue.streamJob('j-break')) break;
-      await waitUntil(() => broker.closed >= 1);
-      expect(hasUnsub('j-break')).toBe(true);
+      // Live job streaming directly from the real broker: break and abort both unsubscribe cleanly.
+      const job = await producer.add('live-stream', {});
+      await waitChunk;
+
+      for await (const ev of queue.streamJob(job.id)) {
+        expect(ev).toMatchObject({ type: 'chunk', seq: 1, data: 'first' });
+        break;
+      }
+      await waitUntil(() => unsubCount(job.id) >= 1);
 
       const ac = new AbortController();
-      for await (const _ of queue.streamJob('j-abort', { signal: ac.signal })) ac.abort();
-      await waitUntil(() => broker.closed >= 2);
-      expect(hasUnsub('j-abort')).toBe(true);
-
-      for (const nextMode of ['drop', 'malformed'] as const) {
-        mode = nextMode;
-        await expect(drain(queue.streamJob(`j-${nextMode}`))).rejects.toThrow(
-          ConnectionClosedError
-        );
+      for await (const ev of queue.streamJob(job.id, { signal: ac.signal })) {
+        expect(ev).toMatchObject({ type: 'chunk', seq: 1, data: 'first' });
+        ac.abort();
       }
+      await waitUntil(() => unsubCount(job.id) >= 2);
+
+      // Fault-injection via real TCP proxy ONLY for mid-stream drop and malformed frame handling.
+      for (const nextMode of ['drop', 'malformed'] as const) {
+        faultMode = nextMode;
+        await expect(drain(queue.streamJob(job.id))).rejects.toThrow(ConnectionClosedError);
+      }
+      faultMode = 'none';
+
+      releaseWorker();
+      expect(await producer.waitForJob<string>(job.id, 3000)).toBe('done');
     } finally {
+      releaseWorker();
+      await worker.close(true);
+      producer.close();
       queue.close();
       conn.close();
-      await broker.close();
+      await proxy.close();
     }
   });
 

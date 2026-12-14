@@ -8,34 +8,54 @@
  * limit) reject non-finite input instead of storing NaN.
  */
 
+import type { Database } from 'bun:sqlite';
 import { describe, it, expect, afterEach } from 'bun:test';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { QueueManager } from '../src/application/queueManager';
+import { sanitizeServerError } from '../src/infrastructure/server/errors';
 import { handleCommand } from '../src/infrastructure/server/handler';
 import type { HandlerContext } from '../src/infrastructure/server/types';
 
 let qm: QueueManager | null = null;
+const tempDirs: string[] = [];
+
 afterEach(async () => {
   qm?.shutdown();
   qm = null;
   await Bun.sleep(20);
+  for (const dir of tempDirs.splice(0)) {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
+
 function ctxFor(m: QueueManager): HandlerContext {
   return { queueManager: m, authTokens: new Set<string>(), authenticated: false, clientId: 't' };
 }
 
 describe('config validation audit', () => {
-  it('sanitizes PostgreSQL diagnostics returned by asynchronous handlers', async () => {
+  it('sanitizes database diagnostics returned by config command handlers', async () => {
     const leaked =
       'duplicate key value violates unique constraint bunqueue_jobs_pkey (SQLSTATE 23505) at postgres.internal:5432';
-    const manager = {
-      setRateLimitDurable: async () => {
-        throw Object.assign(new Error(leaked), { code: '23505' });
-      },
-      emitDashboardEvent: () => undefined,
-    } as unknown as QueueManager;
+    expect(sanitizeServerError(Object.assign(new Error(leaked), { code: '23505' }))).toBe(
+      'Internal server error'
+    );
+
+    const tempDir = await mkdtemp(join(tmpdir(), 'bq-config-audit-'));
+    tempDirs.push(tempDir);
+    qm = new QueueManager({ dataPath: join(tempDir, 'queue.db') });
+    const db = (qm as unknown as { storage: { db: Database } }).storage.db;
+    db.run(
+      `CREATE TEMP TRIGGER bq_test_abort_queue_state BEFORE INSERT ON queue_state
+       BEGIN
+         SELECT RAISE(ABORT, '${leaked}');
+       END;`
+    );
+
     const response = await handleCommand(
-      { cmd: 'RateLimit', queue: 'postgres-errors', limit: 1 } as never,
-      ctxFor(manager)
+      { cmd: 'RateLimit', queue: 'storage-errors', limit: 1 } as never,
+      ctxFor(qm)
     );
     expect(response).toMatchObject({ ok: false, error: 'Internal server error' });
     expect(JSON.stringify(response)).not.toContain('23505');

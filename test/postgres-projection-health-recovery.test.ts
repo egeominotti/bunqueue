@@ -8,6 +8,7 @@ import {
   pausePostgresEventStream,
   postgresManagerStore,
 } from './support/postgres-event-race';
+import { createPgError, wrapRealPgWithFaultProxy } from './support/real-pg-fault-proxy';
 
 const postgresUrl = Bun.env.BUNQUEUE_TEST_POSTGRES_URL;
 const namespaces: string[] = [];
@@ -36,19 +37,32 @@ function createManager(label: string, pollIntervalMs: number): PostgresQueueMana
   });
 }
 
+function isProjectionLoadQuery(sqlText: string): boolean {
+  return (
+    sqlText.includes('SELECT * FROM bunqueue_jobs') &&
+    sqlText.includes('id = ANY(') &&
+    !sqlText.includes('FOR UPDATE')
+  );
+}
+
 /** Make every per-job projection read fail until restored, as during a short database blip. */
 function failProjectionLoads(manager: PostgresQueueManager): ProjectionOutage {
   const store = postgresManagerStore(manager);
-  const original = store.loadJobProjections.bind(store);
+  const originalSql = store.context.sql;
   let attempts = 0;
-  store.loadJobProjections = async () => {
-    attempts++;
-    throw new Error('synthetic projection outage');
-  };
+  store.context.sql = wrapRealPgWithFaultProxy(originalSql, {
+    onQuery: (sqlText) => {
+      if (isProjectionLoadQuery(sqlText)) {
+        attempts++;
+        return { throwError: createPgError('synthetic projection outage', '08006') };
+      }
+      return 'forward';
+    },
+  }).sql;
   return {
     attempts: () => attempts,
     restore: () => {
-      store.loadJobProjections = original;
+      store.context.sql = originalSql;
     },
   };
 }

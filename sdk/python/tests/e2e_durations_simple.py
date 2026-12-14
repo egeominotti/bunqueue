@@ -14,7 +14,7 @@ from typing import Any, Dict, List
 from e2e_durations import INF, NAN, expect_rejected, thread_crashes
 from harness import Server, test, unique_name
 
-from bunqueue import Bunqueue, CancellationManager
+from bunqueue import Bunqueue, CancellationManager, Worker
 from bunqueue.simple import calculate_backoff, execute_with_retry
 from bunqueue.simple.circuit_breaker import WorkerCircuitBreaker
 
@@ -152,31 +152,18 @@ def simple_cancel_grace_keeps_its_0_2_0_meaning(_server: Server) -> None:
     assert manager.is_cancelled("job-1")
 
 
-class _StubWorker:
-    def __init__(self) -> None:
-        self.paused = False
-
-    def pause(self) -> None:
-        self.paused = True
-
-    def resume(self) -> None:
-        self.paused = False
-
-    def is_paused(self) -> bool:
-        return self.paused
-
-
 @test
-def simple_infinite_reset_timeout_stays_open(_server: Server) -> None:
-    worker = _StubWorker()
-    breaker = WorkerCircuitBreaker({"threshold": 1, "reset_timeout": INF}, worker)  # type: ignore[arg-type]
-    with thread_crashes() as crashes:
-        breaker.on_failure()
-        time.sleep(0.2)
+def simple_infinite_reset_timeout_stays_open(server: Server) -> None:
+    worker = Worker(unique_name("cb-inf"), lambda _j: None, port=server.port, autorun=False)
+    breaker = WorkerCircuitBreaker({"threshold": 1, "reset_timeout": INF}, worker)
     try:
+        with thread_crashes() as crashes:
+            breaker.on_failure()
+            time.sleep(0.2)
         assert not crashes, f"reset timer crashed: {crashes}"
-        assert breaker.is_open() and worker.paused, "breaker left the open state"
+        assert breaker.is_open() and worker.is_paused(), "breaker left the open state"
         breaker.reset()
-        assert breaker.current_state == "closed" and not worker.paused
+        assert breaker.current_state == "closed" and not worker.is_paused()
     finally:
         breaker.destroy()
+        worker.close()

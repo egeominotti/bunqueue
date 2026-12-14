@@ -18,12 +18,13 @@ import { closeAllSharedPools, shutdownManager } from '../src/client';
 import { Engine, Workflow, type Execution } from '../src/client/workflow';
 import { WorkflowStore } from '../src/client/workflow/store';
 import { createTcpServer } from '../src/infrastructure/server/tcp';
-import { EmbeddedBackend, TcpBackend, type McpBackend } from '../src/mcp/adapter';
+import { EmbeddedBackend, TcpBackend } from '../src/mcp/adapter';
 import { HttpHandlerRegistry } from '../src/mcp/httpHandler';
 import { TOOL_POLICIES } from '../src/mcp/toolPolicy';
 import { setupTools } from '../src/mcp/toolSetup';
 import { toJsonSafe } from '../src/mcp/workflow/jsonSafe';
 import { startMcp } from './mcp-harness';
+import { RealTcpFaultProxy } from './support/real-tcp-fault-proxy';
 import { waitForWorkflowState } from './workflowTestUtils';
 
 setDefaultTimeout(30_000);
@@ -59,10 +60,9 @@ function startBroker(dir: string): number {
   return tcp.server.port as number;
 }
 
-type Wrap = (backend: McpBackend) => McpBackend;
 type Reply = Record<string, any>;
 
-async function connectMcp(port: number, env: Record<string, string>, wrap?: Wrap) {
+async function connectMcp(port: number, env: Record<string, string>) {
   const tcpBackend = new TcpBackend({ host: '127.0.0.1', port });
   await tcpBackend.connect();
   const handlers = new HttpHandlerRegistry();
@@ -71,7 +71,7 @@ async function connectMcp(port: number, env: Record<string, string>, wrap?: Wrap
     tcpBackend.shutdown();
   });
   const server = new McpServer({ name: 'bunqueue-mcp', version: 'test' });
-  setupTools(server, wrap ? wrap(tcpBackend) : tcpBackend, handlers, { env, decision: null });
+  setupTools(server, tcpBackend, handlers, { env, decision: null });
   const client = new Client({ name: 'test-client', version: '1.0.0' });
   const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
   await server.connect(serverSide);
@@ -332,15 +332,13 @@ describe('workflow tools against a TCP Engine', () => {
     const name = `approval-${crypto.randomUUID()}`;
     const finished = new Map<string, unknown[]>();
     const engine = startEngine(port, dbPath, approvalFlow(name, finished));
-    const failingAdd: Wrap = (backend) =>
-      new Proxy(backend, {
-        get(target, prop) {
-          if (prop === 'addJob') return () => Promise.reject(new Error('broker unavailable'));
-          const value = Reflect.get(target, prop) as unknown;
-          return typeof value === 'function' ? value.bind(target) : value;
-        },
-      });
-    const mcp = await connectMcp(port, { BUNQUEUE_MCP_WORKFLOW_DB: dbPath }, failingAdd);
+    const proxy = new RealTcpFaultProxy({
+      upstreamPort: port,
+      onRequest: (cmd) =>
+        cmd === 'PUSH' ? { reply: { ok: false, error: 'broker unavailable' } } : 'forward',
+    });
+    cleanups.push(() => proxy.stop());
+    const mcp = await connectMcp(proxy.port, { BUNQUEUE_MCP_WORKFLOW_DB: dbPath });
     const id = await startParked(engine, name);
 
     const reply = await mcp.call(SIGNAL, { executionId: id, event: 'approval', payload: 'go' });

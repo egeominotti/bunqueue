@@ -16,8 +16,8 @@ import {
   reclaimPurgedPostgresBrokerSession,
 } from '../src/infrastructure/persistence/postgres/brokerSessions';
 import type { PostgresContext } from '../src/infrastructure/persistence/postgres/context';
-import type { ResolvedPostgresStorageConfig } from '../src/infrastructure/persistence/postgres/types';
 import { cleanupPostgresNamespace, deferred } from './support/postgres-event-race';
+import { wrapRealPgWithFaultProxy } from './support/real-pg-fault-proxy';
 
 const postgresUrl = Bun.env.BUNQUEUE_TEST_POSTGRES_URL;
 const namespaces: string[] = [];
@@ -44,28 +44,35 @@ describe('PostgreSQL broker heartbeat bounds and reclaim guards (unit)', () => {
     ).toBe(2_000);
   });
 
-  test('reclaimPurgedPostgresBrokerSession refuses immediately when canReclaim is false', async () => {
-    let beginCalls = 0;
-    const ctx = {
-      sql: {
-        begin: async () => {
-          beginCalls++;
-          return [];
-        },
-      } as unknown as SQL,
-      config: {
-        namespace: 'unit-reclaim',
-        brokerId: 'b1',
-        brokerSessionId: 's1',
-      } as ResolvedPostgresStorageConfig,
-    } as PostgresContext;
+  test.skipIf(!postgresUrl)(
+    'reclaimPurgedPostgresBrokerSession refuses immediately when canReclaim is false',
+    async () => {
+      const namespace = `repro-pg-noreclaim-${Date.now()}-${crypto.randomUUID()}`;
+      namespaces.push(namespace);
+      const store = makeStore(namespace, 'b1-noreclaim');
+      try {
+        await store.initialize();
+        const originalSessionId = store.config.brokerSessionId;
+        let beginCalls = 0;
+        const { sql: trackedSql } = wrapRealPgWithFaultProxy(store.context.sql, {
+          onBegin: () => {
+            beginCalls++;
+            return 'forward';
+          },
+        });
+        const ctx: PostgresContext = { ...store.context, sql: trackedSql };
 
-    await expect(
-      reclaimPurgedPostgresBrokerSession(ctx, { canReclaim: () => false })
-    ).rejects.toBeInstanceOf(PostgresBrokerSessionFencedError);
-    expect(beginCalls).toBe(0);
-    expect(ctx.config.brokerSessionId).toBe('s1');
-  });
+        await expect(
+          reclaimPurgedPostgresBrokerSession(ctx, { canReclaim: () => false })
+        ).rejects.toBeInstanceOf(PostgresBrokerSessionFencedError);
+        expect(beginCalls).toBe(0);
+        expect(ctx.config.brokerSessionId).toBe(originalSessionId);
+      } finally {
+        await store.close();
+      }
+    },
+    15_000
+  );
 });
 
 function makeStore(namespace: string, brokerId: string): PostgresQueueStore {
@@ -79,15 +86,15 @@ function makeStore(namespace: string, brokerId: string): PostgresQueueStore {
   });
 }
 
-describe.if(Boolean(postgresUrl))(
-  'PostgreSQL broker partition heartbeat timeout & purged-session self-healing',
-  () => {
-    afterAll(async () => {
-      if (!postgresUrl) return;
-      for (const ns of namespaces) await cleanupPostgresNamespace(postgresUrl, ns);
-    });
+describe('PostgreSQL broker partition heartbeat timeout & purged-session self-healing', () => {
+  afterAll(async () => {
+    if (!postgresUrl) return;
+    for (const ns of namespaces) await cleanupPostgresNamespace(postgresUrl, ns);
+  });
 
-    test('reclaims purged broker session with a fresh brokerSessionId when no replacement took over brokerId', async () => {
+  test.skipIf(!postgresUrl)(
+    'reclaims purged broker session with a fresh brokerSessionId when no replacement took over brokerId',
+    async () => {
       const namespace = `repro-pg-reclaim-${Date.now()}-${crypto.randomUUID()}`;
       namespaces.push(namespace);
       const brokerId = 'partitioned-broker-1';
@@ -157,9 +164,13 @@ describe.if(Boolean(postgresUrl))(
       } finally {
         await Promise.allSettled([broker.close(), peer.close()]);
       }
-    }, 15_000);
+    },
+    15_000
+  );
 
-    test('stays permanently fenced when another broker genuinely took over the same brokerId', async () => {
+  test.skipIf(!postgresUrl)(
+    'stays permanently fenced when another broker genuinely took over the same brokerId',
+    async () => {
       const namespace = `repro-pg-takeover-${Date.now()}-${crypto.randomUUID()}`;
       namespaces.push(namespace);
       const brokerId = 'shared-takeover-id';
@@ -193,9 +204,13 @@ describe.if(Boolean(postgresUrl))(
       } finally {
         await Promise.allSettled([first.close(), second.close()]);
       }
-    }, 15_000);
+    },
+    15_000
+  );
 
-    test('draining broker never reclaims a purged broker session', async () => {
+  test.skipIf(!postgresUrl)(
+    'draining broker never reclaims a purged broker session',
+    async () => {
       const namespace = `repro-pg-drain-noreclaim-${Date.now()}-${crypto.randomUUID()}`;
       namespaces.push(namespace);
       const brokerId = 'draining-broker';
@@ -224,15 +239,19 @@ describe.if(Boolean(postgresUrl))(
       } finally {
         await Promise.allSettled([broker.close(), inspector.close({ timeout: 5 })]);
       }
-    }, 15_000);
+    },
+    15_000
+  );
 
-    test('bounds wedged half-open heartbeat sockets client-side and heals via fresh probe connection', async () => {
+  test.skipIf(!postgresUrl)(
+    'bounds wedged half-open heartbeat sockets client-side and heals via fresh probe connection',
+    async () => {
       const namespace = `repro-pg-hb-timeout-${Date.now()}-${crypto.randomUUID()}`;
       namespaces.push(namespace);
       const brokerId = 'halfopen-broker';
       const broker = makeStore(namespace, brokerId);
       const inspector = new SQL(postgresUrl!, { max: 1 });
-      const releaseWedged = deferred<undefined>();
+      const releaseWedged = deferred<void>();
 
       let realSql: SQL | null = null;
       try {
@@ -245,24 +264,15 @@ describe.if(Boolean(postgresUrl))(
 
         realSql = broker.context.sql;
         let wedgedOnce = false;
-        broker.context.sql = new Proxy(realSql, {
-          apply(target, thisArg, argArray) {
-            const first = argArray[0];
-            if (
-              !wedgedOnce &&
-              Array.isArray(first) &&
-              first.some((part) => typeof part === 'string' && part.includes('bunqueue_brokers'))
-            ) {
+        broker.context.sql = wrapRealPgWithFaultProxy(realSql, {
+          onQuery: (sqlText) => {
+            if (!wedgedOnce && sqlText.includes('bunqueue_brokers')) {
               wedgedOnce = true;
-              return releaseWedged.promise.then(() => []);
+              return { beforeWait: releaseWedged.promise };
             }
-            return Reflect.apply(
-              target as unknown as (...args: unknown[]) => unknown,
-              thisArg,
-              argArray
-            );
+            return 'forward';
           },
-        });
+        }).sql;
 
         const healed = await waitUntil(async () => {
           if (!wedgedOnce) return false;
@@ -277,9 +287,10 @@ describe.if(Boolean(postgresUrl))(
         expect(broker.health().ok).toBe(true);
       } finally {
         if (realSql) broker.context.sql = realSql;
-        releaseWedged.resolve(undefined);
+        releaseWedged.resolve();
         await Promise.allSettled([broker.close(), inspector.close({ timeout: 5 })]);
       }
-    }, 15_000);
-  }
-);
+    },
+    15_000
+  );
+});

@@ -8,73 +8,108 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { Connection } from '../src/connection.js';
-import type { ConnectionLike } from '../src/connection-types.js';
+import { Connection } from '../src/connection.js';
 import { CommandError } from '../src/errors.js';
 import { FlowProducer } from '../src/flow.js';
 import type { ExtendLockEntry as LegacyExtendLockEntry } from '../src/legacy.js';
 import { type ExtendLockEntry, Queue } from '../src/queue.js';
+import type { PulledJobsResponse } from '../src/responses.js';
 import { Worker } from '../src/worker.js';
+import { getSharedBrokerPort, startRealTcpProxy, uniqueQueue } from './real-tcp-proxy.js';
 
-type Cmd = Record<string, unknown>;
 const lockEntryParity: LegacyExtendLockEntry = {
   id: 'j',
   token: 't',
   duration: 1000,
 } satisfies ExtendLockEntry;
 
-function mockConn(fn: (cmd: Cmd) => Promise<Cmd>) {
-  const cmds: Cmd[] = [];
-  const conn: ConnectionLike = {
-    isConnected: true,
-    generation: 1,
-    connect: async () => {},
-    ping: async () => true,
-    close: () => {},
-    on() {
-      return this;
-    },
-    async call<R = Cmd>(cmd: Cmd) {
-      cmds.push(cmd);
-      return (await fn(cmd)) as R;
-    },
-  };
-  return { conn, cmds };
-}
-
 describe('Prod v2 #13 & #14: Wire validation, cron default data, option forwarding, return values & LEGACY.md', () => {
   test('#13a/b/d: validates add/addBulk/getJobCounts, defaults cron/every data to {}, returns retryCompleted/removeChildDependency', async () => {
-    const { conn, cmds } = mockConn(async (c) => {
-      if (c.cmd === 'PUSH') return { ok: true };
-      if (c.cmd === 'PUSHB') return { ok: true, ids: ['valid', ''] };
-      if (c.cmd === 'GetJobCounts') return { ok: true, counts: null };
-      if (c.cmd === 'Cron') return { ok: true, cron: { name: c.name } };
-      if (c.cmd === 'RetryCompleted') return { ok: true, count: 4 };
-      if (c.cmd === 'RemoveChildDependency') return { ok: true, removed: true };
-      return { ok: true };
-    });
-    const q = new Queue('val-q', { connection: conn });
-    await expect(q.add('j', {})).rejects.toBeInstanceOf(CommandError);
-    await expect(
-      q.addBulk([
-        { name: 'a', data: {} },
-        { name: 'b', data: {} },
-      ])
-    ).rejects.toBeInstanceOf(CommandError);
-    await expect(q.getJobCounts()).rejects.toBeInstanceOf(CommandError);
+    const brokerPort = await getSharedBrokerPort();
 
-    await q.addCron('c-undef', '0 * * * *');
-    await q.every('e-undef', 1000);
-    await q.addCron('c-null', '0 * * * *', null);
-    const crons = cmds.filter((c) => c.cmd === 'Cron');
-    expect(crons[0].data).toEqual({});
-    expect(crons[1].data).toEqual({});
-    expect(crons[2].data).toBeNull();
-    expect(await q.retryCompleted('j1')).toBe(4);
-    expect(await q.removeChildDependency('c1')).toBe(true);
+    const badProxy = await startRealTcpProxy({
+      upstreamPort: brokerPort,
+      onRequest: (cmd) => {
+        if (cmd === 'PUSH') return { reply: { ok: true } };
+        if (cmd === 'PUSHB') return { reply: { ok: true, ids: ['valid', ''] } };
+        if (cmd === 'GetJobCounts') return { reply: { ok: true, counts: null } };
+        return 'forward';
+      },
+    });
+    const badQueue = new Queue(uniqueQueue('val-bad'), {
+      host: '127.0.0.1',
+      port: badProxy.port,
+    });
+    try {
+      await expect(badQueue.add('j', {})).rejects.toBeInstanceOf(CommandError);
+      await expect(
+        badQueue.addBulk([
+          { name: 'a', data: {} },
+          { name: 'b', data: {} },
+        ])
+      ).rejects.toBeInstanceOf(CommandError);
+      await expect(badQueue.getJobCounts()).rejects.toBeInstanceOf(CommandError);
+    } finally {
+      badQueue.close();
+      await badProxy.close();
+    }
+
+    const proxy = await startRealTcpProxy({ upstreamPort: brokerPort });
+    const queueName = uniqueQueue('val-real');
+    const cronUndef = uniqueQueue('c-undef');
+    const everyUndef = uniqueQueue('e-undef');
+    const cronNull = uniqueQueue('c-null');
+    const q = new Queue(queueName, { host: '127.0.0.1', port: proxy.port });
+    const helperConn = new Connection({ host: '127.0.0.1', port: brokerPort });
+    const fp = new FlowProducer({ host: '127.0.0.1', port: brokerPort });
+
+    try {
+      await q.addCron(cronUndef, '0 * * * *');
+      await q.every(everyUndef, 1000);
+      await q.addCron(cronNull, '0 * * * *', null);
+      const crons = proxy.commands.filter((c) => c.cmd === 'Cron').map((c) => c.payload);
+      expect(crons[0]?.data).toEqual({});
+      expect(crons[1]?.data).toEqual({});
+      expect(crons[2]?.data).toBeNull();
+
+      // Complete a real job so retryCompleted returns 1 from the real broker
+      const job = await q.add('retry-me', { ok: true });
+      const pulled = await helperConn.call<PulledJobsResponse>({
+        cmd: 'PULLB',
+        queue: queueName,
+        count: 1,
+        owner: 'retry-completed-owner',
+        timeout: 2000,
+      });
+      await helperConn.call({
+        cmd: 'ACK',
+        id: job.id,
+        token: pulled.tokens?.[0],
+        result: 'done',
+      });
+      expect(await q.retryCompleted(job.id)).toBe(1);
+
+      // Create a real parent-child flow so removeChildDependency returns true from the real broker
+      const flowQueue = uniqueQueue('val-flow');
+      const tree = await fp.add({
+        name: 'parent',
+        queueName: flowQueue,
+        data: {},
+        children: [{ name: 'child', queueName: flowQueue, data: {} }],
+      });
+      expect(await q.removeChildDependency(tree.children![0].job.id)).toBe(true);
+    } finally {
+      await q.removeJobScheduler(cronUndef).catch(() => {});
+      await q.removeJobScheduler(everyUndef).catch(() => {});
+      await q.removeJobScheduler(cronNull).catch(() => {});
+      fp.close();
+      helperConn.close();
+      q.close();
+      await proxy.close();
+    }
   });
 
-  test('#13c & #14: option forwarding, ExtendLockEntry & LEGACY.md links', () => {
+  test('#13c & #14: option forwarding, ExtendLockEntry & LEGACY.md links', async () => {
     const netOpts = {
       connectTimeoutMs: 1234,
       commandTimeoutMs: 4321,
@@ -92,7 +127,7 @@ describe('Prod v2 #13 & #14: Wire validation, cron default data, option forwardi
       }
     } finally {
       q.close();
-      void w.close(true);
+      await w.close(true);
       fp.close();
     }
     expect(lockEntryParity.duration).toBe(1000);

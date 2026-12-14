@@ -14,14 +14,17 @@ afterEach(cleanup);
 
 type Outcome = { threw: string } | { reply: string };
 
-/** Connect a client built with `options` and send Hold, which the broker answers after `holdMs`. */
+/** Connect a client built with `options` and send Ping, delayed by `holdMs` on the proxy wire. */
 async function holdOutcome(
   options: Partial<ConnectionOptions>,
   holdMs: number,
   send?: SendOptions,
   authDelayMs?: number
 ): Promise<Outcome> {
-  const broker = startBroker({ authDelayMs });
+  const broker = startBroker({
+    authDelayMs,
+    commandDelayMs: holdMs > 0 ? holdMs : undefined,
+  });
   let client: TcpClient;
   try {
     client = track(
@@ -38,7 +41,7 @@ async function holdOutcome(
   }
   try {
     await client.connect();
-    const response = await client.send({ cmd: 'Hold', ms: holdMs }, send);
+    const response = await client.send({ cmd: 'Ping' }, send);
     return { reply: response.ok === true ? 'ok' : 'error' };
   } catch (error) {
     return { reply: (error as Error).message };

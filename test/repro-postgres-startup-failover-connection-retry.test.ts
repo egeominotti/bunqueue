@@ -10,18 +10,22 @@
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 import net from 'node:net';
-import type { SQL } from 'bun';
+import { SQL } from 'bun';
 import { PostgresQueueManager } from '../src/application/postgresQueueManager';
-import type { PostgresStartupEventBuffer } from '../src/application/postgres-queue-manager/startupEventBuffer';
 import {
   PostgresBrokerIdentityInUseError,
   PostgresBrokerSessionFencedError,
 } from '../src/infrastructure/persistence/postgres/brokerSessions';
-import { connectPostgresWithPoolerFallback } from '../src/infrastructure/persistence/postgres/connection';
+import {
+  connectPostgresWithPoolerFallback,
+  createPostgresConnection,
+} from '../src/infrastructure/persistence/postgres/connection';
 import type { PostgresContext } from '../src/infrastructure/persistence/postgres/context';
 import { PostgresFlowFailureMaintenance } from '../src/infrastructure/persistence/postgres/flowFailureMaintenance';
 import { PostgresQueueStoreRuntime } from '../src/infrastructure/persistence/postgres/runtime';
+import { resolvePostgresRuntimeConfig } from '../src/infrastructure/persistence/postgres/runtimeConfig';
 import { runPostgresStartupMaintenance } from '../src/infrastructure/persistence/postgres/runtimeMaintenance';
+import { initializePostgresSchema } from '../src/infrastructure/persistence/postgres/schemaInitialization';
 import {
   isRetryablePostgresStartupConnectionError,
   POSTGRES_STARTUP_CONNECTION_ATTEMPTS,
@@ -29,13 +33,12 @@ import {
   resolvePostgresStartupRetryBudgetMs,
   runPostgresStartupWithRetry,
 } from '../src/infrastructure/persistence/postgres/startupRetry';
-import type { PostgresQueueStore } from '../src/infrastructure/persistence/postgres/store';
 import {
   isRetryablePostgresTransactionError,
   POSTGRES_OPERATION_ABORTED_ERROR,
 } from '../src/infrastructure/persistence/postgres/transactionRetry';
-import type { ResolvedPostgresStorageConfig } from '../src/infrastructure/persistence/postgres/types';
-import { cleanupPostgresNamespace } from './support/postgres-event-race';
+import { cleanupPostgresNamespace, postgresManagerStore } from './support/postgres-event-race';
+import { createPgError, wrapRealPgWithFaultProxy } from './support/real-pg-fault-proxy';
 
 const postgresUrl = Bun.env.BUNQUEUE_TEST_POSTGRES_URL;
 const cleanups: Array<() => Promise<unknown>> = [];
@@ -199,38 +202,11 @@ async function startFailoverProxy(
   };
 }
 
-function makeRuntimeWithFakeSql(handlers: {
-  onConnect: () => Promise<void>;
-  onQuery: (sqlText: string) => Promise<unknown[]>;
-  onBegin: (txFn: (tx: unknown) => Promise<unknown>) => Promise<unknown>;
-  onListen: () => Promise<{ unlisten: () => Promise<void> }>;
-  statementTimeoutMs?: number;
-}) {
-  const runtime = new PostgresQueueStoreRuntime({
-    url: 'postgres://bunqueue:unused@127.0.0.1:1/never',
-    namespace: `repro-pg-failover-${crypto.randomUUID().slice(0, 8)}`,
-    brokerId: `broker-${crypto.randomUUID().slice(0, 8)}`,
-    poolSize: 1,
-    statementTimeoutMs: handlers.statementTimeoutMs ?? 15_000,
-    pollIntervalMs: 60_000,
-  });
-  const origSql = runtime.context.sql;
-  cleanups.push(() => origSql.close({ timeout: 1 }));
-
-  const fakeSql = Object.assign(
-    async (strings: TemplateStringsArray, ..._values: unknown[]) =>
-      await handlers.onQuery(strings.join('?')),
-    {
-      connect: handlers.onConnect,
-      begin: handlers.onBegin,
-      listen: handlers.onListen,
-      unsafe: () => ({ simple: async () => undefined }),
-      array: (vals: unknown[]) => vals,
-      close: async () => undefined,
-    }
-  );
-  runtime.context.sql = fakeSql as unknown as SQL;
-  return runtime;
+function proxiedPgUrl(baseUrl: string, proxyPort: number): string {
+  const url = new URL(baseUrl);
+  url.hostname = '127.0.0.1';
+  url.port = String(proxyPort);
+  return url.toString();
 }
 
 describe('PostgreSQL startup failover connection retry (Soak v3 Bug #5)', () => {
@@ -305,107 +281,8 @@ describe('PostgreSQL startup failover connection retry (Soak v3 Bug #5)', () => 
     expect(reboundProxy.connectionCount()).toBeGreaterThanOrEqual(1);
   });
 
-  test('runtime.initialize() survives transient ERR_POSTGRES_CONNECTION_CLOSED across every startup phase including cron-reconcile', async () => {
-    const counts = {
-      connect: 0,
-      schemaBegin: 0,
-      cronWarmup: 0,
-      registerNow: 0,
-      registerBegin: 0,
-      cronReconcile: 0,
-      eventsListen: 0,
-    };
-
-    let stage: 'schema' | 'register' | 'cronReconcile' | 'maintenance' = 'schema';
-    const runtime = makeRuntimeWithFakeSql({
-      onConnect: async () => {
-        counts.connect++;
-        if (counts.connect === 1) {
-          throw pgError('Connection closed', { code: 'ERR_POSTGRES_CONNECTION_CLOSED' });
-        }
-      },
-      onQuery: async (q) => {
-        if (q.includes('FROM bunqueue_crons')) {
-          counts.cronWarmup++;
-          if (counts.cronWarmup === 1) {
-            throw pgError('Failed to connect', { code: 'ERR_POSTGRES_CONNECTION_REFUSED' });
-          }
-          stage = 'register';
-          return [];
-        }
-        if (q.includes('clock_timestamp')) {
-          counts.registerNow++;
-          if (counts.registerNow === 1) {
-            throw pgError('Connection closed', { code: 'ERR_POSTGRES_CONNECTION_CLOSED' });
-          }
-          return [{ now: Date.now() }];
-        }
-        if (q.includes('latest_event_id')) return [{ commit_seq: null, latest_event_id: null }];
-        return [];
-      },
-      onBegin: async (_txFn) => {
-        if (stage === 'schema') {
-          counts.schemaBegin++;
-          if (counts.schemaBegin === 1) {
-            throw pgError('Connection closed', { code: 'ERR_POSTGRES_CONNECTION_CLOSED' });
-          }
-          return undefined;
-        }
-        if (stage === 'register') {
-          counts.registerBegin++;
-          if (counts.registerBegin === 1) {
-            throw pgError('cannot execute in a read-only transaction', {
-              code: 'ERR_POSTGRES_SERVER_ERROR',
-              errno: '25006',
-            });
-          }
-          stage = 'cronReconcile';
-          return [{ broker_id: 'broker' }];
-        }
-        if (stage === 'cronReconcile') {
-          counts.cronReconcile++;
-          if (counts.cronReconcile === 1) {
-            throw pgError('the database system is starting up', {
-              code: 'ERR_POSTGRES_SERVER_ERROR',
-              errno: '57P03',
-            });
-          }
-          stage = 'maintenance';
-          return undefined;
-        }
-        // Remaining periodic startup maintenance transactions fail with transient 57P03 and defer.
-        throw pgError('the database system is starting up', {
-          code: 'ERR_POSTGRES_SERVER_ERROR',
-          errno: '57P03',
-        });
-      },
-      onListen: async () => {
-        counts.eventsListen++;
-        if (counts.eventsListen === 1) {
-          throw pgError('Connection closed', { code: 'ERR_POSTGRES_CONNECTION_CLOSED' });
-        }
-        return { unlisten: async () => undefined };
-      },
-    });
-    cleanups.push(() => runtime.close());
-
-    await expect(runtime.initialize()).resolves.toBeUndefined();
-    expect(runtime.health().ok).toBe(true);
-    // registerNow runs 3 times: attempt 1 fails in databaseNow, attempt 2 passes databaseNow
-    // then fails in registerBegin (25006), and attempt 3 re-reads clock_timestamp and succeeds.
-    expect(counts).toEqual({
-      connect: 2,
-      schemaBegin: 2,
-      cronWarmup: 2,
-      registerNow: 3,
-      registerBegin: 2,
-      cronReconcile: 2,
-      eventsListen: 2,
-    });
-  });
-
-  test('close() before initialize(), duplicate brokerId, startup maintenance abort/deferral, and clean mid-retry close()', async () => {
-    // 0. Calling close() before initialize() resolves cleanly without poisoning health.
+  test('close() before initialize(), transaction classifier disjointness, and clean mid-retry close() on wire proxy', async () => {
+    // 1. Calling close() before initialize() resolves cleanly without poisoning health.
     const uninitRuntime = new PostgresQueueStoreRuntime({
       url: 'postgres://bunqueue:unused@127.0.0.1:1/never',
       namespace: `repro-uninit-${crypto.randomUUID().slice(0, 8)}`,
@@ -418,75 +295,7 @@ describe('PostgreSQL startup failover connection retry (Soak v3 Bug #5)', () => 
     expect(uninitRuntime.health().ok).toBe(true);
     await expect(uninitRuntime.close()).resolves.toBeUndefined();
 
-    // 1. Duplicate active brokerId fails immediately on attempt 1 and still surfaces from close().
-    let dupQueries = 0;
-    const dupRuntime = makeRuntimeWithFakeSql({
-      onConnect: async () => undefined,
-      onQuery: async (q) => {
-        if (q.includes('clock_timestamp')) return [{ now: Date.now() }];
-        if (q.includes('FROM bunqueue_brokers')) {
-          dupQueries++;
-          return [{ broker_id: 'dup', session_id: 'other-live-session', heartbeat_at: Date.now() }];
-        }
-        return [];
-      },
-      onBegin: async () => undefined,
-      onListen: async () => ({ unlisten: async () => undefined }),
-    });
-    cleanups.push(() => dupRuntime.close());
-    await expect(dupRuntime.initialize()).rejects.toBeInstanceOf(PostgresBrokerIdentityInUseError);
-    expect(dupQueries).toBe(1);
-    await expect(dupRuntime.close()).rejects.toBeInstanceOf(PostgresBrokerIdentityInUseError);
-
-    // 2. Non-retryable fatal error in runPostgresStartupMaintenance still throws immediately,
-    // 55P03 contention on cron-reconcile defers without retry, and an aborted signal halts immediately.
-    const fatalCtx: PostgresContext = {
-      sql: Object.assign(async () => [], {
-        begin: async () => {
-          throw new Error('fatal database corruption');
-        },
-      }) as unknown as SQL,
-      config: {
-        url: 'postgres://unused',
-        namespace: 'fatal-ns',
-        brokerId: 'fatal-b',
-        brokerSessionId: 's1',
-        statementTimeoutMs: 15_000,
-      } as ResolvedPostgresStorageConfig,
-    };
-    const flowFailures = new PostgresFlowFailureMaintenance(fatalCtx, async () => undefined);
-    await expect(runPostgresStartupMaintenance(fatalCtx, flowFailures)).rejects.toThrow(
-      'fatal database corruption'
-    );
-
-    let maintenanceQueries = 0;
-    const abortMaintCtx: PostgresContext = {
-      sql: Object.assign(
-        async () => {
-          maintenanceQueries++;
-          return [];
-        },
-        {
-          begin: async () => {
-            maintenanceQueries++;
-            return undefined;
-          },
-        }
-      ) as unknown as SQL,
-      config: fatalCtx.config,
-    };
-    const aborted = new AbortController();
-    aborted.abort();
-    await expect(
-      runPostgresStartupMaintenance(
-        abortMaintCtx,
-        new PostgresFlowFailureMaintenance(abortMaintCtx, async () => undefined),
-        { signal: aborted.signal }
-      )
-    ).rejects.toThrow(POSTGRES_OPERATION_ABORTED_ERROR);
-    expect(maintenanceQueries).toBe(0);
-
-    // 3. Normal non-idempotent transaction classifier stays strictly rollback-certain.
+    // 2. Normal non-idempotent transaction classifier stays strictly rollback-certain.
     expect(isRetryablePostgresTransactionError({ code: 'ERR_POSTGRES_CONNECTION_CLOSED' })).toBe(
       false
     );
@@ -496,20 +305,21 @@ describe('PostgreSQL startup failover connection retry (Soak v3 Bug #5)', () => 
     expect(isRetryablePostgresTransactionError({ errno: '57P03' })).toBe(false);
     expect(isRetryablePostgresTransactionError({ errno: '25006' })).toBe(false);
 
-    // 4. Calling runtime.close() during startup retry sleep aborts initialize() cleanly and resolves close().
-    let connectAttempts = 0;
-    const abortRuntime = makeRuntimeWithFakeSql({
-      onConnect: async () => {
-        connectAttempts++;
-        throw pgError('Connection closed', { code: 'ERR_POSTGRES_CONNECTION_CLOSED' });
-      },
-      onQuery: async () => [],
-      onBegin: async () => undefined,
-      onListen: async () => ({ unlisten: async () => undefined }),
+    // 3. Calling runtime.close() during real wire startup retry sleep aborts initialize() cleanly.
+    const retryProxy = await startFailoverProxy([
+      { kind: 'error', sqlState: '57P03', message: 'the database system is starting up' },
+    ]);
+    cleanups.push(() => retryProxy.close());
+
+    const abortRuntime = new PostgresQueueStoreRuntime({
+      url: `postgres://bunqueue:pass@127.0.0.1:${retryProxy.port}/bunqueue`,
+      namespace: `repro-abort-retry-${crypto.randomUUID().slice(0, 8)}`,
+      brokerId: `abort-retry-${crypto.randomUUID().slice(0, 8)}`,
+      poolSize: 2,
       statementTimeoutMs: 15_000,
+      pollIntervalMs: 60_000,
     });
-    const initPromise = abortRuntime.initialize();
-    const initRejection = initPromise.then(
+    const initRejection = abortRuntime.initialize().then(
       () => null,
       (error: unknown) => error
     );
@@ -521,11 +331,11 @@ describe('PostgreSQL startup failover connection retry (Soak v3 Bug #5)', () => 
     expect(initErr).toBeInstanceOf(Error);
     expect((initErr as Error).message).toBe(POSTGRES_OPERATION_ABORTED_ERROR);
     expect(abortRuntime.health().ok).toBe(true);
-    expect(connectAttempts).toBeGreaterThanOrEqual(1);
+    expect(retryProxy.connectionCount()).toBeGreaterThanOrEqual(1);
     expect(closeElapsedMs).toBeLessThan(500);
   });
 
-  test('isRetryablePostgresStartupConnectionError matrix, disjointness, budget bounds, and pooler timeout replay', async () => {
+  test('isRetryablePostgresStartupConnectionError matrix, disjointness, and budget bounds', () => {
     const retryableCodes = [
       'ERR_POSTGRES_CONNECTION_CLOSED',
       'ERR_POSTGRES_CONNECTION_REFUSED',
@@ -645,386 +455,597 @@ describe('PostgreSQL startup failover connection retry (Soak v3 Bug #5)', () => 
     expect(
       resolvePostgresStartupRetryBudgetMs({ statementTimeoutMs: Number.POSITIVE_INFINITY })
     ).toBe(15_000);
+  });
 
-    // runPostgresStartupWithRetry honors maxAttempts, maxElapsedMs, and abort signal.
-    const dummyCtx: PostgresContext = {
-      sql: {} as SQL,
-      config: {
-        url: 'postgres://unused',
-        namespace: 'unit-ns',
-        brokerId: 'unit-b',
-        brokerSessionId: 's1',
+  test.skipIf(!postgresUrl)(
+    'runtime.initialize() survives transient failover errors across every startup phase including cron-reconcile',
+    async () => {
+      const namespace = `repro-pg-phases-${Date.now()}-${crypto.randomUUID()}`;
+      const brokerId = `broker-${crypto.randomUUID().slice(0, 8)}`;
+      const setupSql = new SQL(postgresUrl!, { max: 1 });
+      cleanups.push(() => cleanupPostgresNamespace(postgresUrl!, namespace));
+      cleanups.push(() => setupSql.close({ timeout: 5 }));
+
+      // Ensure schema exists first so proxied schema-init runs catalog checks cleanly.
+      await initializePostgresSchema({
+        sql: setupSql,
+        config: resolvePostgresRuntimeConfig({ url: postgresUrl!, namespace, brokerId: 'setup' }),
+      });
+
+      const parsed = new URL(postgresUrl!);
+      const host = parsed.hostname || '127.0.0.1';
+      const port = Number(parsed.port || '5432');
+      // Drop the first two wire connections (poolSize = 2) so real connect() retries on failover.
+      const proxy = await startFailoverProxy([
+        { kind: 'drop' },
+        { kind: 'drop' },
+        { kind: 'forward', host, port },
+      ]);
+      cleanups.push(() => proxy.close());
+
+      const runtime = new PostgresQueueStoreRuntime({
+        url: proxiedPgUrl(postgresUrl!, proxy.port),
+        namespace,
+        brokerId,
+        poolSize: 2,
+        statementTimeoutMs: 15_000,
+        pollIntervalMs: 60_000,
+      });
+      const origSql = runtime.context.sql;
+      cleanups.push(async () => {
+        runtime.context.sql = origSql;
+        await runtime.close();
+      });
+
+      const counts = {
+        schemaBegin: 0,
+        cronWarmup: 0,
+        registerNow: 0,
+        registerBegin: 0,
+        cronReconcile: 0,
+        eventsStart: 0,
+      };
+      let stage: 'schema' | 'warmup' | 'register' | 'cronReconcile' | 'maintenance' | 'events' =
+        'schema';
+
+      const { sql: faultSql } = wrapRealPgWithFaultProxy(origSql, {
+        onQuery: (q) => {
+          if (stage === 'warmup' && q.includes('FROM bunqueue_crons')) {
+            counts.cronWarmup++;
+            if (counts.cronWarmup === 1) {
+              return {
+                throwError: createPgError('Failed to connect', 'ERR_POSTGRES_CONNECTION_REFUSED'),
+              };
+            }
+            stage = 'register';
+            return 'forward';
+          }
+          if (stage === 'register' && q.includes('clock_timestamp') && counts.registerBegin === 0) {
+            counts.registerNow++;
+            if (counts.registerNow === 1) {
+              return {
+                throwError: createPgError('Connection closed', 'ERR_POSTGRES_CONNECTION_CLOSED'),
+              };
+            }
+            return 'forward';
+          }
+          if (q.includes('latest_event_id')) {
+            stage = 'events';
+            counts.eventsStart++;
+            if (counts.eventsStart === 1) {
+              return {
+                throwError: createPgError('Connection closed', 'ERR_POSTGRES_CONNECTION_CLOSED'),
+              };
+            }
+            return 'forward';
+          }
+          return 'forward';
+        },
+        onBegin: () => {
+          if (stage === 'schema') {
+            counts.schemaBegin++;
+            if (counts.schemaBegin === 1) {
+              return {
+                throwError: createPgError('Connection closed', 'ERR_POSTGRES_CONNECTION_CLOSED'),
+              };
+            }
+            stage = 'warmup';
+            return 'forward';
+          }
+          if (stage === 'register') {
+            counts.registerBegin++;
+            if (counts.registerBegin === 1) {
+              return {
+                throwError: createPgError(
+                  'cannot execute in a read-only transaction',
+                  'ERR_POSTGRES_SERVER_ERROR',
+                  '25006'
+                ),
+              };
+            }
+            stage = 'cronReconcile';
+            return 'forward';
+          }
+          if (stage === 'cronReconcile') {
+            counts.cronReconcile++;
+            if (counts.cronReconcile === 1) {
+              return {
+                throwError: createPgError(
+                  'the database system is starting up',
+                  'ERR_POSTGRES_SERVER_ERROR',
+                  '57P03'
+                ),
+              };
+            }
+            stage = 'maintenance';
+            return 'forward';
+          }
+          if (stage === 'maintenance') {
+            return {
+              throwError: createPgError(
+                'the database system is starting up',
+                'ERR_POSTGRES_SERVER_ERROR',
+                '57P03'
+              ),
+            };
+          }
+          return 'forward';
+        },
+      });
+      runtime.context.sql = faultSql;
+
+      await expect(runtime.initialize()).resolves.toBeUndefined();
+      runtime.context.sql = origSql;
+      expect(runtime.health().ok).toBe(true);
+      expect(proxy.connectionCount()).toBeGreaterThanOrEqual(3);
+      expect(counts).toEqual({
+        schemaBegin: 2,
+        cronWarmup: 2,
+        registerNow: 2,
+        registerBegin: 2,
+        cronReconcile: 2,
+        eventsStart: 2,
+      });
+
+      const [brokerRow] = await setupSql<Array<{ broker_id: string }>>`
+        SELECT broker_id FROM bunqueue_brokers
+        WHERE namespace = ${namespace} AND broker_id = ${brokerId}
+      `;
+      expect(brokerRow?.broker_id).toBe(brokerId);
+    }
+  );
+
+  test.skipIf(!postgresUrl)(
+    'duplicate active brokerId fails immediately on real PG and startup maintenance honors fatal errors and abort signals',
+    async () => {
+      const namespace = `repro-pg-dup-maint-${Date.now()}-${crypto.randomUUID()}`;
+      const sharedBrokerId = `dup-broker-${crypto.randomUUID().slice(0, 8)}`;
+      cleanups.push(() => cleanupPostgresNamespace(postgresUrl!, namespace));
+
+      // 1. Duplicate active brokerId fails on attempt 1 against real bunqueue_brokers and surfaces from close().
+      const activeRuntime = new PostgresQueueStoreRuntime({
+        url: postgresUrl!,
+        namespace,
+        brokerId: sharedBrokerId,
+        poolSize: 2,
+        statementTimeoutMs: 15_000,
+        pollIntervalMs: 60_000,
+      });
+      cleanups.push(() => activeRuntime.close());
+      await activeRuntime.initialize();
+
+      const dupRuntime = new PostgresQueueStoreRuntime({
+        url: postgresUrl!,
+        namespace,
+        brokerId: sharedBrokerId,
+        poolSize: 2,
+        statementTimeoutMs: 15_000,
+        pollIntervalMs: 60_000,
+      });
+      const dupOrigSql = dupRuntime.context.sql;
+      let dupBrokerQueries = 0;
+      const { sql: dupFaultSql } = wrapRealPgWithFaultProxy(dupOrigSql, {
+        onQuery: (q) => {
+          if (q.includes('FROM bunqueue_brokers')) dupBrokerQueries++;
+          return 'forward';
+        },
+      });
+      dupRuntime.context.sql = dupFaultSql;
+      cleanups.push(async () => {
+        dupRuntime.context.sql = dupOrigSql;
+        await dupRuntime.close().catch(() => undefined);
+      });
+
+      await expect(dupRuntime.initialize()).rejects.toBeInstanceOf(
+        PostgresBrokerIdentityInUseError
+      );
+      expect(dupBrokerQueries).toBe(1);
+      await expect(dupRuntime.close()).rejects.toBeInstanceOf(PostgresBrokerIdentityInUseError);
+
+      // 2. Non-retryable fatal error in runPostgresStartupMaintenance throws immediately,
+      // and a pre-aborted signal halts with zero queries.
+      const realSql = new SQL(postgresUrl!, { max: 2 });
+      cleanups.push(() => realSql.close({ timeout: 5 }));
+      const baseConfig = resolvePostgresRuntimeConfig({
+        url: postgresUrl!,
+        namespace,
+        brokerId: `maint-${crypto.randomUUID().slice(0, 8)}`,
+        statementTimeoutMs: 15_000,
+      });
+
+      const { sql: fatalSql } = wrapRealPgWithFaultProxy(realSql, {
+        onBegin: () => ({ throwError: new Error('fatal database corruption') }),
+      });
+      const fatalCtx: PostgresContext = { sql: fatalSql, config: baseConfig };
+      await expect(
+        runPostgresStartupMaintenance(
+          fatalCtx,
+          new PostgresFlowFailureMaintenance(fatalCtx, async () => undefined)
+        )
+      ).rejects.toThrow('fatal database corruption');
+
+      let abortBegins = 0;
+      const { sql: abortSql, queries: abortQueries } = wrapRealPgWithFaultProxy(realSql, {
+        onBegin: () => {
+          abortBegins++;
+          return 'forward';
+        },
+      });
+      const abortCtx: PostgresContext = { sql: abortSql, config: baseConfig };
+      const aborted = new AbortController();
+      aborted.abort();
+      await expect(
+        runPostgresStartupMaintenance(
+          abortCtx,
+          new PostgresFlowFailureMaintenance(abortCtx, async () => undefined),
+          { signal: aborted.signal }
+        )
+      ).rejects.toThrow(POSTGRES_OPERATION_ABORTED_ERROR);
+      expect(abortBegins).toBe(0);
+      expect(abortQueries).toHaveLength(0);
+    }
+  );
+
+  test.skipIf(!postgresUrl)(
+    'runPostgresStartupWithRetry backoff/budget/abort and connectPostgresWithPoolerFallback timeout replay on real PG',
+    async () => {
+      const namespace = `repro-pg-retry-pooler-${Date.now()}-${crypto.randomUUID()}`;
+      const config = resolvePostgresRuntimeConfig({
+        url: postgresUrl!,
+        namespace,
+        brokerId: `pooler-${crypto.randomUUID().slice(0, 8)}`,
+        poolSize: 2,
         statementTimeoutMs: 15_000,
         lockTimeoutMs: 5_000,
         idleTransactionTimeoutMs: 30_000,
-      } as ResolvedPostgresStorageConfig,
-    };
-    const delays: number[] = [];
-    let attempts = 0;
-    await expect(
-      runPostgresStartupWithRetry(
-        dummyCtx,
-        'unit-step',
-        async () => {
-          attempts++;
-          throw pgError('Connection closed', { code: 'ERR_POSTGRES_CONNECTION_CLOSED' });
-        },
-        {
-          maxAttempts: 4,
-          maxElapsedMs: 15_000,
-          sleepFn: async (ms) => {
-            delays.push(ms);
+      });
+      const realSql = createPostgresConnection(config, { includeSessionTimeouts: false, max: 1 });
+      cleanups.push(() => realSql.close({ timeout: 5 }));
+
+      const { sql: proxiedSql, queries } = wrapRealPgWithFaultProxy(realSql);
+      const ctx: PostgresContext = { sql: proxiedSql, config, poolerFallback: true };
+
+      // 1. runPostgresStartupWithRetry honors maxAttempts, backoff ranges, budget, and abort signal.
+      const delays: number[] = [];
+      let attempts = 0;
+      await expect(
+        runPostgresStartupWithRetry(
+          ctx,
+          'unit-step',
+          async () => {
+            attempts++;
+            throw createPgError('Connection closed', 'ERR_POSTGRES_CONNECTION_CLOSED');
           },
-        }
-      )
-    ).rejects.toThrow('Connection closed');
-    expect(attempts).toBe(4);
-    expect(delays.length).toBe(3);
-    expect(delays[0]).toBeGreaterThanOrEqual(200);
-    expect(delays[0]).toBeLessThanOrEqual(250);
-    expect(delays[1]).toBeGreaterThanOrEqual(400);
-    expect(delays[1]).toBeLessThanOrEqual(500);
-    expect(delays[2]).toBeGreaterThanOrEqual(800);
-    expect(delays[2]).toBeLessThanOrEqual(1_000);
-
-    // Already-exhausted elapsed budget throws without sleeping.
-    let budgetCalls = 0;
-    await expect(
-      runPostgresStartupWithRetry(
-        dummyCtx,
-        'budget-step',
-        async () => {
-          budgetCalls++;
-          throw pgError('Connection closed', { code: 'ERR_POSTGRES_CONNECTION_CLOSED' });
-        },
-        { maxElapsedMs: 100 }
-      )
-    ).rejects.toThrow('Connection closed');
-    expect(budgetCalls).toBe(1);
-
-    // AbortController rejects immediately with POSTGRES_OPERATION_ABORTED_ERROR.
-    const controller = new AbortController();
-    controller.abort();
-    await expect(
-      runPostgresStartupWithRetry(dummyCtx, 'aborted-step', async () => 'never', {
-        signal: controller.signal,
-      })
-    ).rejects.toThrow(POSTGRES_OPERATION_ABORTED_ERROR);
-
-    // Retry after poolerFallback=true still applies session timeouts best-effort on connect.
-    const unsafeCalls: string[] = [];
-    const poolerCtx: PostgresContext = {
-      ...dummyCtx,
-      poolerFallback: true,
-      sql: {
-        connect: async () => undefined,
-        unsafe: async (query: string) => {
-          unsafeCalls.push(query);
-          return [];
-        },
-      } as unknown as SQL,
-    };
-    await connectPostgresWithPoolerFallback(poolerCtx);
-    expect(unsafeCalls.length).toBe(1);
-    expect(unsafeCalls[0]).toContain('SET statement_timeout = 15000');
-  });
-
-  test('PostgresQueueManager.waitUntilReady() rides out ERR_POSTGRES_CONNECTION_CLOSED in loadManagerSnapshot + finalizeLifetimeMetrics and shutdownPostgres() aborts promptly', async () => {
-    // 1. Proxy returns transient 57P03 on attempt 1 so origSql.connect() fails fast and
-    //    retries onto fakeSql installed synchronously after construction.
-    const failoverProxy = await startFailoverProxy([
-      { kind: 'error', sqlState: '57P03', message: 'the database system is starting up' },
-    ]);
-    cleanups.push(() => failoverProxy.close());
-
-    const manager = new PostgresQueueManager({
-      postgres: {
-        url: `postgres://bunqueue:unused@127.0.0.1:${failoverProxy.port}/never`,
-        namespace: `repro-mgr-${crypto.randomUUID().slice(0, 8)}`,
-        brokerId: `mgr-${crypto.randomUUID().slice(0, 8)}`,
-        poolSize: 2,
-        statementTimeoutMs: 15_000,
-        pollIntervalMs: 60_000,
-      },
-    });
-    const internals = manager as unknown as {
-      postgresStore: PostgresQueueStore;
-      snapshotEventBuffer: PostgresStartupEventBuffer | null;
-      metrics: { totalCompleted: { value: bigint }; totalFailed: { value: bigint } };
-    };
-    const store = internals.postgresStore;
-    const origSql = store.context.sql;
-    cleanups.push(() => origSql.close({ timeout: 1 }));
-    cleanups.push(() => manager.shutdownPostgres());
-
-    const makeManagerFakeSql = (brokerId: string) => {
-      let sawRegisterNow = false;
-      let registered = false;
-      let cronReconciled = false;
-      let listening = false;
-      return Object.assign(
-        async (strings: TemplateStringsArray) => {
-          const q = strings.join('?');
-          if (q.includes('clock_timestamp')) {
-            sawRegisterNow = true;
-            return [{ now: Date.now() }];
+          {
+            maxAttempts: 4,
+            maxElapsedMs: 15_000,
+            sleepFn: async (ms) => {
+              delays.push(ms);
+            },
           }
-          if (q.includes('latest_event_id')) return [{ commit_seq: null, latest_event_id: null }];
-          return [];
+        )
+      ).rejects.toThrow('Connection closed');
+      expect(attempts).toBe(4);
+      expect(delays.length).toBe(3);
+      expect(delays[0]).toBeGreaterThanOrEqual(200);
+      expect(delays[0]).toBeLessThanOrEqual(250);
+      expect(delays[1]).toBeGreaterThanOrEqual(400);
+      expect(delays[1]).toBeLessThanOrEqual(500);
+      expect(delays[2]).toBeGreaterThanOrEqual(800);
+      expect(delays[2]).toBeLessThanOrEqual(1_000);
+
+      let budgetCalls = 0;
+      await expect(
+        runPostgresStartupWithRetry(
+          ctx,
+          'budget-step',
+          async () => {
+            budgetCalls++;
+            throw createPgError('Connection closed', 'ERR_POSTGRES_CONNECTION_CLOSED');
+          },
+          { maxElapsedMs: 100 }
+        )
+      ).rejects.toThrow('Connection closed');
+      expect(budgetCalls).toBe(1);
+
+      const controller = new AbortController();
+      controller.abort();
+      await expect(
+        runPostgresStartupWithRetry(ctx, 'aborted-step', async () => 'never', {
+          signal: controller.signal,
+        })
+      ).rejects.toThrow(POSTGRES_OPERATION_ABORTED_ERROR);
+
+      // 2. Retry after poolerFallback=true still applies session timeouts best-effort on real connect.
+      await connectPostgresWithPoolerFallback(ctx);
+      expect(queries.some((q) => q.includes('SET statement_timeout = 15000'))).toBe(true);
+    }
+  );
+
+  test.skipIf(!postgresUrl)(
+    'PostgresQueueManager.waitUntilReady() rides out ERR_POSTGRES_CONNECTION_CLOSED in loadManagerSnapshot + finalizeLifetimeMetrics and shutdownPostgres() aborts promptly',
+    async () => {
+      // 1. Seed real lifetime metrics (2 completed, 1 failed), then boot manager with transient
+      //    ERR_POSTGRES_CONNECTION_CLOSED faults on loadManagerSnapshot and finalizeLifetimeMetrics.
+      const ns1 = `repro-mgr-snap-${Date.now()}-${crypto.randomUUID()}`;
+      cleanups.push(() => cleanupPostgresNamespace(postgresUrl!, ns1));
+      const seedMgr = new PostgresQueueManager({
+        postgres: {
+          url: postgresUrl!,
+          namespace: ns1,
+          brokerId: `seed-${crypto.randomUUID().slice(0, 8)}`,
+          poolSize: 2,
+          pollIntervalMs: 60_000,
         },
-        {
-          connect: async () => undefined,
-          begin: async () => {
-            if (!sawRegisterNow || listening) return undefined;
-            if (!registered) {
-              registered = true;
-              return [{ broker_id: brokerId }];
+      });
+      await seedMgr.waitUntilReady();
+      for (let i = 0; i < 2; i++) {
+        const j = await seedMgr.push('metrics-q', { data: { i } });
+        const claimed = await seedMgr.pullWithLock('metrics-q', 'seed-w', 0, 30_000);
+        await seedMgr.ack(j.id, { ok: true }, claimed.token!);
+      }
+      const failJob = await seedMgr.push('metrics-q', { data: { fail: true }, maxAttempts: 1 });
+      const failClaim = await seedMgr.pullWithLock('metrics-q', 'seed-w', 0, 30_000);
+      await seedMgr.fail(failJob.id, 'seed-fail', failClaim.token!);
+      await seedMgr.shutdownPostgres();
+
+      const manager = new PostgresQueueManager({
+        postgres: {
+          url: postgresUrl!,
+          namespace: ns1,
+          brokerId: `mgr-${crypto.randomUUID().slice(0, 8)}`,
+          poolSize: 2,
+          statementTimeoutMs: 15_000,
+          pollIntervalMs: 60_000,
+        },
+      });
+      const store = postgresManagerStore(manager);
+      const origSql = store.context.sql;
+      cleanups.push(async () => {
+        store.context.sql = origSql;
+        await manager.shutdownPostgres();
+      });
+
+      let snapshotAttempts = 0;
+      let metricTotalsReads = 0;
+      let finalizeAttempts = 0;
+      const { sql: faultSql } = wrapRealPgWithFaultProxy(origSql, {
+        onQuery: (q) => {
+          if (q.includes('ranked_completed')) {
+            snapshotAttempts++;
+            if (snapshotAttempts === 1) {
+              return {
+                throwError: createPgError('Connection closed', 'ERR_POSTGRES_CONNECTION_CLOSED'),
+              };
             }
-            if (!cronReconciled) {
-              cronReconciled = true;
-              return undefined;
+            return 'forward';
+          }
+          if (q.includes('FROM bunqueue_metric_totals')) {
+            metricTotalsReads++;
+            // Read #1 belongs to loadManagerSnapshot attempt 2; reads #2 & #3 belong to finalizeLifetimeMetrics.
+            if (metricTotalsReads >= 2) {
+              finalizeAttempts++;
+              if (finalizeAttempts === 1) {
+                return {
+                  throwError: createPgError('Connection closed', 'ERR_POSTGRES_CONNECTION_CLOSED'),
+                };
+              }
             }
-            throw pgError('the database system is starting up', {
-              code: 'ERR_POSTGRES_SERVER_ERROR',
-              errno: '57P03',
-            });
-          },
-          listen: async () => {
-            listening = true;
-            return { unlisten: async () => undefined };
-          },
-          unsafe: () => ({ simple: async () => undefined }),
-          array: (vals: unknown[]) => vals,
-          close: async () => undefined,
+            return 'forward';
+          }
+          return 'forward';
+        },
+      });
+      store.context.sql = faultSql;
+
+      await expect(manager.waitUntilReady()).resolves.toBeUndefined();
+      store.context.sql = origSql;
+      expect(snapshotAttempts).toBe(2);
+      expect(finalizeAttempts).toBe(2);
+      const metrics = (
+        manager as unknown as {
+          metrics: { totalCompleted: { value: bigint }; totalFailed: { value: bigint } };
         }
+      ).metrics;
+      expect(metrics.totalCompleted.value).toBe(2n);
+      expect(metrics.totalFailed.value).toBe(1n);
+
+      // 2. shutdownPostgres() aborts mid-retry during loadManagerSnapshot() promptly (< 500ms).
+      const ns2 = `repro-mgr-abort-${Date.now()}-${crypto.randomUUID()}`;
+      cleanups.push(() => cleanupPostgresNamespace(postgresUrl!, ns2));
+      const abortMgr = new PostgresQueueManager({
+        postgres: {
+          url: postgresUrl!,
+          namespace: ns2,
+          brokerId: `mgr-abort-${crypto.randomUUID().slice(0, 8)}`,
+          poolSize: 2,
+          statementTimeoutMs: 15_000,
+          pollIntervalMs: 60_000,
+        },
+      });
+      const abortStore = postgresManagerStore(abortMgr);
+      const abortOrigSql = abortStore.context.sql;
+      let abortSnapshotAttempts = 0;
+      const snapshotStarted = Promise.withResolvers<void>();
+      const { sql: abortFaultSql } = wrapRealPgWithFaultProxy(abortOrigSql, {
+        onQuery: (q) => {
+          if (q.includes('ranked_completed')) {
+            abortSnapshotAttempts++;
+            snapshotStarted.resolve();
+            return {
+              throwError: createPgError('Connection closed', 'ERR_POSTGRES_CONNECTION_CLOSED'),
+            };
+          }
+          return 'forward';
+        },
+      });
+      abortStore.context.sql = abortFaultSql;
+
+      const readyRejection = abortMgr.waitUntilReady().then(
+        () => null,
+        (error: unknown) => error
       );
-    };
-    store.context.sql = makeManagerFakeSql(store.config.brokerId) as unknown as SQL;
+      await snapshotStarted.promise;
+      await Bun.sleep(20);
+      const shutdownStart = performance.now();
+      await expect(abortMgr.shutdownPostgres()).resolves.toBeUndefined();
+      const shutdownElapsedMs = performance.now() - shutdownStart;
+      const readyErr = await readyRejection;
+      expect(readyErr).toBeInstanceOf(Error);
+      expect((readyErr as Error).message).toBe(POSTGRES_OPERATION_ABORTED_ERROR);
+      expect(abortSnapshotAttempts).toBeGreaterThanOrEqual(1);
+      expect(shutdownElapsedMs).toBeLessThan(500);
 
-    let bufferResetCount = 0;
-    const buf = internals.snapshotEventBuffer!;
-    const origReset = buf.reset.bind(buf);
-    buf.reset = () => {
-      bufferResetCount++;
-      origReset();
-    };
-
-    let snapshotAttempts = 0;
-    store.loadManagerSnapshot = async () => {
-      snapshotAttempts++;
-      if (snapshotAttempts === 1) {
-        throw pgError('Connection closed', { code: 'ERR_POSTGRES_CONNECTION_CLOSED' });
-      }
-      return {
-        rows: [],
-        results: [],
-        crons: [],
-        states: [],
-        lifetimeMetrics: {
-          totalCompleted: 7n,
-          totalFailed: 2n,
-          queues: [],
-          baselineEventId: 12,
-          baselineCommitSeq: 12,
+      // 3. Single shared startup budget spans runtime.initialize() and loadManagerSnapshot()
+      // (does not reset to a second full statementTimeoutMs budget in state.ts).
+      const ns3 = `repro-mgr-budget-${Date.now()}-${crypto.randomUUID()}`;
+      cleanups.push(() => cleanupPostgresNamespace(postgresUrl!, ns3));
+      const budgetMgr = new PostgresQueueManager({
+        postgres: {
+          url: postgresUrl!,
+          namespace: ns3,
+          brokerId: `mgr-budget-${crypto.randomUUID().slice(0, 8)}`,
+          poolSize: 2,
+          statementTimeoutMs: 650,
+          pollIntervalMs: 60_000,
         },
-        completedCountsByQueue: new Map(),
-      };
-    };
-
-    let finalizeAttempts = 0;
-    store.finalizeLifetimeMetrics = async (apply) => {
-      finalizeAttempts++;
-      if (finalizeAttempts === 1) {
-        throw pgError('Connection closed', { code: 'ERR_POSTGRES_CONNECTION_CLOSED' });
-      }
-      apply({
-        totalCompleted: 7n,
-        totalFailed: 2n,
-        queues: [],
-        baselineEventId: 12,
-        baselineCommitSeq: 12,
       });
-    };
-
-    await expect(manager.waitUntilReady()).resolves.toBeUndefined();
-    expect(snapshotAttempts).toBe(2);
-    expect(bufferResetCount).toBe(2);
-    expect(finalizeAttempts).toBe(2);
-    expect(internals.metrics.totalCompleted.value).toBe(7n);
-    expect(internals.metrics.totalFailed.value).toBe(2n);
-
-    // 2. shutdownPostgres() aborts mid-retry during loadManagerSnapshot() promptly (< 500ms).
-    const abortMgr = new PostgresQueueManager({
-      postgres: {
-        url: `postgres://bunqueue:unused@127.0.0.1:${failoverProxy.port}/never`,
-        namespace: `repro-mgr-abort-${crypto.randomUUID().slice(0, 8)}`,
-        brokerId: `mgr-abort-${crypto.randomUUID().slice(0, 8)}`,
-        poolSize: 2,
-        statementTimeoutMs: 15_000,
-        pollIntervalMs: 60_000,
-      },
-    });
-    const abortStore = (abortMgr as unknown as { postgresStore: PostgresQueueStore }).postgresStore;
-    const abortOrigSql = abortStore.context.sql;
-    cleanups.push(() => abortOrigSql.close({ timeout: 1 }));
-    abortStore.context.sql = makeManagerFakeSql(abortStore.config.brokerId) as unknown as SQL;
-
-    let abortSnapshotAttempts = 0;
-    let markSnapshotStarted: (() => void) | null = null;
-    const snapshotStarted = new Promise<void>((resolve) => {
-      markSnapshotStarted = resolve;
-    });
-    abortStore.loadManagerSnapshot = async () => {
-      abortSnapshotAttempts++;
-      markSnapshotStarted?.();
-      throw pgError('Connection closed', { code: 'ERR_POSTGRES_CONNECTION_CLOSED' });
-    };
-
-    const readyRejection = abortMgr.waitUntilReady().then(
-      () => null,
-      (error: unknown) => error
-    );
-    await snapshotStarted;
-    await Bun.sleep(20);
-    const shutdownStart = performance.now();
-    await expect(abortMgr.shutdownPostgres()).resolves.toBeUndefined();
-    const shutdownElapsedMs = performance.now() - shutdownStart;
-    const readyErr = await readyRejection;
-    expect(readyErr).toBeInstanceOf(Error);
-    expect((readyErr as Error).message).toBe(POSTGRES_OPERATION_ABORTED_ERROR);
-    expect(abortSnapshotAttempts).toBeGreaterThanOrEqual(1);
-    expect(shutdownElapsedMs).toBeLessThan(500);
-
-    // 3. Single shared startup budget spans runtime.initialize() and loadManagerSnapshot()
-    // (does not reset to a second full statementTimeoutMs budget in state.ts).
-    const budgetMgr = new PostgresQueueManager({
-      postgres: {
-        url: `postgres://bunqueue:unused@127.0.0.1:${failoverProxy.port}/never`,
-        namespace: `repro-mgr-budget-${crypto.randomUUID().slice(0, 8)}`,
-        brokerId: `mgr-budget-${crypto.randomUUID().slice(0, 8)}`,
-        poolSize: 2,
-        statementTimeoutMs: 650,
-        pollIntervalMs: 60_000,
-      },
-    });
-    const budgetStore = (budgetMgr as unknown as { postgresStore: PostgresQueueStore })
-      .postgresStore;
-    const budgetOrigSql = budgetStore.context.sql;
-    cleanups.push(() => budgetOrigSql.close({ timeout: 1 }));
-    let budgetConnectRetries = 0;
-    const budgetFakeSql = makeManagerFakeSql(budgetStore.config.brokerId);
-    budgetFakeSql.connect = async () => {
-      budgetConnectRetries++;
-      // Spend 300ms on top of the 200-250ms first retry backoff so <150ms remains of the
-      // shared 650ms budget: loadManagerSnapshot() must NOT get a fresh 650ms budget.
-      await Bun.sleep(300);
-    };
-    budgetStore.context.sql = budgetFakeSql as unknown as SQL;
-    let budgetSnapshotAttempts = 0;
-    budgetStore.loadManagerSnapshot = async () => {
-      budgetSnapshotAttempts++;
-      throw pgError('snapshot_budget_exhausted', { code: 'ERR_POSTGRES_CONNECTION_CLOSED' });
-    };
-    const budgetStart = performance.now();
-    await expect(budgetMgr.waitUntilReady()).rejects.toThrow('snapshot_budget_exhausted');
-    const budgetElapsedMs = performance.now() - budgetStart;
-    expect(budgetConnectRetries).toBe(1);
-    expect(budgetSnapshotAttempts).toBe(1);
-    expect(budgetElapsedMs).toBeLessThan(1_200);
-    // Real non-abort startup failure still propagates once (not a duplicate AggregateError).
-    await expect(budgetMgr.shutdownPostgres()).rejects.toThrow('snapshot_budget_exhausted');
-
-    // 4. shutdownPostgres() aborting mid-initializeOnce() (during connect retry backoff)
-    // resolves cleanly, rejects waitUntilReady() with abort, and leaves store.health().ok === true.
-    const connectAbortMgr = new PostgresQueueManager({
-      postgres: {
-        url: `postgres://bunqueue:unused@127.0.0.1:${failoverProxy.port}/never`,
-        namespace: `repro-mgr-conn-abort-${crypto.randomUUID().slice(0, 8)}`,
-        brokerId: `mgr-conn-abort-${crypto.randomUUID().slice(0, 8)}`,
-        poolSize: 2,
-        statementTimeoutMs: 15_000,
-        pollIntervalMs: 60_000,
-      },
-    });
-    const connAbortStore = (connectAbortMgr as unknown as { postgresStore: PostgresQueueStore })
-      .postgresStore;
-    const connAbortOrigSql = connAbortStore.context.sql;
-    cleanups.push(() => connAbortOrigSql.close({ timeout: 1 }));
-    const connAbortReady = connectAbortMgr.waitUntilReady().then(
-      () => null,
-      (error: unknown) => error
-    );
-    await Bun.sleep(40);
-    const connAbortStart = performance.now();
-    await expect(connectAbortMgr.shutdownPostgres()).resolves.toBeUndefined();
-    const connAbortElapsedMs = performance.now() - connAbortStart;
-    const connAbortErr = await connAbortReady;
-    expect(connAbortErr).toBeInstanceOf(Error);
-    expect((connAbortErr as Error).message).toBe(POSTGRES_OPERATION_ABORTED_ERROR);
-    expect(connAbortStore.health().ok).toBe(true);
-    expect(connAbortElapsedMs).toBeLessThan(500);
-
-    // 5. Admitted healthy hydration (loadManagerSnapshot already running when shutdownPostgres()
-    // is called) completes finalizeLifetimeMetrics() cleanly so waitUntilReady() & shutdown resolve,
-    // and runtime keeps its runPeriodicSweeps() hook intact for K8s readiness recovery tests.
-    const hydrationMgr = new PostgresQueueManager({
-      postgres: {
-        url: `postgres://bunqueue:unused@127.0.0.1:${failoverProxy.port}/never`,
-        namespace: `repro-mgr-hydrate-${crypto.randomUUID().slice(0, 8)}`,
-        brokerId: `mgr-hydrate-${crypto.randomUUID().slice(0, 8)}`,
-        poolSize: 2,
-        statementTimeoutMs: 15_000,
-        pollIntervalMs: 60_000,
-      },
-    });
-    const hydrationStore = (hydrationMgr as unknown as { postgresStore: PostgresQueueStore })
-      .postgresStore;
-    expect(
-      typeof (hydrationStore as unknown as { runPeriodicSweeps?: unknown }).runPeriodicSweeps
-    ).toBe('function');
-    const hydrationOrigSql = hydrationStore.context.sql;
-    cleanups.push(() => hydrationOrigSql.close({ timeout: 1 }));
-    hydrationStore.context.sql = makeManagerFakeSql(
-      hydrationStore.config.brokerId
-    ) as unknown as SQL;
-
-    const hydrateEntered = Promise.withResolvers<void>();
-    const hydrateGate = Promise.withResolvers<void>();
-    hydrationStore.loadManagerSnapshot = async () => {
-      hydrateEntered.resolve();
-      await hydrateGate.promise;
-      return {
-        rows: [],
-        results: [],
-        crons: [],
-        states: [],
-        lifetimeMetrics: {
-          totalCompleted: 0n,
-          totalFailed: 0n,
-          queues: [],
-          baselineEventId: 0,
-          baselineCommitSeq: 0,
+      const budgetStore = postgresManagerStore(budgetMgr);
+      const budgetOrigSql = budgetStore.context.sql;
+      let delayedWarmup = false;
+      let budgetSnapshotAttempts = 0;
+      const { sql: budgetFaultSql } = wrapRealPgWithFaultProxy(budgetOrigSql, {
+        onQuery: (q) => {
+          // Consume 480ms of the shared 650ms budget during runtime.initialize() so < 200ms
+          // remains when loadManagerSnapshot fails: it must NOT get a fresh 650ms budget.
+          if (!delayedWarmup && q.includes('FROM bunqueue_crons')) {
+            delayedWarmup = true;
+            return { beforeWait: Bun.sleep(480) };
+          }
+          if (q.includes('ranked_completed')) {
+            budgetSnapshotAttempts++;
+            return {
+              throwError: createPgError(
+                'snapshot_budget_exhausted',
+                'ERR_POSTGRES_CONNECTION_CLOSED'
+              ),
+            };
+          }
+          return 'forward';
         },
-        completedCountsByQueue: new Map(),
-      };
-    };
-    hydrationStore.finalizeLifetimeMetrics = async (apply) => {
-      apply({
-        totalCompleted: 0n,
-        totalFailed: 0n,
-        queues: [],
-        baselineEventId: 0,
-        baselineCommitSeq: 0,
       });
-    };
+      budgetStore.context.sql = budgetFaultSql;
 
-    await hydrateEntered.promise;
-    const hydrationShutdown = hydrationMgr.shutdownPostgres();
-    await Promise.resolve();
-    hydrateGate.resolve();
-    await expect(hydrationMgr.waitUntilReady()).resolves.toBeUndefined();
-    await expect(hydrationShutdown).resolves.toBeUndefined();
-  });
+      const budgetStart = performance.now();
+      await expect(budgetMgr.waitUntilReady()).rejects.toThrow('snapshot_budget_exhausted');
+      const budgetElapsedMs = performance.now() - budgetStart;
+      expect(delayedWarmup).toBe(true);
+      expect(budgetSnapshotAttempts).toBe(1);
+      expect(budgetElapsedMs).toBeLessThan(1_200);
+      budgetStore.context.sql = budgetOrigSql;
+      // Real non-abort startup failure still propagates once (not a duplicate AggregateError).
+      await expect(budgetMgr.shutdownPostgres()).rejects.toThrow('snapshot_budget_exhausted');
+
+      // 4. shutdownPostgres() aborting mid-initializeOnce() (during wire connect retry backoff)
+      // resolves cleanly, rejects waitUntilReady() with abort, and leaves store.health().ok === true.
+      const failoverProxy = await startFailoverProxy([
+        { kind: 'error', sqlState: '57P03', message: 'the database system is starting up' },
+      ]);
+      cleanups.push(() => failoverProxy.close());
+
+      const connectAbortMgr = new PostgresQueueManager({
+        postgres: {
+          url: `postgres://bunqueue:unused@127.0.0.1:${failoverProxy.port}/never`,
+          namespace: `repro-mgr-conn-abort-${crypto.randomUUID().slice(0, 8)}`,
+          brokerId: `mgr-conn-abort-${crypto.randomUUID().slice(0, 8)}`,
+          poolSize: 2,
+          statementTimeoutMs: 15_000,
+          pollIntervalMs: 60_000,
+        },
+      });
+      const connAbortStore = postgresManagerStore(connectAbortMgr);
+      const connAbortReady = connectAbortMgr.waitUntilReady().then(
+        () => null,
+        (error: unknown) => error
+      );
+      await Bun.sleep(40);
+      const connAbortStart = performance.now();
+      await expect(connectAbortMgr.shutdownPostgres()).resolves.toBeUndefined();
+      const connAbortElapsedMs = performance.now() - connAbortStart;
+      const connAbortErr = await connAbortReady;
+      expect(connAbortErr).toBeInstanceOf(Error);
+      expect((connAbortErr as Error).message).toBe(POSTGRES_OPERATION_ABORTED_ERROR);
+      expect(connAbortStore.health().ok).toBe(true);
+      expect(connAbortElapsedMs).toBeLessThan(500);
+
+      // 5. Admitted healthy hydration (loadManagerSnapshot already running when shutdownPostgres()
+      // is called) completes finalizeLifetimeMetrics() cleanly so waitUntilReady() & shutdown resolve,
+      // and runtime keeps its runPeriodicSweeps() hook intact for K8s readiness recovery tests.
+      const ns5 = `repro-mgr-hydrate-${Date.now()}-${crypto.randomUUID()}`;
+      cleanups.push(() => cleanupPostgresNamespace(postgresUrl!, ns5));
+      const hydrationMgr = new PostgresQueueManager({
+        postgres: {
+          url: postgresUrl!,
+          namespace: ns5,
+          brokerId: `mgr-hydrate-${crypto.randomUUID().slice(0, 8)}`,
+          poolSize: 2,
+          statementTimeoutMs: 15_000,
+          pollIntervalMs: 60_000,
+        },
+      });
+      const hydrationStore = postgresManagerStore(hydrationMgr);
+      expect(
+        typeof (hydrationStore as unknown as { runPeriodicSweeps?: unknown }).runPeriodicSweeps
+      ).toBe('function');
+      const hydrationOrigSql = hydrationStore.context.sql;
+      const hydrateEntered = Promise.withResolvers<void>();
+      const hydrateGate = Promise.withResolvers<void>();
+      let heldHydration = false;
+      const { sql: hydrateFaultSql } = wrapRealPgWithFaultProxy(hydrationOrigSql, {
+        onQuery: (q) => {
+          if (!heldHydration && q.includes('ranked_completed')) {
+            heldHydration = true;
+            hydrateEntered.resolve();
+            return { beforeWait: hydrateGate.promise };
+          }
+          return 'forward';
+        },
+      });
+      hydrationStore.context.sql = hydrateFaultSql;
+      cleanups.push(async () => {
+        hydrateGate.resolve();
+        hydrationStore.context.sql = hydrationOrigSql;
+        await hydrationMgr.shutdownPostgres().catch(() => undefined);
+      });
+
+      await hydrateEntered.promise;
+      const hydrationShutdown = hydrationMgr.shutdownPostgres();
+      await Promise.resolve();
+      hydrateGate.resolve();
+      await expect(hydrationMgr.waitUntilReady()).resolves.toBeUndefined();
+      await expect(hydrationShutdown).resolves.toBeUndefined();
+    }
+  );
 
   test.skipIf(!postgresUrl)(
     'real PostgreSQL: booting PostgresQueueManager recovers after proxy drops first two connections during failover',
@@ -1039,14 +1060,10 @@ describe('PostgreSQL startup failover connection retry (Soak v3 Bug #5)', () => 
       ]);
       cleanups.push(() => proxy.close());
 
-      const proxiedUrl = new URL(postgresUrl!);
-      proxiedUrl.hostname = '127.0.0.1';
-      proxiedUrl.port = String(proxy.port);
-
       const namespace = `repro-pg-startup-failover-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`;
       const manager = new PostgresQueueManager({
         postgres: {
-          url: proxiedUrl.toString(),
+          url: proxiedPgUrl(postgresUrl!, proxy.port),
           namespace,
           brokerId: `boot-failover-${crypto.randomUUID().slice(0, 8)}`,
           poolSize: 2,

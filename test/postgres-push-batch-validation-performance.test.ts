@@ -59,10 +59,12 @@ describe('PostgreSQL PUSHB validation hot path', () => {
         const jobs: JobInput[] = Array.from({ length: 100 }, (_, index) => ({
           data: { index },
         }));
-        // Deliberately partial context: validatePushBatchJobs reads only queueManager.
-        const error = await validatePushBatchJobs(jobs, {
+        const ctx: HandlerContext = {
           queueManager: manager,
-        } as unknown as HandlerContext);
+          authTokens: new Set<string>(),
+          authenticated: true,
+        };
+        const error = await validatePushBatchJobs(jobs, ctx);
 
         expect(error).toBeNull();
         expect(snapshotViews).toBe(0);

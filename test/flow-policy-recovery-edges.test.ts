@@ -4,6 +4,7 @@
  * later write throws after earlier children were already moved to the DLQ.
  */
 import { afterEach, describe, expect, test } from 'bun:test';
+import type { Database } from 'bun:sqlite';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -167,18 +168,24 @@ describe('flow policy edges on recovery sweeps', () => {
     ];
     await leaseAndExpire(manager, 2);
     const ctx = lockContext(manager);
-    const storage = ctx.storage!;
-    const commitFailedJob = storage.commitFailedJob.bind(storage);
-    let calls = 0;
-    const failingStorage = Object.create(storage) as typeof storage;
-    failingStorage.commitFailedJob = (...args) => {
-      if (++calls === 2) throw new Error('second write failed');
-      commitFailedJob(...args);
-    };
+    const db = (ctx.storage as unknown as { db: Database }).db;
+    db.run('CREATE TEMP TABLE _fail_second_child (seen INTEGER NOT NULL)');
+    db.run('INSERT INTO _fail_second_child (seen) VALUES (0)');
+    db.run(`CREATE TEMP TRIGGER fail_second_child_dlq
+      BEFORE INSERT ON dlq
+      WHEN NEW.queue = '${CHILD_QUEUE}'
+      BEGIN
+        UPDATE _fail_second_child SET seen = seen + 1;
+        SELECT RAISE(ABORT, 'second write failed')
+        WHERE (SELECT seen FROM _fail_second_child LIMIT 1) = 2;
+      END`);
 
-    await expect(checkExpiredLocks({ ...ctx, storage: failingStorage })).rejects.toThrow(
-      'second write failed'
-    );
+    try {
+      await expect(checkExpiredLocks(ctx)).rejects.toThrow('second write failed');
+    } finally {
+      db.run('DROP TRIGGER IF EXISTS temp.fail_second_child_dlq');
+      db.run('DROP TABLE IF EXISTS temp._fail_second_child');
+    }
     const parentStates = await Promise.all(
       flows.map(({ parentId }) => manager.getJobState(parentId))
     );

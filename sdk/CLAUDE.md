@@ -55,6 +55,13 @@ sdk/
 
 ## Cross-SDK rules
 
+- **Zero mocks (real code only).** Never add fake brokers, scripted connections,
+  `mockConn`, `stubWorker`, `worker_fakes`, `startFakeBroker`, `spawn_mock_server`,
+  or `unittest.mock`/mocking libraries in any SDK test suite. Every SDK test must
+  exercise a real spawned `bunqueue` broker (and real loopback wire/OS fault
+  proxies only where a healthy broker cannot emit a malformed/dropped wire frame);
+  enforced fail-closed by `test/zero-mocks-policy.test.ts` and
+  `docs/testing.md#zero-mock-testing-policy`.
 - **Core is untouchable.** SDK work never modifies `src/` — if the server
   looks wrong, verify against the spec and file/fix it as a separate core
   change with its own tests.

@@ -39,17 +39,12 @@
  *   a never-satisfied dependency (an unbounded leak).
  */
 
-import { describe, test, expect } from 'bun:test';
-import { tmpdir } from 'os';
-import { join } from 'path';
-import { randomUUID } from 'crypto';
-import { unlinkSync } from 'fs';
-import { Database } from 'bun:sqlite';
+import { afterEach, describe, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { Database } from 'bun:sqlite';
 
-import {
-  WriteBuffer,
-  type BatchInsertManager,
-} from '../src/infrastructure/persistence/sqliteBatch';
 import { SqliteStorage } from '../src/infrastructure/persistence/sqlite';
 import {
   rowToJob,
@@ -58,60 +53,43 @@ import {
 } from '../src/infrastructure/persistence/sqliteSerializer';
 import { QueueManager } from '../src/application/queueManager';
 import type { DbJob } from '../src/infrastructure/persistence/statements';
-import type { Job, JobId } from '../src/domain/types/job';
-import { jobId } from '../src/domain/types/job';
+import { createJob, jobId, type Job } from '../src/domain/types/job';
 
-function mockJob(id: number, queue = 'q'): Job {
-  return {
-    // Foreign value: a bigint id, not the branded string JobId.
-    id: BigInt(id) as unknown as JobId,
-    queue,
-    data: { i: id },
-    priority: 0,
-    createdAt: Date.now(),
-    runAt: Date.now(),
-    attempts: 0,
-    maxAttempts: 3,
-    backoff: 1000,
-    ttl: null,
-    timeout: null,
-    uniqueKey: null,
-    customId: null,
-    dependsOn: [],
-    parentId: null,
-    childrenIds: [],
-    tags: [],
-    lifo: false,
-    groupId: null,
-    removeOnComplete: false,
-    removeOnFail: false,
-    stallTimeout: null,
-    startedAt: null,
-    completedAt: null,
-    failedReason: null,
-    progress: null,
-    lastHeartbeat: null,
-    lockToken: null,
-    lockExpiresAt: null,
-    timeline: [],
-  } as unknown as Job;
+const DISK_FULL_VOL = 'bq_audit_full_vol';
+const DISK_FULL_TRIGGER = 'bq_audit_disk_full_jobs_insert';
+
+function createTestJob(id: number, queue = 'q'): Job {
+  return createJob(jobId(`audit-job-${id}`), queue, { data: { i: id } });
 }
 
-function freshDbPath(): string {
-  return join(tmpdir(), `bunq-audit-${randomUUID()}.db`);
+function installJobsInsertDiskFullTrigger(db: Database): void {
+  removeJobsInsertDiskFullTrigger(db);
+  db.run(`ATTACH DATABASE ':memory:' AS ${DISK_FULL_VOL}`);
+  db.run(`CREATE TABLE ${DISK_FULL_VOL}.fill (blob BLOB)`);
+  db.run(`PRAGMA ${DISK_FULL_VOL}.max_page_count = 2`);
+  db.run(
+    `CREATE TEMP TRIGGER ${DISK_FULL_TRIGGER} BEFORE INSERT ON jobs
+     BEGIN
+       INSERT INTO ${DISK_FULL_VOL}.fill VALUES (zeroblob(200000));
+     END;`
+  );
 }
 
-function closeAndUnlink(storage: SqliteStorage, dbPath: string): void {
+function removeJobsInsertDiskFullTrigger(db: Database): void {
+  db.run(`DROP TRIGGER IF EXISTS temp.${DISK_FULL_TRIGGER}`);
   try {
-    (storage as unknown as { db: { close: (b: boolean) => void } }).db.close(false);
+    db.run(`DETACH DATABASE ${DISK_FULL_VOL}`);
   } catch {
-    // ignore
+    // Volume was not attached.
   }
-  for (const suffix of ['', '-wal', '-shm']) {
+}
+
+function exhaustWriteBufferRetries(storage: SqliteStorage): void {
+  for (let i = 0; i < 11; i++) {
     try {
-      unlinkSync(dbPath + suffix);
+      storage.flushWriteBuffer();
     } catch {
-      // ignore
+      // Attempts 1..9 keep jobs pending and throw from flushWriteBuffer().
     }
   }
 }
@@ -120,6 +98,30 @@ function closeAndUnlink(storage: SqliteStorage, dbPath: string): void {
 // BUG H2
 // ===========================================================================
 describe('BUG H2: critical write-buffer losses must be persisted (survive restart)', () => {
+  const dirs: string[] = [];
+  const storages: SqliteStorage[] = [];
+
+  function freshDbPath(): string {
+    const dir = mkdtempSync(join(tmpdir(), 'bq-audit-h2-'));
+    dirs.push(dir);
+    return join(dir, 'queue.db');
+  }
+
+  afterEach(() => {
+    while (storages.length > 0) {
+      const storage = storages.pop()!;
+      if (!storage.isClosed) {
+        try {
+          removeJobsInsertDiskFullTrigger((storage as unknown as { db: Database }).db);
+        } catch {
+          // Ignore if already detached or closed.
+        }
+        storage.close();
+      }
+    }
+    while (dirs.length > 0) rmSync(dirs.pop()!, { recursive: true, force: true });
+  });
+
   test('dropped jobs are persisted to the DLQ table, not only the in-memory array', () => {
     const dbPath = freshDbPath();
     const storage = new SqliteStorage({
@@ -127,39 +129,29 @@ describe('BUG H2: critical write-buffer losses must be persisted (survive restar
       writeBufferSize: 1000,
       writeBufferFlushMs: 60_000,
     });
+    storages.push(storage);
 
-    // Force every batch flush to fail (simulates persistent disk-full).
-    const buffer = (storage as unknown as { writeBuffer: WriteBuffer }).writeBuffer;
-    const failingMgr = {
-      insertJobsBatch: () => {
-        throw new Error('Simulated disk-full');
-      },
-    } as unknown as BatchInsertManager;
-    (buffer as unknown as { batchManager: BatchInsertManager }).batchManager = failingMgr;
+    // Force every batch insert into `jobs` to fail with a genuine SQLITE_FULL error
+    // while leaving the `dlq` table on main writable for critical-loss persistence.
+    const db = (storage as unknown as { db: Database }).db;
+    installJobsInsertDiskFullTrigger(db);
 
-    const lostA = mockJob(1001);
-    const lostB = mockJob(1002);
+    const lostA = createTestJob(1001);
+    const lostB = createTestJob(1002);
     storage.insertJob(lostA);
     storage.insertJob(lostB);
 
     // Exhaust the 10 retries -> WriteBuffer drops the jobs -> handleCriticalLoss.
-    for (let i = 0; i < 11; i++) {
-      try {
-        buffer.flush();
-      } catch {
-        // expected
-      }
-    }
+    exhaustWriteBufferRetries(storage);
 
-    // Sanity: the buggy in-memory record DOES exist.
     const losses = storage.getCriticalLosses();
     expect(losses.length).toBe(1);
     expect(losses[0].jobs.length).toBe(2);
+    expect(storage.diskFull).toBe(true);
+    expect(storage.getJob(lostA.id)).toBeNull();
+    expect(storage.getJob(lostB.id)).toBeNull();
 
-    // CORRECT BEHAVIOR (asserted): the lost jobs must ALSO be durably persisted
-    // to the DLQ table so they survive a restart. We bypass the (now failing)
-    // write buffer / in-memory state and read straight from disk via the DLQ
-    // recovery path. Today nothing is written -> these are null -> test FAILS.
+    // The lost jobs must ALSO be durably persisted to the DLQ table.
     const recoveredA = storage.getDlqEntry(lostA.id);
     const recoveredB = storage.getDlqEntry(lostB.id);
 
@@ -167,8 +159,6 @@ describe('BUG H2: critical write-buffer losses must be persisted (survive restar
     expect(recoveredB).not.toBeNull();
     expect(recoveredA?.job.id).toBe(lostA.id);
     expect(recoveredB?.job.id).toBe(lostB.id);
-
-    closeAndUnlink(storage, dbPath);
   });
 
   test('lost jobs are recoverable from disk after a simulated restart', () => {
@@ -180,32 +170,25 @@ describe('BUG H2: critical write-buffer losses must be persisted (survive restar
       writeBufferSize: 1000,
       writeBufferFlushMs: 60_000,
     });
-    const buffer = (storage1 as unknown as { writeBuffer: WriteBuffer }).writeBuffer;
-    (buffer as unknown as { batchManager: BatchInsertManager }).batchManager = {
-      insertJobsBatch: () => {
-        throw new Error('Simulated disk-full');
-      },
-    } as unknown as BatchInsertManager;
+    storages.push(storage1);
+    const db1 = (storage1 as unknown as { db: Database }).db;
+    installJobsInsertDiskFullTrigger(db1);
 
-    const lost = mockJob(2001, 'payments');
+    const lost = createTestJob(2001, 'payments');
     storage1.insertJob(lost);
-    for (let i = 0; i < 11; i++) {
-      try {
-        buffer.flush();
-      } catch {
-        // expected
-      }
-    }
-    // Close the DB WITHOUT the buffer flushing successfully (jobs are lost
-    // from memory). The in-memory _criticalLosses array dies with the process.
-    (storage1 as unknown as { db: { close: (b: boolean) => void } }).db.close(false);
+    exhaustWriteBufferRetries(storage1);
+
+    expect(storage1.getBufferedJobs().length).toBe(0);
+    expect(storage1.getJob(lost.id)).toBeNull();
+
+    // Close session 1 cleanly; the in-memory _criticalLosses array dies with it.
+    removeJobsInsertDiskFullTrigger(db1);
+    storage1.close();
 
     // --- session 2: fresh process opens the same DB file ---
     const storage2 = new SqliteStorage({ path: dbPath });
+    storages.push(storage2);
 
-    // CORRECT BEHAVIOR (asserted): the lost job is recoverable from the DLQ
-    // table after restart. Today it is not persisted at all -> loadDlq() is
-    // empty and getDlqEntry() is null -> test FAILS.
     const dlqByQueue = storage2.loadDlq();
     const allEntries = [...dlqByQueue.values()].flat();
     expect(allEntries.length).toBeGreaterThan(0);
@@ -213,8 +196,7 @@ describe('BUG H2: critical write-buffer losses must be persisted (survive restar
     const recovered = storage2.getDlqEntry(lost.id);
     expect(recovered).not.toBeNull();
     expect(recovered?.job.id).toBe(lost.id);
-
-    closeAndUnlink(storage2, dbPath);
+    expect(storage2.getJob(lost.id)).toBeNull();
   });
 });
 
@@ -222,6 +204,19 @@ describe('BUG H2: critical write-buffer losses must be persisted (survive restar
 // BUG H3
 // ===========================================================================
 describe('BUG H3: corrupt dependsOn blob must not silently become an empty-deps job', () => {
+  const dirs: string[] = [];
+  const managers: QueueManager[] = [];
+
+  function freshDbPath(): string {
+    const dir = mkdtempSync(join(tmpdir(), 'bq-audit-h3-'));
+    dirs.push(dir);
+    return join(dir, 'queue.db');
+  }
+
+  afterEach(() => {
+    while (managers.length > 0) managers.pop()?.shutdown();
+    while (dirs.length > 0) rmSync(dirs.pop()!, { recursive: true, force: true });
+  });
   // A genuinely corrupt MessagePack blob: 0xde is a map16 header claiming 5
   // entries, but the buffer is truncated -> msgpackr throws on decode.
   const CORRUPT_DEPENDS_ON = new Uint8Array([0xde, 0x00, 0x05]);
@@ -284,43 +279,46 @@ describe('BUG H3: corrupt dependsOn blob must not silently become an empty-deps 
   // (state='waiting'), exactly as it would exist on disk after a partial write.
   function seedCorruptDepsJob(dbPath: string, id: string, queue: string): void {
     const storage = new SqliteStorage({ path: dbPath });
-    const db = (storage as unknown as { db: Database }).db;
-    const insertSql = `
-      INSERT INTO jobs (
-        id, queue, data, priority, created_at, run_at, attempts,
-        max_attempts, backoff, ttl, timeout, unique_key, custom_id,
-        depends_on, parent_id, children_ids, tags, state, lifo, group_id,
-        remove_on_complete, remove_on_fail, stall_timeout, timeline
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `;
-    const now = Date.now();
-    db.prepare(insertSql).run(
-      id,
-      queue,
-      pack({ step: 'ship' }),
-      0,
-      now,
-      now,
-      0,
-      3,
-      1000,
-      null,
-      null,
-      null,
-      null,
-      CORRUPT_DEPENDS_ON, // <-- corrupt dependency metadata
-      null,
-      null,
-      null,
-      'waiting',
-      0,
-      null,
-      0,
-      0,
-      null,
-      null
-    );
-    db.close(false);
+    try {
+      const db = (storage as unknown as { db: Database }).db;
+      const insertSql = `
+        INSERT INTO jobs (
+          id, queue, data, priority, created_at, run_at, attempts,
+          max_attempts, backoff, ttl, timeout, unique_key, custom_id,
+          depends_on, parent_id, children_ids, tags, state, lifo, group_id,
+          remove_on_complete, remove_on_fail, stall_timeout, timeline
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `;
+      const now = Date.now();
+      db.prepare(insertSql).run(
+        id,
+        queue,
+        pack({ step: 'ship' }),
+        0,
+        now,
+        now,
+        0,
+        3,
+        1000,
+        null,
+        null,
+        null,
+        null,
+        CORRUPT_DEPENDS_ON, // <-- corrupt dependency metadata
+        null,
+        null,
+        null,
+        'waiting',
+        0,
+        null,
+        0,
+        0,
+        null,
+        null
+      );
+    } finally {
+      storage.close();
+    }
   }
 
   test('recovery routes a corrupt-deps job to the DLQ and never enqueues it as ready', async () => {
@@ -329,32 +327,21 @@ describe('BUG H3: corrupt dependsOn blob must not silently become an empty-deps 
 
     // Constructing the QueueManager runs backgroundTasks.recover() over the DB.
     const qm = new QueueManager({ dataPath: dbPath });
-    try {
-      // CORRECT BEHAVIOR (asserted): the corrupt-deps job is routed to the DLQ
-      // with the dedicated reason, NOT enqueued onto the ready queue.
-      const dlqEntries = qm.getDlqEntries('orders');
-      expect(dlqEntries.length).toBe(1);
-      expect(String(dlqEntries[0].job.id)).toBe('4002');
-      expect(dlqEntries[0].error).toBe('corrupt-dependency-metadata');
+    managers.push(qm);
+    // CORRECT BEHAVIOR (asserted): the corrupt-deps job is routed to the DLQ
+    // with the dedicated reason, NOT enqueued onto the ready queue.
+    const dlqEntries = qm.getDlqEntries('orders');
+    expect(dlqEntries.length).toBe(1);
+    expect(String(dlqEntries[0].job.id)).toBe('4002');
+    expect(dlqEntries[0].error).toBe('corrupt-dependency-metadata');
 
-      // Job state is 'failed' (DLQ), never runnable/ready.
-      const state = await qm.getJobState(jobId('4002'));
-      expect(state).toBe('failed');
+    // Job state is 'failed' (DLQ), never runnable/ready.
+    const state = await qm.getJobState(jobId('4002'));
+    expect(state).toBe('failed');
 
-      // INVARIANT: it must NOT be sitting on the ready queue (out-of-order risk).
-      const mem = qm.getMemoryStats();
-      expect(mem.queuedTotal).toBe(0);
-    } finally {
-      qm.shutdown();
-      unlinkSync(dbPath);
-      for (const suffix of ['-wal', '-shm']) {
-        try {
-          unlinkSync(dbPath + suffix);
-        } catch {
-          // ignore
-        }
-      }
-    }
+    // INVARIANT: it must NOT be sitting on the ready queue (out-of-order risk).
+    const mem = qm.getMemoryStats();
+    expect(mem.queuedTotal).toBe(0);
   });
 
   test('recovery must NOT leak a corrupt-deps job into waitingDeps (unbounded leak)', () => {
@@ -365,23 +352,12 @@ describe('BUG H3: corrupt dependsOn blob must not silently become an empty-deps 
     seedCorruptDepsJob(dbPath, '5003', 'orders');
 
     const qm = new QueueManager({ dataPath: dbPath });
-    try {
-      // CORRECT BEHAVIOR (asserted): corrupt-deps jobs go to the DLQ; none are
-      // parked behind a never-satisfied dependency in waitingDeps (the leak).
-      const mem = qm.getMemoryStats();
-      expect(mem.waitingDepsTotal).toBe(0);
-      expect(mem.queuedTotal).toBe(0);
-      expect(qm.getDlqEntries('orders').length).toBe(3);
-    } finally {
-      qm.shutdown();
-      unlinkSync(dbPath);
-      for (const suffix of ['-wal', '-shm']) {
-        try {
-          unlinkSync(dbPath + suffix);
-        } catch {
-          // ignore
-        }
-      }
-    }
+    managers.push(qm);
+    // CORRECT BEHAVIOR (asserted): corrupt-deps jobs go to the DLQ; none are
+    // parked behind a never-satisfied dependency in waitingDeps (the leak).
+    const mem = qm.getMemoryStats();
+    expect(mem.waitingDepsTotal).toBe(0);
+    expect(mem.queuedTotal).toBe(0);
+    expect(qm.getDlqEntries('orders').length).toBe(3);
   });
 });

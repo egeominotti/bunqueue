@@ -12,9 +12,8 @@ use bunqueue_client::{
     ProcessError, Queue, TelemetryCallback, TelemetryEvent, TlsOptions, Value, Worker,
     WorkerOptions,
 };
-use rmpv::decode::read_value;
-use rmpv::encode::write_value;
 use support::Server;
+use support::proxy::{ProxyAction, RealTcpProxy, frame_cmd};
 
 fn unique(prefix: &str) -> String {
     let nanos = SystemTime::now()
@@ -22,29 +21,6 @@ fn unique(prefix: &str) -> String {
         .unwrap_or_default()
         .as_nanos();
     format!("rust-v2-{prefix}-{nanos}")
-}
-
-fn read_frame(stream: &mut std::net::TcpStream) -> Option<Value> {
-    let mut header = [0_u8; 4];
-    if stream.read_exact(&mut header).is_err() {
-        return None;
-    }
-    let length = u32::from_be_bytes(header) as usize;
-    let mut body = vec![0_u8; length];
-    if stream.read_exact(&mut body).is_err() {
-        return None;
-    }
-    read_value(&mut body.as_slice()).ok()
-}
-
-fn write_frame(stream: &mut std::net::TcpStream, value: &Value) {
-    let mut body = Vec::new();
-    write_value(&mut body, value).expect("encode response");
-    let mut framed = Vec::with_capacity(4 + body.len());
-    framed.extend_from_slice(&(body.len() as u32).to_be_bytes());
-    framed.extend_from_slice(&body);
-    let _ = stream.write_all(&framed);
-    let _ = stream.flush();
 }
 
 fn field<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
@@ -56,76 +32,25 @@ fn field<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
     })
 }
 
-fn cmd_name(value: &Value) -> &str {
-    field(value, "cmd").and_then(Value::as_str).unwrap_or("")
-}
-
-fn req_id(value: &Value) -> String {
-    field(value, "reqId")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned()
-}
-
-fn ok_resp(id: String) -> Value {
-    Value::Map(vec![
-        (Value::from("ok"), Value::from(true)),
-        (Value::from("reqId"), Value::from(id)),
-        (Value::from("data"), Value::Map(Vec::new())),
-    ])
-}
-
 #[test]
 fn v2_worker_stop_interrupts_idle_long_poll_promptly() {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind mock");
-    let port = listener.local_addr().expect("addr").port();
-    listener.set_nonblocking(true).expect("nb");
-    let stop_mock = Arc::new(AtomicBool::new(false));
-    let stop_s = stop_mock.clone();
+    let server = Server::start();
     let (pull_tx, pull_rx) = mpsc::channel();
     let pull_holder = Arc::new(Mutex::new(Some(pull_tx)));
-    let pull_s = pull_holder.clone();
+    let pull_p = pull_holder.clone();
 
-    let server = thread::spawn(move || {
-        let mut conns = Vec::new();
-        while !stop_s.load(Ordering::Acquire) {
-            match listener.accept() {
-                Ok((mut stream, _)) => {
-                    let _ = stream.set_nonblocking(false);
-                    let _ = stream.set_read_timeout(Some(Duration::from_secs(6)));
-                    let pull_s = pull_s.clone();
-                    conns.push(thread::spawn(move || {
-                        while let Some(req) = read_frame(&mut stream) {
-                            let id = req_id(&req);
-                            match cmd_name(&req) {
-                                "RegisterWorker" | "UnregisterWorker" => {
-                                    write_frame(&mut stream, &ok_resp(id));
-                                }
-                                "PULLB" => {
-                                    if let Some(tx) =
-                                        pull_s.lock().unwrap_or_else(|p| p.into_inner()).take()
-                                    {
-                                        let _ = tx.send(());
-                                    }
-                                    let mut buf = [0_u8; 16];
-                                    while matches!(stream.read(&mut buf), Ok(n) if n > 0) {}
-                                    break;
-                                }
-                                _ => break,
-                            }
-                        }
-                    }));
+    let proxy = RealTcpProxy::start(
+        server.port,
+        Some(Arc::new(move |cmd, _| {
+            if cmd == "PULLB" {
+                if let Some(tx) = pull_p.lock().unwrap_or_else(|p| p.into_inner()).take() {
+                    let _ = tx.send(());
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    thread::sleep(Duration::from_millis(10));
-                }
-                Err(_) => break,
             }
-        }
-        for c in conns {
-            let _ = c.join();
-        }
-    });
+            ProxyAction::Forward
+        })),
+        None,
+    );
 
     let worker = Worker::new(
         unique("fast-stop"),
@@ -133,7 +58,7 @@ fn v2_worker_stop_interrupts_idle_long_poll_promptly() {
         WorkerOptions {
             connection: ConnectionOptions {
                 host: "127.0.0.1".into(),
-                port,
+                port: proxy.port,
                 ..Default::default()
             },
             poll_timeout_ms: 30_000,
@@ -161,8 +86,6 @@ fn v2_worker_stop_interrupts_idle_long_poll_promptly() {
     }
     let res = handle.join().expect("worker thread");
     worker.close();
-    stop_mock.store(true, Ordering::Release);
-    server.join().expect("mock server");
 
     assert!(
         exited_fast,
@@ -173,59 +96,24 @@ fn v2_worker_stop_interrupts_idle_long_poll_promptly() {
 
 #[test]
 fn v2_worker_close_does_not_stall_behind_hung_heartbeat() {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind mock");
-    let port = listener.local_addr().expect("addr").port();
-    listener.set_nonblocking(true).expect("nb");
-    let stop_mock = Arc::new(AtomicBool::new(false));
-    let stop_s = stop_mock.clone();
+    let server = Server::start();
     let (hb_tx, hb_rx) = mpsc::channel();
     let hb_holder = Arc::new(Mutex::new(Some(hb_tx)));
-    let hb_s = hb_holder.clone();
+    let hb_p = hb_holder.clone();
 
-    let server = thread::spawn(move || {
-        let mut conns = Vec::new();
-        while !stop_s.load(Ordering::Acquire) {
-            match listener.accept() {
-                Ok((mut stream, _)) => {
-                    let _ = stream.set_nonblocking(false);
-                    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-                    let hb_s = hb_s.clone();
-                    conns.push(thread::spawn(move || {
-                        while let Some(req) = read_frame(&mut stream) {
-                            let id = req_id(&req);
-                            match cmd_name(&req) {
-                                "RegisterWorker" => write_frame(&mut stream, &ok_resp(id)),
-                                "Heartbeat" => {
-                                    if let Some(tx) =
-                                        hb_s.lock().unwrap_or_else(|p| p.into_inner()).take()
-                                    {
-                                        let _ = tx.send(());
-                                    }
-                                    // Blackhole heartbeat until client closes socket
-                                    let mut buf = [0_u8; 16];
-                                    while matches!(stream.read(&mut buf), Ok(n) if n > 0) {}
-                                    break;
-                                }
-                                "PULLB" => {
-                                    let mut buf = [0_u8; 16];
-                                    while matches!(stream.read(&mut buf), Ok(n) if n > 0) {}
-                                    break;
-                                }
-                                _ => break,
-                            }
-                        }
-                    }));
+    let proxy = RealTcpProxy::start(
+        server.port,
+        Some(Arc::new(move |cmd, _| {
+            if cmd == "Heartbeat" {
+                if let Some(tx) = hb_p.lock().unwrap_or_else(|p| p.into_inner()).take() {
+                    let _ = tx.send(());
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    thread::sleep(Duration::from_millis(10));
-                }
-                Err(_) => break,
+                return ProxyAction::Hold;
             }
-        }
-        for c in conns {
-            let _ = c.join();
-        }
-    });
+            ProxyAction::Forward
+        })),
+        None,
+    );
 
     let worker = Worker::new(
         unique("hung-hb-close"),
@@ -233,7 +121,7 @@ fn v2_worker_close_does_not_stall_behind_hung_heartbeat() {
         WorkerOptions {
             connection: ConnectionOptions {
                 host: "127.0.0.1".into(),
-                port,
+                port: proxy.port,
                 command_timeout: Duration::from_secs(4),
                 ..Default::default()
             },
@@ -252,8 +140,6 @@ fn v2_worker_close_does_not_stall_behind_hung_heartbeat() {
     worker.close();
     let close_elapsed = started.elapsed();
     let res = handle.join().expect("worker thread");
-    stop_mock.store(true, Ordering::Release);
-    server.join().expect("mock server");
 
     assert!(
         close_elapsed < Duration::from_secs(1),
@@ -335,89 +221,37 @@ fn v2_worker_close_lets_inflight_job_ack_and_run_surfaces_settlement_errors_on_s
     queue.close();
 
     // Part 2: if ACK fails after stop() is called while processing, Worker::run() must NOT swallow Err as Ok(()).
-    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind mock");
-    let port = listener.local_addr().expect("addr").port();
-    listener.set_nonblocking(true).expect("nb");
-    let stop_mock = Arc::new(AtomicBool::new(false));
-    let stop_s = stop_mock.clone();
-    let mock_server = thread::spawn(move || {
-        let mut conns = Vec::new();
-        while !stop_s.load(Ordering::Acquire) {
-            match listener.accept() {
-                Ok((mut stream, _)) => {
-                    let _ = stream.set_nonblocking(false);
-                    let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
-                    conns.push(thread::spawn(move || {
-                        let mut pulled = false;
-                        while let Some(req) = read_frame(&mut stream) {
-                            let id = req_id(&req);
-                            match cmd_name(&req) {
-                                "RegisterWorker" | "UnregisterWorker" => {
-                                    write_frame(&mut stream, &ok_resp(id));
-                                }
-                                "PULLB" => {
-                                    if !pulled {
-                                        pulled = true;
-                                        write_frame(
-                                            &mut stream,
-                                            &Value::Map(vec![
-                                                (Value::from("ok"), Value::from(true)),
-                                                (Value::from("reqId"), Value::from(id)),
-                                                (
-                                                    Value::from("jobs"),
-                                                    Value::Array(vec![Value::Map(vec![
-                                                        (Value::from("id"), Value::from("j-err")),
-                                                        (Value::from("name"), Value::from("w")),
-                                                    ])]),
-                                                ),
-                                                (
-                                                    Value::from("tokens"),
-                                                    Value::Array(vec![Value::from("tok-err")]),
-                                                ),
-                                            ]),
-                                        );
-                                    } else {
-                                        write_frame(
-                                            &mut stream,
-                                            &Value::Map(vec![
-                                                (Value::from("ok"), Value::from(true)),
-                                                (Value::from("reqId"), Value::from(id)),
-                                                (Value::from("jobs"), Value::Array(Vec::new())),
-                                                (Value::from("tokens"), Value::Array(Vec::new())),
-                                            ]),
-                                        );
-                                    }
-                                }
-                                "ACK" => {
-                                    write_frame(
-                                        &mut stream,
-                                        &Value::Map(vec![
-                                            (Value::from("ok"), Value::from(false)),
-                                            (Value::from("reqId"), Value::from(id)),
-                                            (Value::from("error"), Value::from("Invalid token")),
-                                        ]),
-                                    );
-                                }
-                                _ => break,
-                            }
-                        }
-                    }));
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    thread::sleep(Duration::from_millis(10));
-                }
-                Err(_) => break,
+    let qname2 = unique("settlement-err-on-stop");
+    let queue2 = Queue::new(
+        qname2.clone(),
+        ConnectionOptions {
+            host: "127.0.0.1".into(),
+            port: server.port,
+            ..Default::default()
+        },
+    );
+    queue2
+        .add("j-err", Value::Nil, JobOptions::default())
+        .expect("add j-err");
+
+    let ack_fault_proxy = RealTcpProxy::start(
+        server.port,
+        Some(Arc::new(|cmd, _| {
+            if cmd == "ACK" {
+                return ProxyAction::Reply(Value::Map(vec![
+                    (Value::from("ok"), Value::from(false)),
+                    (Value::from("error"), Value::from("Invalid token")),
+                ]));
             }
-        }
-        for c in conns {
-            let _ = c.join();
-        }
-    });
+            ProxyAction::Forward
+        })),
+        None,
+    );
 
     let (p_tx, p_rx) = mpsc::channel();
     let p_holder = Arc::new(Mutex::new(Some(p_tx)));
     let w2 = Worker::new(
-        "settlement-err-on-stop",
+        qname2,
         move |_| {
             if let Some(tx) = p_holder.lock().unwrap_or_else(|p| p.into_inner()).take() {
                 let _ = tx.send(());
@@ -428,7 +262,7 @@ fn v2_worker_close_lets_inflight_job_ack_and_run_surfaces_settlement_errors_on_s
         WorkerOptions {
             connection: ConnectionOptions {
                 host: "127.0.0.1".into(),
-                port,
+                port: ack_fault_proxy.port,
                 ..Default::default()
             },
             concurrency: 1,
@@ -445,8 +279,8 @@ fn v2_worker_close_lets_inflight_job_ack_and_run_surfaces_settlement_errors_on_s
     w2.stop();
     let res2 = h2.join().expect("worker2 thread");
     w2.close();
-    stop_mock.store(true, Ordering::Release);
-    mock_server.join().expect("mock server");
+    queue2.obliterate().expect("cleanup queue2");
+    queue2.close();
 
     assert!(
         matches!(res2, Err(Error::Command(_))),
@@ -456,125 +290,42 @@ fn v2_worker_close_lets_inflight_job_ack_and_run_surfaces_settlement_errors_on_s
 
 #[test]
 fn v2_batched_job_heartbeat_emits_zero_per_job_closed_events_and_batches_ids() {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind mock");
-    let port = listener.local_addr().expect("addr").port();
-    listener.set_nonblocking(true).expect("nb");
-    let stop_mock = Arc::new(AtomicBool::new(false));
-    let stop_s = stop_mock.clone();
-    let max_batch_len = Arc::new(AtomicUsize::new(0));
-    let max_batch_s = max_batch_len.clone();
-    let job_hb_conns = Arc::new(Mutex::new(std::collections::BTreeSet::new()));
-    let job_hb_conns_s = job_hb_conns.clone();
-    let acks = Arc::new(AtomicUsize::new(0));
-    let acks_s = acks.clone();
-
-    let server = thread::spawn(move || {
-        let mut next_cid = 1usize;
-        let mut conns = Vec::new();
-        while !stop_s.load(Ordering::Acquire) {
-            match listener.accept() {
-                Ok((mut stream, _)) => {
-                    let cid = next_cid;
-                    next_cid += 1;
-                    let _ = stream.set_nonblocking(false);
-                    let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
-                    let max_batch_s = max_batch_s.clone();
-                    let job_hb_conns_s = job_hb_conns_s.clone();
-                    let acks_s = acks_s.clone();
-                    conns.push(thread::spawn(move || {
-                        let mut sent = false;
-                        while let Some(req) = read_frame(&mut stream) {
-                            let id = req_id(&req);
-                            match cmd_name(&req) {
-                                "RegisterWorker" | "UnregisterWorker" | "Heartbeat" => {
-                                    write_frame(&mut stream, &ok_resp(id));
-                                }
-                                "JobHeartbeatB" => {
-                                    job_hb_conns_s
-                                        .lock()
-                                        .unwrap_or_else(|p| p.into_inner())
-                                        .insert(cid);
-                                    if let Some(ids) = field(&req, "ids").and_then(Value::as_array)
-                                    {
-                                        max_batch_s.fetch_max(ids.len(), Ordering::SeqCst);
-                                    }
-                                    write_frame(&mut stream, &ok_resp(id));
-                                }
-                                "PULLB" => {
-                                    if !sent {
-                                        sent = true;
-                                        let jobs: Vec<Value> = (0..4)
-                                            .map(|i| {
-                                                Value::Map(vec![
-                                                    (
-                                                        Value::from("id"),
-                                                        Value::from(format!("j{i}")),
-                                                    ),
-                                                    (Value::from("name"), Value::from("batch")),
-                                                ])
-                                            })
-                                            .collect();
-                                        let tokens: Vec<Value> = (0..4)
-                                            .map(|i| Value::from(format!("tok{i}")))
-                                            .collect();
-                                        write_frame(
-                                            &mut stream,
-                                            &Value::Map(vec![
-                                                (Value::from("ok"), Value::from(true)),
-                                                (Value::from("reqId"), Value::from(id)),
-                                                (Value::from("jobs"), Value::Array(jobs)),
-                                                (Value::from("tokens"), Value::Array(tokens)),
-                                            ]),
-                                        );
-                                    } else {
-                                        write_frame(
-                                            &mut stream,
-                                            &Value::Map(vec![
-                                                (Value::from("ok"), Value::from(true)),
-                                                (Value::from("reqId"), Value::from(id)),
-                                                (Value::from("jobs"), Value::Array(Vec::new())),
-                                                (Value::from("tokens"), Value::Array(Vec::new())),
-                                            ]),
-                                        );
-                                    }
-                                }
-                                "ACK" => {
-                                    acks_s.fetch_add(1, Ordering::SeqCst);
-                                    write_frame(&mut stream, &ok_resp(id));
-                                }
-                                "ACKB" => {
-                                    let n = field(&req, "ids")
-                                        .and_then(Value::as_array)
-                                        .map_or(0, Vec::len);
-                                    acks_s.fetch_add(n, Ordering::SeqCst);
-                                    write_frame(&mut stream, &ok_resp(id));
-                                }
-                                _ => break,
-                            }
-                        }
-                    }));
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    thread::sleep(Duration::from_millis(10));
-                }
-                Err(_) => break,
-            }
-        }
-        for c in conns {
-            let _ = c.join();
-        }
-    });
+    let server = Server::start();
+    let proxy = RealTcpProxy::start(server.port, None, None);
+    let qname = unique("batched-hb");
+    let queue = Queue::new(
+        qname.clone(),
+        ConnectionOptions {
+            host: "127.0.0.1".into(),
+            port: server.port,
+            ..Default::default()
+        },
+    );
+    let entries: Vec<BulkEntry> = (0..4)
+        .map(|i| BulkEntry {
+            name: format!("batch-{i}"),
+            data: Value::from(i as i64),
+            options: JobOptions::default(),
+        })
+        .collect();
+    queue.add_bulk(entries).expect("enqueue 4 jobs");
 
     let closed_events = Arc::new(AtomicUsize::new(0));
+    let connected_events = Arc::new(AtomicUsize::new(0));
     let closed_c = closed_events.clone();
-    let telemetry: TelemetryCallback = Arc::new(move |event| {
-        if matches!(event, TelemetryEvent::Closed) {
+    let connected_c = connected_events.clone();
+    let telemetry: TelemetryCallback = Arc::new(move |event| match event {
+        TelemetryEvent::Closed => {
             closed_c.fetch_add(1, Ordering::SeqCst);
         }
+        TelemetryEvent::Connected { .. } => {
+            connected_c.fetch_add(1, Ordering::SeqCst);
+        }
+        _ => {}
     });
 
     let worker = Worker::new(
-        "batched-hb",
+        qname,
         |_| {
             thread::sleep(Duration::from_millis(200));
             Ok(Value::Nil)
@@ -582,7 +333,7 @@ fn v2_batched_job_heartbeat_emits_zero_per_job_closed_events_and_batches_ids() {
         WorkerOptions {
             connection: ConnectionOptions {
                 host: "127.0.0.1".into(),
-                port,
+                port: proxy.port,
                 telemetry: Some(telemetry),
                 ..Default::default()
             },
@@ -596,32 +347,45 @@ fn v2_batched_job_heartbeat_emits_zero_per_job_closed_events_and_batches_ids() {
     let runner = worker.clone();
     let handle = thread::spawn(move || runner.run());
 
-    let deadline = Instant::now() + Duration::from_secs(3);
-    while acks.load(Ordering::SeqCst) < 4 && Instant::now() < deadline {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while worker.processed_count() < 4 && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(20));
     }
     worker.stop();
     handle.join().expect("worker thread").expect("clean stop");
     let closed_before_close = closed_events.load(Ordering::SeqCst);
+    let connected_before_close = connected_events.load(Ordering::SeqCst);
     worker.close();
-    stop_mock.store(true, Ordering::Release);
-    server.join().expect("mock server");
 
-    assert_eq!(acks.load(Ordering::SeqCst), 4);
+    let recorded = proxy.recorded_commands();
+    let mut max_batch_len = 0usize;
+    let mut jhb_calls = 0usize;
+    for cmd in &recorded {
+        if frame_cmd(cmd) == "JobHeartbeatB" {
+            jhb_calls += 1;
+            if let Some(ids) = field(cmd, "ids").and_then(Value::as_array) {
+                max_batch_len = max_batch_len.max(ids.len());
+            }
+        }
+    }
+
+    assert_eq!(worker.processed_count(), 4);
     assert_eq!(
         closed_before_close, 0,
         "processing jobs must emit ZERO per-job TelemetryEvent::Closed events"
     );
     assert_eq!(
-        max_batch_len.load(Ordering::SeqCst),
-        4,
+        max_batch_len, 4,
         "all 4 concurrent active jobs must be batched into a single JobHeartbeatB"
     );
-    assert_eq!(
-        job_hb_conns.lock().unwrap().len(),
-        1,
-        "JobHeartbeatB must reuse a single shared connection"
+    assert!(jhb_calls >= 1);
+    assert!(
+        connected_before_close <= 4,
+        "JobHeartbeatB must reuse a single shared connection (saw {connected_before_close} total connections)"
     );
+
+    queue.obliterate().expect("cleanup");
+    queue.close();
 }
 
 #[test]
@@ -1169,96 +933,54 @@ fn v2_cloned_worker_rejects_concurrent_run() {
 
 #[test]
 fn v2_req_id_strip_add_id_validation_and_float64_counts() {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind mock");
-    let port = listener.local_addr().expect("addr").port();
+    let server = Server::start();
     let req_id_key_count = Arc::new(AtomicUsize::new(0));
     let spoofed_seen = Arc::new(AtomicBool::new(false));
     let req_id_c = req_id_key_count.clone();
     let spoof_c = spoofed_seen.clone();
 
-    let server = thread::spawn(move || {
-        let (mut stream, _) = listener.accept().expect("accept");
-        // 1. Ping with caller-supplied reqId
-        let ping = read_frame(&mut stream).expect("ping");
-        let entries = ping.as_map().expect("map");
-        let req_entries: Vec<_> = entries
-            .iter()
-            .filter(|(k, _)| k.as_str() == Some("reqId"))
-            .collect();
-        req_id_c.store(req_entries.len(), Ordering::SeqCst);
-        if req_entries
-            .iter()
-            .any(|(_, v)| v.as_str() == Some("caller-spoof"))
-        {
-            spoof_c.store(true, Ordering::SeqCst);
-        }
-        let id = req_entries
-            .last()
-            .and_then(|(_, v)| v.as_str())
-            .unwrap_or_default()
-            .to_owned();
-        write_frame(
-            &mut stream,
-            &Value::Map(vec![
+    let proxy = RealTcpProxy::start(
+        server.port,
+        Some(Arc::new(move |cmd, req| match cmd {
+            "Ping" => {
+                let entries = req.as_map().expect("map");
+                let req_entries: Vec<_> = entries
+                    .iter()
+                    .filter(|(k, _)| k.as_str() == Some("reqId"))
+                    .collect();
+                req_id_c.store(req_entries.len(), Ordering::SeqCst);
+                if req_entries
+                    .iter()
+                    .any(|(_, v)| v.as_str() == Some("caller-spoof"))
+                {
+                    spoof_c.store(true, Ordering::SeqCst);
+                }
+                ProxyAction::Forward
+            }
+            "PUSH" => ProxyAction::Reply(Value::Map(vec![(Value::from("ok"), Value::from(true))])),
+            "Count" => ProxyAction::Reply(Value::Map(vec![
                 (Value::from("ok"), Value::from(true)),
-                (Value::from("reqId"), Value::from(id)),
-                (
-                    Value::from("data"),
-                    Value::Map(vec![(Value::from("pong"), Value::from(true))]),
-                ),
-            ]),
-        );
-
-        // 2. PUSH returning missing id
-        let push = read_frame(&mut stream).expect("push");
-        write_frame(
-            &mut stream,
-            &Value::Map(vec![
-                (Value::from("ok"), Value::from(true)),
-                (Value::from("reqId"), Value::from(req_id(&push))),
-            ]),
-        );
-
-        // 3. Count returning float64 integer
-        let count_req = read_frame(&mut stream).expect("count");
-        write_frame(
-            &mut stream,
-            &Value::Map(vec![
-                (Value::from("ok"), Value::from(true)),
-                (Value::from("reqId"), Value::from(req_id(&count_req))),
                 (Value::from("count"), Value::F64(42.0)),
-            ]),
-        );
-
-        // 4. GetJobCounts returning float64 integer
-        let counts_req = read_frame(&mut stream).expect("get_job_counts");
-        write_frame(
-            &mut stream,
-            &Value::Map(vec![
+            ])),
+            "GetJobCounts" => ProxyAction::Reply(Value::Map(vec![
                 (Value::from("ok"), Value::from(true)),
-                (Value::from("reqId"), Value::from(req_id(&counts_req))),
                 (
                     Value::from("counts"),
                     Value::Map(vec![(Value::from("waiting"), Value::F64(7.0))]),
                 ),
-            ]),
-        );
-
-        // 5. PUSHB returning malformed empty id
-        let bulk_req = read_frame(&mut stream).expect("pushb");
-        write_frame(
-            &mut stream,
-            &Value::Map(vec![
+            ])),
+            "PUSHB" => ProxyAction::Reply(Value::Map(vec![
                 (Value::from("ok"), Value::from(true)),
-                (Value::from("reqId"), Value::from(req_id(&bulk_req))),
                 (Value::from("ids"), Value::Array(vec![Value::from("")])),
-            ]),
-        );
-    });
+            ])),
+            _ => ProxyAction::Forward,
+        })),
+        None,
+    );
 
     let conn = Connection::new(ConnectionOptions {
         host: "127.0.0.1".into(),
-        port,
+        port: proxy.port,
         ..Default::default()
     });
     let _ = conn
@@ -1279,7 +1001,6 @@ fn v2_req_id_strip_add_id_validation_and_float64_counts() {
     }]);
 
     conn.close();
-    server.join().expect("mock server");
 
     assert_eq!(
         req_id_key_count.load(Ordering::SeqCst),

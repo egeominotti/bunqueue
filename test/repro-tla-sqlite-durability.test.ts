@@ -10,7 +10,10 @@ import { join } from 'node:path';
 import { decodeMessagePack as unpack } from '../src/shared/msgpack';
 import { QueueManager } from '../src/application/queueManager';
 import { FailureReason, type DlqEntry } from '../src/domain/types/dlq';
-import type { JobId } from '../src/domain/types/job';
+import {
+  installSqliteFullJobsTrigger,
+  removeSqliteFullJobsTrigger,
+} from './support/real-sqlite-fault';
 
 const tempDirs: string[] = [];
 const managers: QueueManager[] = [];
@@ -81,27 +84,26 @@ describe('TLA+ Wave 2: SQLite Write-Buffer, Durability & SIGKILL Recovery', () =
     const qm = createManager(dbPath);
     const job = await qm.push('p5-1-atom', { data: { k: 1 }, durable: true });
 
-    // Fault the deleteJob statement inside the transaction: DLQ row must roll back too!
-    const storage = (
-      qm as unknown as {
-        storage: { statements: Map<string, { run: (...args: unknown[]) => unknown }> };
-      }
-    ).storage;
-    const origDelete = storage.statements.get('deleteJob')!;
-    const origRun = origDelete.run.bind(origDelete);
-    let failed = false;
-    origDelete.run = (...args: unknown[]) => {
-      if (!failed) {
-        failed = true;
-        throw new Error('SQLITE_FULL: database or disk is full');
-      }
-      return origRun(...args);
-    };
+    // Fault the jobs DELETE inside the transaction with a real SQLITE_FULL trigger: DLQ row must roll back too!
+    const storageDb = (qm as unknown as { storage: { db: Database } }).storage.db;
+    storageDb.run(`ATTACH DATABASE ':memory:' AS bq_del_full`);
+    storageDb.run(`PRAGMA bq_del_full.max_page_count = 2`);
+    storageDb.run(`CREATE TABLE bq_del_full.sink (blob BLOB)`);
+    storageDb.run(`CREATE TEMP TRIGGER fail_delete_job_full
+      BEFORE DELETE ON jobs
+      BEGIN
+        INSERT INTO bq_del_full.sink VALUES (zeroblob(200000));
+      END`);
 
     try {
-      await expect(qm.discard(job.id)).rejects.toThrow(/SQLITE_FULL/);
+      await expect(qm.discard(job.id)).rejects.toThrow(/database or disk is full|SQLITE_FULL/i);
     } finally {
-      origDelete.run = origRun;
+      storageDb.run('DROP TRIGGER IF EXISTS temp.fail_delete_job_full');
+      try {
+        storageDb.run('DETACH DATABASE bq_del_full');
+      } catch {
+        // Already detached
+      }
     }
 
     const db = new Database(dbPath, { readonly: true });
@@ -149,9 +151,10 @@ describe('TLA+ Wave 2: SQLite Write-Buffer, Durability & SIGKILL Recovery', () =
     const storage = (
       qm as unknown as {
         storage: {
+          db: Database;
           readonly diskFull: boolean;
-          _diskFull: boolean;
           writeBuffer: {
+            timer: ReturnType<typeof setInterval> | null;
             backoffTimer: ReturnType<typeof setTimeout> | null;
             flush(): number;
           };
@@ -159,28 +162,33 @@ describe('TLA+ Wave 2: SQLite Write-Buffer, Durability & SIGKILL Recovery', () =
       }
     ).storage;
     const wb = storage.writeBuffer;
+    if (wb.timer) clearInterval(wb.timer);
+    wb.timer = null;
 
-    // Simulate active backoff after a transient disk-full flush error
-    storage._diskFull = true;
-    wb.backoffTimer = setTimeout(() => {}, 60_000);
+    // Trigger genuine WriteBuffer backoff via a real SQLITE_FULL fault on `jobs` inserts.
+    installSqliteFullJobsTrigger(storage.db);
 
     try {
       const job = await qm.push('p5-3', { data: { important: true }, priority: 1 });
+      wb.flush();
+      expect(storage.diskFull).toBe(true);
+      expect(wb.backoffTimer).not.toBeNull();
+
       await qm.changePriority(job.id, 50);
 
       const pulled = await qm.pull('p5-3', 0);
       expect(pulled?.id).toBe(job.id);
       await qm.ack(pulled!.id, { ok: 1 });
 
-      // A 0-row UPDATE on a buffered-only job during backoff must NOT falsely clear diskFull
+      // A 0-row UPDATE on a buffered-only job during backoff must NOT falsely clear diskFull.
       const job2 = await qm.push('p5-3', { data: { k: 2 }, priority: 2 });
-      storage._diskFull = true;
+      wb.flush();
+      expect(storage.diskFull).toBe(true);
       await qm.changePriority(job2.id, 77);
       expect(storage.diskFull).toBe(true);
 
-      // Now let backoff fire and flush WriteBuffer
-      clearTimeout(wb.backoffTimer);
-      wb.backoffTimer = null;
+      // Disk recovers: flush WriteBuffer and confirm persisted rows and cleared diskFull flag.
+      removeSqliteFullJobsTrigger(storage.db);
       wb.flush();
       expect(storage.diskFull).toBe(false);
 
@@ -201,10 +209,7 @@ describe('TLA+ Wave 2: SQLite Write-Buffer, Durability & SIGKILL Recovery', () =
         db.close();
       }
     } finally {
-      if (wb.backoffTimer) {
-        clearTimeout(wb.backoffTimer);
-        wb.backoffTimer = null;
-      }
+      removeSqliteFullJobsTrigger(storage.db);
     }
   });
 
@@ -214,7 +219,7 @@ describe('TLA+ Wave 2: SQLite Write-Buffer, Durability & SIGKILL Recovery', () =
     const storage = (
       qm as unknown as {
         storage: {
-          runDeleteJobRows: (id: JobId) => number;
+          db: Database;
           writeBuffer: {
             timer: ReturnType<typeof setInterval> | null;
             flush(): number;
@@ -229,15 +234,12 @@ describe('TLA+ Wave 2: SQLite Write-Buffer, Durability & SIGKILL Recovery', () =
 
     const j1 = await qm.push('p5-4', { data: { gen: 1 }, customId: 'reuse-p5-4' });
 
-    // Simulate SQLITE_FULL on cancelJob -> deleteJob throws before writeBuffer.removePending
-    const origRunDelete = storage.runDeleteJobRows.bind(storage);
-    storage.runDeleteJobRows = () => {
-      throw new Error('SQLITE_FULL: database or disk is full');
-    };
+    // Trigger genuine SQLITE_READONLY on cancelJob -> deleteJob throws before writeBuffer.removePending
+    storage.db.run('PRAGMA query_only = ON');
     try {
-      await expect(qm.cancel(j1.id)).rejects.toThrow(/SQLITE_FULL/);
+      await expect(qm.cancel(j1.id)).rejects.toThrow(/readonly/i);
     } finally {
-      storage.runDeleteJobRows = origRunDelete;
+      storage.db.run('PRAGMA query_only = OFF');
     }
 
     // Space frees and caller durably pushes Gen 2 with the same customId

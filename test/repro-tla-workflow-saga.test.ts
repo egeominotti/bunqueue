@@ -7,12 +7,17 @@ import { afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { QueueManager } from '../src/application/queueManager';
+import { closeAllSharedPools } from '../src/client';
 import { shutdownManager } from '../src/client/manager';
 import { Engine, Workflow } from '../src/client/workflow';
-import type { Execution } from '../src/client/workflow';
+import { WorkflowStore } from '../src/client/workflow/store';
+import { createTcpServer } from '../src/infrastructure/server/tcp';
+import { RealTcpFaultProxy } from './support/real-tcp-fault-proxy';
 
 const tempDirs: string[] = [];
 const engines: Engine[] = [];
+const cleanups: Array<() => void | Promise<void>> = [];
 
 function makeTempDb(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), `bq-tla-${prefix}-`));
@@ -41,7 +46,9 @@ beforeAll(() => {
 
 afterEach(async () => {
   while (engines.length > 0) await engines.pop()!.close(true);
+  while (cleanups.length > 0) await cleanups.pop()?.();
   shutdownManager();
+  closeAllSharedPools();
   while (tempDirs.length > 0) rmSync(tempDirs.pop()!, { recursive: true, force: true });
 });
 
@@ -177,42 +184,38 @@ describe('TLA+ Wave 5: Workflow Engine & Saga Recovery', () => {
     const eng1 = createEngine(dbPath);
     eng1.register(makeLoopWf());
 
-    // Simulate a persisted bare 'charge' (occ=1, completed) without 'charge:1' (legacy crash window)
-    const store = (
-      eng1 as unknown as {
-        store: {
-          get(id: string): Execution | null;
-          update(exec: Execution): void;
-        };
-      }
-    ).store;
-    const origUpdate = store.update.bind(store);
-    let stopped = false;
-    store.update = (exec: Execution) => {
-      if (
-        !stopped &&
-        exec.steps.charge?.occurrence === 1 &&
-        exec.steps.charge?.status === 'completed'
-      ) {
-        stopped = true;
-        // Persist bare key WITHOUT charge:1 to exercise recovery preservation
-        const snapshot: Execution = {
-          ...exec,
-          state: 'running',
-          steps: { ...exec.steps },
-        };
-        delete snapshot.steps['charge:1'];
-        origUpdate(snapshot);
-        throw new Error('SIMULATED_CRASH');
-      }
-      origUpdate(exec);
-    };
+    // Abort terminal transitions inside SQLite so the row stays `running` after iteration 1
+    // finishes, then remove `charge:1` on disk to construct the legacy crash window.
+    const db = (eng1 as unknown as { sqliteStore: WorkflowStore }).sqliteStore.getDatabase();
+    db.run(`
+      CREATE TEMP TRIGGER _tla_p3_3_loop_crash
+      BEFORE UPDATE ON workflow_executions
+      WHEN NEW.state IN ('completed', 'failed')
+      BEGIN
+        SELECT RAISE(ABORT, 'SIMULATED_CRASH');
+      END;
+    `);
 
     const run = await eng1.start('loop-wf', {});
-    await waitUntil(() => stopped);
+    await waitUntil(
+      () => iter1Runs === 1 && eng1.getExecution(run.id)?.steps['charge:1']?.status === 'completed'
+    );
     await eng1.close(true);
     engines.pop();
     shutdownManager();
+
+    const legacyStore = new WorkflowStore(dbPath);
+    try {
+      const persisted = legacyStore.get(run.id)!;
+      expect(persisted.state).toBe('running');
+      expect(persisted.steps.charge?.occurrence).toBe(1);
+      expect(persisted.steps.charge?.status).toBe('completed');
+      delete persisted.steps['charge:1'];
+      if (persisted.decisions) delete persisted.decisions['doUntil:charge:2'];
+      legacyStore.update(persisted);
+    } finally {
+      legacyStore.close();
+    }
 
     const eng2 = createEngine(dbPath);
     eng2.register(makeLoopWf());
@@ -249,35 +252,45 @@ describe('TLA+ Wave 5: Workflow Engine & Saga Recovery', () => {
 
     const eng1 = createEngine(dbPath);
     eng1.register(makeWf());
-    const store = (
-      eng1 as unknown as {
-        store: {
-          get(id: string): Execution | null;
-          update(exec: Execution): void;
-        };
-      }
-    ).store;
-    const origUpdate = store.update.bind(store);
-    let crashed = false;
-    store.update = (exec: Execution) => {
-      if (!crashed && exec.steps['reserve:0']?.status === 'completed') {
-        crashed = true;
-        // Simulate pre-fix crash where reserve:0 completed without loopItem/loopIndex
-        const copy: Execution = { ...exec, state: 'running', steps: { ...exec.steps } };
-        copy.steps['reserve:0'] = { ...exec.steps['reserve:0'] };
-        delete copy.steps['reserve:0'].loopItem;
-        delete copy.steps['reserve:0'].loopIndex;
-        origUpdate(copy);
-        throw new Error('SIMULATED_CRASH');
-      }
-      origUpdate(exec);
-    };
+    // Allow writes 1 (items decision), 2 (reserve:0 start), 3 (reserve:0 completed),
+    // then abort write 4+ inside SQLite so reserve:1 never starts and the row stays running.
+    const db = (eng1 as unknown as { sqliteStore: WorkflowStore }).sqliteStore.getDatabase();
+    db.run('CREATE TEMP TABLE _tla_fe_writes (n INTEGER NOT NULL)');
+    db.run('INSERT INTO _tla_fe_writes (n) VALUES (0)');
+    db.run(`
+      CREATE TEMP TRIGGER _tla_p3_3_fe_crash
+      BEFORE UPDATE ON workflow_executions
+      WHEN (SELECT n FROM _tla_fe_writes LIMIT 1) >= 3
+      BEGIN
+        SELECT RAISE(ABORT, 'SIMULATED_CRASH');
+      END;
+    `);
+    db.run(`
+      CREATE TEMP TRIGGER _tla_p3_3_fe_count
+      AFTER UPDATE ON workflow_executions
+      BEGIN
+        UPDATE _tla_fe_writes SET n = n + 1;
+      END;
+    `);
 
     const run = await eng1.start('fe-wf', {});
-    await waitUntil(() => crashed);
+    await waitUntil(() => eng1.getExecution(run.id)?.steps['reserve:0']?.status === 'completed');
     await eng1.close(true);
     engines.pop();
     shutdownManager();
+
+    // Strip loopItem/loopIndex on disk to represent the pre-fix crash snapshot.
+    const legacyStore = new WorkflowStore(dbPath);
+    try {
+      const persisted = legacyStore.get(run.id)!;
+      expect(persisted.state).toBe('running');
+      expect(persisted.steps['reserve:0']?.status).toBe('completed');
+      delete persisted.steps['reserve:0'].loopItem;
+      delete persisted.steps['reserve:0'].loopIndex;
+      legacyStore.update(persisted);
+    } finally {
+      legacyStore.close();
+    }
 
     const eng2 = createEngine(dbPath);
     eng2.register(makeWf());
@@ -337,10 +350,32 @@ describe('TLA+ Wave 5: Workflow Engine & Saga Recovery', () => {
 
   test('P3-5: failed signal enqueue preserves timeout timer and unrelated event does not wake gate', async () => {
     const dbPath = makeTempDb('p3-5');
-    const eng = createEngine(dbPath);
+    const qm = new QueueManager();
+    const server = createTcpServer(qm, { hostname: '127.0.0.1', port: 0 });
+    let rejectPush = false;
+    const proxy = new RealTcpFaultProxy({
+      upstreamPort: server.server.port,
+      onRequest: (cmd) =>
+        rejectPush && cmd === 'PUSH'
+          ? { reply: { ok: false, error: 'TRANSIENT_QUEUE_ADD_FAILURE' } }
+          : 'forward',
+    });
+    cleanups.push(() => {
+      proxy.stop();
+      server.stop();
+      qm.shutdown();
+    });
+
+    const eng = new Engine({
+      embedded: false,
+      connection: { host: '127.0.0.1', port: proxy.port },
+      dataPath: dbPath,
+      queueName: `__wf:tla-p3-5:${Bun.randomUUIDv7()}`,
+    });
+    engines.push(eng);
     eng.register(
       new Workflow('sig-wf')
-        .waitFor('approve', { timeout: 150 })
+        .waitFor('approve', { timeout: 250 })
         .step('finish', async () => ({ done: true }))
     );
 
@@ -354,23 +389,18 @@ describe('TLA+ Wave 5: Workflow Engine & Saga Recovery', () => {
       .executor.timeoutTimers;
     expect(timersMap.has(run.id)).toBe(true);
 
-    // 2. Transient queue.add failure on the matching signal must NOT drop the timeout timer
-    const queue = (eng as unknown as { queue: { add: (...args: unknown[]) => Promise<unknown> } })
-      .queue;
-    const origAdd = queue.add.bind(queue);
-    queue.add = async () => {
-      throw new Error('TRANSIENT_QUEUE_ADD_FAILURE');
-    };
+    // 2. Transient TCP PUSH failure on the matching signal must NOT drop the timeout timer
+    rejectPush = true;
     try {
       await expect(eng.signal(run.id, 'approve', { ok: true })).rejects.toThrow(
         /TRANSIENT_QUEUE_ADD_FAILURE/
       );
     } finally {
-      queue.add = origAdd;
+      rejectPush = false;
     }
 
     expect(timersMap.has(run.id)).toBe(true);
-    // Because signal 'approve' was persisted before queue.add threw, when the timer fires
+    // Because signal 'approve' was persisted before PUSH failed, when the timer fires
     // WaitExpiry sees the recorded signal and advances the execution (never hanging forever!)
     await waitUntil(() => {
       const st = eng.getExecution(run.id)?.state;

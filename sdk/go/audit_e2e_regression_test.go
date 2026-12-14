@@ -2,7 +2,6 @@ package bunqueue
 
 import (
 	"errors"
-	"net"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -245,17 +244,12 @@ func TestAuditRegressionE2ERemoveActiveErrorsAndUpdateJobDataAnyAndWebhookQueue(
 func TestAuditRegressionWorkerHighContentionRunCloseRace(t *testing.T) {
 	// Hammers concurrent Run() + Close() with fast heartbeats to prove zero
 	// WaitGroup Add/Wait race or panic under -race.
-	broker := startFakeBroker(t, func(_ int64, cmd map[string]any, _ net.Conn) (map[string]any, bool) {
-		if asString(cmd["cmd"]) == "PULLB" {
-			return map[string]any{"ok": true, "jobs": []any{}, "tokens": []any{}}, false
-		}
-		return map[string]any{"ok": true, "data": map[string]any{"ok": true}}, false
-	})
+	qName := uniqueName("race-close")
 	for range 20 {
 		var closedCount atomic.Int64
-		worker := NewWorker("race-close", func(*Job) (any, error) { return "ok", nil }, WorkerOptions{
+		worker := NewWorker(qName, func(*Job) (any, error) { return "ok", nil }, WorkerOptions{
 			Host:               "127.0.0.1",
-			Port:               broker.port,
+			Port:               shared.port,
 			PollTimeoutMs:      10,
 			HeartbeatIntervalS: 0.002,
 		})
@@ -311,29 +305,21 @@ func TestAuditRegressionWorkerFailTransientRetryAndCap(t *testing.T) {
 	terminalRetryBackoff = []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond, time.Millisecond, time.Millisecond}
 	defer func() { terminalRetryBackoff = oldBackoff }()
 
+	queue := testQueue(t, "fail-cap")
+	if _, err := queue.Add("x", nil, nil); err != nil {
+		t.Fatal(err)
+	}
 	var attempts atomic.Int64
-	var delivered atomic.Bool
-	broker := startFakeBroker(t, func(_ int64, cmd map[string]any, _ net.Conn) (map[string]any, bool) {
-		switch asString(cmd["cmd"]) {
-		case "PULLB":
-			if delivered.CompareAndSwap(false, true) {
-				return map[string]any{
-					"ok":     true,
-					"jobs":   []any{map[string]any{"id": "cap-1", "name": "x", "data": nil}},
-					"tokens": []any{"t1"},
-				}, false
-			}
-			return map[string]any{"ok": true, "jobs": []any{}, "tokens": []any{}}, false
-		case "FAIL":
+	proxy := startRealTCPProxy(t, shared.port, func(cmd string, _ map[string]any) proxyAction {
+		if cmd == "FAIL" {
 			attempts.Add(1)
-			return map[string]any{"ok": false, "error": "Storage unavailable"}, false
-		default:
-			return map[string]any{"ok": true, "data": map[string]any{"ok": true}}, false
+			return proxyAction{kind: proxyReply, reply: map[string]any{"ok": false, "error": "Storage unavailable"}}
 		}
-	})
+		return proxyAction{kind: proxyForward}
+	}, nil)
 	var workerErrors atomic.Int64
-	worker := NewWorker("fail-cap", func(*Job) (any, error) { return nil, errors.New("err") }, WorkerOptions{
-		Host: "127.0.0.1", Port: broker.port, PollTimeoutMs: 20, DisableHeartbeat: true,
+	worker := NewWorker(queue.Name, func(*Job) (any, error) { return nil, errors.New("err") }, WorkerOptions{
+		Host: "127.0.0.1", Port: proxy.port, PollTimeoutMs: 20, DisableHeartbeat: true,
 	})
 	worker.On("error", func(...any) { workerErrors.Add(1) })
 	done := make(chan struct{})

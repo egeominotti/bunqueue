@@ -15,13 +15,21 @@ import { CancellationManager } from '../src/bunqueue/cancellation.js';
 import { WorkerCircuitBreaker } from '../src/bunqueue/circuit-breaker.js';
 import { RateGate } from '../src/bunqueue/rate-gate.js';
 import { calculateBackoff, executeWithRetry } from '../src/bunqueue/retry.js';
-import type { Job } from '../src/job.js';
-import type { Queue } from '../src/queue.js';
-import type { WorkerBase } from '../src/worker-base.js';
+import { Queue } from '../src/queue.js';
+import { Worker } from '../src/worker.js';
+import { getSharedBrokerPort, startRealTcpProxy, uniqueQueue } from './real-tcp-proxy.js';
 
 const BEYOND_TIMER_LIMIT = 2 ** 31 + 1_000;
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const boom = new Error('boom');
+
+async function waitUntil(check: () => boolean, timeoutMs = 4000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!check()) {
+    if (Date.now() >= deadline) throw new Error('waitUntil timed out');
+    await sleep(15);
+  }
+}
 
 describe('retry backoff arithmetic', () => {
   test('exponential, jitter and fibonacci saturate instead of overflowing', () => {
@@ -91,48 +99,47 @@ describe('retry backoff arithmetic', () => {
 });
 
 describe('Simple Mode timers', () => {
-  function fakeWorker() {
+  function trackedWorker() {
     const events: string[] = [];
-    const worker = {
-      paused: false,
-      pause() {
-        this.paused = true;
-        events.push('pause');
-      },
-      resume() {
-        this.paused = false;
-        events.push('resume');
-      },
-      isPaused() {
-        return this.paused;
-      },
-    };
-    return { worker: worker as unknown as WorkerBase, events };
+    const worker = new Worker(uniqueQueue('dur-cb'), async () => 'ok', { autorun: false });
+    worker.on('paused', () => events.push('pause'));
+    worker.on('resumed', () => events.push('resume'));
+    return { worker, events };
   }
 
   test('a circuit breaker resetTimeout beyond the timer limit stays open', async () => {
     for (const resetTimeout of [BEYOND_TIMER_LIMIT, Number.POSITIVE_INFINITY]) {
-      const { worker, events } = fakeWorker();
+      const { worker, events } = trackedWorker();
       const breaker = new WorkerCircuitBreaker({ threshold: 1, resetTimeout }, worker);
-      breaker.onFailure();
-      await sleep(40);
-      expect(breaker.currentState).toBe('open');
-      expect(events).toEqual(['pause']);
-      breaker.destroy();
+      try {
+        breaker.onFailure();
+        await sleep(40);
+        expect(breaker.currentState).toBe('open');
+        expect(events).toEqual(['pause']);
+      } finally {
+        breaker.destroy();
+        await worker.close(true);
+      }
     }
   });
 
   test('a short resetTimeout still half-opens', async () => {
-    const { worker, events } = fakeWorker();
+    const { worker, events } = trackedWorker();
     const breaker = new WorkerCircuitBreaker({ threshold: 1, resetTimeout: 5 }, worker);
-    breaker.onFailure();
-    await sleep(60);
-    expect(breaker.currentState).toBe('half-open');
-    expect(events).toEqual(['pause', 'resume']);
-    breaker.destroy();
+    try {
+      breaker.onFailure();
+      await sleep(60);
+      expect(breaker.currentState).toBe('half-open');
+      expect(events).toEqual(['pause', 'resume']);
+    } finally {
+      breaker.destroy();
+      await worker.close(true);
+    }
   });
 
   test('a batch timeout beyond the timer limit does not flush a partial batch at once', async () => {
+    const brokerPort = await getSharedBrokerPort();
+    const queue = new Queue(uniqueQueue('dur-batch'), { host: '127.0.0.1', port: brokerPort });
     const flushed: number[] = [];
     const batch = new BatchAccumulator<unknown, string>({
       size: 10,
@@ -142,12 +149,18 @@ describe('Simple Mode timers', () => {
         return jobs.map(() => 'ok');
       },
     });
-    const pending = batch.buildProcessor()({ id: '1' } as unknown as Job<unknown>);
-    await sleep(40);
-    expect(flushed).toEqual([]);
-    batch.destroy();
-    expect(await pending).toBe('ok');
-    expect(flushed).toEqual([1]);
+    try {
+      const realJob = await queue.add('b1', {});
+      const pending = batch.buildProcessor()(realJob);
+      await sleep(40);
+      expect(flushed).toEqual([]);
+      batch.destroy();
+      expect(await pending).toBe('ok');
+      expect(flushed).toEqual([1]);
+    } finally {
+      batch.destroy(true);
+      queue.close();
+    }
   });
 
   test('a cancel grace period beyond the timer limit does not abort at once', async () => {
@@ -161,40 +174,54 @@ describe('Simple Mode timers', () => {
   });
 
   test('priority aging: no tick before a long interval, one tick in flight at most', async () => {
-    let scans = 0;
-    const never = new Promise<never>(() => {});
-    const queue = {
-      getJobs: () => {
-        scans += 1;
-        return never;
-      },
-    } as unknown as Queue;
+    const brokerPort = await getSharedBrokerPort();
+    const proxy = await startRealTcpProxy({
+      upstreamPort: brokerPort,
+      onRequest: (cmd) => (cmd === 'GetJobs' ? 'hold' : 'forward'),
+    });
+    const queue = new Queue(uniqueQueue('dur-age'), { host: '127.0.0.1', port: proxy.port });
     const slow = new PriorityAger({ interval: BEYOND_TIMER_LIMIT }, queue);
-    slow.start();
-    await sleep(40);
-    expect(scans).toBe(0);
-    slow.destroy();
-
     const busy = new PriorityAger({ interval: 5 }, queue);
-    busy.start();
-    await sleep(80);
-    // Both state scans of the first tick; every later firing finds it in flight.
-    expect(scans).toBe(2);
-    busy.destroy();
+    try {
+      slow.start();
+      await sleep(40);
+      expect(proxy.commands.filter((c) => c.cmd === 'GetJobs')).toHaveLength(0);
+      slow.destroy();
+
+      busy.start();
+      await waitUntil(() => proxy.commands.filter((c) => c.cmd === 'GetJobs').length >= 2);
+      await sleep(60);
+      // Both state scans of the first tick; every later firing finds it in flight.
+      expect(proxy.commands.filter((c) => c.cmd === 'GetJobs')).toHaveLength(2);
+      busy.destroy();
+    } finally {
+      slow.destroy();
+      busy.destroy();
+      queue.close();
+      await proxy.close();
+    }
   });
 
   test('priority aging: a failing scan is skipped, not an unhandled rejection', async () => {
+    const brokerPort = await getSharedBrokerPort();
+    const proxy = await startRealTcpProxy({
+      upstreamPort: brokerPort,
+      onRequest: (cmd) => (cmd === 'GetJobs' ? { reply: { ok: false, error: 'down' } } : 'forward'),
+    });
     const unhandled: unknown[] = [];
     const onUnhandled = (reason: unknown) => unhandled.push(reason);
     process.on('unhandledRejection', onUnhandled);
-    const queue = { getJobs: async () => Promise.reject(new Error('down')) } as unknown as Queue;
+    const queue = new Queue(uniqueQueue('dur-age-fail'), { host: '127.0.0.1', port: proxy.port });
     const ager = new PriorityAger({ interval: 5 }, queue);
     try {
       ager.start();
-      await sleep(60);
+      await waitUntil(() => proxy.commands.filter((c) => c.cmd === 'GetJobs').length >= 2);
+      await sleep(40);
       expect(unhandled).toEqual([]);
     } finally {
       ager.destroy();
+      queue.close();
+      await proxy.close();
       process.off('unhandledRejection', onUnhandled);
     }
   });

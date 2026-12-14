@@ -8,33 +8,56 @@
  * ClientClosedError and emitted after the caller asked for the shutdown; a Worker
  * without an `error` listener turned it into an unhandled error.
  *
- * A fake broker holds RegisterWorker unanswered, so it is in flight when close()
- * ends the pool. A RegisterWorker ClientClosedError is dropped only once close() has
- * started: one that arrives while the Worker runs (its pool closed from outside) and
- * any other register failure still surface.
+ * A transparent TCP fault proxy in front of a real TCP server holds RegisterWorker
+ * unanswered, so it is in flight when close() ends the pool. A RegisterWorker
+ * ClientClosedError is dropped only once close() has started: one that arrives
+ * while the Worker runs (its pool closed from outside) and any other register
+ * failure still surface.
  */
 import { afterEach, describe, expect, test } from 'bun:test';
+import { QueueManager } from '../src/application/queueManager';
+import { createTcpServer, type TcpServer } from '../src/infrastructure/server/tcp';
 import { Worker } from '../src/client/worker';
-import { FakeWorkerBroker } from './support/fake-worker-broker';
+import { RealTcpFaultProxy } from './support/real-tcp-fault-proxy';
 
-const brokers: FakeWorkerBroker[] = [];
+interface TestRig {
+  qm: QueueManager;
+  server: TcpServer;
+  proxy: RealTcpFaultProxy;
+}
+
+const rigs: TestRig[] = [];
 const workers: Worker[] = [];
 
 afterEach(async () => {
   await Promise.all(workers.splice(0).map((worker) => worker.close(true).catch(() => {})));
-  for (const broker of brokers.splice(0)) broker.stop();
+  for (const rig of rigs.splice(0)) {
+    rig.proxy.stop();
+    rig.server.stop();
+    rig.qm.shutdown();
+  }
 });
 
-function startBroker(): FakeWorkerBroker {
-  const broker = new FakeWorkerBroker({ hold: ['RegisterWorker'] });
-  brokers.push(broker);
-  return broker;
+function startRig(): TestRig {
+  const qm = new QueueManager();
+  const server = createTcpServer(qm, { port: 0, hostname: '127.0.0.1' });
+  const proxy = new RealTcpFaultProxy({
+    upstreamPort: server.server.port,
+    onRequest: (cmd) => (cmd === 'RegisterWorker' ? 'hold' : 'forward'),
+  });
+  const rig = { qm, server, proxy };
+  rigs.push(rig);
+  return rig;
 }
 
-function startWorker(broker: FakeWorkerBroker, commandTimeout = 30_000): Worker {
+function received(proxy: RealTcpFaultProxy, cmd: string) {
+  return proxy.commands.filter((entry) => entry.cmd === cmd);
+}
+
+function startWorker(rig: TestRig, commandTimeout = 30_000): Worker {
   const worker = new Worker('close-register', async () => 'done', {
     embedded: false,
-    connection: { host: '127.0.0.1', port: broker.port, pingInterval: 0, commandTimeout },
+    connection: { host: '127.0.0.1', port: rig.proxy.port, pingInterval: 0, commandTimeout },
   });
   workers.push(worker);
   return worker;
@@ -52,12 +75,12 @@ type ContextError = Error & { context?: string };
 
 describe('Worker.close() with a RegisterWorker in flight', () => {
   test("a held RegisterWorker is not emitted as 'error' after close()", async () => {
-    const broker = startBroker();
-    const worker = startWorker(broker);
+    const rig = startRig();
+    const worker = startWorker(rig);
     const errors: ContextError[] = [];
     worker.on('error', (error: ContextError) => errors.push(error));
 
-    await waitFor(() => broker.received('RegisterWorker').length > 0);
+    await waitFor(() => received(rig.proxy, 'RegisterWorker').length > 0);
     await worker.close();
     await Bun.sleep(20);
 
@@ -65,13 +88,13 @@ describe('Worker.close() with a RegisterWorker in flight', () => {
   });
 
   test("without an 'error' listener close() leaves no unhandled rejection", async () => {
-    const broker = startBroker();
-    const worker = startWorker(broker);
+    const rig = startRig();
+    const worker = startWorker(rig);
     const unhandled: unknown[] = [];
     const onUnhandled = (reason: unknown) => unhandled.push(reason);
     process.on('unhandledRejection', onUnhandled);
     try {
-      await waitFor(() => broker.received('RegisterWorker').length > 0);
+      await waitFor(() => received(rig.proxy, 'RegisterWorker').length > 0);
       await worker.close();
       await Bun.sleep(20);
     } finally {
@@ -82,12 +105,12 @@ describe('Worker.close() with a RegisterWorker in flight', () => {
   });
 
   test('a ClientClosedError while the Worker is running (not closing) still emits error', async () => {
-    const broker = startBroker();
-    const worker = startWorker(broker);
+    const rig = startRig();
+    const worker = startWorker(rig);
     const errors: ContextError[] = [];
     worker.on('error', (error: ContextError) => errors.push(error));
 
-    await waitFor(() => broker.received('RegisterWorker').length > 0);
+    await waitFor(() => received(rig.proxy, 'RegisterWorker').length > 0);
     // The pool is closed from outside the Worker: close() has not started.
     (worker as unknown as { tcpPool: { close(): void } }).tcpPool.close();
     await waitFor(() => errors.some((error) => error.context === 'worker-register'));
@@ -97,8 +120,8 @@ describe('Worker.close() with a RegisterWorker in flight', () => {
   });
 
   test('a RegisterWorker that fails while the Worker runs still emits error', async () => {
-    const broker = startBroker();
-    const worker = startWorker(broker, 100);
+    const rig = startRig();
+    const worker = startWorker(rig, 100);
     const errors: ContextError[] = [];
     worker.on('error', (error: ContextError) => errors.push(error));
 

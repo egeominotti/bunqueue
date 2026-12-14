@@ -1,40 +1,47 @@
 import { expect, test } from 'bun:test';
 
-import type { ConnectionLike } from '../src/connection-types.js';
+import { Connection } from '../src/connection.js';
 import { commitFlow, validateFlowSnapshots } from '../src/flow-commit.js';
 import { planChain } from '../src/flow-plan-legacy.js';
+import { getSharedBrokerPort, startRealTcpProxy, uniqueQueue } from './real-tcp-proxy.js';
 
 test('flow commit sends the complete plan with exactly one PUSHF command', async () => {
+  const brokerPort = await getSharedBrokerPort();
+  const proxy = await startRealTcpProxy({ upstreamPort: brokerPort });
+  const connection = new Connection({ host: '127.0.0.1', port: proxy.port });
+  const queueName = uniqueQueue('flow-commit');
+  const idPrefix = uniqueQueue('commit');
   let index = 0;
   const jobs = planChain(
     [
-      { name: 'first', queueName: 'queue' },
-      { name: 'second', queueName: 'queue' },
+      { name: 'first', queueName },
+      { name: 'second', queueName },
     ],
-    () => `commit-${index++}`
+    () => `${idPrefix}-${index++}`
   ).jobs;
-  const commands: Record<string, unknown>[] = [];
-  const connection = {
-    call: async (command: Record<string, unknown>) => {
-      commands.push(command);
-      return {
-        ok: true,
-        data: { jobs: jobs.map((job) => ({ id: job.id, queue: job.queue })) },
-      };
-    },
-  } as unknown as ConnectionLike;
 
-  expect((await commitFlow(connection, jobs)).size).toBe(2);
-  expect(commands).toEqual([{ cmd: 'PUSHF', jobs }]);
+  try {
+    expect((await commitFlow(connection, jobs)).size).toBe(2);
+    expect(proxy.commands).toHaveLength(1);
+    expect(proxy.commands[0]?.payload).toMatchObject({ cmd: 'PUSHF', jobs });
+  } finally {
+    connection.close();
+    await proxy.close();
+  }
 });
 
 test('flow commit skips transport for an empty plan', async () => {
-  const connection = {
-    call: async () => {
-      throw new Error('transport must not be called');
-    },
-  } as unknown as ConnectionLike;
-  expect((await commitFlow(connection, [])).size).toBe(0);
+  const brokerPort = await getSharedBrokerPort();
+  const proxy = await startRealTcpProxy({ upstreamPort: brokerPort });
+  const connection = new Connection({ host: '127.0.0.1', port: proxy.port });
+  try {
+    expect((await commitFlow(connection, [])).size).toBe(0);
+    expect(proxy.commands).toHaveLength(0);
+    expect(connection.isConnected).toBe(false);
+  } finally {
+    connection.close();
+    await proxy.close();
+  }
 });
 
 test('flow snapshot validation rejects malformed, duplicate and wrong-queue entries', () => {
@@ -65,12 +72,22 @@ test('flow snapshot validation rejects malformed, duplicate and wrong-queue entr
 });
 
 test('flow commit reports a missing response envelope through snapshot validation', async () => {
-  const connection = {
-    call: async () => ({ ok: true }),
-  } as unknown as ConnectionLike;
-  const jobs = [{ id: 'one', queue: 'queue', input: { data: { name: 'one' } } }];
-  // Bun's assertion types return void, but awaiting rejects keeps failures in this test.
-  await expect(commitFlow(connection, jobs)).rejects.toThrow(
-    'Invalid PUSHF response: committed job snapshots are missing'
-  );
+  const brokerPort = await getSharedBrokerPort();
+  const proxy = await startRealTcpProxy({
+    upstreamPort: brokerPort,
+    onRequest: (cmd) => (cmd === 'PUSHF' ? { reply: { ok: true } } : 'forward'),
+  });
+  const connection = new Connection({ host: '127.0.0.1', port: proxy.port });
+  const jobs = [
+    { id: uniqueQueue('one'), queue: uniqueQueue('q'), input: { data: { name: 'one' } } },
+  ];
+  try {
+    // Bun's assertion types return void, but awaiting rejects keeps failures in this test.
+    await expect(commitFlow(connection, jobs)).rejects.toThrow(
+      'Invalid PUSHF response: committed job snapshots are missing'
+    );
+  } finally {
+    connection.close();
+    await proxy.close();
+  }
 });

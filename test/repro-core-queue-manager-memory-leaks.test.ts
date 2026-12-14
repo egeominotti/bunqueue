@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
+import type { Database } from 'bun:sqlite';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -290,14 +291,16 @@ describe('Core QueueManager zero-business-logic memory leak hardening (Wave 3)',
   test('throwing storage.deleteFlowFailure does not abort batch ACK broadcasts, dependent promotion, or obliterate cleanup', async () => {
     const qm = trackManager(new QueueManager({ dataPath: createTempDbPath() }));
     const failedMap = Reflect.get(qm, 'failedChildrenValues') as Map<JobId, Record<string, string>>;
-    const storage = Reflect.get(qm, 'storage') as SqliteStorage;
+    const storage = Reflect.get(qm, 'storage') as SqliteStorage & { db: Database };
+    const db = storage.db;
 
-    const parent = await qm.push('q-diskfull', { data: 'parent' });
+    const parent = await qm.push('q-diskfull', { data: 'parent', durable: true });
     const child = await qm.push('q-diskfull-child', {
       data: 'child',
       maxAttempts: 1,
       parentId: parent.id,
       continueParentOnFailure: true,
+      durable: true,
     });
     const pulledChild = await qm.pull('q-diskfull-child');
     expect(pulledChild?.id).toBe(child.id);
@@ -307,63 +310,86 @@ describe('Core QueueManager zero-business-logic memory leak hardening (Wave 3)',
     const dependent = await qm.push('q-diskfull-dep', {
       data: 'dep',
       dependsOn: [parent.id],
+      durable: true,
     });
     const fillers = [
-      await qm.push('q-diskfull', { data: 'f1' }),
-      await qm.push('q-diskfull', { data: 'f2' }),
-      await qm.push('q-diskfull', { data: 'f3' }),
-      await qm.push('q-diskfull', { data: 'f4' }),
+      await qm.push('q-diskfull', { data: 'f1', durable: true }),
+      await qm.push('q-diskfull', { data: 'f2', durable: true }),
+      await qm.push('q-diskfull', { data: 'f3', durable: true }),
+      await qm.push('q-diskfull', { data: 'f4', durable: true }),
     ];
 
-    const obParent = await qm.push('q-diskfull-ob', { data: 'ob-parent' });
-    const obChild = await qm.push('q-diskfull-ob-child', {
-      data: 'ob-child',
-      maxAttempts: 1,
-      parentId: obParent.id,
-      continueParentOnFailure: true,
-    });
-    const pulledObChild = await qm.pull('q-diskfull-ob-child');
-    expect(pulledObChild?.id).toBe(obChild.id);
-    await qm.fail(obChild.id, 'ob-child-failed');
-    expect(failedMap.has(obParent.id)).toBe(true);
+    // Attach a tiny in-memory DB so SQLite raises a real SQLITE_FULL error on targeted triggers.
+    db.run(`ATTACH DATABASE ':memory:' AS bq_ff_full`);
+    db.run(`PRAGMA bq_ff_full.max_page_count = 2`);
+    db.run(`CREATE TABLE bq_ff_full.sink (blob BLOB)`);
+    // Keep obParent buffered (not yet in `jobs`) so deleteJobsForQueue commits cleanly while
+    // obliterate's post-commit clearFlowFailures(obParent.id) still hits flow_failures deletion.
+    db.run(`CREATE TEMP TRIGGER bq_hold_ob_parent_buffered
+      BEFORE INSERT ON jobs
+      WHEN NEW.queue = 'q-diskfull-ob'
+      BEGIN
+        INSERT INTO bq_ff_full.sink VALUES (zeroblob(200000));
+      END`);
 
-    const completedEvents: string[] = [];
-    qm.subscribe((event) => {
-      if (event.eventType === 'completed' && event.queue === 'q-diskfull') {
-        completedEvents.push(event.jobId);
-      }
-    });
-
-    const activeBatch = await qm.pullBatch('q-diskfull', 5);
-    expect(activeBatch).toHaveLength(5);
-
-    // Inject SQLITE_FULL on deleteFlowFailure only (primary completion & obliterate writes already succeeded).
-    const origDelete = storage.deleteFlowFailure.bind(storage);
-    let deleteCalls = 0;
-    storage.deleteFlowFailure = () => {
-      deleteCalls++;
-      throw new Error('SQLITE_FULL: database or disk is full');
-    };
     try {
+      const obParent = await qm.push('q-diskfull-ob', { data: 'ob-parent' });
+      const obChild = await qm.push('q-diskfull-ob-child', {
+        data: 'ob-child',
+        maxAttempts: 1,
+        parentId: obParent.id,
+        continueParentOnFailure: true,
+        durable: true,
+      });
+      const pulledObChild = await qm.pull('q-diskfull-ob-child');
+      expect(pulledObChild?.id).toBe(obChild.id);
+      await qm.fail(obChild.id, 'ob-child-failed');
+      expect(failedMap.has(obParent.id)).toBe(true);
+
+      const completedEvents: string[] = [];
+      qm.subscribe((event) => {
+        if (event.eventType === 'completed' && event.queue === 'q-diskfull') {
+          completedEvents.push(event.jobId);
+        }
+      });
+
+      const activeBatch = await qm.pullBatch('q-diskfull', 5);
+      expect(activeBatch).toHaveLength(5);
+
+      // Inject genuine SQLITE_FULL on flow_failures DELETE only.
+      db.run(`CREATE TEMP TRIGGER bq_fail_flow_failure_delete
+        BEFORE DELETE ON flow_failures
+        BEGIN
+          INSERT INTO bq_ff_full.sink VALUES (zeroblob(200000));
+        END`);
+
       await qm.ackBatchWithResults(
         [parent, ...fillers].map((j, idx) => ({ id: j.id, result: { ok: idx } }))
       );
 
-      expect(deleteCalls).toBe(1);
+      expect(storage.loadFlowFailures().some((row) => row.parentId === parent.id)).toBe(true);
+      expect(storage.getDiskFullStatus().since).not.toBeNull();
       expect(failedMap.has(parent.id)).toBe(false);
       expect(completedEvents).toHaveLength(5);
 
-      // Dependent promotion was not aborted by deleteFlowFailure throwing.
+      // Dependent promotion was not aborted by deleteFlowFailure hitting SQLITE_FULL.
       await Bun.sleep(20);
       const promoted = await qm.pull('q-diskfull-dep');
       expect(promoted?.id).toBe(dependent.id);
 
-      // Obliterate post-commit RAM cleanup also completes without throwing.
+      // Obliterate post-commit RAM cleanup also completes even when deleteFlowFailure hits SQLITE_FULL.
       qm.obliterate('q-diskfull-ob');
+      expect(storage.loadFlowFailures().some((row) => row.parentId === obParent.id)).toBe(true);
       expect(failedMap.has(obParent.id)).toBe(false);
       expect(qm.listQueues()).not.toContain('q-diskfull-ob');
     } finally {
-      storage.deleteFlowFailure = origDelete;
+      db.run('DROP TRIGGER IF EXISTS temp.bq_fail_flow_failure_delete');
+      db.run('DROP TRIGGER IF EXISTS temp.bq_hold_ob_parent_buffered');
+      try {
+        db.run('DETACH DATABASE bq_ff_full');
+      } catch {
+        // Already detached
+      }
     }
   });
 });

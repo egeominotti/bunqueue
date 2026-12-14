@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net"
@@ -20,19 +21,66 @@ import (
 	"github.com/vmihailenco/msgpack/v5"
 )
 
-func TestAuditRegressionReadExactlyIncrementalNoUpfrontAllocation(t *testing.T) {
-	// 4-byte length claiming 64 MiB followed by immediate EOF: must NOT allocate 64 MiB upfront.
-	var hdr [4]byte
-	binary.BigEndian.PutUint32(hdr[:], MaxFrameSize)
-	socket := &scriptedConn{read: bytes.NewReader(hdr[:])}
+func pipeConnectionWithRawBody(t *testing.T, body []byte) *Connection {
+	t.Helper()
+	clientConn, serverConn := net.Pipe()
+	srvDone := make(chan struct{})
+	go func() {
+		defer close(srvDone)
+		defer serverConn.Close()
+		if err := readAndDiscardFrame(serverConn); err != nil {
+			return
+		}
+		_, _ = serverConn.Write(encodeRawFrame(t, body))
+	}()
 	conn := &Connection{
-		opts:         Options{}.withDefaults(),
-		conn:         socket,
-		activeConn:   socket,
+		opts:         Options{CommandTimeout: 2 * time.Second}.withDefaults(),
+		conn:         clientConn,
+		activeConn:   clientConn,
 		hasConnected: true,
 	}
 	conn.connected.Store(true)
 	conn.generation.Store(0)
+	t.Cleanup(func() {
+		conn.Close()
+		_ = clientConn.Close()
+		_ = serverConn.Close()
+		<-srvDone
+	})
+	return conn
+}
+
+func TestAuditRegressionReadExactlyIncrementalNoUpfrontAllocation(t *testing.T) {
+	// 4-byte length claiming 64 MiB followed by immediate EOF: must NOT allocate 64 MiB upfront.
+	var hdr [4]byte
+	binary.BigEndian.PutUint32(hdr[:], MaxFrameSize)
+	clientConn, serverConn := net.Pipe()
+	srvReady := make(chan struct{})
+	srvDone := make(chan struct{})
+	go func() {
+		defer close(srvDone)
+		close(srvReady)
+		defer serverConn.Close()
+		if err := readAndDiscardFrame(serverConn); err != nil {
+			return
+		}
+		_, _ = serverConn.Write(hdr[:])
+	}()
+	<-srvReady
+	conn := &Connection{
+		opts:         Options{CommandTimeout: 2 * time.Second}.withDefaults(),
+		conn:         clientConn,
+		activeConn:   clientConn,
+		hasConnected: true,
+	}
+	conn.connected.Store(true)
+	conn.generation.Store(0)
+	defer func() {
+		conn.Close()
+		_ = clientConn.Close()
+		_ = serverConn.Close()
+		<-srvDone
+	}()
 
 	runtime.GC()
 	var before, after runtime.MemStats
@@ -63,7 +111,7 @@ func TestAuditRegressionMsgpackPreValidatorOOMDepthAndTrailingBytes(t *testing.T
 			{"ext32_max", []byte{0xc9, 0xff, 0xff, 0xff, 0xff, 0x00}},
 		}
 		for _, vec := range vectors {
-			conn, _ := scriptedConnectionWithBodies(t, vec.body)
+			conn := pipeConnectionWithRawBody(t, vec.body)
 			_, err := conn.Call(map[string]any{"cmd": "Ping"})
 			var connErr *ConnectionError
 			if !errors.As(err, &connErr) {
@@ -98,7 +146,7 @@ func TestAuditRegressionMsgpackPreValidatorOOMDepthAndTrailingBytes(t *testing.T
 		}
 		buf.WriteByte(0x01)
 
-		conn, _ := scriptedConnectionWithBodies(t, buf.Bytes())
+		conn := pipeConnectionWithRawBody(t, buf.Bytes())
 		_, err := conn.Call(map[string]any{"cmd": "Ping"})
 		var connErr *ConnectionError
 		if !errors.As(err, &connErr) {
@@ -127,7 +175,7 @@ func TestAuditRegressionMsgpackPreValidatorOOMDepthAndTrailingBytes(t *testing.T
 			t.Fatal(err)
 		}
 		withTrailing := append(append([]byte{}, valid...), 0x00)
-		conn, _ := scriptedConnectionWithBodies(t, withTrailing)
+		conn := pipeConnectionWithRawBody(t, withTrailing)
 		_, err = conn.Call(map[string]any{"cmd": "Ping"})
 		var connErr *ConnectionError
 		if !errors.As(err, &connErr) {
@@ -275,24 +323,43 @@ func TestAuditRegressionReqIDCorrelationPreParseErrorAndDesync(t *testing.T) {
 }
 
 func TestAuditRegressionGetJobLogsFormatsMapEntries(t *testing.T) {
-	reply, err := encodeFrame(map[string]any{
-		"ok":    true,
-		"reqId": "go-1",
-		"data": map[string]any{
-			"logs": []any{
-				map[string]any{"timestamp": float64(1700000000000), "level": "info", "message": "started"},
-				map[string]any{"timestamp": float64(1700000001000), "level": "warn", "message": "retrying"},
-				map[string]any{"timestamp": float64(1700000002000), "message": "no-level"},
-				"[error] plain-string",
-			},
-		},
-	})
+	direct := testQueue(t, "logs-q")
+	job, err := direct.Add("log-job", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	conn, _ := scriptedConnectionWithBodies(t, reply)
-	q := NewQueueWithConnection("logs-q", conn)
-	logs, err := q.GetJobLogs("job-1")
+	if err := job.Log("started", "info"); err != nil {
+		t.Fatal(err)
+	}
+	if err := job.Log("retrying", "warn"); err != nil {
+		t.Fatal(err)
+	}
+
+	proxy := startRealTCPProxy(t, shared.port, nil, func(resp map[string]any) proxyAction {
+		data, ok := resp["data"].(map[string]any)
+		if !ok {
+			return proxyAction{kind: proxyForward}
+		}
+		existing := append([]any{}, asSlice(data["logs"])...)
+		existing = append(existing,
+			map[string]any{"timestamp": float64(1700000002000), "message": "no-level"},
+			"[error] plain-string",
+		)
+		newData := make(map[string]any, len(data))
+		for k, v := range data {
+			newData[k] = v
+		}
+		newData["logs"] = existing
+		mutated := make(map[string]any, len(resp))
+		for k, v := range resp {
+			mutated[k] = v
+		}
+		mutated["data"] = newData
+		return proxyAction{kind: proxyReply, reply: mutated}
+	})
+	q := NewQueue(direct.Name, Options{Host: "127.0.0.1", Port: proxy.port})
+	defer q.Close()
+	logs, err := q.GetJobLogs(job.ID())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -353,16 +420,16 @@ func TestAuditRegressionNewConnectionClonesTLSOptions(t *testing.T) {
 }
 
 func TestAuditRegressionAuthBoundedByConnectTimeout(t *testing.T) {
-	broker := startFakeBroker(t, func(_ int64, cmd map[string]any, _ net.Conn) (map[string]any, bool) {
-		if asString(cmd["cmd"]) == "Auth" {
-			time.Sleep(2 * time.Second)
+	proxy := startRealTCPProxy(t, shared.port, func(cmd string, _ map[string]any) proxyAction {
+		if cmd == "Auth" {
+			return proxyAction{kind: proxyHold}
 		}
-		return map[string]any{"ok": true}, false
-	})
+		return proxyAction{kind: proxyForward}
+	}, nil)
 
 	conn := NewConnection(Options{
 		Host:           "127.0.0.1",
-		Port:           broker.port,
+		Port:           proxy.port,
 		Token:          "secret",
 		ConnectTimeout: 120 * time.Millisecond,
 		CommandTimeout: 5 * time.Second,
@@ -413,25 +480,39 @@ func TestAuditRegressionJsSafePrefixSubSliceNotCyclic(t *testing.T) {
 
 func TestAuditRegressionFlowGetFlowUsesCallFlowAndRejectsMalformedJob(t *testing.T) {
 	t.Run("uses callFlow transport", func(t *testing.T) {
-		var calls int
-		fp := &FlowProducer{
-			call: func(cmd map[string]any) (map[string]any, error) {
-				calls++
-				if asString(cmd["cmd"]) != "GetJob" {
-					t.Fatalf("unexpected cmd: %#v", cmd)
-				}
-				return map[string]any{
-					"ok":  true,
-					"job": map[string]any{"id": "root-1", "name": "root", "data": map[string]any{"k": "v"}},
-				}, nil
-			},
+		q := testQueue(t, "flow-get")
+		proxy := startRealTCPProxy(t, shared.port, nil, nil)
+		fp := NewFlowProducer(Options{Host: "127.0.0.1", Port: proxy.port})
+		defer fp.Close()
+
+		created, err := fp.Add(FlowJob{
+			Name:      "root",
+			QueueName: q.Name,
+			Data:      map[string]any{"k": "v"},
+		})
+		if err != nil {
+			t.Fatal(err)
 		}
-		node, err := fp.GetFlow("root-1", 0)
-		if err != nil || node == nil || node.Job.ID() != "root-1" || calls != 1 {
-			t.Fatalf("GetFlow via callFlow = (%v, %v, calls=%d)", node, err, calls)
+		node, err := fp.GetFlow(created.Job.ID(), 0)
+		if err != nil || node == nil || node.Job.ID() != created.Job.ID() {
+			t.Fatalf("GetFlow via real transport = (%v, %v)", node, err)
+		}
+		getJobCalls := 0
+		for _, cmd := range proxy.Commands() {
+			if asString(cmd["cmd"]) == "GetJob" {
+				getJobCalls++
+			}
+		}
+		if getJobCalls != 1 {
+			t.Fatalf("GetJob calls = %d, want 1", getJobCalls)
 		}
 	})
 
+	q := testQueue(t, "flow-bad-job")
+	added, err := q.Add("root", map[string]any{"k": "v"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for name, jobField := range map[string]any{
 		"non-map string": "corrupted",
 		"non-map int":    123,
@@ -439,12 +520,17 @@ func TestAuditRegressionFlowGetFlowUsesCallFlowAndRejectsMalformedJob(t *testing
 		"map without id": map[string]any{"name": "orphan"},
 	} {
 		t.Run("rejects malformed job: "+name, func(t *testing.T) {
-			fp := &FlowProducer{
-				call: func(map[string]any) (map[string]any, error) {
-					return map[string]any{"ok": true, "job": jobField}, nil
-				},
-			}
-			node, err := fp.GetFlow("root-1", -1)
+			proxy := startRealTCPProxy(t, shared.port, nil, func(resp map[string]any) proxyAction {
+				mutated := make(map[string]any, len(resp)+1)
+				for k, v := range resp {
+					mutated[k] = v
+				}
+				mutated["job"] = jobField
+				return proxyAction{kind: proxyReply, reply: mutated}
+			})
+			fp := NewFlowProducer(Options{Host: "127.0.0.1", Port: proxy.port})
+			defer fp.Close()
+			node, err := fp.GetFlow(added.ID(), -1)
 			if err == nil || node != nil {
 				t.Fatalf("GetFlow with %s = (%v, %v), want error", name, node, err)
 			}
@@ -453,7 +539,7 @@ func TestAuditRegressionFlowGetFlowUsesCallFlowAndRejectsMalformedJob(t *testing
 }
 
 type chunkedConn struct {
-	scriptedConn
+	net.Conn
 	maxChunk int
 }
 
@@ -461,7 +547,7 @@ func (c *chunkedConn) Read(p []byte) (int, error) {
 	if len(p) > c.maxChunk {
 		p = p[:c.maxChunk]
 	}
-	return c.scriptedConn.Read(p)
+	return c.Conn.Read(p)
 }
 
 func TestAuditRegressionMsgpackValidatorBoundariesAndMultiChunkRead(t *testing.T) {
@@ -501,86 +587,80 @@ func TestAuditRegressionMsgpackValidatorBoundariesAndMultiChunkRead(t *testing.T
 		t.Fatal("reserved msgpack byte 0xc1 must be rejected")
 	}
 
-	// Multi-chunk read > 64 KiB (200 KiB payload) across 1024-byte chunks succeeds cleanly.
+	// Multi-chunk read > 64 KiB (200 KiB payload) across 1024-byte chunks succeeds cleanly
+	// over a real TCP connection against the live broker.
+	q := testQueue(t, "multi-chunk-read")
 	bigText := strings.Repeat("A", 200*1024)
-	body, err := encodeFrame(map[string]any{"ok": true, "reqId": "go-1", "blob": bigText})
+	added, err := q.Add("big-job", map[string]any{"blob": bigText}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	frame := encodeRawFrame(t, body)
-	socket := &chunkedConn{
-		scriptedConn: scriptedConn{read: bytes.NewReader(frame)},
-		maxChunk:     1024,
+	raw, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", shared.port), 5*time.Second)
+	if err != nil {
+		t.Fatalf("dial broker: %v", err)
 	}
-	conn := &Connection{
-		opts:         Options{}.withDefaults(),
-		conn:         socket,
-		activeConn:   socket,
-		hasConnected: true,
-	}
+	socket := &chunkedConn{Conn: raw, maxChunk: 1024}
+	conn := NewConnection(Options{Host: "127.0.0.1", Port: shared.port})
+	conn.conn = socket
+	conn.activeConn = socket
+	conn.hasConnected = true
 	conn.connected.Store(true)
 	conn.generation.Store(0)
-	resp, err := conn.Call(map[string]any{"cmd": "Ping"})
+	defer conn.Close()
+
+	fetched, err := NewQueueWithConnection(q.Name, conn).GetJob(added.ID())
 	if err != nil {
 		t.Fatalf("multi-chunk >64KiB read failed: %v", err)
 	}
-	if asString(resp["blob"]) != bigText {
-		t.Fatalf("multi-chunk payload length = %d, want %d", len(asString(resp["blob"])), len(bigText))
+	if got := asString(asMap(fetched.Data())["blob"]); got != bigText {
+		t.Fatalf("multi-chunk payload length = %d, want %d", len(got), len(bigText))
 	}
 }
 
 func TestAuditRegressionZeroCopyFramedWrite(t *testing.T) {
-	clientConn, serverConn := net.Pipe()
-	defer clientConn.Close()
-	defer serverConn.Close()
-
+	qname := uniqueName("zero-copy-write")
 	bigPayload := strings.Repeat("Z", 180*1024)
 	received := make(chan map[string]any, 1)
-	errCh := make(chan error, 1)
 
-	go func() {
-		var hdr [4]byte
-		if _, err := io.ReadFull(serverConn, hdr[:]); err != nil {
-			errCh <- err
-			return
+	proxy := startRealTCPProxy(t, shared.port, func(cmd string, req map[string]any) proxyAction {
+		if cmd == "PUSH" {
+			select {
+			case received <- req:
+			default:
+			}
 		}
-		n := binary.BigEndian.Uint32(hdr[:])
-		buf := make([]byte, n)
-		if _, err := io.ReadFull(serverConn, buf); err != nil {
-			errCh <- err
-			return
-		}
-		var cmd map[string]any
-		if err := msgpack.Unmarshal(buf, &cmd); err != nil {
-			errCh <- err
-			return
-		}
-		received <- cmd
-		reply, _ := encodeFrame(map[string]any{"ok": true, "reqId": cmd["reqId"]})
-		writeRawMsgpackFrame(t, serverConn, reply)
-	}()
+		return proxyAction{kind: proxyForward}
+	}, nil)
 
-	conn := &Connection{
-		opts:         Options{CommandTimeout: 3 * time.Second}.withDefaults(),
-		conn:         clientConn,
-		activeConn:   clientConn,
-		hasConnected: true,
-	}
-	conn.connected.Store(true)
-	conn.generation.Store(0)
+	queue := NewQueue(qname, Options{
+		Host:           "127.0.0.1",
+		Port:           proxy.port,
+		CommandTimeout: 5 * time.Second,
+	})
+	t.Cleanup(func() {
+		_ = queue.Obliterate()
+		queue.Close()
+	})
 
-	if _, err := conn.Call(map[string]any{"cmd": "PUSH", "data": bigPayload}); err != nil {
+	added, err := queue.Add("big-write", map[string]any{"blob": bigPayload}, nil)
+	if err != nil {
 		t.Fatalf("zero-copy framed write failed: %v", err)
 	}
 	select {
-	case err := <-errCh:
-		t.Fatal(err)
 	case cmd := <-received:
-		if asString(cmd["data"]) != bigPayload {
-			t.Fatalf("received payload len = %d, want %d", len(asString(cmd["data"])), len(bigPayload))
+		if got := asString(asMap(cmd["data"])["blob"]); got != bigPayload {
+			t.Fatalf("received payload len = %d, want %d", len(got), len(bigPayload))
 		}
 	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for server read")
+		t.Fatal("timed out waiting for proxied PUSH read")
+	}
+
+	fetched, err := queue.GetJob(added.ID())
+	if err != nil {
+		t.Fatalf("GetJob after zero-copy write failed: %v", err)
+	}
+	if got := asString(asMap(fetched.Data())["blob"]); got != bigPayload {
+		t.Fatalf("broker payload len = %d, want %d", len(got), len(bigPayload))
 	}
 }
 

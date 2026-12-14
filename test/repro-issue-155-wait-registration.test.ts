@@ -1,20 +1,35 @@
 /** Issue #155: a completion must not fall between WaitJob's read and its hold. */
+import type { Database } from 'bun:sqlite';
 import { afterEach, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { EventsManager } from '../src/application/eventsManager';
 import { QueueManager, type QueueManagerConfig } from '../src/application/queueManager';
+import { jobId } from '../src/domain/types/job';
 import { handleCommand } from '../src/infrastructure/server/handler';
 import type { HandlerContext } from '../src/infrastructure/server/types';
 
 let manager: QueueManager | undefined;
+const tempDirs: string[] = [];
 const subscriberBaselines = new WeakMap<QueueManager, number>();
 
 afterEach(() => {
-  manager?.shutdown();
-  manager = undefined;
+  try {
+    manager?.shutdown();
+  } finally {
+    manager = undefined;
+    for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  }
 });
 
-function context(queueManager: QueueManager): HandlerContext {
-  return { queueManager, authTokens: new Set<string>(), authenticated: false };
+function context(queueManager: QueueManager, connectionSignal?: AbortSignal): HandlerContext {
+  return {
+    queueManager,
+    authTokens: new Set<string>(),
+    authenticated: false,
+    ...(connectionSignal && { connectionSignal }),
+  };
 }
 
 function eventsOf(queueManager: QueueManager): EventsManager {
@@ -25,6 +40,17 @@ function createManager(config?: QueueManagerConfig): QueueManager {
   manager = new QueueManager(config);
   subscriberBaselines.set(manager, eventsOf(manager).subscriberCount);
   return manager;
+}
+
+function createSqliteManager(
+  prefix: string,
+  config?: Omit<QueueManagerConfig, 'dataPath'>
+): { qm: QueueManager; db: Database } {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  const qm = createManager({ ...config, dataPath: join(dir, 'queue.db') });
+  const db = (qm as unknown as { storage: { db: Database } }).storage.db;
+  return { qm, db };
 }
 
 function expectClean(queueManager: QueueManager): void {
@@ -60,15 +86,26 @@ for (const result of [{ answer: 42 }, undefined, null, false, 0, '']) {
 
 test('captures a completion while a missing-job completion lookup is pending', async () => {
   const qm = createManager({ removedResultRetentionMs: 0 });
-  const job = await qm.push('i155-completion-read-gap', { data: {}, removeOnComplete: true });
-  await qm.pull(job.queue);
-  qm.getJob = async () => null;
+  const customId = 'i155-completion-read-gap';
+  const targetId = jobId(customId);
+  const getCompletionAsync = qm.getCompletionAsync.bind(qm);
+  let intercepted = false;
   qm.getCompletionAsync = async (id) => {
-    await qm.ack(id, { answer: 5 });
-    return { found: false, result: undefined };
+    const completion = await getCompletionAsync(id);
+    if (!intercepted && id === targetId) {
+      intercepted = true;
+      const job = await qm.push('i155-completion-read-gap', {
+        data: {},
+        customId,
+        removeOnComplete: true,
+      });
+      await qm.pull(job.queue);
+      await qm.ack(job.id, { answer: 5 });
+    }
+    return completion;
   };
 
-  const reply = await handleCommand({ cmd: 'WaitJob', id: job.id, timeout: 0 }, context(qm));
+  const reply = await handleCommand({ cmd: 'WaitJob', id: targetId, timeout: 0 }, context(qm));
 
   expect(reply).toMatchObject({ ok: true, completed: true, result: { answer: 5 } });
   expect(qm.getStats().totalCompleted).toBe(1n);
@@ -93,39 +130,65 @@ test('the capture hands off to the completion waiter without retaining subscribe
 });
 
 test('a failed initial job read releases its temporary subscriber', async () => {
-  const qm = createManager();
-  qm.getJob = async () => {
-    throw new Error('Initial job read failed');
-  };
+  const { qm, db } = createSqliteManager('bq-i155-init-read-');
+  db.run('DROP TABLE jobs');
 
   expect(
     await handleCommand({ cmd: 'WaitJob', id: 'missing', timeout: 5_000 }, context(qm))
-  ).toMatchObject({ ok: false, error: 'Initial job read failed' });
+  ).toMatchObject({ ok: false, error: 'Internal server error' });
   expectClean(qm);
 });
 
 test('a failed completion read releases its temporary subscriber', async () => {
-  const qm = createManager();
-  qm.getCompletionAsync = async () => {
-    throw new Error('Completion read failed');
-  };
+  const { qm, db } = createSqliteManager('bq-i155-completion-read-', { maxJobResults: 1 });
+  const target = await qm.push('i155-cold-result', { data: { n: 1 }, durable: true });
+  await qm.pull(target.queue);
+  await qm.ack(target.id, { answer: 7 });
+
+  // Evict target's result from in-memory LRU so getCompletionAsync must read SQLite job_results.
+  for (let i = 0; i < 2; i++) {
+    const filler = await qm.push('i155-cold-result', { data: { i }, durable: true });
+    await qm.pull(filler.queue);
+    await qm.ack(filler.id, { filler: i });
+  }
+
+  db.run('DROP TABLE job_results');
 
   expect(
-    await handleCommand({ cmd: 'WaitJob', id: 'missing', timeout: 5_000 }, context(qm))
-  ).toMatchObject({ ok: false, error: 'Completion read failed' });
+    await handleCommand({ cmd: 'WaitJob', id: target.id, timeout: 5_000 }, context(qm))
+  ).toMatchObject({ ok: false, error: 'Internal server error' });
   expectClean(qm);
 });
 
-test('a failed waiter registration releases its temporary subscriber', async () => {
+test('aborted connection and invalid direct waiter registration release subscribers and waiters', async () => {
   const qm = createManager();
   const job = await qm.push('i155-registration-error', { data: {} });
-  qm.waitForJobResult = () => {
-    throw new Error('Waiter registration failed');
-  };
 
+  // Aborted signal exits before handoff, exercising finally-block subscriber cleanup.
   expect(
-    await handleCommand({ cmd: 'WaitJob', id: job.id, timeout: 5_000 }, context(qm))
-  ).toMatchObject({ ok: false, error: 'Waiter registration failed' });
+    await handleCommand(
+      { cmd: 'WaitJob', id: job.id, timeout: 5_000 },
+      context(qm, AbortSignal.abort())
+    )
+  ).toMatchObject({ ok: true, completed: false });
+  expectClean(qm);
+
+  // Live abort during an active WaitJob hold cleans up both capture and completion waiter.
+  const controller = new AbortController();
+  const waiting = handleCommand(
+    { cmd: 'WaitJob', id: job.id, timeout: 5_000 },
+    context(qm, controller.signal)
+  );
+  for (let attempt = 0; eventsOf(qm).completionWaiterCount === 0; attempt++) {
+    if (attempt > 500) throw new Error('WaitJob hold was not registered');
+    await Bun.sleep(1);
+  }
+  controller.abort();
+  expect(await waiting).toMatchObject({ ok: true, completed: false });
+  expectClean(qm);
+
+  // Direct invalid timeout throws synchronously before registering a waiter.
+  expect(() => qm.waitForJobResult(job.id, -1)).toThrow();
   expectClean(qm);
 });
 

@@ -11,7 +11,7 @@ import { resumeCompensation } from '../src/client/workflow/rollbackControl';
 import { acquireCompensationClaim } from '../src/client/workflow/compensationClaim';
 import { describeSignalImpact } from '../src/mcp/workflow/signal';
 import { cleanupExecutions, archiveExecutions } from '../src/client/workflow/storeMaintenance';
-import type { WorkflowInspectionStore } from '../src/mcp/workflow/workflowDb';
+import { WorkflowDb } from '../src/mcp/workflow/workflowDb';
 import type { Execution } from '../src/client/workflow/types';
 
 describe('REPRO: Skeptic workflow hardening fixes', () => {
@@ -116,18 +116,25 @@ describe('REPRO: Skeptic workflow hardening fixes', () => {
       createdAt: now,
       updatedAt: now,
     };
-    const fakeDb = {
-      get: async () => sleepingExec,
-    } as unknown as WorkflowInspectionStore;
+    const dir = mkdtempSync(join(tmpdir(), 'bq-wf-mcp-sleep-desc-'));
+    const dataPath = join(dir, 'wf.db');
+    const store = new WorkflowStore(dataPath);
+    try {
+      store.save(sleepingExec);
+      const db = new WorkflowDb(dataPath);
 
-    const text = await describeSignalImpact(fakeDb, {
-      executionId: sleepingExec.id,
-      event: 'approve',
-      payload: { ok: true },
-    });
-    expect(text).toContain('sleeping until');
-    expect(text).toContain('without waking the sleep timer');
-    expect(text).not.toContain('parked at a waitFor');
+      const text = await describeSignalImpact(db, {
+        executionId: sleepingExec.id,
+        event: 'approve',
+        payload: { ok: true },
+      });
+      expect(text).toContain('sleeping until');
+      expect(text).toContain('without waking the sleep timer');
+      expect(text).not.toContain('parked at a waitFor');
+    } finally {
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test('SQLite storeMaintenance cleanupExecutions and archiveExecutions include cancelled by default', () => {

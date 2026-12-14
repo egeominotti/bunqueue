@@ -2,191 +2,198 @@
 
 from __future__ import annotations
 
-import socket
-import struct
 import threading
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
-import msgpack
-
-from worker_fakes import ScriptedConnection, job, make_worker, wait_until
-
-from bunqueue import Connection, DelayedError, Worker
+from bunqueue import Connection, DelayedError, Queue, Worker
+from tests.harness import wait_until
+from tests.real_tcp_proxy import RealTcpProxy, shared_server, unique_queue
 
 
-def _pack(payload: bytes) -> bytes:
-    return struct.pack(">I", len(payload)) + payload
+def _sent(proxy: RealTcpProxy, cmd: str) -> List[Dict[str, Any]]:
+    with proxy._lock:
+        return [c for c in proxy.commands if c.get("cmd") == cmd]
 
 
 def test_manual_transitions_change_delay_and_raise_suppress_double_settle() -> None:
     """Finding #6: change_delay suppresses auto-ACK; raising after manual transition suppresses MoveToDelayed/FAIL."""
+    srv = shared_server()
+
     # 1) job.change_delay() suppresses auto-ACK
-    conn1 = ScriptedConnection([job("j1")])
-    completed1: List[str] = []
-    w1 = make_worker(conn1, lambda j: (j.change_delay(500), "ok")[1])
-    w1.on("completed", lambda j, _r: completed1.append(j.id))
-    w1.start()
-    try:
-        assert wait_until(lambda: len(conn1.sent("ChangeDelay")) == 1, 3)
-        time.sleep(0.05)
-        assert conn1.sent("ACK") == [], "change_delay did not suppress auto-ACK"
-        assert completed1 == [] and w1._active == {}
-    finally:
-        w1.close(timeout=3)
+    qname1 = unique_queue("r1-cd")
+    with RealTcpProxy(srv.port) as proxy1:
+        q1 = Queue(qname1, host="127.0.0.1", port=srv.port)
+        completed1: List[str] = []
+        w1 = Worker(
+            qname1,
+            lambda j: (j.change_delay(500), "ok")[1],
+            host="127.0.0.1",
+            port=proxy1.port,
+            concurrency=1,
+            poll_timeout_ms=50,
+            heartbeat_interval_s=0,
+            autorun=False,
+        )
+        w1.on("completed", lambda j, _r: completed1.append(j.id))
+        try:
+            q1.add("j1", {"x": 1})
+            w1.start()
+            assert wait_until(lambda: len(_sent(proxy1, "ChangeDelay")) == 1, timeout=5.0, interval=0.01)
+            assert wait_until(lambda: w1._active == {}, timeout=3.0, interval=0.01)
+            time.sleep(0.05)
+            assert _sent(proxy1, "ACK") == [], "change_delay did not suppress auto-ACK"
+            assert completed1 == [] and w1._active == {}
+        finally:
+            w1.close(timeout=3)
+            q1.close()
 
     # 2) move_to_delayed() followed by raising DelayedError must NOT send duplicate MoveToDelayed
-    conn2 = ScriptedConnection([job("j2")])
+    qname2 = unique_queue("r1-mtd")
 
     def delay_then_raise(j: Any) -> None:
-        j.move_to_delayed(500)
-        raise DelayedError("already moved", delay_ms=500)
+        j.move_to_delayed(5000)
+        raise DelayedError("already moved", delay_ms=5000)
 
-    w2 = make_worker(conn2, delay_then_raise)
-    w2.start()
-    try:
-        assert wait_until(lambda: len(conn2.sent("MoveToDelayed")) >= 1, 3)
-        assert wait_until(lambda: w2._active == {}, 3)
-        time.sleep(0.05)
-        assert len(conn2.sent("MoveToDelayed")) == 1, conn2.sent("MoveToDelayed")
-        assert conn2.sent("FAIL") == [] and conn2.sent("ACK") == []
-    finally:
-        w2.close(timeout=3)
+    with RealTcpProxy(srv.port) as proxy2:
+        q2 = Queue(qname2, host="127.0.0.1", port=srv.port)
+        w2 = Worker(
+            qname2,
+            delay_then_raise,
+            host="127.0.0.1",
+            port=proxy2.port,
+            concurrency=1,
+            poll_timeout_ms=50,
+            heartbeat_interval_s=0,
+            autorun=False,
+        )
+        try:
+            q2.add("j2", {"x": 2})
+            w2.start()
+            assert wait_until(lambda: len(_sent(proxy2, "MoveToDelayed")) >= 1, timeout=5.0, interval=0.01)
+            assert wait_until(lambda: w2._active == {}, timeout=3.0, interval=0.01)
+            time.sleep(0.05)
+            assert len(_sent(proxy2, "MoveToDelayed")) == 1, _sent(proxy2, "MoveToDelayed")
+            assert _sent(proxy2, "FAIL") == [] and _sent(proxy2, "ACK") == []
+        finally:
+            w2.close(timeout=3)
+            q2.close()
 
     # 3) Manual transition followed by raising RuntimeError must NOT send FAIL or increment _failed
     for action, expected_cmd in (
         (lambda j: j.discard(), "Discard"),
         (lambda j: j.retry(), "MoveToWait"),
-        (lambda j: j.change_delay(250), "ChangeDelay"),
+        (lambda j: j.change_delay(5000), "ChangeDelay"),
         (lambda j: j.move_to_waiting_children(), "MoveToWaitingChildren"),
     ):
-        conn3 = ScriptedConnection([job("j3")])
-        failed3: List[str] = []
+        qname3 = unique_queue(f"r1-raise-{expected_cmd.lower()}")
+        with RealTcpProxy(srv.port) as proxy3:
+            q3 = Queue(qname3, host="127.0.0.1", port=srv.port)
+            failed3: List[str] = []
+            w3_ref: List[Worker] = []
 
-        def transition_and_raise(j: Any, a: Any = action) -> None:
-            a(j)
-            raise RuntimeError("abort after manual transition")
+            def transition_and_raise(j: Any, a: Any = action) -> None:
+                w3_ref[0].pause()
+                a(j)
+                raise RuntimeError("abort after manual transition")
 
-        w3 = make_worker(conn3, transition_and_raise)
-        w3.on("failed", lambda j, _e: failed3.append(j.id))
-        w3.start()
-        try:
-            assert wait_until(lambda: len(conn3.sent(expected_cmd)) == 1, 3)
-            assert wait_until(lambda: w3._active == {}, 3)
-            time.sleep(0.05)
-            assert conn3.sent("FAIL") == [], f"{expected_cmd} + raise sent FAIL"
-            assert failed3 == [] and w3._failed == 0
-        finally:
-            w3.close(timeout=3)
+            w3 = Worker(
+                qname3,
+                transition_and_raise,
+                host="127.0.0.1",
+                port=proxy3.port,
+                concurrency=1,
+                poll_timeout_ms=50,
+                heartbeat_interval_s=0,
+                autorun=False,
+            )
+            w3_ref.append(w3)
+            w3.on("failed", lambda j, _e: failed3.append(j.id))
+            try:
+                q3.add("j3", {"x": 3})
+                w3.start()
+                assert wait_until(lambda: len(_sent(proxy3, expected_cmd)) == 1, timeout=5.0, interval=0.01)
+                assert wait_until(lambda: w3._active == {}, timeout=3.0, interval=0.01)
+                time.sleep(0.05)
+                assert _sent(proxy3, "FAIL") == [], f"{expected_cmd} + raise sent FAIL"
+                assert failed3 == [] and w3._failed == 0
+            finally:
+                w3.close(timeout=3)
+                q3.close()
 
 
 def test_register_stamps_exact_sent_generation_and_close_blocks_heartbeat_spawn() -> None:
     """Finding #7: _register() uses sent generation under lock; close(force=True) blocks heartbeat spawn."""
-    # 1) Real Connection: concurrent reconnect right after gen-1 RegisterWorker must NOT stamp gen 2
-    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    srv.bind(("127.0.0.1", 0))
-    srv.listen(8)
-    port = srv.getsockname()[1]
-    stop_srv = threading.Event()
-    reg_per_conn: List[int] = []
-    peers: List[socket.socket] = []
+    srv = shared_server()
 
-    def serve() -> None:
-        while not stop_srv.is_set():
-            srv.settimeout(0.1)
-            try:
-                peer, _ = srv.accept()
-            except TimeoutError:
-                continue
-            except OSError:
-                return
-            peers.append(peer)
-            idx = len(reg_per_conn)
-            reg_per_conn.append(0)
+    # 1) Real Connection: concurrent reconnect right after gen-1 RegisterWorker must NOT stamp gen 2.
+    # Trigger teardown+reconnect inside the official on_telemetry callback fired before _send() returns.
+    bumped = {"done": False}
+    conn_ref: List[Connection] = []
 
-            def handle(p: socket.socket, conn_idx: int) -> None:
-                buf = bytearray()
-                try:
-                    while True:
-                        chunk = p.recv(4096)
-                        if not chunk:
-                            return
-                        buf.extend(chunk)
-                        while len(buf) >= 4:
-                            (n,) = struct.unpack_from(">I", buf)
-                            if len(buf) < 4 + n:
-                                break
-                            msg = msgpack.unpackb(bytes(buf[4 : 4 + n]), raw=False)
-                            del buf[: 4 + n]
-                            if msg["cmd"] == "RegisterWorker":
-                                reg_per_conn[conn_idx] += 1
-                            rep: Dict[str, Any] = {"ok": True, "reqId": msg["reqId"]}
-                            if msg["cmd"] == "PULLB":
-                                rep["jobs"], rep["tokens"] = [], []
-                            p.sendall(_pack(msgpack.packb(rep, use_bin_type=True)))
-                except OSError:
-                    pass
+    def on_telemetry(ev: Dict[str, Any]) -> None:
+        if ev.get("type") == "command" and ev.get("cmd") == "RegisterWorker" and not bumped["done"]:
+            bumped["done"] = True
+            c = conn_ref[0]
+            c._teardown()
+            c.connect()
 
-            threading.Thread(target=handle, args=(peer, idx), daemon=True).start()
-
-    threading.Thread(target=serve, daemon=True).start()
-
-    class ReconnectAfterFirstRegConn(Connection):
-        def __init__(self, *args: Any, **kwargs: Any) -> None:
-            super().__init__(*args, **kwargs)
-            self._bumped = False
-
-        def _send(self, command: Dict[str, Any], *args: Any, **kwargs: Any) -> Dict[str, Any]:
-            resp = super()._send(command, *args, **kwargs)
-            if command.get("cmd") == "RegisterWorker" and not self._bumped:
-                self._bumped = True
-                self._teardown()
-                self.connect()
-            return resp
-
-    conn = ReconnectAfterFirstRegConn(host="127.0.0.1", port=port, command_timeout=3.0)
-    w = Worker("q", lambda _j: "ok", connection=conn, heartbeat_interval_s=0, autorun=False)
-    try:
-        assert hasattr(w, "_register_lock"), "Worker must initialize _register_lock"
-        w._register()
-        assert conn.generation == 2
-        assert w._registered_generation == 1, w._registered_generation
-        w._poll_once()
-        assert w._registered_generation == 2 and reg_per_conn == [1, 1], reg_per_conn
-    finally:
-        w.close(timeout=2)
-        conn.close()
-        stop_srv.set()
-        for p in peers:
-            p.close()
-        srv.close()
+    with RealTcpProxy(srv.port) as proxy:
+        conn = Connection(
+            host="127.0.0.1", port=proxy.port, command_timeout=3.0, on_telemetry=on_telemetry
+        )
+        conn_ref.append(conn)
+        w = Worker(
+            unique_queue("r1-gen"),
+            lambda _j: "ok",
+            connection=conn,
+            poll_timeout_ms=50,
+            heartbeat_interval_s=0,
+            autorun=False,
+        )
+        try:
+            assert hasattr(w, "_register_lock"), "Worker must initialize _register_lock"
+            w._register()
+            assert conn.generation == 2
+            assert w._registered_generation == 1, w._registered_generation
+            w._poll_once()
+            assert w._registered_generation == 2
+            assert len(_sent(proxy, "RegisterWorker")) == 2
+        finally:
+            w.close(timeout=2)
+            conn.close()
 
     # 2) close(force=True) racing with initial _register() must NOT clear _heartbeat_stop or spawn hb thread
     in_reg, release_reg = threading.Event(), threading.Event()
 
-    class BlockingRegConn(ScriptedConnection):
-        def call(self, command: Dict[str, Any], timeout: Optional[float] = None) -> Dict[str, Any]:
-            if command["cmd"] == "RegisterWorker":
-                in_reg.set()
-                release_reg.wait(3)
-            return super().call(command, timeout)
+    def on_reg_request(cmd: str, _payload: Dict[str, Any]) -> str:
+        if cmd == "RegisterWorker":
+            in_reg.set()
+            release_reg.wait(3)
+        return "forward"
 
-    conn2 = BlockingRegConn([])
-    w2 = make_worker(conn2, heartbeat_interval_s=0.02)
-    hb_entered: List[bool] = []
-    orig_hb_loop = w2._heartbeat_loop
-    w2._heartbeat_loop = lambda: (hb_entered.append(True), orig_hb_loop())[1]  # type: ignore[method-assign]
-    w2.start()
-    try:
-        assert in_reg.wait(2)
-        closer = threading.Thread(target=w2.close, kwargs={"timeout": 3.0, "force": True}, daemon=True)
-        closer.start()
-        assert wait_until(lambda: w2._stop.is_set(), 2)
-        release_reg.set()
-        closer.join(3)
-        assert not closer.is_alive() and w2.is_closed()
-        assert hb_entered == [], "heartbeat thread spawned despite close(force=True) during _register()"
-    finally:
-        release_reg.set()
-        w2.close(timeout=2, force=True)
+    with RealTcpProxy(srv.port, on_request=on_reg_request) as proxy2:
+        w2 = Worker(
+            unique_queue("r1-hb-race"),
+            lambda _j: "ok",
+            host="127.0.0.1",
+            port=proxy2.port,
+            concurrency=1,
+            poll_timeout_ms=50,
+            heartbeat_interval_s=0.02,
+            autorun=False,
+        )
+        try:
+            w2.start()
+            assert in_reg.wait(3)
+            closer = threading.Thread(target=w2.close, kwargs={"timeout": 3.0, "force": True}, daemon=True)
+            closer.start()
+            assert wait_until(lambda: w2._stop.is_set(), timeout=2.0, interval=0.01)
+            release_reg.set()
+            closer.join(3)
+            assert not closer.is_alive() and w2.is_closed()
+            assert w2._heartbeat_thread is None and w2._heartbeat_stop.is_set()
+            assert _sent(proxy2, "Heartbeat") == [], "heartbeat spawned despite close(force=True) during _register()"
+        finally:
+            release_reg.set()
+            w2.close(timeout=2, force=True)

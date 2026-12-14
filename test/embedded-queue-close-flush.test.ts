@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Queue, shutdownManager } from '../src/client';
 import { getSharedManager, peekSharedManager } from '../src/client/manager';
+import type { WriteBuffer } from '../src/infrastructure/persistence/writeBuffer';
 
 // Guard rails around the write flush in embedded Queue.close(). The end-to-end
 // contract (rows survive an immediate process.exit()) is pinned by
@@ -34,10 +35,15 @@ describe('embedded Queue.close() write flush', () => {
     const flush = spyOn(manager, 'flushPendingWrites');
     const snapshotFlush = spyOn(manager, 'flushPersistence');
 
-    queue.close();
+    try {
+      queue.close();
 
-    expect(flush).toHaveBeenCalledTimes(1);
-    expect(snapshotFlush).not.toHaveBeenCalled();
+      expect(flush).toHaveBeenCalledTimes(1);
+      expect(snapshotFlush).not.toHaveBeenCalled();
+    } finally {
+      flush.mockRestore();
+      snapshotFlush.mockRestore();
+    }
     expect(peekSharedManager()).toBe(manager);
     const db = new Database(dataPath, { readonly: true });
     try {
@@ -50,17 +56,26 @@ describe('embedded Queue.close() write flush', () => {
     }
   });
 
-  test('does not throw when the buffer flush throws', () => {
+  test('does not throw when the buffer flush fails with a real SQLite write error', async () => {
     const queue = new Queue('tasks', { embedded: true, dataPath: freshDataPath() });
-    const buffer = (
-      peekSharedManager() as unknown as { storage: { writeBuffer: { flushIfReady(): number } } }
-    ).storage.writeBuffer;
-    const flush = spyOn(buffer, 'flushIfReady').mockImplementation(() => {
-      throw new Error('storage callback failed');
-    });
+    const storage = (
+      peekSharedManager() as unknown as {
+        storage: { db: Database; writeBuffer: WriteBuffer };
+      }
+    ).storage;
+    storage.db.run('PRAGMA query_only = ON');
+    await queue.add('job', { i: 1 });
+    const flush = spyOn(storage.writeBuffer, 'flushIfReady');
 
-    expect(() => queue.close()).not.toThrow();
-    expect(flush).toHaveBeenCalledTimes(1);
+    try {
+      expect(() => queue.close()).not.toThrow();
+      expect(flush).toHaveBeenCalledTimes(1);
+      expect(storage.writeBuffer.getRetryState().lastError?.message).toMatch(/readonly/i);
+      expect(storage.writeBuffer.pendingCount).toBe(1);
+    } finally {
+      flush.mockRestore();
+      storage.db.run('PRAGMA query_only = OFF');
+    }
   });
 
   test('does not recreate a manager after shutdownManager()', async () => {
@@ -80,9 +95,13 @@ describe('embedded Queue.close() write flush', () => {
       autoBatch: { enabled: false },
     });
 
-    await queue.disconnect();
-    queue.close();
+    try {
+      await queue.disconnect();
+      queue.close();
 
-    expect(flush).not.toHaveBeenCalled();
+      expect(flush).not.toHaveBeenCalled();
+    } finally {
+      flush.mockRestore();
+    }
   });
 });

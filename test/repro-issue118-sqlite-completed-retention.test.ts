@@ -234,50 +234,56 @@ describe('issue #118 SQLite completed retention', () => {
 
   test('live queue policies remain registered when their SQLite write fails', () => {
     const { manager } = createHarness({ cleanupIntervalMs: 60_000 });
-    const storage = (
-      manager as unknown as {
-        storage: {
-          saveQueueState(): void;
-          saveGroupPaused(): void;
-        };
+    const db = (manager as unknown as { storage: { db: Database } }).storage.db;
+    db.exec(`
+      CREATE TEMP TRIGGER issue118_fail_queue_state_write
+      BEFORE INSERT ON queue_state
+      BEGIN
+        SELECT RAISE(ABORT, 'forced queue policy write failure');
+      END;
+      CREATE TEMP TRIGGER issue118_fail_group_state_write
+      BEFORE INSERT ON group_state
+      BEGIN
+        SELECT RAISE(ABORT, 'forced group policy write failure');
+      END;
+    `);
+
+    try {
+      const queuePolicies = [
+        ['issue118-policy-failure-pause', () => manager.pause('issue118-policy-failure-pause')],
+        [
+          'issue118-policy-failure-rate',
+          () => manager.setRateLimit('issue118-policy-failure-rate', 2, 1_000),
+        ],
+        [
+          'issue118-policy-failure-concurrency',
+          () => manager.setConcurrency('issue118-policy-failure-concurrency', 2),
+        ],
+        [
+          'issue118-policy-failure-stall',
+          () => manager.setStallConfig('issue118-policy-failure-stall', { maxStalls: 9 }),
+        ],
+        [
+          'issue118-policy-failure-dlq',
+          () => manager.setDlqConfig('issue118-policy-failure-dlq', { maxEntries: 9 }),
+        ],
+      ] as const;
+      for (const [queue, mutate] of queuePolicies) {
+        expect(mutate).toThrow('forced queue policy write failure');
+        expect(manager.listQueues()).toContain(queue);
       }
-    ).storage;
-    storage.saveQueueState = () => {
-      throw new Error('forced queue policy write failure');
-    };
-    storage.saveGroupPaused = () => {
-      throw new Error('forced group policy write failure');
-    };
 
-    const queuePolicies = [
-      ['issue118-policy-failure-pause', () => manager.pause('issue118-policy-failure-pause')],
-      [
-        'issue118-policy-failure-rate',
-        () => manager.setRateLimit('issue118-policy-failure-rate', 2, 1_000),
-      ],
-      [
-        'issue118-policy-failure-concurrency',
-        () => manager.setConcurrency('issue118-policy-failure-concurrency', 2),
-      ],
-      [
-        'issue118-policy-failure-stall',
-        () => manager.setStallConfig('issue118-policy-failure-stall', { maxStalls: 9 }),
-      ],
-      [
-        'issue118-policy-failure-dlq',
-        () => manager.setDlqConfig('issue118-policy-failure-dlq', { maxEntries: 9 }),
-      ],
-    ] as const;
-    for (const [queue, mutate] of queuePolicies) {
-      expect(mutate).toThrow('forced queue policy write failure');
-      expect(manager.listQueues()).toContain(queue);
+      const groupQueue = 'issue118-policy-failure-group-pause';
+      expect(() => manager.pauseGroup(groupQueue, 'group')).toThrow(
+        'forced group policy write failure'
+      );
+      expect(manager.listQueues()).toContain(groupQueue);
+    } finally {
+      db.exec(`
+        DROP TRIGGER IF EXISTS temp.issue118_fail_queue_state_write;
+        DROP TRIGGER IF EXISTS temp.issue118_fail_group_state_write;
+      `);
     }
-
-    const groupQueue = 'issue118-policy-failure-group-pause';
-    expect(() => manager.pauseGroup(groupQueue, 'group')).toThrow(
-      'forced group policy write failure'
-    );
-    expect(manager.listQueues()).toContain(groupQueue);
   });
 
   test('obliterate removes completed rows beyond the hot cache before restart', async () => {
@@ -410,16 +416,20 @@ describe('issue #118 SQLite completed retention', () => {
     const { manager } = createHarness();
     const queue = 'issue118-obliterate-delete-failure';
     const pushed = await manager.push(queue, { data: { survives: true }, durable: true });
-    const storage = (
-      manager as unknown as {
-        storage: { deleteJobsForQueue(queueName: string): unknown };
-      }
-    ).storage;
-    storage.deleteJobsForQueue = () => {
-      throw new Error('forced queue delete failure');
-    };
+    const db = (manager as unknown as { storage: { db: Database } }).storage.db;
+    db.exec(`
+      CREATE TEMP TRIGGER issue118_fail_jobs_delete
+      BEFORE DELETE ON jobs
+      BEGIN
+        SELECT RAISE(ABORT, 'forced queue delete failure');
+      END
+    `);
 
-    expect(() => manager.obliterate(queue)).toThrow('forced queue delete failure');
+    try {
+      expect(() => manager.obliterate(queue)).toThrow('forced queue delete failure');
+    } finally {
+      db.exec('DROP TRIGGER IF EXISTS temp.issue118_fail_jobs_delete');
+    }
     expect(manager.listQueues()).toContain(queue);
     expect(manager.getQueueJobCounts(queue).waiting).toBe(1);
     expect(await manager.getJobState(pushed.id)).toBe('waiting');

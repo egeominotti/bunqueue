@@ -10,33 +10,42 @@
 import { describe, expect, test } from 'bun:test';
 import { Bunqueue } from '../src/bunqueue/bunqueue.js';
 import type { BunqueueOptions } from '../src/bunqueue/types.js';
-import type { Job } from '../src/job.js';
+import { getSharedBrokerPort, uniqueQueue } from './real-tcp-proxy.js';
 
-interface Internals {
-  processJob(job: Job<unknown>): Promise<unknown>;
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+async function waitUntil(check: () => boolean, timeoutMs = 4000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!check()) {
+    if (Date.now() >= deadline) throw new Error('waitUntil timed out');
+    await sleep(15);
+  }
+}
+
+interface CancellationInternals {
   cancellation: {
     currentByJob: Map<string, unknown>;
     registrations: Map<AbortController, unknown>;
   };
 }
 
-function internals(app: Bunqueue): Internals {
-  return app as unknown as Internals;
-}
-
-function job(id: string): Job<unknown> {
-  return { id, name: 'fail', data: {}, timestamp: Date.now() } as unknown as Job<unknown>;
-}
-
 function expectReleased(app: Bunqueue, jobId: string): void {
+  const internals = app as unknown as CancellationInternals;
   expect(app.getSignal(jobId)).toBeNull();
-  expect(internals(app).cancellation.currentByJob.size).toBe(0);
-  expect(internals(app).cancellation.registrations.size).toBe(0);
+  expect(internals.cancellation.currentByJob.size).toBe(0);
+  expect(internals.cancellation.registrations.size).toBe(0);
 }
 
 async function withApp(options: BunqueueOptions, run: (app: Bunqueue) => Promise<void>) {
-  const app = new Bunqueue('sync-throw', { autorun: false, ...options });
+  const brokerPort = await getSharedBrokerPort();
+  const app = new Bunqueue(uniqueQueue('sync-throw'), {
+    connection: { host: '127.0.0.1', port: brokerPort },
+    pollTimeout: 50,
+    heartbeatInterval: 0,
+    ...options,
+  });
   try {
+    await app.worker.waitUntilReady();
     await run(app);
   } finally {
     await app.close(true);
@@ -49,11 +58,15 @@ describe('Simple Mode synchronous throw cleanup', () => {
       throw new Error('synchronous processor failure');
     };
     await withApp({ processor, circuitBreaker: { threshold: 1 } }, async (app) => {
-      await expect(internals(app).processJob(job('j1'))).rejects.toThrow(
-        'synchronous processor failure'
-      );
+      let failedErr: Error | undefined;
+      app.on('failed', (_job, err) => {
+        failedErr = err;
+      });
+      const j = await app.add('fail', {}, { attempts: 1 });
+      await waitUntil(() => failedErr !== undefined);
+      expect(failedErr?.message).toContain('synchronous processor failure');
       expect(app.getCircuitState()).toBe('open');
-      expectReleased(app, 'j1');
+      expectReleased(app, j.id);
     });
   });
 
@@ -61,14 +74,18 @@ describe('Simple Mode synchronous throw cleanup', () => {
     await withApp(
       { processor: async () => 'ok', circuitBreaker: { threshold: 1 } },
       async (app) => {
+        let failedErr: Error | undefined;
+        app.on('failed', (_job, err) => {
+          failedErr = err;
+        });
         app.use(() => {
           throw new Error('synchronous middleware failure');
         });
-        await expect(internals(app).processJob(job('j2'))).rejects.toThrow(
-          'synchronous middleware failure'
-        );
+        const j = await app.add('fail', {}, { attempts: 1 });
+        await waitUntil(() => failedErr !== undefined);
+        expect(failedErr?.message).toContain('synchronous middleware failure');
         expect(app.getCircuitState()).toBe('open');
-        expectReleased(app, 'j2');
+        expectReleased(app, j.id);
       }
     );
   });
@@ -86,8 +103,14 @@ describe('Simple Mode synchronous throw cleanup', () => {
       },
     };
     await withApp(options, async (app) => {
-      await expect(internals(app).processJob(job('j3'))).rejects.toThrow();
-      expectReleased(app, 'j3');
+      let failedErr: Error | undefined;
+      app.on('failed', (_job, err) => {
+        failedErr = err;
+      });
+      const j = await app.add('fail', {}, { attempts: 1 });
+      await waitUntil(() => failedErr !== undefined);
+      expect(app.getCircuitState()).toBe('open');
+      expectReleased(app, j.id);
     });
   });
 
@@ -100,9 +123,10 @@ describe('Simple Mode synchronous throw cleanup', () => {
     };
     const retry = { maxAttempts: 3, delay: 0, strategy: 'fixed' as const };
     await withApp({ processor, retry }, async (app) => {
-      expect(await internals(app).processJob(job('j4'))).toEqual({ ok: true });
+      const j = await app.add('retry-sync', {});
+      expect(await app.queue.waitForJob<{ ok: boolean }>(j.id, 3000)).toEqual({ ok: true });
       expect(calls).toBe(3);
-      expectReleased(app, 'j4');
+      expectReleased(app, j.id);
     });
   });
 });

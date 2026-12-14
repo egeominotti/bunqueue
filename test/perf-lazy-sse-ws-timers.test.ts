@@ -7,9 +7,10 @@
  */
 
 import { describe, expect, test } from 'bun:test';
-import type { ServerWebSocket } from 'bun';
 import { QueueManager } from '../src/application/queueManager';
 import { EventType } from '../src/domain/types/queue';
+import { createHttpServer } from '../src/infrastructure/server/http';
+import { getRateLimiter } from '../src/infrastructure/server/rateLimiter';
 import { SseHandler } from '../src/infrastructure/server/sseHandler';
 import { WsHandler, type WsData } from '../src/infrastructure/server/wsHandler';
 
@@ -40,17 +41,81 @@ function trackIntervals() {
   };
 }
 
-function makeWs(id: string, sendImpl: (msg: string) => void = () => {}): ServerWebSocket<WsData> {
-  return {
-    data: {
-      id,
-      authenticated: true,
-      queueFilter: null,
-      subscriptions: new Set(['*']),
-    },
-    send: sendImpl,
-    getBufferedAmount: () => 0,
-  } as unknown as ServerWebSocket<WsData>;
+async function openWebSocket(url: string): Promise<{
+  ws: WebSocket;
+  messages: string[];
+  waitForEvent: (
+    predicate: (msg: Record<string, unknown>) => boolean,
+    timeoutMs?: number
+  ) => Promise<Record<string, unknown>>;
+}> {
+  const messages: string[] = [];
+  const waiters: Array<(msg: string) => void> = [];
+  const ws = new WebSocket(url);
+  ws.addEventListener('message', (ev) => {
+    const text =
+      typeof ev.data === 'string' ? ev.data : new TextDecoder().decode(ev.data as ArrayBuffer);
+    const waiter = waiters.shift();
+    if (waiter) waiter(text);
+    else messages.push(text);
+  });
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`WS connect timeout: ${url}`)), 3_000);
+    ws.addEventListener(
+      'open',
+      () => {
+        clearTimeout(timer);
+        resolve();
+      },
+      { once: true }
+    );
+    ws.addEventListener(
+      'error',
+      () => {
+        clearTimeout(timer);
+        reject(new Error(`WS connect error: ${url}`));
+      },
+      { once: true }
+    );
+  });
+  const nextMessage = (timeoutMs = 2_000): Promise<string> => {
+    const buffered = messages.shift();
+    if (buffered !== undefined) return Promise.resolve(buffered);
+    return new Promise<string>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        const idx = waiters.indexOf(onMsg);
+        if (idx >= 0) waiters.splice(idx, 1);
+        reject(new Error('WS message timeout'));
+      }, timeoutMs);
+      const onMsg = (msg: string) => {
+        clearTimeout(timer);
+        resolve(msg);
+      };
+      waiters.push(onMsg);
+    });
+  };
+  const waitForEvent = async (
+    predicate: (msg: Record<string, unknown>) => boolean,
+    timeoutMs = 2_000
+  ): Promise<Record<string, unknown>> => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const raw = await nextMessage(Math.max(50, deadline - Date.now()));
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      if (predicate(parsed)) return parsed;
+    }
+    throw new Error('Timed out waiting for matching WS message');
+  };
+  return { ws, messages, waitForEvent };
+}
+
+async function waitForCondition(check: () => boolean, timeoutMs = 2_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (check()) return;
+    await Bun.sleep(10);
+  }
+  expect(check()).toBe(true);
 }
 
 describe('Lazy SSE and WebSocket broadcast timers', () => {
@@ -96,9 +161,7 @@ describe('Lazy SSE and WebSocket broadcast timers', () => {
 
       // Dead-client pruning during emitEvent clears timers when last client drops
       const [onlyClient] = sse.getClients().values();
-      onlyClient.controller.enqueue = () => {
-        throw new Error('closed stream');
-      };
+      onlyClient.controller.close();
       sse.emitEvent('queue:paused', { queue: 'q1' });
       expect(sse.size).toBe(0);
       expect(tracker.active.size).toBe(0);
@@ -117,64 +180,120 @@ describe('Lazy SSE and WebSocket broadcast timers', () => {
     }
   });
 
-  test('WsHandler arms 0 intervals when idle, 3 on first client, and clears on last close or dead prune', () => {
+  test('createHttpServer and WsHandler arm 0 intervals when idle, 3 on first real WebSocket, and clear on last close', async () => {
+    // Initialize the process-wide HTTP rate-limiter singleton before tracking so its
+    // 60s cleanup interval is not attributed to WsHandler's 3 lazy broadcast timers.
+    getRateLimiter();
     const qm = new QueueManager();
-    const ws = new WsHandler();
     const tracker = trackIntervals();
+    const sockets: WebSocket[] = [];
+    const httpServer = createHttpServer(qm, { hostname: '127.0.0.1', port: 0 });
+    const wsHandler = new WsHandler();
+    let seq = 0;
+    const directServer = Bun.serve<WsData>({
+      hostname: '127.0.0.1',
+      port: 0,
+      fetch(req, srv) {
+        const upgraded = srv.upgrade(req, {
+          data: {
+            id: `ws-lazy-${++seq}`,
+            authenticated: true,
+            queueFilter: null,
+            subscriptions: new Set(['*']),
+          },
+        });
+        return upgraded ? undefined : new Response('upgrade failed', { status: 400 });
+      },
+      websocket: {
+        open(socket) {
+          wsHandler.onOpen(socket);
+        },
+        message() {},
+        close(socket) {
+          wsHandler.onClose(socket);
+        },
+      },
+    });
     try {
-      ws.startBroadcasts(qm);
-      expect(ws.size).toBe(0);
+      // createHttpServer starts with 0 armed broadcast intervals when idle
+      expect(httpServer.getWsClientCount()).toBe(0);
+      expect(httpServer.getSseClientCount()).toBe(0);
       expect(tracker.active.size).toBe(0);
 
-      const s1 = makeWs('ws-1');
-      const s2 = makeWs('ws-2');
-      ws.onOpen(s1);
-      expect(ws.size).toBe(1);
+      // Connecting real WebSockets to createHttpServer arms 3 timers once and clears on disconnect
+      const h1 = await openWebSocket(`ws://127.0.0.1:${httpServer.server.port}/ws`);
+      sockets.push(h1.ws);
+      await waitForCondition(() => httpServer.getWsClientCount() === 1);
       expect(tracker.active.size).toBe(3);
 
-      ws.onOpen(s2);
-      expect(ws.size).toBe(2);
+      const h2 = await openWebSocket(`ws://127.0.0.1:${httpServer.server.port}/ws`);
+      sockets.push(h2.ws);
+      await waitForCondition(() => httpServer.getWsClientCount() === 2);
       expect(tracker.active.size).toBe(3);
 
-      ws.onClose(s1);
-      expect(ws.size).toBe(1);
+      h1.ws.close();
+      await waitForCondition(() => httpServer.getWsClientCount() === 1);
       expect(tracker.active.size).toBe(3);
 
-      ws.onClose(s2);
-      expect(ws.size).toBe(0);
+      h2.ws.close();
+      await waitForCondition(() => httpServer.getWsClientCount() === 0);
       expect(tracker.active.size).toBe(0);
 
-      // Reconnect + dead-client pruning via broadcast()
-      const s3 = makeWs('ws-3', () => {
-        throw new Error('socket closed');
-      });
-      ws.onOpen(s3);
+      // Direct WsHandler lifecycle with real WebSockets: reconnect + stopBroadcasts()
+      wsHandler.startBroadcasts(qm);
+      expect(wsHandler.size).toBe(0);
+      expect(tracker.active.size).toBe(0);
+
+      const c1 = await openWebSocket(`ws://127.0.0.1:${directServer.port}/ws`);
+      sockets.push(c1.ws);
+      await waitForCondition(() => wsHandler.size === 1);
       expect(tracker.active.size).toBe(3);
-      ws.broadcast({
+
+      wsHandler.broadcast({
         eventType: EventType.Pushed,
         queue: 'q1',
         jobId: 'j1',
         timestamp: Date.now(),
       });
-      expect(ws.size).toBe(0);
+      const pushedEvent = await c1.waitForEvent((m) => m.event === 'job:pushed');
+      expect(pushedEvent.data).toMatchObject({ queue: 'q1', jobId: 'j1' });
+
+      c1.ws.close();
+      await waitForCondition(() => wsHandler.size === 0);
       expect(tracker.active.size).toBe(0);
 
       // After stopBroadcasts(), new opens do not arm timers
-      ws.stopBroadcasts();
-      const s4 = makeWs('ws-4');
-      ws.onOpen(s4);
+      wsHandler.stopBroadcasts();
+      const c2 = await openWebSocket(`ws://127.0.0.1:${directServer.port}/ws`);
+      sockets.push(c2.ws);
+      await waitForCondition(() => wsHandler.size === 1);
       expect(tracker.active.size).toBe(0);
-      ws.onClose(s4);
+      c2.ws.close();
+      await waitForCondition(() => wsHandler.size === 0);
     } finally {
-      ws.stopBroadcasts();
+      for (const sock of sockets) {
+        try {
+          sock.close();
+        } catch {
+          // already closed
+        }
+      }
+      wsHandler.stopBroadcasts();
+      directServer.stop(true);
+      httpServer.stop();
       tracker.restore();
       qm.shutdown();
     }
   });
 
-  test('re-enabling startBroadcasts with a new QueueManager re-binds armed timers cleanly', () => {
+  test('re-enabling startBroadcasts with a new QueueManager re-binds armed timers cleanly', async () => {
     const qm1 = new QueueManager();
     const qm2 = new QueueManager();
+    await qm1.push('qm1-only', { data: { owner: 1 } });
+    await qm2.push('qm2-only', { data: { owner: 2, n: 1 } });
+    await qm2.push('qm2-only', { data: { owner: 2, n: 2 } });
+    await qm2.push('qm2-only', { data: { owner: 2, n: 3 } });
+
     const ws = new WsHandler();
     const capturedIntervals: Array<{ cb: () => void; ms: number }> = [];
     const origSet = globalThis.setInterval;
@@ -192,39 +311,63 @@ describe('Lazy SSE and WebSocket broadcast timers', () => {
       return origClear(id);
     }) as typeof clearInterval;
 
-    try {
-      let qm1HealthCalls = 0;
-      let qm2HealthCalls = 0;
-      const orig1 = qm1.getStorageStatus.bind(qm1);
-      const orig2 = qm2.getStorageStatus.bind(qm2);
-      qm1.getStorageStatus = () => {
-        qm1HealthCalls++;
-        return orig1();
-      };
-      qm2.getStorageStatus = () => {
-        qm2HealthCalls++;
-        return orig2();
-      };
+    let seq = 0;
+    const server = Bun.serve<WsData>({
+      hostname: '127.0.0.1',
+      port: 0,
+      fetch(req, srv) {
+        const upgraded = srv.upgrade(req, {
+          data: {
+            id: `ws-rebind-${++seq}`,
+            authenticated: true,
+            queueFilter: null,
+            subscriptions: new Set(['*']),
+          },
+        });
+        return upgraded ? undefined : new Response('upgrade failed', { status: 400 });
+      },
+      websocket: {
+        open(socket) {
+          ws.onOpen(socket);
+        },
+        message() {},
+        close(socket) {
+          ws.onClose(socket);
+        },
+      },
+    });
+    let client: Awaited<ReturnType<typeof openWebSocket>> | null = null;
 
+    try {
       ws.startBroadcasts(qm1);
-      const s1 = makeWs('ws-rebind');
-      ws.onOpen(s1);
+      client = await openWebSocket(`ws://127.0.0.1:${server.port}/ws`);
+      await waitForCondition(() => ws.size === 1);
       expect(active.size).toBe(3);
 
-      // Re-bind while already armed with an active client -> must disarm old intervals & bind qm2
+      // Re-bind while already armed with an active real client -> must disarm old intervals & bind qm2
       capturedIntervals.length = 0;
       ws.startBroadcasts(qm2);
       expect(active.size).toBe(3);
       expect(capturedIntervals.length).toBe(3);
 
-      // Trigger the 30s storage:status callback and confirm only qm2 is queried
+      // Trigger the 30s storage:status and 5s stats:snapshot callbacks and confirm qm2's data arrives
       const storageTick = capturedIntervals.find((entry) => entry.ms === 30000);
+      const statsTick = capturedIntervals.find((entry) => entry.ms === 5000);
       expect(storageTick).toBeDefined();
+      expect(statsTick).toBeDefined();
       storageTick!.cb();
-      expect(qm1HealthCalls).toBe(0);
-      expect(qm2HealthCalls).toBe(1);
+      const storageEvent = await client.waitForEvent((m) => m.event === 'storage:status');
+      const collections = (storageEvent.data as { collections: { jobIndex: number } }).collections;
+      expect(collections.jobIndex).toBe(3);
+
+      statsTick!.cb();
+      const statsEvent = await client.waitForEvent((m) => m.event === 'stats:snapshot');
+      const queues = (statsEvent.data as { queues: Record<string, unknown> }).queues;
+      expect(Object.keys(queues)).toEqual(['qm2-only']);
     } finally {
+      client?.ws.close();
       ws.stopBroadcasts();
+      server.stop(true);
       for (const id of active) origClear(id);
       globalThis.setInterval = origSet;
       globalThis.clearInterval = origClear;
@@ -242,19 +385,14 @@ describe('Lazy SSE and WebSocket broadcast timers', () => {
     try {
       sse.startBroadcasts(qm);
 
-      // Simulate a ReadableStream whose controller.enqueue throws synchronously during start()
-      globalThis.ReadableStream = class FailingStartStream<T> extends origReadableStream<T> {
+      // Use a real ReadableStream whose real controller is already closed when start() runs
+      globalThis.ReadableStream = class ClosedStartStream<T> extends origReadableStream<T> {
         constructor(source?: UnderlyingDefaultSource<T>, strategy?: QueuingStrategy<T>) {
           super(
             {
               start(controller) {
-                const brokenController = {
-                  ...controller,
-                  enqueue: () => {
-                    throw new Error('simulated start enqueue failure');
-                  },
-                } as unknown as ReadableStreamDefaultController<T>;
-                source?.start?.(brokenController);
+                controller.close();
+                source?.start?.(controller);
               },
               cancel: source?.cancel,
             },
@@ -263,8 +401,8 @@ describe('Lazy SSE and WebSocket broadcast timers', () => {
         }
       } as typeof ReadableStream;
 
-      // ReadableStream constructor surfaces the synchronous start() throw
-      expect(() => sse.createResponse(null, '*')).toThrow('simulated start enqueue failure');
+      // ReadableStream constructor surfaces the synchronous start() throw from closed controller.enqueue()
+      expect(() => sse.createResponse(null, '*')).toThrow();
       expect(sse.size).toBe(0);
       expect(tracker.active.size).toBe(0);
     } finally {

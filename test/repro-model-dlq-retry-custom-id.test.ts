@@ -7,6 +7,7 @@
  */
 
 import { expect, test } from 'bun:test';
+import type { Database } from 'bun:sqlite';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -149,21 +150,19 @@ test('failed SQLite DLQ retry leaves memory and disk terminal', async () => {
       durable: true,
     });
     expect(await manager.discard(terminal.id)).toBe(true);
-    const storage = (
-      manager as unknown as {
-        storage: { requeueDlqJob(job: unknown): void };
-      }
-    ).storage;
-    const originalRequeue = storage.requeueDlqJob.bind(storage);
-    storage.requeueDlqJob = () => {
-      throw new Error('injected retry persistence failure');
-    };
+    const db = (manager as unknown as { storage: { db: Database } }).storage.db;
+    db.run(`CREATE TEMP TRIGGER fail_requeue_dlq_insert
+      BEFORE INSERT ON jobs
+      WHEN NEW.id = '${String(terminal.id).replaceAll("'", "''")}'
+      BEGIN
+        SELECT RAISE(ABORT, 'injected retry persistence failure');
+      END`);
     try {
       expect(() => manager!.retryDlq(queue, terminal.id)).toThrow(
         'injected retry persistence failure'
       );
     } finally {
-      storage.requeueDlqJob = originalRequeue;
+      db.run('DROP TRIGGER IF EXISTS temp.fail_requeue_dlq_insert');
     }
 
     expect(await manager.getJobState(terminal.id)).toBe('failed');

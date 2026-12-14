@@ -1,15 +1,12 @@
 /**
  * Regression & invariant tests for:
  * 1. SQLite `WorkflowStore` WAL performance PRAGMAs + multi-step linear & saga recovery.
- * 2. PostgreSQL workflow single-statement fenced/unleased writes (zero `sql.begin` +
- *    inline `clock_timestamp()` under real clock; deterministic `setClock()` under fake clock)
- *    and `__now_ms` projection inside `SELECT ... FOR UPDATE` multi-statement transactions.
- * 3. `AgentJournal` preserving `PRAGMA synchronous = FULL` (`2`) while applying safe
+ * 2. `AgentJournal` preserving `PRAGMA synchronous = FULL` (`2`) while applying safe
  *    `cache_size = -16000` / `temp_store = MEMORY` (`2`) PRAGMAs and caching prepared statements.
+ * 3. Preserving `PRAGMA synchronous = FULL` when WAL is refused.
  */
 
 import { afterEach, beforeAll, describe, expect, test } from 'bun:test';
-import type { SQL } from 'bun';
 import { Database } from 'bun:sqlite';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -17,23 +14,9 @@ import { join } from 'node:path';
 import { AgentJournal } from '../src/agents';
 import { shutdownManager } from '../src/client';
 import { Engine, Workflow } from '../src/client/workflow';
-import { isRealClock, resetClock, setClock, simulatedClock } from '../src/client/workflow/clock';
-import { resolveWorkflowPostgresOptions } from '../src/client/workflow/postgresConfig';
-import {
-  failReleasedExecution,
-  updateExecutionFenced,
-} from '../src/client/workflow/postgresLeaseSql';
-import { PostgresLeaseCoordinator } from '../src/client/workflow/postgresLeases';
-import { updatePostgresExecution } from '../src/client/workflow/postgresMutations';
-import {
-  updateUnleasedPostgresExecution,
-  wakeWaitingPostgresExecution,
-} from '../src/client/workflow/postgresQueries';
-import { PostgresSignalCoordinator } from '../src/client/workflow/postgresSignals';
+import { resetClock } from '../src/client/workflow/clock';
 import { initSqliteWorkflowSchema } from '../src/client/workflow/storeSchema';
 import { WorkflowStore } from '../src/client/workflow/store';
-import { WorkflowLeaseLostError } from '../src/client/workflow/storeBackend';
-import { pack } from '../src/client/workflow/storeCodec';
 import type { Execution } from '../src/client/workflow/types';
 
 const tempDirs: string[] = [];
@@ -59,60 +42,6 @@ function makeExecution(overrides: Partial<Execution> = {}): Execution {
   };
 }
 
-interface RecordedQuery {
-  readonly text: string;
-  readonly values: unknown[];
-}
-
-function createSpySql(
-  handler: (text: string, values: unknown[], inTx: boolean) => unknown | Promise<unknown>
-): {
-  sql: SQL;
-  queries: RecordedQuery[];
-  txQueries: RecordedQuery[];
-  beginCount: () => number;
-  reset: () => void;
-} {
-  const queries: RecordedQuery[] = [];
-  const txQueries: RecordedQuery[] = [];
-  let begins = 0;
-
-  const makeTag = (inTx: boolean) =>
-    Object.assign(
-      async (strings: TemplateStringsArray, ...values: unknown[]) => {
-        const text = strings.join('$param$').replace(/\s+/g, ' ').trim();
-        const entry = { text, values };
-        if (inTx) txQueries.push(entry);
-        else queries.push(entry);
-        return await handler(text, values, inTx);
-      },
-      {
-        array: (v: unknown) => v,
-      }
-    );
-
-  const rootTag = makeTag(false);
-  const sql = Object.assign(rootTag, {
-    begin: async <T>(fn: (tx: unknown) => Promise<T>): Promise<T> => {
-      begins++;
-      return await fn(makeTag(true));
-    },
-    close: async () => {},
-  }) as unknown as SQL;
-
-  return {
-    sql,
-    queries,
-    txQueries,
-    beginCount: () => begins,
-    reset: () => {
-      queries.length = 0;
-      txQueries.length = 0;
-      begins = 0;
-    },
-  };
-}
-
 beforeAll(() => {
   shutdownManager();
 });
@@ -125,7 +54,7 @@ afterEach(() => {
   }
 });
 
-describe('Workflow SQLite PRAGMAs, PG single-round-trip writes, and AgentJournal safe PRAGMAs', () => {
+describe('Workflow SQLite PRAGMAs and AgentJournal safe PRAGMAs', () => {
   test('Test 1: WorkflowStore applies safe WAL performance PRAGMAs and preserves linear + saga durability & recovery', async () => {
     const dir = createTempDir('sqlite-wf');
     const dbPath = join(dir, 'workflow.db');
@@ -285,202 +214,6 @@ describe('Workflow SQLite PRAGMAs, PG single-round-trip writes, and AgentJournal
     } finally {
       await recoveryEngine.close();
     }
-  });
-
-  test('Test 2: PostgreSQL single-statement writes eliminate sql.begin + SELECT clock_timestamp() on real clock while honoring simulatedClock', async () => {
-    expect(isRealClock()).toBe(true);
-
-    const dbReturnedTs = 1_750_111_222_333n;
-    let returnEmpty = false;
-    let failFirstWithDeadlock = false;
-    let callAttempts = 0;
-
-    const spy = createSpySql((text) => {
-      callAttempts++;
-      if (failFirstWithDeadlock && callAttempts === 1) {
-        throw Object.assign(new Error('deadlock detected'), { errno: '40P01' });
-      }
-      if (returnEmpty) return [];
-      if (text.startsWith('UPDATE bunqueue_workflow_executions')) {
-        return [{ id: 'wf_exec_1', updated_at: dbReturnedTs }];
-      }
-      return [{ now_ms: dbReturnedTs }];
-    });
-
-    // 1. updateExecutionFenced under real clock: SINGLE auto-commit UPDATE ... RETURNING id, updated_at
-    const exec1 = makeExecution({ updatedAt: 1000 });
-    await updateExecutionFenced(spy.sql, 'ns', exec1, 'tok-1', false);
-    expect(spy.beginCount()).toBe(0);
-    expect(spy.txQueries.length).toBe(0);
-    expect(spy.queries.length).toBe(1);
-    expect(spy.queries[0]!.text).toContain('UPDATE bunqueue_workflow_executions');
-    expect(spy.queries[0]!.text).toContain(
-      'FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::BIGINT'
-    );
-    expect(spy.queries[0]!.text).toContain('RETURNING id, updated_at');
-    expect(exec1.updatedAt).toBe(Number(dbReturnedTs));
-
-    // Clear-lease variant also runs in 1 statement without sql.begin
-    spy.reset();
-    const execClear = makeExecution({ updatedAt: 1000 });
-    await updateExecutionFenced(spy.sql, 'ns', execClear, 'tok-1', true);
-    expect(spy.beginCount()).toBe(0);
-    expect(spy.queries.length).toBe(1);
-    expect(execClear.updatedAt).toBe(Number(dbReturnedTs));
-
-    // Miss (0 rows) throws exact WorkflowLeaseLostError
-    spy.reset();
-    returnEmpty = true;
-    await expect(
-      updateExecutionFenced(spy.sql, 'ns', makeExecution({ id: 'wf_lost_1' }), 'tok-stale', false)
-    ).rejects.toThrow(WorkflowLeaseLostError);
-    expect(spy.beginCount()).toBe(0);
-    returnEmpty = false;
-
-    // Transient 40P01 deadlock still retries cleanly without sql.begin
-    spy.reset();
-    failFirstWithDeadlock = true;
-    callAttempts = 0;
-    const execRetry = makeExecution({ updatedAt: 1000 });
-    await updateExecutionFenced(spy.sql, 'ns', execRetry, 'tok-1', false);
-    expect(spy.beginCount()).toBe(0);
-    expect(callAttempts).toBe(2);
-    expect(execRetry.updatedAt).toBe(Number(dbReturnedTs));
-    failFirstWithDeadlock = false;
-
-    // 2. failReleasedExecution, updatePostgresExecution, updateUnleasedPostgresExecution, wakeWaitingPostgresExecution
-    spy.reset();
-    const execFailRel = makeExecution({ state: 'failed', updatedAt: 1000 });
-    await failReleasedExecution(spy.sql, 'ns', execFailRel, 1000);
-    expect(spy.beginCount()).toBe(0);
-    expect(spy.queries.length).toBe(1);
-    expect(execFailRel.updatedAt).toBe(Number(dbReturnedTs));
-
-    spy.reset();
-    const execPlain = makeExecution({ updatedAt: 1000 });
-    await updatePostgresExecution(spy.sql, 'ns', execPlain);
-    expect(spy.beginCount()).toBe(0);
-    expect(spy.queries.length).toBe(1);
-    expect(execPlain.updatedAt).toBe(Number(dbReturnedTs));
-
-    spy.reset();
-    const execUnleased = makeExecution({ updatedAt: 1000 });
-    expect(await updateUnleasedPostgresExecution(spy.sql, 'ns', execUnleased, 'running', 0)).toBe(
-      true
-    );
-    expect(spy.beginCount()).toBe(0);
-    expect(spy.queries.length).toBe(1);
-    expect(execUnleased.updatedAt).toBe(Number(dbReturnedTs));
-
-    spy.reset();
-    const execWake = makeExecution({ state: 'waiting', updatedAt: 1000 });
-    expect(await wakeWaitingPostgresExecution(spy.sql, 'ns', execWake, 0)).toBe(true);
-    expect(spy.beginCount()).toBe(0);
-    expect(spy.queries.length).toBe(1);
-    expect(execWake.state).toBe('running');
-    expect(execWake.updatedAt).toBe(Number(dbReturnedTs));
-
-    // 3. Multi-statement sql.begin transactions project __now_ms in initial SELECT ... FOR UPDATE
-    const projectedNowMs = 1_750_222_333_444;
-    const txSpy = createSpySql((text) => {
-      if (text.includes('FOR UPDATE')) {
-        return [
-          {
-            id: 'wf_exec_1',
-            workflow_name: 'orders',
-            state: 'waiting',
-            input: pack({ orderId: 101 }),
-            steps: pack({}),
-            current_node_index: 0,
-            resolved_steps: null,
-            signals: pack({}),
-            meta: null,
-            parent_execution_id: null,
-            lease_kind: null,
-            lease_owner: null,
-            lease_token: null,
-            lease_node_index: null,
-            lease_until: null,
-            needs_rollback: false,
-            idempotency_key: null,
-            definition_hash: null,
-            created_at: 1_700_000_000_000,
-            updated_at: 1_700_000_000_000,
-            __now_ms: BigInt(projectedNowMs),
-          },
-        ];
-      }
-      if (text.startsWith('UPDATE bunqueue_workflow_executions')) {
-        return [
-          {
-            id: 'wf_exec_1',
-            workflow_name: 'orders',
-            state: 'waiting',
-            input: pack({ orderId: 101 }),
-            steps: pack({}),
-            current_node_index: 0,
-            resolved_steps: null,
-            signals: pack({}),
-            meta: null,
-            parent_execution_id: null,
-            lease_kind: 'node',
-            lease_owner: 'pod-1',
-            lease_token: 'tok-1',
-            lease_node_index: 0,
-            lease_until: projectedNowMs + 30_000,
-            created_at: 1_700_000_000_000,
-            updated_at: projectedNowMs,
-          },
-        ];
-      }
-      throw new Error(`Unexpected extra query in transaction: ${text}`);
-    });
-
-    const pgConfig = resolveWorkflowPostgresOptions({
-      url: 'postgres://u:p@127.0.0.1:5432/db',
-      namespace: 'ns',
-      leaseDurationMs: 30_000,
-    });
-    const leaseCoordinator = new PostgresLeaseCoordinator(txSpy.sql, pgConfig);
-    try {
-      const claim = await leaseCoordinator.acquireNodeClaim('wf_exec_1', 0);
-      expect(claim.kind).toBe('acquired');
-      expect(txSpy.beginCount()).toBe(1);
-      // Must be strictly 2 queries inside tx: SELECT ... __now_ms ... FOR UPDATE + UPDATE ... RETURNING *
-      expect(txSpy.txQueries.length).toBe(2);
-      expect(txSpy.txQueries[0]!.text).toContain('AS __now_ms');
-      expect(txSpy.txQueries[0]!.text).toContain('FOR UPDATE');
-    } finally {
-      leaseCoordinator.stopAll();
-    }
-
-    txSpy.reset();
-    const signalCoordinator = new PostgresSignalCoordinator(txSpy.sql, 'ns');
-    const signalOutcome = await signalCoordinator.record('wf_exec_1', 'approved', { ok: true });
-    expect(signalOutcome.found).toBe(true);
-    expect(signalOutcome.resumed).toBe(true);
-    expect(txSpy.beginCount()).toBe(1);
-    expect(txSpy.txQueries.length).toBe(2);
-    expect(txSpy.txQueries[0]!.text).toContain('AS __now_ms');
-
-    // 4. Deterministic simulatedClock fallback (!isRealClock())
-    const sim = simulatedClock(7, 1_777_000_000_000);
-    setClock(sim);
-    expect(isRealClock()).toBe(false);
-
-    spy.reset();
-    const simExec = makeExecution({ updatedAt: 1000 });
-    await updateExecutionFenced(spy.sql, 'ns', simExec, 'tok-sim', false);
-    expect(spy.beginCount()).toBe(0);
-    expect(spy.queries.length).toBe(1);
-    expect(spy.queries[0]!.text).not.toContain('clock_timestamp()');
-    expect(simExec.updatedAt).toBe(1_777_000_000_000);
-
-    sim.advance(5_000);
-    spy.reset();
-    await updatePostgresExecution(spy.sql, 'ns', simExec);
-    expect(spy.queries.length).toBe(1);
-    expect(simExec.updatedAt).toBe(1_777_000_005_000);
   });
 
   test('Test 3: AgentJournal preserves PRAGMA synchronous = FULL (2), applies safe cache/temp PRAGMAs, and caches prepared statements', () => {

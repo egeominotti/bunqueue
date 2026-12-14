@@ -8,10 +8,8 @@
  */
 
 import { describe, expect, test } from 'bun:test';
-import { createServer, type Socket } from 'node:net';
+import type { Socket } from 'node:net';
 import { runInNewContext } from 'node:vm';
-import { decodeMessagePackFrame } from '../src/msgpack-decode.js';
-import { encodeMessagePack as pack } from '../src/msgpack-encode.js';
 import { Bunqueue } from '../src/bunqueue/bunqueue.js';
 import { DedupDebounceMerger } from '../src/bunqueue/dedup-debounce.js';
 import { Connection } from '../src/connection.js';
@@ -22,49 +20,48 @@ import {
   UnrecoverableError,
 } from '../src/errors.js';
 import { FlowProducer } from '../src/flow.js';
-import { FrameParser, frame } from '../src/frame.js';
+import { frame } from '../src/frame.js';
 import type { Job } from '../src/job.js';
 import { Queue } from '../src/queue.js';
 import { Worker } from '../src/worker.js';
 import { buildFailCommand } from '../src/worker-types.js';
+import { getSharedBrokerPort, uniqueQueue } from './real-tcp-proxy.js';
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
+async function waitUntil(check: () => boolean, timeoutMs = 4000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!check()) {
+    if (Date.now() >= deadline) throw new Error('waitUntil timed out');
+    await sleep(15);
+  }
+}
+
 describe('Skeptic Round 1 regressions', () => {
   test('1. [SEVERE] Connection write-queue resumes below writableHighWaterMark without drain deadlock', async () => {
-    const server = createServer((sock) => {
-      const parser = new FrameParser();
-      sock.on('data', (chunk: Buffer) => {
-        for (const payload of parser.addData(chunk)) {
-          const msg = decodeMessagePackFrame(payload) as {
-            reqId: string;
-          };
-          sock.write(frame(pack({ ok: true, reqId: msg.reqId, echo: true })));
-        }
-      });
-    });
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-    const port = (server.address() as { port: number }).port;
+    const brokerPort = await getSharedBrokerPort();
+    const qName = uniqueQueue('cork-drain');
     const conn = new Connection({
       host: '127.0.0.1',
-      port,
+      port: brokerPort,
       maxWriteQueueBytes: 4096,
-      commandTimeoutMs: 450,
+      commandTimeoutMs: 2000,
     });
     try {
       await conn.connect();
       const rawSocket = (conn as unknown as { socket: Socket }).socket;
       rawSocket.cork();
       const body = 'x'.repeat(2400);
-      const p1 = conn.call({ cmd: 'PUSH', queue: 'q', data: body });
-      const p2 = conn.call({ cmd: 'PUSH', queue: 'q', data: body });
+      const p1 = conn.call({ cmd: 'PUSH', queue: qName, data: body });
+      const p2 = conn.call({ cmd: 'PUSH', queue: qName, data: body });
       setTimeout(() => rawSocket.uncork(), 25);
       const [r1, r2] = await Promise.all([p1, p2]);
       expect(r1.ok).toBe(true);
       expect(r2.ok).toBe(true);
+      expect(typeof r1.id).toBe('string');
+      expect(typeof r2.id).toBe('string');
     } finally {
       conn.close();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
     }
     expect(() => frame(Buffer.alloc(0))).toThrow(SerializationError);
     expect(() => frame(Buffer.alloc(0))).toThrow(/non-empty|zero/i);
@@ -115,42 +112,56 @@ describe('Skeptic Round 1 regressions', () => {
   });
 
   test('4. [MEDIUM] Bunqueue TTL expiry does not trip circuit breaker or burn half-open probe', async () => {
-    const app = new Bunqueue('ttl-cb', {
-      processor: async () => 'ok',
-      ttl: { defaultTtl: 10 },
-      circuitBreaker: { threshold: 1, resetTimeout: 20 },
+    const brokerPort = await getSharedBrokerPort();
+    const failedEvents: Array<{ id: string; err: unknown }> = [];
+    const app = new Bunqueue<{ kind: string }, string>(uniqueQueue('ttl-cb'), {
+      processor: async (job) => {
+        if (job.data.kind === 'trip') throw new Error('trip-boom');
+        return 'ok';
+      },
+      ttl: { defaultTtl: 40 },
+      circuitBreaker: { threshold: 1, resetTimeout: 120 },
       autorun: false,
+      connection: { host: '127.0.0.1', port: brokerPort },
+      pollTimeout: 30,
+      heartbeatInterval: 0,
     });
-    const runJob = (job: Job<unknown>) =>
-      (app as unknown as { processJob: (j: Job<unknown>) => Promise<unknown> }).processJob(job);
+    app.on('failed', (job: Job<{ kind: string }>, err: unknown) => {
+      failedEvents.push({ id: job.id, err });
+    });
+
     try {
-      const expired = {
-        id: 'exp-1',
-        name: 'work',
-        data: {},
-        timestamp: Date.now() - 5000,
-      } as Job<unknown>;
-      await expect(runJob(expired)).rejects.toBeInstanceOf(UnrecoverableError);
+      // 1. Expired job processed while closed must NOT trip the circuit breaker.
+      const exp1 = await app.add('work', { kind: 'ok' }, { attempts: 1 });
+      await sleep(60);
+      app.worker.run();
+      await app.worker.waitUntilReady();
+      await waitUntil(() => failedEvents.some((e) => e.id === exp1.id));
+      expect(failedEvents.find((e) => e.id === exp1.id)?.err).toBeInstanceOf(UnrecoverableError);
       expect(app.getCircuitState()).toBe('closed');
 
-      // Trip the breaker via real failure, wait for half-open, then confirm an expired job
-      // does NOT consume the single half-open probe slot or re-open the breaker.
-      app.cb?.onFailure();
+      // 2. Real processor failure trips the breaker to 'open' (pausing worker).
+      const trip = await app.add('work', { kind: 'trip' }, { attempts: 1 });
+      await waitUntil(() => failedEvents.some((e) => e.id === trip.id));
       expect(app.getCircuitState()).toBe('open');
-      await sleep(35);
-      expect(app.getCircuitState()).toBe('half-open');
-      await expect(runJob(expired)).rejects.toBeInstanceOf(UnrecoverableError);
+
+      // 3. Enqueue a job while breaker is open; by the time resetTimeout (120ms) half-opens the
+      // breaker, this job is already TTL-expired (> 40ms) and must NOT consume the half-open probe.
+      const exp2 = await app.add('work', { kind: 'ok' }, { attempts: 1 });
+      await waitUntil(() => failedEvents.some((e) => e.id === exp2.id));
+      expect(failedEvents.find((e) => e.id === exp2.id)?.err).toBeInstanceOf(UnrecoverableError);
       expect(app.getCircuitState()).toBe('half-open');
 
-      const fresh = { id: 'ok-1', name: 'work', data: {}, timestamp: Date.now() } as Job<unknown>;
-      expect(await runJob(fresh)).toBe('ok');
+      // 4. Fresh job consumes the intact half-open probe slot and closes the breaker.
+      const fresh = await app.add('work', { kind: 'ok' });
+      expect(await app.queue.waitForJob<string>(fresh.id, 3000)).toBe('ok');
       expect(app.getCircuitState()).toBe('closed');
     } finally {
       await app.close(true);
     }
   });
 
-  test('5. [MINOR] Dedup Buffer/Uint8Array parity and legacy socketPath forwarding', () => {
+  test('5. [MINOR] Dedup Buffer/Uint8Array parity and legacy socketPath forwarding', async () => {
     const merger = new DedupDebounceMerger({ ttl: 1000 }, null);
     const bufId = merger.merge('op', {}, Buffer.from([1, 2, 3]))?.deduplication?.id;
     const u8Id = merger.merge('op', {}, new Uint8Array([1, 2, 3]))?.deduplication?.id;
@@ -168,7 +179,7 @@ describe('Skeptic Round 1 regressions', () => {
       expect((fp.connection as Connection).socketPath).toBe('/tmp/bq-test.sock');
     } finally {
       q.close();
-      void w.close(true);
+      await w.close(true);
       fp.close();
     }
   });

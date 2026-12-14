@@ -7,16 +7,15 @@
  */
 
 import { afterEach, describe, expect, test } from 'bun:test';
-import { once } from 'node:events';
-import { createServer, type Socket } from 'node:net';
+import { QueueManager } from '../src/application/queueManager';
 import { Queue, shutdownManager, Worker } from '../src/client';
 import { waitJobUntilFinished } from '../src/client/jobWait';
 import { TcpClient } from '../src/client/tcp/client';
 import { HealthTracker } from '../src/client/tcp/health';
 import { TcpConnectionPool } from '../src/client/tcpPool';
 import { WorkerRateLimiter } from '../src/client/worker/workerRateLimiter';
-import { FrameParser } from '../src/infrastructure/server/protocol/frameParser';
-import { decodeMessagePack as unpack, encodeMessagePack as pack } from '../src/shared/msgpack';
+import { createTcpServer, type TcpServer } from '../src/infrastructure/server/tcp';
+import { RealTcpFaultProxy, type RealTcpFaultProxyOptions } from './support/real-tcp-fault-proxy';
 
 const realDateNow = Date.now;
 const ONE_HOUR_MS = 3_600_000;
@@ -41,53 +40,33 @@ afterEach(async () => {
   }
 });
 
-function encodeFrame(payload: Record<string, unknown>): Buffer {
-  const body = pack(payload);
-  const framed = Buffer.allocUnsafe(4 + body.byteLength);
-  framed.writeUInt32BE(body.byteLength, 0);
-  framed.set(body, 4);
-  return framed;
-}
-
-async function startFrameServer(
-  onCommand: (cmd: Record<string, unknown>, socket: Socket, connIndex: number) => void
-): Promise<{
+function startRealBroker(
+  opts: {
+    authTokens?: string[];
+    proxy?: Omit<RealTcpFaultProxyOptions, 'upstreamPort'>;
+  } = {}
+): {
+  qm: QueueManager;
+  server: TcpServer;
+  proxy: RealTcpFaultProxy;
   port: number;
-  connections: () => number;
-  close: () => Promise<void>;
-}> {
-  const sockets = new Set<Socket>();
-  let connectionCount = 0;
-
-  const server = createServer((socket) => {
-    const connIndex = ++connectionCount;
-    sockets.add(socket);
-    socket.on('error', () => {});
-    socket.on('close', () => sockets.delete(socket));
-    const parser = new FrameParser();
-    socket.on('data', (chunk) => {
-      for (const frame of parser.addData(chunk as Buffer)) {
-        const msg = unpack<Record<string, unknown>>(frame);
-        onCommand(msg, socket, connIndex);
-      }
-    });
+} {
+  const qm = new QueueManager();
+  const server = createTcpServer(qm, {
+    hostname: '127.0.0.1',
+    port: 0,
+    ...(opts.authTokens ? { authTokens: opts.authTokens } : {}),
   });
-
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  const port = (server.address() as { port: number }).port;
-
-  const close = async () => {
-    for (const s of sockets) s.destroy();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-  };
-  trackCleanup(close);
-
-  return {
-    port,
-    connections: () => connectionCount,
-    close,
-  };
+  const proxy = new RealTcpFaultProxy({
+    upstreamPort: server.server.port,
+    ...opts.proxy,
+  });
+  trackCleanup(() => {
+    proxy.stop();
+    server.stop();
+    qm.shutdown();
+  });
+  return { qm, server, proxy, port: proxy.port };
 }
 
 describe('Item #12: Monotonic performance.now() relative timers', () => {
@@ -151,22 +130,24 @@ describe('Item #12: Monotonic performance.now() relative timers', () => {
   });
 
   test('TcpConnectionPool warmCooldownUntil ignores forward Date.now() jump', async () => {
-    const srv = await startFrameServer((cmd, socket, connIndex) => {
-      if (cmd.cmd === 'Auth') {
-        if (connIndex === 1) {
-          socket.write(encodeFrame({ ok: true, reqId: cmd.reqId }));
-        } else {
-          // Force second pooled connection to fail so pool.connect() arms the 5s warm cooldown.
-          socket.destroy();
-        }
-        return;
-      }
-      socket.write(encodeFrame({ ok: true, reqId: cmd.reqId, data: { pong: true } }));
+    let authAttempts = 0;
+    const broker = startRealBroker({
+      authTokens: ['secret'],
+      proxy: {
+        onRequest(cmd) {
+          if (cmd === 'Auth') {
+            authAttempts++;
+            // Force second pooled connection to fail so pool.connect() arms the 5s warm cooldown.
+            if (authAttempts === 2) return 'drop';
+          }
+          return 'forward';
+        },
+      },
     });
 
     const pool = new TcpConnectionPool({
       host: '127.0.0.1',
-      port: srv.port,
+      port: broker.port,
       poolSize: 2,
       token: 'secret',
       connectTimeout: 500,
@@ -177,9 +158,14 @@ describe('Item #12: Monotonic performance.now() relative timers', () => {
     trackCleanup(() => pool.close());
 
     await expect(pool.connect()).rejects.toThrow();
+    // Connection 1 authenticates concurrently with connection 2's drop; wait briefly for its Auth reply.
+    const waitStart = performance.now();
+    while (pool.getConnectedCount() < 1 && performance.now() - waitStart < 500) {
+      await Bun.sleep(5);
+    }
     expect(pool.getConnectedCount()).toBe(1);
-    const connectionsAfterFail = srv.connections();
-    expect(connectionsAfterFail).toBe(2);
+    const attemptsAfterFail = authAttempts;
+    expect(attemptsAfterFail).toBe(2);
 
     // Jump wall clock forward 1 hour: the 5s monotonic cooldown must STILL hold!
     setWallClockOffset(ONE_HOUR_MS);
@@ -187,26 +173,28 @@ describe('Item #12: Monotonic performance.now() relative timers', () => {
     expect(res.ok).toBe(true);
     await Bun.sleep(60);
 
-    expect(srv.connections()).toBe(connectionsAfterFail);
+    expect(authAttempts).toBe(attemptsAfterFail);
+    expect(broker.server.getConnectionCount()).toBe(1);
   });
 
   test('TcpClient command (sendDirect, fast-path, queued) and ping latencies stay non-negative and bounded across Date.now() jumps', async () => {
     let jumpOffset = 0;
-    const srv = await startFrameServer((cmd, socket) => {
-      const offset = jumpOffset;
-      setTimeout(() => {
-        if (offset !== 0) setWallClockOffset(offset);
-        if (cmd.cmd === 'Ping') {
-          socket.write(encodeFrame({ ok: true, reqId: cmd.reqId, data: { pong: true } }));
-        } else {
-          socket.write(encodeFrame({ ok: true, reqId: cmd.reqId }));
-        }
-      }, 15);
+    const broker = startRealBroker({
+      authTokens: ['secret'],
+      proxy: {
+        onRequest() {
+          return { delayMs: 15 };
+        },
+        onResponse() {
+          if (jumpOffset !== 0) setWallClockOffset(jumpOffset);
+          return 'forward';
+        },
+      },
     });
 
     const client = new TcpClient({
       host: '127.0.0.1',
-      port: srv.port,
+      port: broker.port,
       token: 'secret',
       pingInterval: 0,
       commandTimeout: 1_000,
@@ -373,19 +361,30 @@ describe('Item #12: Monotonic performance.now() relative timers', () => {
   test('waitJobUntilFinished TTL and brokerWait holds ignore backward and forward Date.now() jumps', async () => {
     // 1. Backward jump must NOT extend a 150ms TTL to 1 hour or inflate WaitJob timeout.
     const backwardTimeouts: number[] = [];
-    const backwardTcp = {
-      async send(cmd: Record<string, unknown>): Promise<Record<string, unknown>> {
-        if (cmd.cmd === 'WaitJob') {
-          backwardTimeouts.push(cmd.timeout as number);
-          await Bun.sleep(40);
-          return { ok: true, completed: false };
-        }
-        return { ok: true, state: 'active' };
+    const backBroker = startRealBroker({
+      proxy: {
+        onRequest(cmd, payload) {
+          if (cmd === 'WaitJob') {
+            backwardTimeouts.push(payload.timeout as number);
+          }
+          return 'forward';
+        },
       },
-    };
+    });
+    const backPool = new TcpConnectionPool({
+      host: '127.0.0.1',
+      port: backBroker.port,
+      poolSize: 1,
+      pingInterval: 0,
+    });
+    trackCleanup(() => backPool.close());
+    await backPool.connect();
+
+    const backJob = await backBroker.qm.push('mono-wait-back', { data: { n: 1 } });
+    await backBroker.qm.pull('mono-wait-back');
 
     const startBack = performance.now();
-    const backWait = waitJobUntilFinished({ tcp: backwardTcp }, 'job-back', null, 150);
+    const backWait = waitJobUntilFinished({ tcp: backPool }, String(backJob.id), null, 150);
     await Bun.sleep(30);
     setWallClockOffset(-ONE_HOUR_MS);
 
@@ -398,42 +397,58 @@ describe('Item #12: Monotonic performance.now() relative timers', () => {
     ]);
     expect(backOutcome).toBe('waitUntilFinished timed out after 150ms');
     expect(performance.now() - startBack).toBeLessThan(1_500);
+    expect(backwardTimeouts.length).toBeGreaterThanOrEqual(1);
     expect(Math.max(...backwardTimeouts)).toBeLessThanOrEqual(150);
 
     restoreWallClock();
 
     // 2. Forward jump must NOT prematurely time out or turn fast WaitJob replies into a busy loop.
     let forwardWaitCalls = 0;
-    const forwardTcp = {
-      async send(cmd: Record<string, unknown>): Promise<Record<string, unknown>> {
-        if (cmd.cmd === 'WaitJob') {
-          forwardWaitCalls++;
-          if (forwardWaitCalls === 1) {
-            // Jump forward while the first WaitJob hold is in flight, then return early.
-            setWallClockOffset(ONE_HOUR_MS);
-            return { ok: true, completed: false };
+    const fwdBroker = startRealBroker({
+      proxy: {
+        onRequest(cmd) {
+          if (cmd === 'WaitJob') {
+            forwardWaitCalls++;
+            if (forwardWaitCalls === 1) {
+              // Jump forward while the first WaitJob hold is in flight, then drop the link
+              // so brokerWait handles a transient failure early in the 1000ms hold window.
+              setWallClockOffset(ONE_HOUR_MS);
+              return 'drop';
+            }
           }
-          return { ok: true, completed: true, result: 'done-after-forward-jump' };
-        }
-        if (cmd.cmd === 'GetState') {
-          return { ok: true, state: 'active' };
-        }
-        return { ok: true };
+          return 'forward';
+        },
       },
-    };
+    });
+    const fwdPool = new TcpConnectionPool({
+      host: '127.0.0.1',
+      port: fwdBroker.port,
+      poolSize: 1,
+      pingInterval: 0,
+      autoReconnect: true,
+      reconnectDelay: 20,
+      maxReconnectDelay: 40,
+    });
+    trackCleanup(() => fwdPool.close());
+    await fwdPool.connect();
 
-    const fwdWait = waitJobUntilFinished({ tcp: forwardTcp }, 'job-fwd', null, 2_000);
-    // The 1st WaitJob had timeout 1000ms and returned immediately; brokerWait must pace
+    const fwdJob = await fwdBroker.qm.push('mono-wait-fwd', { data: { n: 2 } });
+    await fwdBroker.qm.pull('mono-wait-fwd');
+
+    const fwdWait = waitJobUntilFinished({ tcp: fwdPool }, String(fwdJob.id), null, 2_500);
+    // The 1st WaitJob had timeout 1000ms and ended immediately on disconnect; brokerWait must pace
     // for ~1000ms via monotonic performance.now() instead of spinning or timing out early!
     await Bun.sleep(180);
     expect(forwardWaitCalls).toBe(1);
+
+    await fwdBroker.qm.ack(fwdJob.id, 'done-after-forward-jump');
 
     const fwdResult = await Promise.race([
       fwdWait.then(
         (v) => v,
         (e: Error) => `ERR:${e.message}`
       ),
-      Bun.sleep(2_000).then(() => 'HUNG'),
+      Bun.sleep(2_500).then(() => 'HUNG'),
     ]);
     expect(fwdResult).toBe('done-after-forward-jump');
   });

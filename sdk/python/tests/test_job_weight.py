@@ -1,4 +1,4 @@
-"""Broker-free unit tests for per-job weight (TPM rate limiting).
+"""Unit and real-broker tests for per-job weight (TPM rate limiting).
 
 Runs with pytest or standalone: ``python tests/test_job_weight.py``.
 """
@@ -8,19 +8,22 @@ from __future__ import annotations
 import importlib.util
 import os
 import sys
+import threading
 import time
-from typing import Any, Dict, List, Optional
+import traceback
+from typing import Any, Dict, List, Tuple
 
-from worker_fakes import run_module
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from bunqueue import Bunqueue, Queue
-from bunqueue.flow_plan import plan_flows
-from bunqueue.flow_plan_legacy import plan_bulk_then, plan_chain
-from bunqueue.job import Job
-from bunqueue.options import job_options
-from bunqueue.simple.cancellation import CancellationManager
-from bunqueue.simple.rate_gate import RateGate
-from bunqueue.wire import _js_safe
+from bunqueue import Bunqueue, Queue  # noqa: E402
+from bunqueue.flow_plan import plan_flows  # noqa: E402
+from bunqueue.flow_plan_legacy import plan_bulk_then, plan_chain  # noqa: E402
+from bunqueue.job import Job  # noqa: E402
+from bunqueue.options import job_options  # noqa: E402
+from bunqueue.simple.rate_gate import RateGate  # noqa: E402
+from bunqueue.wire import _js_safe  # noqa: E402
+from tests.harness import wait_until  # noqa: E402
+from tests.real_tcp_proxy import RealTcpProxy, shared_server, unique_queue  # noqa: E402
 
 MAX_SAFE_INT = (1 << 53) - 1
 INVALID_WEIGHTS: List[Any] = [
@@ -42,22 +45,6 @@ def _assert_value_error(fn: Any, match: str, label: Any) -> None:
     raise AssertionError(f"expected ValueError for {label!r}, but no exception raised")
 
 
-class _RecordingConn:
-    def __init__(self) -> None:
-        self.commands: List[Dict[str, Any]] = []
-        self._seq = 0
-
-    def call(self, cmd: Dict[str, Any], timeout: Optional[float] = None) -> Dict[str, Any]:
-        del timeout
-        self.commands.append(cmd)
-        if cmd["cmd"] == "PUSHB":
-            start = self._seq
-            self._seq += len(cmd["jobs"])
-            return {"ok": True, "ids": [f"b-{i}" for i in range(start + 1, self._seq + 1)]}
-        self._seq += 1
-        return {"ok": True, "id": f"j-{self._seq}"}
-
-
 def test_job_options_weight_validation_and_wire_omission() -> None:
     assert "weight" not in job_options()
     assert "weight" not in job_options(weight=None)
@@ -73,35 +60,48 @@ def test_job_options_weight_validation_and_wire_omission() -> None:
 
 
 def test_queue_add_and_add_bulk_weight_wire_and_validation() -> None:
-    conn = _RecordingConn()
-    q = Queue("tpm-q", connection=conn)  # type: ignore[arg-type]
+    srv = shared_server()
+    qname = unique_queue("tpm-q")
+    with RealTcpProxy(srv.port) as proxy:
+        q = Queue(qname, host="127.0.0.1", port=proxy.port)
+        try:
+            j_default = q.add("a", {"n": 1})
+            j_one = q.add("b", {"n": 2}, weight=1)
+            j_heavy = q.add("c", {"n": 3}, weight=750)
+            assert j_default.weight == 1 and j_one.weight == 1 and j_heavy.weight == 750
 
-    j_default = q.add("a", {"n": 1})
-    j_one = q.add("b", {"n": 2}, weight=1)
-    j_heavy = q.add("c", {"n": 3}, weight=750)
-    assert j_default.weight == 1 and j_one.weight == 1 and j_heavy.weight == 750
-    assert "weight" not in conn.commands[0] and "weight" not in conn.commands[1]
-    assert conn.commands[2]["weight"] == 750
+            with proxy._lock:
+                cmds = list(proxy.commands)
+            assert "weight" not in cmds[0] and "weight" not in cmds[1]
+            assert cmds[2]["weight"] == 750
 
-    ids = q.add_bulk([
-        {"name": "b0", "data": 0},
-        {"name": "b1", "data": 1, "weight": 1},
-        {"name": "b2", "data": 2, "weight": 420},
-    ])
-    assert len(ids) == 3
-    bulk_jobs = conn.commands[3]["jobs"]
-    assert "weight" not in bulk_jobs[0] and "weight" not in bulk_jobs[1]
-    assert bulk_jobs[2]["weight"] == 420
+            ids = q.add_bulk([
+                {"name": "b0", "data": 0},
+                {"name": "b1", "data": 1, "weight": 1},
+                {"name": "b2", "data": 2, "weight": 420},
+            ])
+            assert len(ids) == 3
+            with proxy._lock:
+                bulk_jobs = proxy.commands[3]["jobs"]
+            assert "weight" not in bulk_jobs[0] and "weight" not in bulk_jobs[1]
+            assert bulk_jobs[2]["weight"] == 420
 
-    sent_before = len(conn.commands)
-    for bad in INVALID_WEIGHTS:
-        _assert_value_error(lambda v=bad: q.add("bad", {}, weight=v), "weight", bad)
-        _assert_value_error(
-            lambda v=bad: q.add_bulk([{"name": "ok", "weight": 2}, {"name": "bad", "weight": v}]),
-            "weight",
-            bad,
-        )
-    assert len(conn.commands) == sent_before
+            fetched_heavy = q.get_job(j_heavy.id)
+            assert fetched_heavy is not None and fetched_heavy.weight == 750
+
+            with proxy._lock:
+                sent_before = len(proxy.commands)
+            for bad in INVALID_WEIGHTS:
+                _assert_value_error(lambda v=bad: q.add("bad", {}, weight=v), "weight", bad)
+                _assert_value_error(
+                    lambda v=bad: q.add_bulk([{"name": "ok", "weight": 2}, {"name": "bad", "weight": v}]),
+                    "weight",
+                    bad,
+                )
+            with proxy._lock:
+                assert len(proxy.commands) == sent_before
+        finally:
+            q.close()
 
 
 def test_job_weight_property_parsing() -> None:
@@ -179,28 +179,44 @@ def test_rate_gate_weighted_cost_oversize_and_o1_memory() -> None:
 
 
 def test_simple_mode_forwards_job_weight_to_rate_gate() -> None:
-    recorded: List[tuple[str, int]] = []
+    srv = shared_server()
+    qname = unique_queue("simple-w")
+    seen_lock = threading.Lock()
+    seen: List[Tuple[str, int, float]] = []
 
-    class _SpyGate:
-        def group_for(self, data: Any) -> str:
-            return str(data.get("tenant", "")) if isinstance(data, dict) else ""
+    def processor(job: Job) -> int:
+        with seen_lock:
+            seen.append((str(job.data.get("tenant", "")), job.weight, time.monotonic()))
+        return job.weight
 
-        def acquire(self, group: str = "", cost: int = 1) -> None:
-            recorded.append((group, cost))
-
-    app = Bunqueue.__new__(Bunqueue)
-    app.name, app._middlewares, app._retry_config, app._ttl_checker = "simple-w", [], None, None
-    app._cancellation = CancellationManager()
-    app._base_processor = lambda j: j.weight
-    app._rate_gate = _SpyGate()  # type: ignore[assignment]
-    app._cb = app._ager = app._batch_acc = None
-
-    assert app._process_job(Job({"id": "1", "queue": "q", "data": {"tenant": "t1"}, "weight": 300})) == 300
-    assert app._process_job(Job({"id": "2", "queue": "q", "data": {"tenant": "t1"}})) == 1
-    assert recorded == [("t1", 300), ("t1", 1)]
+    app = Bunqueue(
+        qname,
+        host="127.0.0.1",
+        port=srv.port,
+        processor=processor,
+        concurrency=1,
+        poll_timeout_ms=50,
+        heartbeat_interval_s=0,
+        rate_limit={"max": 300, "duration": 200, "groupKey": "tenant"},
+        autorun=False,
+    )
+    try:
+        # Job 1 consumes the entire 300-unit window for tenant "t1"; job 2 (weight=1)
+        # must wait for the 200ms window to roll over before starting.
+        app.add("heavy", {"tenant": "t1"}, weight=300)
+        app.add("light", {"tenant": "t1"})
+        app.worker.start()
+        assert wait_until(lambda: len(seen) == 2, timeout=5.0, interval=0.01), seen
+        assert [(tenant, w) for tenant, w, _ in seen] == [("t1", 300), ("t1", 1)]
+        elapsed = seen[1][2] - seen[0][2]
+        assert elapsed >= 0.14, f"expected weight=300 to throttle second job >=140ms, got {elapsed:.3f}s"
+    finally:
+        app.close(timeout=5)
 
 
 def test_conformance_driver_forwards_weight() -> None:
+    srv = shared_server()
+    qname = unique_queue("w-conf")
     driver_path = os.path.abspath(
         os.path.join(os.path.dirname(__file__), "..", "..", "conformance", "drivers", "python.py")
     )
@@ -208,39 +224,50 @@ def test_conformance_driver_forwards_weight() -> None:
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    calls: List[tuple[str, Any]] = []
 
-    class _SpyQueue:
-        def add(self, name: str, data: Any = None, **opts: Any) -> Job:
-            calls.append(("add", (name, data, opts)))
-            return Job({"id": "id-1", "queue": "q", "name": name, "data": data, **opts})
+    with RealTcpProxy(srv.port) as proxy:
+        try:
+            mod.handle({"op": "connect", "host": "127.0.0.1", "port": proxy.port})
+            r1 = mod.handle({"op": "add", "queue": qname, "name": "a", "data": {}, "opts": {"weight": 700}})
+            r2 = mod.handle({"op": "add", "queue": qname, "name": "b", "data": {}, "weight": 900})
+            entries = [
+                {"name": "x", "data": {}, "opts": {"weight": 300}},
+                {"name": "y", "data": {}, "weight": 400},
+                {"name": "z", "data": {}},
+            ]
+            rb = mod.handle({"op": "addBulk", "queue": qname, "entries": entries})
+            assert r1["jobId"] and r2["jobId"] and len(rb["ids"]) == 3
 
-        def add_bulk(self, entries: List[Dict[str, Any]]) -> List[str]:
-            calls.append(("add_bulk", entries))
-            return [f"b-{i}" for i in range(len(entries))]
+            with proxy._lock:
+                cmds = list(proxy.commands)
+            assert cmds[0]["cmd"] == "PUSH" and cmds[0]["weight"] == 700
+            assert cmds[1]["cmd"] == "PUSH" and cmds[1]["weight"] == 900
+            assert cmds[2]["cmd"] == "PUSHB"
+            assert cmds[2]["jobs"][0]["weight"] == 300
+            assert cmds[2]["jobs"][1]["weight"] == 400
+            assert "weight" not in cmds[2]["jobs"][2]
 
-        def close(self) -> None:
-            pass
+            j1 = mod.handle({"op": "getJob", "jobId": r1["jobId"]})["job"]
+            j2 = mod.handle({"op": "getJob", "jobId": r2["jobId"]})["job"]
+            assert j1["weight"] == 700 and j2["weight"] == 900
+        finally:
+            mod.close_queues()
 
-    mod.QUEUES["w-conf"] = _SpyQueue()
-    assert mod.handle({"op": "add", "queue": "w-conf", "name": "a", "data": {}, "opts": {"weight": 700}}) == {"jobId": "id-1"}
-    assert mod.handle({"op": "add", "queue": "w-conf", "name": "b", "data": {}, "weight": 900}) == {"jobId": "id-1"}
-    entries = [
-        {"name": "x", "data": {}, "opts": {"weight": 300}},
-        {"name": "y", "data": {}, "weight": 400},
-        {"name": "z", "data": {}},
-    ]
-    assert mod.handle({"op": "addBulk", "queue": "w-conf", "entries": entries}) == {"ids": ["b-0", "b-1", "b-2"]}
-    assert calls == [
-        ("add", ("a", {}, {"weight": 700})),
-        ("add", ("b", {}, {"weight": 900})),
-        ("add_bulk", [{"name": "x", "data": {}, "weight": 300}, {"name": "y", "data": {}, "weight": 400}, {"name": "z", "data": {}}]),
-    ]
     assert RateGate({"max": 0, "duration": 500}).try_acquire("g", 1) is False
     assert RateGate({"max": -5, "duration": 500}).try_acquire("g", 1) is False
 
 
 if __name__ == "__main__":
-    total, failed = run_module(sys.modules[__name__])
-    print(f"\n{total - failed}/{total} passed")
+    tests = [(n, fn) for n, fn in sorted(globals().items()) if n.startswith("test_")]
+    failed = 0
+    for name, fn in tests:
+        started = time.monotonic()
+        try:
+            fn()
+            print(f"PASS {__name__}.{name} ({(time.monotonic() - started) * 1000:.1f}ms)")
+        except Exception:  # noqa: BLE001
+            failed += 1
+            print(f"FAIL {__name__}.{name}")
+            traceback.print_exc()
+    print(f"\n{len(tests) - failed}/{len(tests)} passed")
     sys.exit(1 if failed else 0)

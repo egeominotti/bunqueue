@@ -1,16 +1,20 @@
-use std::io::{Read, Write};
-use std::net::TcpListener;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use rmpv::{Value, decode::read_value, encode::write_value};
+use rmpv::Value;
 
+use crate::real_test_broker::{RealBroker, RealTcpProxy, frame_cmd, unique_queue};
+use crate::wire::{command, get, map};
 use crate::worker::join_all;
-use crate::worker_outcome::{dispatch_pulled_batch, is_transient_settlement_error};
+use crate::worker_outcome::{
+    dispatch_pulled_batch, extract_pulled_batch, is_transient_settlement_error,
+};
 use crate::worker_runtime::generate_worker_id;
-use crate::{Connection, ConnectionOptions, Error, Result, Worker, WorkerOptions};
+use crate::{
+    Connection, ConnectionOptions, Error, JobOptions, Queue, Result, Worker, WorkerOptions,
+};
 
 #[test]
 fn join_all_waits_for_every_handle_after_the_first_error() {
@@ -130,115 +134,75 @@ fn skeptic_r1_11_batch_heartbeat_spawn_failure_fails_every_pulled_job() {
         error: String,
     }
 
-    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind mock");
-    let port = listener.local_addr().expect("addr").port();
-    listener.set_nonblocking(true).expect("nb");
-    let stop_srv = Arc::new(AtomicBool::new(false));
-    let failed_jobs: Arc<Mutex<Vec<FailedRecord>>> = Arc::new(Mutex::new(Vec::new()));
-    let (stop_s, fails_s) = (stop_srv.clone(), failed_jobs.clone());
-
-    let server = thread::spawn(move || {
-        let mut conns = Vec::new();
-        while !stop_s.load(Ordering::Acquire) {
-            match listener.accept() {
-                Ok((mut stream, _)) => {
-                    let _ = stream.set_nonblocking(false);
-                    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-                    let fails = fails_s.clone();
-                    conns.push(thread::spawn(move || {
-                        loop {
-                            let mut hdr = [0_u8; 4];
-                            if stream.read_exact(&mut hdr).is_err() {
-                                break;
-                            }
-                            let mut body = vec![0_u8; u32::from_be_bytes(hdr) as usize];
-                            if stream.read_exact(&mut body).is_err() {
-                                break;
-                            }
-                            let Ok(req) = read_value(&mut body.as_slice()) else {
-                                break;
-                            };
-                            let Some(entries) = req.as_map() else {
-                                break;
-                            };
-                            let get_str = |k: &str| {
-                                entries
-                                    .iter()
-                                    .find(|(ek, _)| ek.as_str() == Some(k))
-                                    .and_then(|(_, v)| v.as_str())
-                                    .unwrap_or("")
-                                    .to_owned()
-                            };
-                            let cmd = get_str("cmd");
-                            let req_id = get_str("reqId");
-                            if cmd == "FAIL" {
-                                let unrec = entries
-                                    .iter()
-                                    .find(|(ek, _)| ek.as_str() == Some("unrecoverable"))
-                                    .and_then(|(_, v)| v.as_bool())
-                                    .unwrap_or(true);
-                                fails.lock().unwrap().push(FailedRecord {
-                                    id: get_str("id"),
-                                    token: get_str("token"),
-                                    unrecoverable: unrec,
-                                    error: get_str("error"),
-                                });
-                            }
-                            let reply = Value::Map(vec![
-                                (Value::from("ok"), Value::from(true)),
-                                (Value::from("reqId"), Value::from(req_id)),
-                                (Value::from("data"), Value::Map(Vec::new())),
-                            ]);
-                            let mut out = Vec::new();
-                            write_value(&mut out, &reply).expect("encode");
-                            let mut frame = Vec::with_capacity(4 + out.len());
-                            frame.extend_from_slice(&(out.len() as u32).to_be_bytes());
-                            frame.extend_from_slice(&out);
-                            let _ = stream.write_all(&frame);
-                            let _ = stream.flush();
-                        }
-                    }));
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    thread::sleep(Duration::from_millis(5));
-                }
-                Err(_) => break,
-            }
-        }
-        for c in conns {
-            let _ = c.join();
-        }
-    });
+    let broker = RealBroker::start();
+    let proxy = RealTcpProxy::start(broker.port, None, None);
+    let qname = unique_queue("hb-spawn-fail");
+    let direct_opts = ConnectionOptions {
+        host: "127.0.0.1".into(),
+        port: broker.port,
+        ..Default::default()
+    };
+    let queue = Queue::new(qname.clone(), direct_opts.clone());
+    let j1 = queue
+        .add(
+            "a",
+            Value::Nil,
+            JobOptions {
+                attempts: Some(3),
+                ..Default::default()
+            },
+        )
+        .expect("enqueue a");
+    let j2 = queue
+        .add(
+            "b",
+            Value::Nil,
+            JobOptions {
+                attempts: Some(3),
+                ..Default::default()
+            },
+        )
+        .expect("enqueue b");
 
     let worker = Worker::new(
-        "hb-spawn-fail",
+        qname.clone(),
         |_| Ok(Value::Nil),
         WorkerOptions {
             connection: ConnectionOptions {
                 host: "127.0.0.1".into(),
-                port,
+                port: proxy.port,
                 ..Default::default()
             },
             heartbeat_interval: Some(Duration::from_millis(50)),
             ..Default::default()
         },
     );
-    let batch = vec![
-        (
-            vec![
-                (Value::from("id"), Value::from("j-unspawned-1")),
-                (Value::from("name"), Value::from("a")),
-            ],
-            "tok-unspawned-1".to_owned(),
-        ),
-        (
-            vec![
-                (Value::from("id"), Value::from("j-unspawned-2")),
-                (Value::from("name"), Value::from("b")),
-            ],
-            "tok-unspawned-2".to_owned(),
-        ),
-    ];
+
+    let pull_conn = Connection::new(direct_opts);
+    let pull_resp = pull_conn
+        .call(command(
+            "PULLB",
+            map([
+                ("queue", Value::from(qname)),
+                ("count", Value::from(2_i64)),
+                ("timeout", Value::from(500_i64)),
+                ("owner", Value::from(worker.id.clone())),
+                ("lockTtl", Value::from(30_000_i64)),
+            ]),
+        ))
+        .expect("real PULLB");
+    let batch = extract_pulled_batch(pull_resp).expect("extract pulled batch");
+    assert_eq!(batch.len(), 2);
+    let expected_pairs: Vec<(String, String)> = batch
+        .iter()
+        .map(|(job_map, token)| {
+            let id = get(job_map, "id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            (id, token.clone())
+        })
+        .collect();
 
     let err = dispatch_pulled_batch(&worker, batch, |_| {
         Err(Error::Connection(
@@ -246,31 +210,59 @@ fn skeptic_r1_11_batch_heartbeat_spawn_failure_fails_every_pulled_job() {
         ))
     });
     worker.close();
-    stop_srv.store(true, Ordering::Release);
-    server.join().expect("mock server");
+    pull_conn.close();
 
     assert!(
         matches!(err, Err(Error::Connection(_))),
         "must propagate heartbeat thread spawn error, got {err:?}"
     );
-    let recorded = failed_jobs.lock().unwrap();
+    let recorded: Vec<FailedRecord> = proxy
+        .recorded_commands()
+        .iter()
+        .filter(|cmd| frame_cmd(cmd) == "FAIL")
+        .map(|cmd| {
+            let m = cmd.as_map().unwrap();
+            FailedRecord {
+                id: get(m, "id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
+                token: get(m, "token")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
+                unrecoverable: get(m, "unrecoverable")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true),
+                error: get(m, "error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
+            }
+        })
+        .collect();
     assert_eq!(
         recorded.len(),
         2,
         "every pulled job must receive FAIL when start_batch_job_heartbeat fails, got {recorded:?}"
     );
-    assert_eq!(recorded[0].id, "j-unspawned-1");
-    assert_eq!(recorded[0].token, "tok-unspawned-1");
+    assert_eq!(recorded[0].id, expected_pairs[0].0);
+    assert_eq!(recorded[0].token, expected_pairs[0].1);
     assert!(
         !recorded[0].unrecoverable,
         "spawn failure FAIL must be retryable"
     );
     assert!(recorded[0].error.contains("simulated EAGAIN"));
-    assert_eq!(recorded[1].id, "j-unspawned-2");
-    assert_eq!(recorded[1].token, "tok-unspawned-2");
+    assert_eq!(recorded[1].id, expected_pairs[1].0);
+    assert_eq!(recorded[1].token, expected_pairs[1].1);
     assert!(
         !recorded[1].unrecoverable,
         "spawn failure FAIL must be retryable"
     );
     assert_eq!(worker.stats.snapshot().2, 2);
+    assert_ne!(queue.get_state(&j1.id()).expect("j1 state"), "failed");
+    assert_ne!(queue.get_state(&j2.id()).expect("j2 state"), "failed");
+
+    queue.obliterate().expect("cleanup queue");
+    queue.close();
 }

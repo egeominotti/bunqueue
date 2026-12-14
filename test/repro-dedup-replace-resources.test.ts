@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
+import type { Database } from 'bun:sqlite';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -16,6 +17,45 @@ import {
 } from './docs-guide-support';
 
 let harness: CoreE2eHarness | null = null;
+
+function storageDb(storage: SqliteStorage): Database {
+  return (storage as unknown as { db: Database }).db;
+}
+
+function escapeSql(value: string): string {
+  return value.replaceAll("'", "''");
+}
+
+function installJobInsertAbortForId(
+  storage: SqliteStorage,
+  triggerName: string,
+  jobId: string,
+  message: string
+): void {
+  storageDb(storage).run(`CREATE TEMP TRIGGER ${triggerName}
+    BEFORE INSERT ON jobs
+    WHEN NEW.id = '${escapeSql(jobId)}'
+    BEGIN
+      SELECT RAISE(ABORT, '${escapeSql(message)}');
+    END`);
+}
+
+function installUnpinAbortTrigger(
+  storage: SqliteStorage,
+  triggerName: string,
+  message: string
+): void {
+  storageDb(storage).run(`CREATE TEMP TRIGGER ${triggerName}
+    BEFORE UPDATE ON dependency_completions
+    WHEN NEW.pinned = 0
+    BEGIN
+      SELECT RAISE(ABORT, '${escapeSql(message)}');
+    END`);
+}
+
+function dropTempTrigger(storage: SqliteStorage, triggerName: string): void {
+  storageDb(storage).run(`DROP TRIGGER IF EXISTS temp.${triggerName}`);
+}
 
 afterEach(async () => {
   await closeHarness(harness);
@@ -111,7 +151,6 @@ for (const mode of MODES) {
       await queue.pauseAsync();
       const manager = harness.brokerManager();
       const storage = (manager as unknown as { storage: SqliteStorage }).storage;
-      const replaceJob = storage.replaceJob;
       const key = `rollback-${crypto.randomUUID()}`;
       const oldCustomId = `old-${crypto.randomUUID()}`;
       const rejectedCustomId = `rejected-${crypto.randomUUID()}`;
@@ -125,9 +164,12 @@ for (const mode of MODES) {
         }
       );
 
-      storage.replaceJob = () => {
-        throw new Error('injected dedup replacement failure');
-      };
+      installJobInsertAbortForId(
+        storage,
+        'fail_dedup_replace_job',
+        rejectedCustomId,
+        'injected dedup replacement failure'
+      );
       try {
         await expect(
           queue.add(
@@ -139,9 +181,11 @@ for (const mode of MODES) {
               durable: true,
             }
           )
-        ).rejects.toThrow('injected dedup replacement failure');
+        ).rejects.toThrow(
+          mode === 'tcp' ? 'Internal server error' : 'injected dedup replacement failure'
+        );
       } finally {
-        storage.replaceJob = replaceJob;
+        dropTempTrigger(storage, 'fail_dedup_replace_job');
       }
 
       expect(await queue.getJobState(first.id)).toBe('waiting');
@@ -163,7 +207,6 @@ for (const mode of MODES) {
       await queue.pauseAsync();
       const manager = harness.brokerManager();
       const storage = (manager as unknown as { storage: SqliteStorage }).storage;
-      const replaceJob = storage.replaceJob;
       const key = `batch-prefix-${crypto.randomUUID()}`;
       const prefixId = `accepted-prefix-${crypto.randomUUID()}`;
       const rejectedId = `rejected-replace-${crypto.randomUUID()}`;
@@ -177,9 +220,12 @@ for (const mode of MODES) {
         }
       );
 
-      storage.replaceJob = () => {
-        throw new Error('injected batch replacement failure');
-      };
+      installJobInsertAbortForId(
+        storage,
+        'fail_batch_dedup_replace',
+        rejectedId,
+        'injected batch replacement failure'
+      );
       try {
         await expect(
           queue.addBulk([
@@ -198,9 +244,11 @@ for (const mode of MODES) {
               },
             },
           ])
-        ).rejects.toThrow('injected batch replacement failure');
+        ).rejects.toThrow(
+          mode === 'tcp' ? 'Internal server error' : 'injected batch replacement failure'
+        );
       } finally {
-        storage.replaceJob = replaceJob;
+        dropTempTrigger(storage, 'fail_batch_dedup_replace');
       }
 
       expect(manager.getJobByCustomId(prefixId)?.id).toBe<string | undefined>(prefixId);
@@ -217,7 +265,6 @@ for (const mode of MODES) {
       const queue = harness.queue<{ generation: number }>('active-rollback');
       const manager = harness.brokerManager();
       const storage = (manager as unknown as { storage: SqliteStorage }).storage;
-      const transferActiveDedupJob = storage.transferActiveDedupJob;
       const key = `active-rollback-${crypto.randomUUID()}`;
       const oldCustomId = `old-active-${crypto.randomUUID()}`;
       const rejectedCustomId = `rejected-active-${crypto.randomUUID()}`;
@@ -241,9 +288,12 @@ for (const mode of MODES) {
       );
       await waitForState(queue, first.id, 'active');
 
-      storage.transferActiveDedupJob = () => {
-        throw new Error('injected active replacement failure');
-      };
+      installJobInsertAbortForId(
+        storage,
+        'fail_active_dedup_transfer',
+        rejectedCustomId,
+        'injected active replacement failure'
+      );
       try {
         await expect(
           queue.add(
@@ -255,9 +305,11 @@ for (const mode of MODES) {
               durable: true,
             }
           )
-        ).rejects.toThrow('injected active replacement failure');
+        ).rejects.toThrow(
+          mode === 'tcp' ? 'Internal server error' : 'injected active replacement failure'
+        );
       } finally {
-        storage.transferActiveDedupJob = transferActiveDedupJob;
+        dropTempTrigger(storage, 'fail_active_dedup_transfer');
       }
 
       expect(await queue.getJobState(first.id)).toBe('active');
@@ -330,13 +382,14 @@ for (const mode of MODES) {
         harness,
         'single-pin-cleanup'
       );
-      const unpinDependencyCompletions = storage.unpinDependencyCompletions;
       const replacementId = `replacement-pin-cleanup-${crypto.randomUUID()}`;
       const pushedBefore = manager.getStats().totalPushed;
 
-      storage.unpinDependencyCompletions = () => {
-        throw new Error('injected completion-pin cleanup failure');
-      };
+      installUnpinAbortTrigger(
+        storage,
+        'fail_single_unpin_cleanup',
+        'injected completion-pin cleanup failure'
+      );
       try {
         await expect(
           queue.add(
@@ -348,9 +401,11 @@ for (const mode of MODES) {
               durable: true,
             }
           )
-        ).rejects.toThrow('injected completion-pin cleanup failure');
+        ).rejects.toThrow(
+          mode === 'tcp' ? 'Internal server error' : 'injected completion-pin cleanup failure'
+        );
       } finally {
-        storage.unpinDependencyCompletions = unpinDependencyCompletions;
+        dropTempTrigger(storage, 'fail_single_unpin_cleanup');
       }
 
       expect(await queue.getJobState(owner.id)).toBe('unknown');
@@ -366,14 +421,15 @@ for (const mode of MODES) {
         harness,
         'batch-pin-cleanup'
       );
-      const unpinDependencyCompletions = storage.unpinDependencyCompletions;
       const prefixId = `prefix-pin-cleanup-${crypto.randomUUID()}`;
       const replacementId = `replacement-pin-cleanup-${crypto.randomUUID()}`;
       const pushedBefore = manager.getStats().totalPushed;
 
-      storage.unpinDependencyCompletions = () => {
-        throw new Error('injected batch completion-pin cleanup failure');
-      };
+      installUnpinAbortTrigger(
+        storage,
+        'fail_batch_unpin_cleanup',
+        'injected batch completion-pin cleanup failure'
+      );
       try {
         await expect(
           queue.addBulk([
@@ -392,9 +448,11 @@ for (const mode of MODES) {
               },
             },
           ])
-        ).rejects.toThrow('injected batch completion-pin cleanup failure');
+        ).rejects.toThrow(
+          mode === 'tcp' ? 'Internal server error' : 'injected batch completion-pin cleanup failure'
+        );
       } finally {
-        storage.unpinDependencyCompletions = unpinDependencyCompletions;
+        dropTempTrigger(storage, 'fail_batch_unpin_cleanup');
       }
 
       expect(await queue.getJobState(owner.id)).toBe('unknown');

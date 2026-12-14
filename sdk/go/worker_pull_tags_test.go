@@ -2,7 +2,6 @@ package bunqueue
 
 import (
 	"fmt"
-	"net"
 	"slices"
 	"strings"
 	"sync"
@@ -118,15 +117,11 @@ func TestWorkerPullTagsValidationRejectsBeforeTransport(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			var frames atomic.Int64
-			broker := startFakeBroker(t, func(_ int64, _ map[string]any, _ net.Conn) (map[string]any, bool) {
-				frames.Add(1)
-				return map[string]any{"ok": true, "jobs": []any{}, "tokens": []any{}}, false
-			})
+			proxy := startRealTCPProxy(t, shared.port, nil, nil)
 
-			w := NewWorker("pull-tags-invalid", func(*Job) (any, error) { return nil, nil }, WorkerOptions{
+			w := NewWorker(uniqueName("pull-tags-invalid"), func(*Job) (any, error) { return nil, nil }, WorkerOptions{
 				Host:             "127.0.0.1",
-				Port:             broker.port,
+				Port:             proxy.port,
 				PollTimeoutMs:    -1,
 				Tags:             tc.tags,
 				DisableHeartbeat: true,
@@ -144,8 +139,8 @@ func TestWorkerPullTagsValidationRejectsBeforeTransport(t *testing.T) {
 			if pollErr == nil || !strings.Contains(pollErr.Error(), tc.want) {
 				t.Fatalf("pollOnce() error = %v, want substring %q", pollErr, tc.want)
 			}
-			if frames.Load() != 0 {
-				t.Fatalf("invalid tags sent %d wire frames before rejecting, want 0", frames.Load())
+			if got := len(proxy.Commands()); got != 0 {
+				t.Fatalf("invalid tags sent %d wire frames before rejecting, want 0", got)
 			}
 		})
 	}
@@ -154,25 +149,13 @@ func TestWorkerPullTagsValidationRejectsBeforeTransport(t *testing.T) {
 func TestWorkerPullTagsWireEncoding(t *testing.T) {
 	capturePullB := func(t *testing.T, opts WorkerOptions, mutate func(w *Worker)) map[string]any {
 		t.Helper()
-		var mu sync.Mutex
-		var captured map[string]any
-		broker := startFakeBroker(t, func(_ int64, cmd map[string]any, _ net.Conn) (map[string]any, bool) {
-			if asString(cmd["cmd"]) == "PULLB" {
-				mu.Lock()
-				if captured == nil {
-					captured = cmd
-				}
-				mu.Unlock()
-				return map[string]any{"ok": true, "jobs": []any{}, "tokens": []any{}}, false
-			}
-			return map[string]any{"ok": true, "data": map[string]any{"ok": true}}, false
-		})
+		proxy := startRealTCPProxy(t, shared.port, nil, nil)
 		opts.Host = "127.0.0.1"
-		opts.Port = broker.port
+		opts.Port = proxy.port
 		opts.PollTimeoutMs = -1
 		opts.DisableHeartbeat = true
 
-		w := NewWorker("pull-tags-wire", func(*Job) (any, error) { return nil, nil }, opts)
+		w := NewWorker(uniqueName("pull-tags-wire"), func(*Job) (any, error) { return nil, nil }, opts)
 		defer w.Close()
 		if mutate != nil {
 			mutate(w)
@@ -180,12 +163,13 @@ func TestWorkerPullTagsWireEncoding(t *testing.T) {
 		if err := w.pollOnce(); err != nil {
 			t.Fatalf("pollOnce failed: %v", err)
 		}
-		mu.Lock()
-		defer mu.Unlock()
-		if captured == nil {
-			t.Fatal("fake broker did not receive PULLB")
+		for _, cmd := range proxy.Commands() {
+			if asString(cmd["cmd"]) == "PULLB" {
+				return cmd
+			}
 		}
-		return captured
+		t.Fatal("proxy did not observe PULLB")
+		return nil
 	}
 
 	t.Run("omitted when nil", func(t *testing.T) {

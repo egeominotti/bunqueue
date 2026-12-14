@@ -17,30 +17,62 @@
  * a NaN heartbeatInterval or a sub-millisecond poll period (a ~1 ms spin). No
  * `autoBatch` value throws (test/repro-compat-client-pull-quiet.test.ts).
  */
-import { afterEach, describe, expect, spyOn, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
+import { QueueManager } from '../src/application/queueManager';
 import { Queue } from '../src/client';
 import { resolveAutoBatchConfig } from '../src/client/queue/addBatcher';
+import { SandboxedWorker, type SandboxedWorkerOptions } from '../src/client/sandboxed';
 import {
   resolveConcurrency,
   resolveSandboxedDurations,
 } from '../src/client/sandboxed/runtime/options';
-import { SandboxedProbe, fakeBroker, type ProbeOptions } from './sandboxed-timers-support';
-import { cleanup, closedPort } from './tcp-client-support';
 
-const probes: SandboxedProbe[] = [];
+let manager: QueueManager;
+const workers: SandboxedWorker[] = [];
 const queues: Queue[] = [];
 
-afterEach(async () => {
-  for (const probe of probes.splice(0)) await probe.stop(true);
-  for (const queue of queues.splice(0)) await queue.close();
-  cleanup();
+beforeAll(() => {
+  manager = new QueueManager();
 });
 
-function probe(options: Partial<ProbeOptions>): SandboxedProbe {
-  const { manager } = fakeBroker();
-  const created = new SandboxedProbe({ manager, ...options } as ProbeOptions);
-  probes.push(created);
+afterEach(async () => {
+  for (const worker of workers.splice(0)) await worker.stop(true);
+  for (const queue of queues.splice(0)) await queue.close();
+});
+
+afterAll(() => {
+  manager.shutdown();
+});
+
+function createWorker(options: Partial<SandboxedWorkerOptions>): SandboxedWorker {
+  const created = new SandboxedWorker('compat-sandboxed', {
+    manager,
+    processor: '/never-loaded.mjs',
+    ...options,
+  });
+  workers.push(created);
   return created;
+}
+
+function closedPort(): number {
+  const server = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {} } });
+  const port = server.port;
+  server.stop(true);
+  return port;
+}
+
+function captureConsoleWarn(): { lines: string[]; restore: () => void } {
+  const lines: string[] = [];
+  const original = console.warn;
+  console.warn = (...args: unknown[]) => {
+    lines.push(String(args[0]));
+  };
+  return {
+    lines,
+    restore: () => {
+      console.warn = original;
+    },
+  };
 }
 
 const asNumber = (value: string) => value as unknown as number;
@@ -55,7 +87,7 @@ describe('SandboxedWorker concurrency keeps its 2.9.10 thread count', () => {
 
   test('the constructor accepts them', () => {
     for (const concurrency of [0, 2.5, -1]) {
-      const created = probe({ concurrency });
+      const created = createWorker({ concurrency });
       const options = (created as unknown as { options: { concurrency: number } }).options;
       expect(options.concurrency).toBe(Math.max(1, Math.ceil(concurrency)));
     }
@@ -78,7 +110,7 @@ describe('SandboxedWorker "after this many ms" options', () => {
       expect(resolved.idleTimeout).toBe(0);
       expect(resolved.idleRecycleMs).toBe(0);
     }
-    expect(() => probe({ idleTimeout: -1, idleRecycleMs: -1, timeout: -1 })).not.toThrow();
+    expect(() => createWorker({ idleTimeout: -1, idleRecycleMs: -1, timeout: -1 })).not.toThrow();
   });
 
   test('numeric strings read as numbers', () => {
@@ -99,8 +131,10 @@ describe('SandboxedWorker "after this many ms" options', () => {
   });
 
   test('a NaN heartbeat and a sub-millisecond poll still throw (a ~1 ms spin)', () => {
-    expect(() => probe({ heartbeatInterval: NaN })).toThrow('SandboxedWorker: heartbeatInterval');
-    expect(() => probe({ pollInterval: 0 })).toThrow('SandboxedWorker: pollInterval');
+    expect(() => createWorker({ heartbeatInterval: NaN })).toThrow(
+      'SandboxedWorker: heartbeatInterval'
+    );
+    expect(() => createWorker({ pollInterval: 0 })).toThrow('SandboxedWorker: pollInterval');
   });
 });
 
@@ -128,7 +162,7 @@ describe('Queue autoBatch keeps its 2.9.10 results', () => {
   });
 
   test('enabled: recognized words and numbers take their meaning', () => {
-    const warn = spyOn(console, 'warn').mockImplementation(() => {});
+    const warn = captureConsoleWarn();
     try {
       for (const off of ['false', 0, '0', ' FALSE ']) {
         expect(resolveAutoBatchConfig({ enabled: off as never })).toBeNull();
@@ -136,20 +170,20 @@ describe('Queue autoBatch keeps its 2.9.10 results', () => {
       for (const on of ['true', 1, '1', null]) {
         expect(resolveAutoBatchConfig({ enabled: on as never })).not.toBeNull();
       }
-      expect(warn).not.toHaveBeenCalled();
+      expect(warn.lines).toHaveLength(0);
     } finally {
-      warn.mockRestore();
+      warn.restore();
     }
   });
 
   test('enabled: anything else warns once and keeps batching on (the 2.9.10 result)', () => {
-    const warn = spyOn(console, 'warn').mockImplementation(() => {});
+    const warn = captureConsoleWarn();
     try {
       expect(resolveAutoBatchConfig({ enabled: 'yes' as never })).not.toBeNull();
-      expect(warn).toHaveBeenCalledTimes(1);
-      expect(String(warn.mock.calls[0][0])).toContain('autoBatch.enabled');
+      expect(warn.lines).toHaveLength(1);
+      expect(warn.lines[0]).toContain('autoBatch.enabled');
     } finally {
-      warn.mockRestore();
+      warn.restore();
     }
   });
 

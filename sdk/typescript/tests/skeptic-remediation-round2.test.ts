@@ -3,9 +3,6 @@
  */
 
 import { describe, expect, test } from 'bun:test';
-import { createServer } from 'node:net';
-import { decodeMessagePackFrame } from '../src/msgpack-decode.js';
-import { encodeMessagePack as pack } from '../src/msgpack-encode.js';
 import { AckBatcher } from '../src/ack-batcher.js';
 import { BrokerAdmin } from '../src/admin.js';
 import { Backpressure } from '../src/backpressure.js';
@@ -14,8 +11,36 @@ import { TtlChecker } from '../src/bunqueue/ttl.js';
 import { Connection } from '../src/connection.js';
 import { ConnectionClosedError, SerializationError } from '../src/errors.js';
 import { FrameParser, frame } from '../src/frame.js';
-import type { Job } from '../src/job.js';
+import { Queue } from '../src/queue.js';
 import { serializeCommand } from '../src/serialization.js';
+import { startServer } from './harness.js';
+import { getSharedBrokerPort, startRealTcpProxy, uniqueQueue } from './real-tcp-proxy.js';
+
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+async function waitUntil(check: () => boolean, timeoutMs = 4000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!check()) {
+    if (Date.now() >= deadline) throw new Error('waitUntil timed out');
+    await sleep(15);
+  }
+}
+
+async function killProcess(proc: {
+  exitCode: number | null;
+  kill: (sig?: NodeJS.Signals) => boolean;
+  once: (event: string, listener: () => void) => unknown;
+}): Promise<void> {
+  if (proc.exitCode !== null) return;
+  await new Promise<void>((resolve) => {
+    proc.once('exit', () => resolve());
+    proc.kill('SIGTERM');
+    setTimeout(() => {
+      if (proc.exitCode === null) proc.kill('SIGKILL');
+      resolve();
+    }, 3000).unref();
+  });
+}
 
 describe('Skeptic Round 2 regressions', () => {
   test('2. [MEDIUM] serializeCommand preserves cycle/budget state across re-entrant Date/Proxy traps', () => {
@@ -57,17 +82,7 @@ describe('Skeptic Round 2 regressions', () => {
   });
 
   test('3b. [MEDIUM] ConnectionBase.doConnect does not mark connected if onTelemetry(auth) closes connection', async () => {
-    const server = createServer((sock) => {
-      const parser = new FrameParser();
-      sock.on('data', (chunk: Buffer) => {
-        for (const payload of parser.addData(chunk)) {
-          const msg = decodeMessagePackFrame(payload) as { reqId: string };
-          sock.write(frame(pack({ ok: true, reqId: msg.reqId })));
-        }
-      });
-    });
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-    const port = (server.address() as { port: number }).port;
+    const { port, proc } = await startServer({ AUTH_TOKENS: 'secret-token' });
     let conn!: Connection;
     conn = new Connection({
       host: '127.0.0.1',
@@ -83,7 +98,7 @@ describe('Skeptic Round 2 regressions', () => {
       expect(conn.isClosed).toBe(true);
     } finally {
       conn.close();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await killProcess(proc);
     }
   });
 
@@ -92,80 +107,125 @@ describe('Skeptic Round 2 regressions', () => {
     expect(ttl.getTtl('toString')).toBe(1);
     expect(ttl.isExpired('toString', 0)).toBe(true);
 
-    const app = new Bunqueue('proto-routes-test', {
+    const brokerPort = await getSharedBrokerPort();
+    const app = new Bunqueue(uniqueQueue('proto-routes'), {
       routes: { work: () => 'ok' },
-      autorun: false,
+      connection: { host: '127.0.0.1', port: brokerPort },
+      pollTimeout: 50,
+      heartbeatInterval: 0,
     });
-    const runJob = (job: Job<unknown>) =>
-      (app as unknown as { processJob: (j: Job<unknown>) => Promise<unknown> }).processJob(job);
+    let failedErr: Error | undefined;
+    app.on('failed', (_job, err) => {
+      failedErr = err;
+    });
     try {
-      const protoJob = {
-        id: 'proto-1',
-        name: 'toString',
-        data: {},
-        timestamp: Date.now(),
-      } as Job<unknown>;
-      await expect(runJob(protoJob)).rejects.toThrow(/No route for job "toString"/);
+      await app.worker.waitUntilReady();
+      const protoJob = await app.add('toString', {}, { attempts: 1 });
+      await waitUntil(() => failedErr !== undefined);
+      expect(failedErr?.message).toMatch(/No route for job "toString"/);
+      expect(await app.queue.getJobState(protoJob.id)).toBe('failed');
+
+      const goodJob = await app.add('work', {});
+      expect(await app.queue.waitForJob<string>(goodJob.id, 3000)).toBe('ok');
     } finally {
       await app.close(true);
     }
   });
 
   test('5. [MEDIUM] AckBatcher falls back to individual ACKs on SerializationError without poisoning siblings', async () => {
-    const sent: Array<{ cmd: string; id?: string }> = [];
-    const fakeConn = {
-      async call(cmd: Record<string, unknown>) {
-        serializeCommand(cmd as { cmd: string }, 'req-1');
-        sent.push({ cmd: String(cmd.cmd), id: cmd.id as string | undefined });
-        return { ok: true };
-      },
-    };
-    const batcher = new AckBatcher(fakeConn as unknown as Connection, 10, 1000);
-    const settled = new Map<string, { err?: unknown; applied?: boolean }>();
-    const add = (id: string, token: string, result: unknown) =>
-      batcher.add({
-        id,
-        token,
-        result,
-        onSettled: (err, applied) => {
-          settled.set(id, { err, applied });
-        },
+    const brokerPort = await getSharedBrokerPort();
+    const proxy = await startRealTcpProxy({ upstreamPort: brokerPort });
+    const qName = uniqueQueue('ackb-ser');
+    const conn = new Connection({ host: '127.0.0.1', port: proxy.port });
+    const queue = new Queue(qName, { host: '127.0.0.1', port: brokerPort });
+
+    try {
+      await queue.addBulk([
+        { name: 'j1', data: {} },
+        { name: 'j2', data: {} },
+        { name: 'j3', data: {} },
+      ]);
+      const pulled = await conn.call<{ jobs: Array<{ id: string }>; tokens: string[] }>({
+        cmd: 'PULLB',
+        queue: qName,
+        count: 3,
+        owner: 'ser-owner',
+        timeout: 2000,
       });
-    add('j1', 't1', { ok: true });
-    add('j2', 't2', { bad: BigInt(1) });
-    add('j3', 't3', { ok: 3 });
-    await batcher.flushAll();
-    expect(settled.get('j1')).toEqual({ err: undefined, applied: true });
-    expect(settled.get('j2')?.err).toBeInstanceOf(SerializationError);
-    expect(settled.get('j3')).toEqual({ err: undefined, applied: true });
-    expect(sent).toEqual([
-      { cmd: 'ACK', id: 'j1' },
-      { cmd: 'ACK', id: 'j3' },
-    ]);
+      const [id1, id2, id3] = pulled.jobs.map((j) => String(j.id));
+      const [t1, t2, t3] = pulled.tokens;
+
+      const mark = proxy.commands.length;
+      const batcher = new AckBatcher(conn, 10, 1000);
+      const settled = new Map<string, { err?: unknown; applied?: boolean }>();
+      const add = (id: string, token: string, result: unknown) =>
+        batcher.add({
+          id,
+          token,
+          result,
+          onSettled: (err, applied) => {
+            settled.set(id, { err, applied });
+          },
+        });
+      add(id1, t1, { ok: true });
+      add(id2, t2, { bad: BigInt(1) });
+      add(id3, t3, { ok: 3 });
+      await batcher.flushAll();
+
+      expect(settled.get(id1)).toEqual({ err: undefined, applied: true });
+      expect(settled.get(id2)?.err).toBeInstanceOf(SerializationError);
+      expect(settled.get(id3)).toEqual({ err: undefined, applied: true });
+      expect(
+        proxy.commands
+          .slice(mark)
+          .map((c) => ({ cmd: c.cmd, id: c.payload.id as string | undefined }))
+      ).toEqual([
+        { cmd: 'ACK', id: id1 },
+        { cmd: 'ACK', id: id3 },
+      ]);
+      expect(await queue.getResult<{ ok: boolean }>(id1)).toEqual({ ok: true });
+      expect(await queue.getResult<{ ok: number }>(id3)).toEqual({ ok: 3 });
+
+      await conn.call({ cmd: 'ACK', id: id2, token: t2 });
+    } finally {
+      queue.close();
+      conn.close();
+      await proxy.close();
+    }
   });
 
   test('8 & 9. [MINOR] BrokerAdmin keeps cmd last and FrameParser shrinks oversized slab with trailing tail', async () => {
-    const seenCmds: string[] = [];
-    const fakeConn = {
-      async call(cmd: Record<string, unknown>) {
-        seenCmds.push(String(cmd.cmd));
-        return { ok: true, cron: { name: 'c' }, data: {} };
-      },
-      close() {},
-    };
-    const admin = new BrokerAdmin(fakeConn as unknown as Connection);
-    await admin.addCron({ name: 'c', queue: 'q', cmd: 'Evil' } as unknown as Parameters<
-      BrokerAdmin['addCron']
-    >[0]);
-    await admin.addWebhook({
-      url: 'https://x.test',
-      events: [],
-      cmd: 'Evil',
-    } as unknown as Parameters<BrokerAdmin['addWebhook']>[0]);
-    await admin.getDashboardQueue('q', { cmd: 'Evil' } as unknown as Parameters<
-      BrokerAdmin['getDashboardQueue']
-    >[1]);
-    expect(seenCmds).toEqual(['Cron', 'AddWebhook', 'DashboardQueue']);
+    const brokerPort = await getSharedBrokerPort();
+    const proxy = await startRealTcpProxy({ upstreamPort: brokerPort });
+    const conn = new Connection({ host: '127.0.0.1', port: proxy.port });
+    const admin = new BrokerAdmin(conn);
+    const qName = uniqueQueue('admin-cmd-last');
+    const cronName = `c-last-${Date.now().toString(36)}`;
+
+    try {
+      await admin.addCron({
+        name: cronName,
+        queue: qName,
+        schedule: '0 * * * *',
+        cmd: 'Evil',
+      } as unknown as Parameters<BrokerAdmin['addCron']>[0]);
+      const createdHook = await admin.addWebhook({
+        url: 'https://example.com/r2-cmd-last',
+        events: ['job.completed'],
+        cmd: 'Evil',
+      } as unknown as Parameters<BrokerAdmin['addWebhook']>[0]);
+      await admin.getDashboardQueue(qName, { cmd: 'Evil' } as unknown as Parameters<
+        BrokerAdmin['getDashboardQueue']
+      >[1]);
+      expect(proxy.commands.map((c) => c.cmd)).toEqual(['Cron', 'AddWebhook', 'DashboardQueue']);
+
+      await admin.deleteCron(cronName);
+      await admin.removeWebhook(String(createdHook.webhookId));
+    } finally {
+      admin.disconnect();
+      conn.close();
+      await proxy.close();
+    }
 
     const parser = new FrameParser();
     const bigPayload = Buffer.alloc(100 * 1024, 0x41);

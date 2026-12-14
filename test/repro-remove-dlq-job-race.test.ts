@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from 'bun:test';
+import type { Database } from 'bun:sqlite';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -168,19 +169,20 @@ test('a storage failure leaves the DLQ entry and indexes authoritative', async (
   const internals = manager as unknown as {
     jobLogs: Map<typeof job.id, unknown>;
     jobResults: Map<typeof job.id, unknown>;
-    storage: { purgeDlqEntries(...args: unknown[]): void };
+    storage: { db: Database };
   };
   internals.jobLogs.set(job.id, ['retained log']);
   internals.jobResults.set(job.id, { retained: true });
-  const purgeDlqEntries = internals.storage.purgeDlqEntries;
-  internals.storage.purgeDlqEntries = () => {
-    throw new Error('forced SQLite failure');
-  };
+  internals.storage.db.run(`CREATE TEMP TRIGGER fail_purge_dlq_delete
+    BEFORE DELETE ON dlq
+    BEGIN
+      SELECT RAISE(ABORT, 'forced SQLite failure');
+    END`);
 
   try {
     expect(() => manager!.removeDlqJob(queue, job.id)).toThrow('forced SQLite failure');
   } finally {
-    internals.storage.purgeDlqEntries = purgeDlqEntries;
+    internals.storage.db.run('DROP TRIGGER IF EXISTS temp.fail_purge_dlq_delete');
   }
   expect(manager.getDlq(queue).map((entry) => entry.id)).toEqual([job.id]);
   expect(await manager.getJobState(job.id)).toBe('failed');

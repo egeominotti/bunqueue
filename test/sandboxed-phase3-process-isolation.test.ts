@@ -14,11 +14,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { QueueManager } from '../src/application/queueManager';
-import { Queue, SandboxedWorker } from '../src/client';
+import { Queue, SandboxedWorker, TcpConnectionPool } from '../src/client';
 import { createWrapperScript, cleanupWrapperScript } from '../src/client/sandboxed/wrapper';
+import { TcpClient } from '../src/client/tcp/client';
 import { ClientClosedError } from '../src/client/tcp/errors';
 import { AckBatcher } from '../src/client/worker/ackBatcher';
 import { createTcpServer } from '../src/infrastructure/server/tcp';
+import { RealTcpFaultProxy } from './support/real-tcp-fault-proxy';
 import {
   closeHarness,
   startHarness,
@@ -489,49 +491,67 @@ describe('SandboxedWorker Phase 3: wrapper hardening, option validation, and for
   }, 20_000);
 
   test('AckBatcher drops items when shouldAbandon flips mid-buffer/mid-retry and fails fast on ClientClosedError', async () => {
-    // 1. Mid-buffer abandon: item 1 flips abandoned before 10ms flush; only item 2 is sent in ACK.
+    const manager = new QueueManager();
+    const srv = createTcpServer(manager, { hostname: '127.0.0.1', port: 0 });
     const sentBatches: Array<Record<string, unknown>> = [];
-    const batcher1 = new AckBatcher({ batchSize: 10, interval: 15, embedded: false });
-    batcher1.setTcp({
-      send: async (cmd) => {
-        sentBatches.push(cmd);
-        return { ok: true };
-      },
-    });
-    let abandon1 = false;
-    const p1 = batcher1.queue('j-abandon', 'r1', 't1', undefined, undefined, () => abandon1);
-    const p2 = batcher1.queue('j-keep', 'r2', 't2', undefined, undefined, () => false);
-    abandon1 = true;
-    expect(await Promise.all([p1, p2])).toEqual([false, true]);
-    expect(sentBatches).toHaveLength(1);
-    expect(sentBatches[0].cmd).toBe('ACKB');
-    expect(sentBatches[0].ids).toEqual(['j-keep']);
-    batcher1.stop();
-
-    // 2. Mid-retry abandon: attempt 1 fails transiently, item flips abandoned before attempt 2 -> resolves false, 0 extra sends.
+    let phase: 'buffer' | 'retry' | 'closed' = 'buffer';
     let retryAttempts = 0;
     let abandonOnRetry = false;
+    let closedAttempts = 0;
+    let closeClientOnAck: (() => void) | null = null;
+
+    const proxy = new RealTcpFaultProxy({
+      upstreamPort: srv.server.port,
+      onRequest(cmd, payload) {
+        if (cmd === 'ACKB') {
+          if (phase === 'buffer') {
+            sentBatches.push(payload);
+            return 'forward';
+          }
+          if (phase === 'retry') {
+            retryAttempts++;
+            abandonOnRetry = true;
+            return 'drop';
+          }
+          if (phase === 'closed') {
+            closedAttempts++;
+            closeClientOnAck?.();
+            return 'hold';
+          }
+        }
+        return 'forward';
+      },
+    });
+
+    const pool1 = new TcpConnectionPool({
+      host: '127.0.0.1',
+      port: proxy.port,
+      poolSize: 1,
+      pingInterval: 0,
+    });
+    const client2 = new TcpClient({
+      host: '127.0.0.1',
+      port: proxy.port,
+      autoReconnect: true,
+      reconnectDelay: 50,
+      pingInterval: 0,
+    });
+    client2.on('error', () => undefined);
+    const client3 = new TcpClient({
+      host: '127.0.0.1',
+      port: proxy.port,
+      autoReconnect: false,
+      pingInterval: 0,
+    });
+    client3.on('error', () => undefined);
+
+    const batcher1 = new AckBatcher({ batchSize: 10, interval: 15, embedded: false });
     const batcher2 = new AckBatcher({
       batchSize: 1,
       interval: 5,
       embedded: false,
       retryDelayMs: 15,
     });
-    batcher2.setTcp({
-      send: async () => {
-        retryAttempts++;
-        abandonOnRetry = true;
-        throw new Error('Connection lost');
-      },
-    });
-    expect(
-      await batcher2.queue('j-retry-abandon', 'r', 't', undefined, undefined, () => abandonOnRetry)
-    ).toBe(false);
-    expect(retryAttempts).toBe(1);
-    batcher2.stop();
-
-    // 3. ClientClosedError fails fast in exactly 1 attempt (no exponential backoff retries).
-    let closedAttempts = 0;
     const batcher3 = new AckBatcher({
       batchSize: 1,
       interval: 5,
@@ -539,14 +559,84 @@ describe('SandboxedWorker Phase 3: wrapper hardening, option validation, and for
       maxRetries: 5,
       retryDelayMs: 50,
     });
-    batcher3.setTcp({
-      send: async () => {
-        closedAttempts++;
-        throw new ClientClosedError();
-      },
-    });
-    await expect(batcher3.queue('j-closed', 'r', 't')).rejects.toBeInstanceOf(ClientClosedError);
-    expect(closedAttempts).toBe(1);
-    batcher3.stop();
+
+    try {
+      await pool1.connect();
+      await client2.connect();
+      await client3.connect();
+
+      // 1. Mid-buffer abandon: item 1 flips abandoned before 15ms flush; only item 2 is sent in ACKB.
+      phase = 'buffer';
+      await manager.push('p3-ackb', { data: { k: 1 } });
+      await manager.push('p3-ackb', { data: { k: 2 } });
+      const d1 = await manager.pullWithLock('p3-ackb', 'w1', 0, 30_000);
+      const d2 = await manager.pullWithLock('p3-ackb', 'w1', 0, 30_000);
+      batcher1.setTcp(pool1);
+      let abandon1 = false;
+      const p1 = batcher1.queue(
+        String(d1.job!.id),
+        'r1',
+        d1.token!,
+        undefined,
+        undefined,
+        () => abandon1
+      );
+      const p2 = batcher1.queue(
+        String(d2.job!.id),
+        'r2',
+        d2.token!,
+        undefined,
+        undefined,
+        () => false
+      );
+      abandon1 = true;
+      expect(await Promise.all([p1, p2])).toEqual([false, true]);
+      expect(sentBatches).toHaveLength(1);
+      expect(sentBatches[0].cmd).toBe('ACKB');
+      expect(sentBatches[0].ids).toEqual([String(d2.job!.id)]);
+      expect(await manager.getJobState(d2.job!.id)).toBe('completed');
+      expect(await manager.getJobState(d1.job!.id)).toBe('active');
+      batcher1.stop();
+
+      // 2. Mid-retry abandon: attempt 1 fails on real TCP drop, item flips abandoned before attempt 2 -> resolves false, 0 extra sends.
+      phase = 'retry';
+      await manager.push('p3-ackb', { data: { k: 3 } });
+      const d3 = await manager.pullWithLock('p3-ackb', 'w1', 0, 30_000);
+      batcher2.setTcp(client2);
+      expect(
+        await batcher2.queue(
+          String(d3.job!.id),
+          'r',
+          d3.token!,
+          undefined,
+          undefined,
+          () => abandonOnRetry
+        )
+      ).toBe(false);
+      expect(retryAttempts).toBe(1);
+      batcher2.stop();
+
+      // 3. Real ClientClosedError fails fast in exactly 1 attempt (no exponential backoff retries).
+      phase = 'closed';
+      await manager.push('p3-ackb', { data: { k: 4 } });
+      const d4 = await manager.pullWithLock('p3-ackb', 'w1', 0, 30_000);
+      batcher3.setTcp(client3);
+      closeClientOnAck = () => client3.close();
+      await expect(batcher3.queue(String(d4.job!.id), 'r', d4.token!)).rejects.toBeInstanceOf(
+        ClientClosedError
+      );
+      expect(closedAttempts).toBe(1);
+      batcher3.stop();
+    } finally {
+      batcher1.stop();
+      batcher2.stop();
+      batcher3.stop();
+      client3.close();
+      client2.close();
+      pool1.close();
+      proxy.stop();
+      srv.stop();
+      manager.shutdown();
+    }
   }, 15_000);
 });

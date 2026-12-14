@@ -13,7 +13,9 @@ import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { JobTimeoutScheduler } from '../src/application/background/timeouts';
+import { QueueManager } from '../src/application/queueManager';
 import type { BackgroundContext } from '../src/application/types';
+import { createJob } from '../src/domain/job/create';
 import { jobId, type Job, type JobId } from '../src/domain/types/job';
 
 const ROOT = join(import.meta.dir, '..');
@@ -83,19 +85,22 @@ describe('the broker scheduler registers exactly the shared deadline', () => {
   }
 
   function registeredDeadline(timeout: number): number | null {
+    const manager = new QueueManager();
     const scheduler = new JobTimeoutScheduler();
-    const context = {
-      jobIndex: new Map(),
-      processingShards: [],
-      config: { jobTimeoutCheckMs: 5_000 },
-    } as unknown as BackgroundContext;
+    const context = (
+      manager as unknown as { contextFactory: { getBackgroundContext(): BackgroundContext } }
+    ).contextFactory.getBackgroundContext();
     scheduler.start(context);
     try {
       const id = jobId('timeout-rule');
-      scheduler.schedule({ id, timeout, startedAt: STARTED_AT } as unknown as Job);
+      const job = createJob(id, 'timeout-rule', { data: {} }, STARTED_AT);
+      (job as { timeout: number | null }).timeout = timeout;
+      job.startedAt = STARTED_AT;
+      scheduler.schedule(job);
       return (scheduler as unknown as SchedulerView).active.get(id)?.deadline ?? null;
     } finally {
       scheduler.stop();
+      manager.shutdown();
     }
   }
 
