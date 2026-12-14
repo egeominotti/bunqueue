@@ -50,25 +50,40 @@ await llm.add('summarize', { prompt: longDoc }, { weight: 65_000 });
 
 See [AI, LLM & GPU Queues](/guide/ai-gpu-queues/) for combining TPM `weight` with GPU capability `tags` and overflow tiers.
 
-## Global and worker concurrency
+## Global, temporary, and pooled concurrency
 
-Cap total active slots across all workers on the broker with `setGlobalConcurrencyAsync()`, and bound per-process parallelism with `WorkerOptions.concurrency`:
+Cap total active slots across all workers on the broker with `setGlobalConcurrencyAsync()` (with optional auto-expiring `ConcurrencyOptions.ttlSeconds`), bound per-process parallelism with `WorkerOptions.concurrency`, or share a single slot budget across multiple queues in one process with `ConcurrencyPool`:
 
 ```typescript
-import { Worker } from 'bunqueue/client';
+import { ConcurrencyPool, Worker } from 'bunqueue/client';
 
 // Queue-wide active slot cap across all workers
 await queue.setGlobalConcurrencyAsync(5);
+await queue.setGlobalConcurrencyAsync(2, { ttlSeconds: 120 }); // temporary cap, expires in 120s
+await queue.setGlobalConcurrencyAsync(5); // omitting ttlSeconds restores a permanent cap
 await queue.removeGlobalConcurrencyAsync();
 
-// Per-worker parallelism + optional local rolling window
-const worker = new Worker('emails', processor, {
-  concurrency: 5, // max 5 active jobs in this process
+// Per-group temporary cap (expires broker-side and wakes parked pulls)
+await queue.setGroupConcurrency('tenant-a', 1, { ttlSeconds: 60 });
+
+// Shared process-wide concurrency ceiling across multiple workers/queues
+const sharedPool = new ConcurrencyPool({ max: 8 });
+const emailWorker = new Worker('emails', emailProcessor, {
+  concurrency: 8,
+  concurrencyPool: sharedPool,
   limiter: { max: 100, duration: 60_000 }, // 100 starts/min for THIS worker
 });
+const pdfWorker = new Worker('pdfs', pdfProcessor, {
+  concurrency: 4,
+  concurrencyPool: sharedPool,
+});
+
+sharedPool.max = 12; // resize dynamically; wakes queued FIFO waiters immediately
 ```
 
-Already-active jobs count immediately toward a newly lowered cap without aborting running work. `WorkerOptions.limiter` is per-worker (adding `groupKey: 'tenantId'` switches it to local per-group concurrency); use [Job Groups](/guide/queue/groups/) for broker-enforced per-tenant fairness across workers.
+- **Temporary concurrency caps (`{ ttlSeconds }`):** both `setGlobalConcurrencyAsync()` / `setGlobalConcurrency()` and `setGroupConcurrency()` accept `{ ttlSeconds }` (positive finite seconds). When the TTL elapses, the broker clears the override and wakes parked long-poll workers automatically across SQLite and PostgreSQL HA. Re-calling without `ttlSeconds` makes the cap permanent.
+- **Cross-worker `ConcurrencyPool`:** `new ConcurrencyPool({ max })` enforces pre-pull FIFO slot leasing across any mix of `Worker`, `SandboxedWorker`, and `Bunqueue` instances so idle workers do not over-pull jobs that cannot execute immediately. Inspect live usage with `sharedPool.active` and `sharedPool.waiting`.
+- **Per-worker limits:** already-active jobs count immediately toward a newly lowered cap without aborting running work. `WorkerOptions.limiter` is per-worker (adding `groupKey: 'tenantId'` switches it to local per-group concurrency); use [Job Groups](/guide/queue/groups/) for broker-enforced per-tenant fairness across workers.
 
 ## Dynamic backoff on 429s
 
@@ -110,9 +125,10 @@ const saturated = await queue.isMaxed(); // true when all global concurrency slo
 | Control | Scope | API / Option |
 | --- | --- | --- |
 | Queue rate limit (RPM or TPM) | Queue (all workers) | `queue.setGlobalRateLimitAsync(max, duration?)` + job `weight` |
-| Queue concurrency | Queue (all workers) | `queue.setGlobalConcurrencyAsync(n)` |
+| Queue concurrency (permanent or TTL) | Queue (all workers) | `queue.setGlobalConcurrencyAsync(n, { ttlSeconds? })` |
 | Temporary queue throttle | Queue (all workers) | `await queue.rateLimit(ms)` |
-| Per-group weighted limits | One tenant (all workers) | [Job Groups](/guide/queue/groups/) (`group.limit`, `group.concurrency`, `weight`) |
+| Per-group weighted limits & TTL caps | One tenant (all workers) | [Job Groups](/guide/queue/groups/) (`group.limit`, `group.concurrency`, `setGroupConcurrency(..., { ttlSeconds? })`, `weight`) |
+| Shared multi-worker pool | Multiple workers (one process) | `new ConcurrencyPool({ max })` via `concurrencyPool` |
 | Worker concurrency & limiter | One worker process | `new Worker(..., { concurrency, limiter })`, `worker.rateLimit(ms)` |
 
 Adjust server-side caps without redeploying from the CLI (or via MCP `bunqueue_set_rate_limit` / `bunqueue_set_concurrency`):

@@ -30,8 +30,10 @@ Wire commands for mutating jobs, controlling queues, configuring rate/concurrenc
 | `IsPaused` | `queue` | `{ "ok": true, "paused": bool }` | Check pause state of `queue` |
 | `Drain` | `queue` | `{ "ok": true, "count": N }` | Remove all `waiting`, `prioritized`, and `delayed` jobs |
 | `Clean` | `queue`, `grace`, `state?`, `limit?` | `{ "ok": true, "count": N, "ids": [...] }` | Remove jobs older than `grace` ms (`state`: queued states, `completed`, or `failed`; `limit` default `1000`) |
-| `Obliterate` | `queue` | `{ "ok": true }` | Permanently delete all jobs and metadata for `queue` |
+| `Obliterate` | `queue`, `force?`, `count?` | `{ "ok": true }` | Permanently delete all jobs and metadata for `queue` (`force: false` rejects while active jobs exist; `count` is a non-negative finite bound) |
 | `ListQueues` | none | `{ "ok": true, "queues": [...] }` | List all known queue names |
+
+`Queue.getVersion()` uses the existing [`Hello`](/api/tcp/#connection-handshake--auth) handshake (`{ "server", "version" }`) in TCP mode rather than a separate command.
 
 ```jsonc
 { "cmd": "WaitJob", "id": "019ce9d7-...", "timeout": 30000 }
@@ -47,7 +49,7 @@ Wire commands for mutating jobs, controlling queues, configuring rate/concurrenc
 | --- | --- | --- | --- |
 | `RateLimit` | `queue`, `limit`, `duration?`, `ttl?` | `{ "ok": true }` | Cap throughput to `limit` per `duration` ms (default `1000`), optional `ttl` auto-expiry |
 | `RateLimitClear` | `queue` | `{ "ok": true }` | Remove queue rate limit |
-| `SetConcurrency` | `queue`, `limit` | `{ "ok": true }` | Cap concurrent active jobs on `queue` (already-active jobs count) |
+| `SetConcurrency` | `queue`, `limit`, `ttlSeconds?` | `{ "ok": true }` | Cap concurrent active jobs on `queue` (already-active jobs count); optional positive finite `ttlSeconds` auto-expires the cap |
 | `ClearConcurrency` | `queue` | `{ "ok": true }` | Remove queue concurrency cap |
 | `GetQueueLimits` | `queue`, `maxJobs?` | `{ "ok": true, "data": { "limits": { ... } } }` | Live rate limit, TTL (`-2` when unset), concurrency cap, and `maxed` flag |
 
@@ -58,7 +60,7 @@ Wire commands for mutating jobs, controlling queues, configuring rate/concurrenc
 
 ## Job Groups
 
-Group depth counts `waiting`, `prioritized`, and `delayed` jobs (excluding `active`). Group IDs must be non-empty strings up to 256 characters; `max`, `duration`, and `concurrency` must be positive safe integers.
+28 commands for per-group inspection, limits, pause/resume, discovery, status, metadata, deletion, and repair. Group depth counts `waiting`, `prioritized`, and `delayed` jobs (excluding `active`). Group IDs must be non-empty strings up to 256 characters; `max`, `duration`, and `concurrency` must be positive safe integers; `start`/`end` are inclusive Redis-style bounds (default `0, -1`); and computed `GroupStatus` follows strict precedence `paused > limited > maxed > waiting`.
 
 | Command | Request Fields | Response | Notes |
 | --- | --- | --- | --- |
@@ -69,13 +71,38 @@ Group depth counts `waiting`, `prioritized`, and `delayed` jobs (excluding `acti
 | `GetGroupRateLimit` | `queue`, `groupId` | `{ "ok": true, "data": { "limit": { "max", "duration" } \| null } }` | Read stored group rate override |
 | `RemoveGroupRateLimit` | `queue`, `groupId` | `{ "ok": true, "data": { "removed": 0 \| 1 } }` | Delete group rate override |
 | `GetGroupRateLimitTtl` | `queue`, `groupId`, `maxJobs?` | `{ "ok": true, "data": { "ttl": N } }` | Remaining ms in group's rate window |
-| `SetGroupConcurrency` | `queue`, `groupId`, `concurrency` | `{ "ok": true }` | Store per-group concurrency override (applies when `PULL`/`PULLB` sets `group.concurrency`) |
+| `SetGroupConcurrency` | `queue`, `groupId`, `concurrency`, `ttlSeconds?` | `{ "ok": true }` | Store per-group concurrency override with optional positive finite `ttlSeconds` auto-expiry (applies when `PULL`/`PULLB` sets `group.concurrency`) |
 | `GetGroupConcurrency` | `queue`, `groupId` | `{ "ok": true, "data": { "concurrency": N \| null } }` | Read stored group concurrency override |
 | `RemoveGroupConcurrency` | `queue`, `groupId` | `{ "ok": true, "data": { "removed": 0 \| 1 } }` | Delete group concurrency override |
-| `PauseGroup` | `queue`, `groupId` | `{ "ok": true, "data": { "changed": true } }` | Block new claims from this group |
-| `ResumeGroup` | `queue`, `groupId` | `{ "ok": true, "data": { "changed": true } }` | Allow claims from this group again |
+| `PauseGroup` | `queue`, `groupId` | `{ "ok": true, "data": { "changed": true } }` | Block new claims from this group (emits `groups:paused` when `changed` is `true`) |
+| `ResumeGroup` | `queue`, `groupId` | `{ "ok": true, "data": { "changed": true } }` | Allow claims from this group again (emits `groups:resumed` when `changed` is `true`) |
 | `IsGroupPaused` | `queue`, `groupId` | `{ "ok": true, "data": { "paused": false } }` | Check whether group is paused |
 | `RateLimitGroup` | `queue`, `groupId`, `duration` | `{ "ok": true }` | Install immediate manual cooldown deadline (works without worker group defaults) |
+| `GetGroups` | `queue`, `start?`, `end?` | `{ "ok": true, "data": { "groups": [{ "id", "status" }] } }` | List groups with computed `GroupStatus` |
+| `GetGroupsByStatus` | `queue`, `status`, `start?`, `end?` | `{ "ok": true, "data": { "groups": [{ "id", "count" }] } }` | List groups matching `status` (`"waiting" \| "limited" \| "maxed" \| "paused"`) with pending counts |
+| `GetGroupsCount` | `queue` | `{ "ok": true, "data": { "count": N } }` | Total distinct groups in `queue` |
+| `GetGroupsCountByStatus` | `queue` | `{ "ok": true, "data": { "counts": { "limited", "maxed", "paused", "waiting" } } }` | Group count breakdown across all four statuses |
+| `GetGroupStatus` | `queue`, `groupId` | `{ "ok": true, "data": { "status": GroupStatus \| null } }` | Computed status for one group (`null` when absent) |
+| `GetGroupJobs` | `queue`, `groupId`, `start?`, `end?` | `{ "ok": true, "jobs": [...] }` | **Top-level `jobs`** (not wrapped in `data`); inclusive range slice of pending jobs in `groupId` |
+| `GetCountsPerPriorityForGroup` | `queue`, `groupId`, `priorities?` | `{ "ok": true, "data": { "counts": { ... } } }` | Pending job counts by priority for `groupId` (optional safe-integer `priorities[]` filter) |
+| `DeleteGroup` | `queue`, `groupId` | `{ "ok": true }` | Remove pending jobs and stored overrides/metadata for one group |
+| `DeleteGroups` | `queue` | `{ "ok": true }` | Remove pending jobs and stored overrides/metadata for all groups in `queue` |
+| `GetGroupMeta` | `queue`, `groupId` | `{ "ok": true, "data": { "meta": { "concurrency"?, "limit"? } } }` | Read stored per-group concurrency and rate-limit metadata |
+| `RemoveGroupMeta` | `queue`, `groupId` | `{ "ok": true, "data": { "removed": 0 \| 1 } }` | Clear stored concurrency and rate-limit metadata for one group |
+| `RemoveOrphanedJobs` | `queue`, `count?`, `limit?` | `{ "ok": true, "data": { "removed": N } }` | Prune orphaned group jobs (`count` and `limit` optional non-negative finite numbers) |
+| `RepairMaxedGroup` | `queue`, `groupId`, `concurrency?` | `{ "ok": true }` | Reconcile a maxed group's active capacity state (optional positive safe-integer `concurrency`) |
+| `RepairStalledKey` | `queue` | `{ "ok": true }` | Reconcile stale group scheduling/stalled state for `queue` |
+
+```jsonc
+{ "cmd": "SetGroupConcurrency", "queue": "emails", "groupId": "tenant-42", "concurrency": 2, "ttlSeconds": 60 }
+// -> { "ok": true }
+
+{ "cmd": "GetGroups", "queue": "emails", "start": 0, "end": 49 }
+// -> { "ok": true, "data": { "groups": [{ "id": "tenant-42", "status": "waiting" }] } }
+
+{ "cmd": "GetGroupJobs", "queue": "emails", "groupId": "tenant-42", "start": 0, "end": 9 }
+// -> { "ok": true, "jobs": [{ "id": "019ce9d7-...", "queue": "emails", "groupId": "tenant-42", "state": "waiting" }] }
+```
 
 ## Deduplication Introspection
 

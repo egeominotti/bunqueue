@@ -10,10 +10,30 @@ head:
 
 import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
-Quick-reference map of public TypeScript interfaces exported from `bunqueue/client`, `bunqueue/workflow`, and `bunqueue`. For full generated signatures, methods, and overloads across versions, see the [TypeDoc API Reference](/reference/).
+Quick-reference map of public TypeScript classes, enums, and interfaces exported from `bunqueue/client`, `bunqueue-client`, `bunqueue/workflow`, and `bunqueue`. For full generated signatures, methods, and overloads across versions, see the [TypeDoc API Reference](/reference/).
 
 ```typescript
-import type { QueueOptions, WorkerOptions, Job, JobOptions, BackoffOptions, DlqConfig, FlowJob } from 'bunqueue/client';
+import {
+  ConcurrencyPool,
+  GroupMaxSizeExceededError,
+  GroupStatus,
+  SpanKind,
+  type ConcurrencyOptions,
+  type ConcurrencyPoolOptions,
+  type GroupMetaOptions,
+  type JobJsonSandbox,
+  type JobTtlMap,
+  type SandboxedJob,
+  type Telemetry,
+  type TelemetryJobOptions,
+  type QueueOptions,
+  type WorkerOptions,
+  type Job,
+  type JobOptions,
+  type BackoffOptions,
+  type DlqConfig,
+  type FlowJob,
+} from 'bunqueue/client';
 import type { EngineOptions, WorkflowEventType, WorkflowPostgresOptions } from 'bunqueue/workflow';
 import { defineConfig, type BunqueueConfig } from 'bunqueue';
 ```
@@ -24,15 +44,48 @@ import { defineConfig, type BunqueueConfig } from 'bunqueue';
 
 | Type Family | Entry Point | Key Members & Defaults | Guide & Full Reference |
 | --- | --- | --- | --- |
-| `QueueOptions` & `ConnectionOptions` | `bunqueue/client` | `defaultJobOptions`, `connection` (`host`, `port: 6789`, `socketPath`, `tls`, `token`, `poolSize: 4`, `pipelining: true`, `maxInFlight: 100`), `embedded`, `dataPath`, `autoBatch` (`50` / `5ms`), `prefixKey` | [Queue Guide](/guide/queue/), [TypeDoc](/reference/) |
-| `WorkerOptions` & `StallConfig` | `bunqueue/client` | `name` (display name for `processedBy`), `concurrency: 1`, `autorun: true`, `batchSize: 10`, `pollTimeout: 5000`, `useLocks: true`, `lockDuration: 30000`, `heartbeatInterval: 10000`, `limiter`, `group`, `batch`, `removeOnComplete`/`Fail` | [Worker Guide](/guide/worker/), [TypeDoc](/reference/) |
-| `Job<T>` & `ManualJob<T>` | `bunqueue/client` | `id`, `name`, `data`, `processedBy?`, `attemptsMade`, `progress`, `returnvalue?`, `failedReason?`, `getState()`, `updateProgress()`, `stream()`, `log()`, `extendLock()`, `getChildrenValues()`, `waitUntilFinished()` | [Worker Guide](/guide/worker/), [TypeDoc](/reference/) |
-| `JobOptions` & `BackoffOptions` | `bunqueue/client` | `priority: 0`, `delay: 0`, `attempts: 3`, `backoff: 1000` (`fixed` / `exponential`, `maxDelay`), `timeout`, `jobId`, `lifo`, `durable`, `weight`, `tags`, `deduplication`, `debounce`, `repeat`, `group`, `parent`, flow failure flags | [Queue Guide](/guide/queue/), [Deduplication](/guide/queue/deduplication/#custom-id-limits) |
-| `DlqConfig`, `DlqEntry<T>` & `FailureReason` | `bunqueue/client` | `autoRetry: false`, `autoRetryInterval: 3600000`, `maxAutoRetries: 3`, `maxAge: 604800000`, `maxEntries: 10000`; `DlqFilter`, `DlqStats`, and 7 `FailureReason` values | [DLQ Guide](/guide/dlq/), [TypeDoc](/reference/) |
-| `FlowJob<T>` & `JobNode<T>` | `bunqueue/client` | Recursive `{ name, queueName, data?, opts?, children? }` committed atomically via `PUSHF`; `FlowOpts`, `GetFlowOpts` | [Flow Guide](/guide/flow/), [TypeDoc](/reference/) |
-| `QueueEvents<R, P>` | `bunqueue/client` | 15 typed events (`waiting`, `active`, `completed`, `failed`, `progress`, `stalled`, `removed`, `delayed`, `duplicated`, `retried`, `waiting-children`, `drained`, `paused`, `resumed`, `error`) | [Monitoring](/guide/monitoring/), [TypeDoc](/reference/) |
+| `QueueOptions` & `ConnectionOptions` | `bunqueue/client`, `bunqueue-client` | `defaultJobOptions`, `connection` (`host`, `port: 6789`, `socketPath`, `tls`, `token`, `poolSize: 4`, `pipelining: true`, `maxInFlight: 100`), `embedded`, `dataPath`, `autoBatch` (`50` / `5ms`), `prefixKey`, `telemetry` | [Queue Guide](/guide/queue/), [TypeDoc](/reference/) |
+| `WorkerOptions` & `StallConfig` | `bunqueue/client`, `bunqueue-client` | `name` (display name for `processedBy`), `concurrency: 1`, `concurrencyPool`, `ttl` (`number \| JobTtlMap`), `telemetry`, `autorun: true`, `batchSize: 10`, `pollTimeout: 5000`, `useLocks: true`, `lockDuration: 30000`, `heartbeatInterval: 10000`, `limiter`, `group`, `batch` (`size`, `minSize?`, `timeout?`, `groupAffinity?`), `removeOnComplete`/`Fail` | [Worker Guide](/guide/worker/), [TypeDoc](/reference/) |
+| `Job<T>` & `ManualJob<T>` | `bunqueue/client`, `bunqueue-client` | `id`, `name`, `data`, `gid?`, `processedBy?`, `attemptsMade`, `progress`, `returnvalue?`, `failedReason?`, `Job.fromJob()`, `getState()`, `updateProgress()`, `stream()`, `log()`, `extendLock()`, `asJSONSandbox()`, `setBatch()`/`getBatch()`, `getChildrenValues()`, `waitUntilFinished()` | [Worker Guide](/guide/worker/), [TypeDoc](/reference/) |
+| `JobOptions` & `BackoffOptions` | `bunqueue/client`, `bunqueue-client` | `priority: 0`, `delay: 0`, `attempts: 3`, `backoff: 1000` (`fixed` / `exponential`, `maxDelay`), `timeout`, `jobId`, `lifo`, `durable`, `weight`, `tags`, `deduplication`, `debounce`, `repeat`, `group`, `parent`, `telemetry` (`TelemetryJobOptions`), flow failure flags | [Queue Guide](/guide/queue/), [Deduplication](/guide/queue/deduplication/#custom-id-limits) |
+| `DlqConfig`, `DlqEntry<T>` & `FailureReason` | `bunqueue/client`, `bunqueue-client` | `autoRetry: false`, `autoRetryInterval: 3600000`, `maxAutoRetries: 3`, `maxAge: 604800000`, `maxEntries: 10000`; `DlqFilter`, `DlqStats`, and 7 `FailureReason` values | [DLQ Guide](/guide/dlq/), [TypeDoc](/reference/) |
+| `FlowJob<T>` & `JobNode<T>` | `bunqueue/client`, `bunqueue-client` | Recursive `{ name, queueName, data?, opts?, children? }` committed atomically via `PUSHF`; `FlowProducerOptions` (supports `telemetry`), `FlowOpts`, `GetFlowOpts` | [Flow Guide](/guide/flow/), [TypeDoc](/reference/) |
+| `QueueEvents<R, P>` | `bunqueue/client`, `bunqueue-client` | 21 typed events (`waiting`, `added`, `active`, `completed`, `failed`, `progress`, `stalled`, `removed`, `delayed`, `duplicated`, `deduplicated`, `retried`, `retries-exhausted`, `waiting-children`, `drained`, `cleaned`, `paused`, `resumed`, `groups:paused`, `groups:resumed`, `error`) | [Monitoring](/guide/monitoring/), [TypeDoc](/reference/) |
 | `Workflow` & `EngineOptions` | `bunqueue/workflow` | `embedded`, `dataPath`, `postgres` (`WorkflowPostgresOptions`), `connection`, `queueName: '__wf:steps'`, `concurrency: 5`, `autoStart`, `retention`, `onEvent` (16 `WorkflowEventType` events) | [Workflow Durability & Engine Reference](/guide/workflow/durability/#engine-reference) |
 | `BunqueueConfig` | `bunqueue` | `defineConfig({ server, auth, storage, telemetry, cors, cloud, backup, timeouts, logging })` for `bunqueue.config.ts` | [Configuration](/guide/configuration/), [TypeDoc](/reference/) |
+
+## Groups, Concurrency & Sandbox Types
+
+All symbols below are exported from both `bunqueue/client` and `bunqueue-client`.
+
+| Symbol | Kind | Shape & Semantics |
+| --- | --- | --- |
+| `GroupStatus` | `const` + type | `'waiting' \| 'limited' \| 'maxed' \| 'paused'` (`GroupStatus.Waiting`, `.Limited`, `.Maxed`, `.Paused`; strict precedence `paused > limited > maxed > waiting`) |
+| `GroupMaxSizeExceededError` | `class` | Extends `BunqueueError`; thrown when a grouped push exceeds `group.maxSize` |
+| `ConcurrencyOptions` | `interface` | `{ ttlSeconds?: number }` accepted by `setGlobalConcurrency`, `setGlobalConcurrencyAsync`, and `setGroupConcurrency` |
+| `GroupMetaOptions` | `interface` | `{ concurrency?: number; limit?: { max: number; duration: number } }` returned by `Queue.getGroupMeta()` |
+| `GroupsPausedEvent` / `GroupsResumedEvent` | `interface` | `{ groupId: string }` payloads for `QueueEvents` `'groups:paused'` and `'groups:resumed'` |
+| `ConcurrencyPool` & `ConcurrencyPoolOptions` | `class` + `interface` | `new ConcurrencyPool({ max })` shared FIFO pre-pull slot limiter (`max` getter/setter, `active`, `waiting`, `tryAcquire()`, `acquire(signal?)`) passed via `concurrencyPool` on `Worker`, `SandboxedWorker`, and `Bunqueue` |
+| `JobTtlMap` | `type` | `Record<string, number>` mapping job names to positive finite worker-side execution TTLs in ms (`WorkerOptions.ttl`, `SandboxedWorkerOptions.ttl`) |
+| `JobJsonSandbox<T, R, N>` | `interface` | Extends `JobJson<T, R, N>` with `queueName`, `prefix`, `token?`, `attemptsStarted`, `stalledCounter`, `priority`, `parent?`, `processedBy?`, `deduplicationId?`, `repeatJobKey?` (returned by `job.asJSONSandbox()`) |
+| `SandboxedJob<T, R, N>` | `interface` | Job handle delivered to `SandboxedWorker` processors (`id`, `name`, `data`, `gid?`, `returnvalue?`, `processedBy?`, `updateProgress()`, `stream()`, `log()`, `extendLock()`, `asJSONSandbox()`, state/transition helpers) |
+
+## Pluggable Telemetry Types (OpenTelemetry-Compatible)
+
+Structural, zero-dependency interfaces exported from `bunqueue/client` and `bunqueue-client` for OpenTelemetry (`@opentelemetry/api`) adapters. Pass `Telemetry` on `QueueOptions`, `WorkerOptions`, `SandboxedWorkerOptions`, `FlowProducerOptions`, or `BunqueueOptions`.
+
+| Symbol | Kind | Shape & Semantics |
+| --- | --- | --- |
+| `SpanKind` | `const` + type | `INTERNAL: 0`, `SERVER: 1`, `CLIENT: 2`, `PRODUCER: 3`, `CONSUMER: 4` |
+| `Telemetry<Context>` | `interface` | `{ readonly tracer: Tracer<Context>; readonly contextManager: ContextManager<Context>; readonly meter?: Meter }` |
+| `Tracer<Context>` | `interface` | `{ startSpan(name: string, options?: SpanOptions, context?: Context): Span<Context> }` |
+| `Span<Context>` | `interface` | `setSpanOnContext(context)`, `setAttribute(key, value)`, `setAttributes(attrs)`, `addEvent(name, attrs?)`, `recordException(exception, time?)`, `end()` |
+| `SpanOptions` | `interface` | `{ kind?: SpanKind; attributes?: Attributes; startTime?: TimeInput; root?: boolean }` |
+| `ContextManager<Context>` | `interface` | `with(context, fn)`, `active()`, `getMetadataFromContext?(context)`, `getMetadata?(context)`, `fromMetadata(activeContext, metadata)` |
+| `Meter`, `Counter`, `Histogram` | `interface` | `Meter.createCounter(name, options?) -> Counter.add(value, attributes?)`; `Meter.createHistogram(name, options?) -> Histogram.record(value, attributes?)` |
+| `Attributes` & `AttributeValue` | `type` | `Record<string, AttributeValue \| undefined>` where `AttributeValue` is `string \| number \| boolean` or typed arrays of those primitives |
+| `Exception` & `TimeInput` | `type` | `Exception = Error \| { code?, message?, name?, stack? } \| string`; `TimeInput = number \| [number, number] \| Date` |
+| `TelemetryJobOptions` | `interface` | `{ metadata?: string; omitContext?: boolean }` on `JobOptions.telemetry` for W3C trace propagation across persistence and workers |
 
 ## Typed End-to-End Example
 

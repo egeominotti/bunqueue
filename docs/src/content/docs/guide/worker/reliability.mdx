@@ -109,8 +109,11 @@ const activeConfig = await queue.getStallConfigAsync();
 | `heartbeatInterval` | Worker | Lease renewal and stall-timer refresh cadence (`0` disables where supported) |
 | `lockDuration` / `lockTtlMs` | Job lease | Ownership token expires if not renewed; broker requeues the job |
 | `stallInterval` / `stallTimeout` | Queue / Job | Silent job becomes a stall candidate and is retried or sent to DLQ |
-| `timeout` (`JobOptions`) | Job execution | Broker fails active attempt at the exact deadline with reason `timeout` |
+| `timeout` (`JobOptions`) | Job execution (broker) | Broker fails active attempt at the exact deadline with reason `timeout`; worker aborts `signal` and abandons its outcome |
+| `ttl` (`WorkerOptions` / `SandboxedWorkerOptions`) | Job execution (worker) | Scalar ms or per-job-name `JobTtlMap` (armed when shorter than `job.timeout`); aborts `signal` cooperatively, unsubscribes Observables after draining checkpoints, and sends broker `FAIL` so retries resume from `job.returnvalue` |
 | `commandTimeout` | TCP command | Unanswered command rejects; `maxCommandTimeouts` consecutive timeouts reconnect |
 | `pingInterval` | TCP connection | Periodic connection health probe; unrelated to job runtime |
+
+Use broker-enforced `JobOptions.timeout` as the hard SLA bound owned by the broker, and worker-side `WorkerOptions.ttl` when you need per-job-name deadlines that let cooperative processors flush state or Observable checkpoints cleanly before retrying (on `SandboxedWorker`, `ttl` posts a cooperative `'abort'` IPC frame first and enforces a bounded grace window before hard termination).
 
 **Next:** [CPU-Intensive Workers](/guide/cpu-intensive-workers/) · [Errors & Events](/guide/worker/errors/) · [Dead Letter Queue](/guide/dlq/)

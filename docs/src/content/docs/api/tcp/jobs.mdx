@@ -18,11 +18,11 @@ Wire commands for pushing, pulling, settling, streaming, logging, locking, trans
 
 | Command | Key Fields | Response | Notes |
 | --- | --- | --- | --- |
-| [`PUSH`](#push) | `queue`, `name`, `data?`, `priority?`, `delay?`, `weight?`, `tags?`, `maxAttempts?`, `backoff?`, `groupId?`, `durable?` | `{ "ok": true, "id": "..." }` | Single job admission (UUID v7 or custom `jobId`) |
-| [`PUSHB`](#pushb) | `queue`, `jobs[]` | `{ "ok": true, "ids": [...] }` | Batch admission; intra-batch `dependsOn` via `customId` |
-| [`PUSHF`](#pushf) | `jobs[]` (`id`, `queue`, `input`) | `{ "ok": true, "data": { "jobs": [...] } }` | Atomic multi-queue flow graph commit |
+| [`PUSH`](#push) | `queue`, `name`, `data?`, `priority?`, `delay?`, `weight?`, `tags?`, `maxAttempts?`, `backoff?`, `groupId?`, `durable?`, `telemetry?` | `{ "ok": true, "id": "..." }` | Single job admission (UUID v7 or custom `jobId`) |
+| [`PUSHB`](#pushb) | `queue`, `jobs[]` | `{ "ok": true, "ids": [...] }` | Batch admission; intra-batch `dependsOn` via `customId`; entries accept `telemetry?` |
+| [`PUSHF`](#pushf) | `jobs[]` (`id`, `queue`, `input`) | `{ "ok": true, "data": { "jobs": [...] } }` | Atomic multi-queue flow graph commit; each `input` accepts `telemetry?` |
 | [`PULL`](#pull) | `queue`, `timeout?`, `owner?`, `workerName?`, `lockTtl?`, `detach?`, `group?`, `tags?`, `minWaitMs?`, `minWaiting?` | `{ "ok": true, "job": ..., "token"? }` | Claim next job; `token` returned when `owner` is set |
-| [`PULLB`](#pullb) | `queue`, `count`, `timeout?`, `owner?`, `workerName?`, `lockTtl?`, `group?`, `tags?`, `minWaitMs?`, `minWaiting?` | `{ "ok": true, "jobs": [...], "tokens"? }` | Batch claim (`count`: 1-1000) |
+| [`PULLB`](#pullb) | `queue`, `count`, `timeout?`, `owner?`, `workerName?`, `lockTtl?`, `group?`, `tags?`, `minWaitMs?`, `minWaiting?` | `{ "ok": true, "jobs": [...], "tokens"? }` | Batch claim (`count`: 1-1000); supports `group.batch` (`{ minSize, timeoutMs }`) |
 | [`ACK`](#ack) | `id`, `result?`, `token?`, `removeOnComplete?` | `{ "ok": true }` | Complete active job (no-op `already-finalized` on stale lease) |
 | [`ACKB`](#ackb) | `ids[]`, `results?[]`, `tokens?[]`, `removeOnCompletes?[]` | `{ "ok": true }` | All tokens validated before mutation |
 | [`FAIL`](#fail) | `id`, `error?`, `stack?`, `unrecoverable?`, `token?`, `removeOnFail?` | `{ "ok": true }` | Retry with backoff or move terminally to DLQ |
@@ -45,6 +45,7 @@ Add a single job to a queue. Numeric fields must be finite (numeric strings coer
 | `weight` | `number` | `1`. Positive safe integer charged against weighted queue/group TPM rate limits |
 | `groupId`, `groupMaxSize` | `string`, `number` | Job group ID and positive safe-integer pending-depth cap |
 | `lifo`, `removeOnComplete`, `removeOnFail`, `durable` | `boolean` | Default `false`; `durable` bypasses SQLite's 10ms write buffer (PostgreSQL is always transactional) |
+| `telemetry` | `object` | Optional `{ metadata?: string, omitContext?: boolean }` for W3C trace context propagation (`metadata` max `16,384` chars; `omitContext: true` skips context injection). Also accepted on `PUSHB` entries and `PUSHF` `input` |
 | `repeat` | `object` | `{ every?, pattern?, limit?, count?, startDate?, endDate?, tz?, immediately?, prevMillis?, offset?, jobId? }` |
 | Flow & advanced fields | various | `parentId`, `childrenIds`, `failParentOnFailure`, `removeDependencyOnFailure`, `ignoreDependencyOnFailure`, `continueParentOnFailure`, `stallTimeout`, `stackTraceLimit`, `keepLogs`, `sizeLimit`, `dedup` (`{ ttl?, extend?, replace? }`), `debounceId`, `debounceTtl`, `timestamp` (`+/-4.32e15`) |
 
@@ -100,6 +101,16 @@ Claim the next available job (`timeout`: `0..60000` ms default `0`; `owner`: ena
 
 Batch pull `count` (`1..1000`) jobs with the same optional fields as `PULL` (`tokens` returned only when `owner` is supplied; `minWaiting` evaluated once at batch entry).
 
+When `group.batch` (`{ "minSize": positiveSafeInteger, "timeoutMs": nonNegSafeInteger }`) is supplied without `group.affinity`, the broker performs non-blocking per-group batching up to top-level `count` (mapped from `WorkerOptions.batch.size`): groups with fewer than `minSize` ready jobs are skipped without head-of-line blocking other ready groups until they reach `minSize` or `timeoutMs` elapses since their oldest ready job.
+
+```jsonc
+{
+  "cmd": "PULLB", "queue": "inference", "count": 16, "timeout": 5000, "owner": "worker-1",
+  "group": { "concurrency": 2, "batch": { "minSize": 4, "timeoutMs": 500 } }
+}
+// -> { "ok": true, "jobs": [{ "id": "019ce9d7-...", "groupId": "tenant-a" }], "tokens": ["tok-1"] }
+```
+
 ### ACK
 
 Complete an active job with optional `result`, `token` (required if leased), and `removeOnComplete`. If a timeout or retired cron generation already finalized the lease, returns a no-op `{ "ok": true, "data": { "applied": false, "reason": "already-finalized" } }`.
@@ -143,10 +154,11 @@ Bounded incremental worker-to-client streaming (`64 KiB` max chunk, `1,024` chun
 // Terminal:    { "type": "streamEnd", "jobId": "019ce9d7-...", "state": "completed", "result": { "text": "Hello" } }
 ```
 
-## Logs, Locks & Transitions
+## Logs, Locks, Checkpoints & Transitions
 
 | Command | Key Fields | Response | Rules & Semantics |
 | --- | --- | --- | --- |
+| `UpdateResult` | `id`, `result`, `token?` | `{ "ok": true, "applied": bool }` | Top-level `applied`; lease-fenced incremental Observable checkpoint persistence for an `active` job (`applied: false` if inactive or lease token mismatches/expires). Cleared on completion; exempt from protocol rate limits as a settlement command (`SETTLEMENT_COMMANDS`) |
 | `AddLog` | `id`, `message`, `level?` | `{ "ok": true, "data": { "added": true } }` | Append log entry (`"info"` default, `"warn"`, `"error"`); errors if job unknown |
 | `GetLogs` | `id`, `start?`, `end?` | `{ "ok": true, "data": { "logs": [...], "count": N } }` | Inclusive slice indexes; max 100 entries/job (`count` = total stored before slicing) |
 | `ClearLogs` | `id`, `keepLogs?` | `{ "ok": true }` | Clear all logs or keep newest `keepLogs` (`<= 0` clears all; non-numeric fails) |
@@ -155,6 +167,11 @@ Bounded incremental worker-to-client streaming (`64 KiB` max chunk, `1,024` chun
 | `ChangeDelay` | `id`, `delay`, `token?` | `{ "ok": true }` | Recompute `runAt = now + delay` on queued or active (`token` required if leased) job; negative makes ready immediately |
 | `MoveToWait` | `id`, `token?` | `{ "ok": true }` | Release `active` (`token` if locked), promote `delayed`, retry `failed` from DLQ, or no-op if already waiting |
 | `PromoteJobs` | `queue`, `count?` | `{ "ok": true, "count": N }` | Promote up to `count` (or all) delayed jobs in `queue` to `waiting` |
+
+```jsonc
+{ "cmd": "UpdateResult", "id": "019ce9d7-...", "result": { "step": 2, "items": 50 }, "token": "tok-1" }
+// -> { "ok": true, "applied": true }
+```
 
 ## Flows
 

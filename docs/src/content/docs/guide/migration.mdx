@@ -49,30 +49,30 @@ bun remove bullmq ioredis && bun add bunqueue
 | **Job Schedulers** | `upsertJobScheduler(id, { pattern }, template)` | Same BullMQ v5 methods (`upsert`, `get`, `remove`) | Supports `{ pattern }` and `{ every }` ([Cron](/guide/cron/)) |
 | **DLQ** | Failed set only | `getDlqAsync`, `retryDlqAsync`, `setDlqConfigAsync` | Auto-retry, reason filters, retention ([DLQ](/guide/dlq/)) |
 | **Rate Limiting** | Worker `limiter` is queue-wide | Worker `limiter` is per-worker; `setGlobalRateLimitAsync()` is queue-wide | See [Rate Limiting](/guide/rate-limiting/) |
-| **Groups & Batches** | BullMQ Pro (paid) | `QueuePro`, `WorkerPro`, `batch`, `AbortSignal`, Observable results | Built-in under MIT (Pro telemetry & NestJS module excluded) |
+| **Groups, Batches & Telemetry** | BullMQ Pro (paid) | Native Job Groups (status, discovery, meta, repair, TTL concurrency, events), non-blocking per-group `batch` (`minSize` + `timeout`), `ConcurrencyPool`, Observable checkpointing, Worker `ttl`, pluggable OpenTelemetry `Telemetry` | Built-in under MIT (only an official NestJS wrapper module is excluded) |
 
 ## Five behavioral differences
 
 Check these five differences before cutting over:
 
-1. **Jittered backoff:** numeric shorthand (`backoff: 1000`) and object forms both work, with automatic jitter (`0.5x-1.5x` exponential, 1h default cap; `0.8x-1.2x` fixed).
+1. **Jittered backoff:** numeric shorthand (`backoff: 1000`) and object forms both work, with automatic jitter (`0.5x-1.5x` exponential, 1h default cap; `0.8x-1.2x` fixed; set `jitter: 0` for deterministic delays).
 2. **Repeatable jobs use `pattern`:** rename legacy `repeat.cron` to `repeat.pattern`. Standard 5-field, leading-seconds 6-field, and `@shortcut` expressions are supported.
-3. **Boolean cleanup flags:** only `removeOnComplete: true` and `removeOnFail: true` auto-delete at runtime; object rules (`{ age, count }`) compile for compatibility but act as `false`. Use booleans plus periodic `await queue.cleanAsync(graceMs, limit, 'completed')`.
+3. **Retention rules (`removeOnComplete` / `removeOnFail`):** accepts `boolean`, `number` (keep newest `N`, `0` = immediate delete), or `{ age?, count?, limit? }` (`age` in seconds, `limit` defaults to `1000`) on both jobs and workers. Use `await queue.cleanAsync(graceMs, limit, 'completed')` for ad-hoc bulk sweeps.
 4. **Sandboxed processors:** pass a file path or `file:` URL directly to `new Worker(name, './processor.ts')` or use `new SandboxedWorker(name, { processor, isolation: 'process' })` for full OS process isolation and hard RSS limits (see [CPU-Intensive Workers](/guide/cpu-intensive-workers/)).
-5. **Queue-wide rate limits:** `WorkerOptions.limiter` caps each worker independently (and `limiter.groupKey` caps per-group concurrency). Use `queue.setGlobalRateLimitAsync()` for a shared limit across all workers.
+5. **Queue-wide rate limits:** `WorkerOptions.limiter` caps each worker independently (and `limiter.groupKey` caps per-group concurrency). Use `queue.setGlobalRateLimitAsync()` for a shared limit across all workers, or `new ConcurrencyPool({ max })` to cap concurrency across multiple workers in one process.
 
 ```typescript
 await queue.add('digest', data, {
   backoff: { type: 'exponential', delay: 1000, maxDelay: 30_000 },
   repeat: { pattern: '0 * * * *' },
-  removeOnComplete: true,
+  removeOnComplete: { age: 3600, count: 1000 },
 });
 await queue.setGlobalRateLimitAsync(100, 60_000); // 100 jobs/min across all workers
 ```
 
 ## Migrating from BullMQ Pro
 
-`QueuePro`, `WorkerPro`, `QueueEventsPro`, and `JobPro` export directly from `bunqueue/client` and `bunqueue-client` under the MIT license, including **Job Groups** and **native processor batching**. Switch the package import and drop Redis. See [BullMQ Pro licensing vs MIT bunqueue](/guide/comparison/#bullmq-pro-licensing-vs-mit-bunqueue) for the full breakdown.
+All group, batch, pool, checkpointing, worker TTL, and OpenTelemetry capabilities ship natively on `Queue`, `Worker`, `Job`, `FlowProducer`, `QueueEvents`, and `SandboxedWorker` under the MIT license (only an official NestJS wrapper module is excluded). Legacy compatibility aliases (`QueuePro`, `WorkerPro`, `QueueEventsPro`, `JobPro`) also export directly from `bunqueue/client` and `bunqueue-client` so existing imports keep working while you drop Redis. See [BullMQ Pro licensing vs MIT bunqueue](/guide/comparison/#bullmq-pro-licensing-vs-mit-bunqueue) for the full breakdown.
 
 ## Storage instead of Redis
 

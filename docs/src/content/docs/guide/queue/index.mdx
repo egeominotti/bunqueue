@@ -94,6 +94,7 @@ const remoteQueue = new Queue<EmailJob>('emails', {
 | `defaultJobOptions` | `JobOptions` | `{}` | Defaults merged into every `add()` and `addBulk()` call |
 | `autoBatch` | `{ enabled?, maxSize?, maxDelayMs? }` | `{ enabled: true, maxSize: 50, maxDelayMs: 5 }` | Automatic TCP batching for concurrent `add()` calls ([Groups & Batching](/guide/queue/groups/)) |
 | `prefixKey` | `string` | `''` | Namespace prefix prepended to the broker queue key |
+| `telemetry` | `Telemetry` | - | Optional zero-dependency OpenTelemetry adapter for producer spans and trace context injection ([Monitoring](/guide/monitoring/#pluggable-opentelemetry)) |
 | `connection` | `ConnectionOptions` | `{ host: 'localhost', port: 6789, poolSize: 4 }` | TCP `host`, `port`, `tls`, `token`, `poolSize`, `pingInterval` (`30000`), `commandTimeout` (`30000`), `pipelining` (`true`) |
 
 ## Adding jobs
@@ -126,6 +127,7 @@ await job.updateData({ orderId: 'ord-123', amount: 109.99 });
 
 - **Durability (`durable: true`):** Default SQLite flushes every ~10 ms; `durable: true` commits synchronously before `add()` resolves and leaves no in-memory job on disk error. PostgreSQL is always transactional.
 - **`addBulk()` atomicity:** Memory/SQLite keep earlier accepted items if a later entry fails; PostgreSQL rolls back the entire batch. Use [FlowProducer](/guide/flow/) for atomic multi-job commits across every backend.
+- **`Job` helpers & serialization:** returned `Job` instances expose `job.gid` (normalized group ID), `job.asJSONSandbox()` (sandbox-ready `JobJsonSandbox` snapshot including `queueName`, `prefix`, `priority`, `gid`, and `processedBy`), and `Job.fromJob(queue, job)` to clone and re-bind a job (including its group options and batch members) to a `Queue`.
 
 ## Job options reference
 
@@ -140,13 +142,14 @@ await job.updateData({ orderId: 'ord-123', amount: 109.99 });
 | `timeout` | `number` | - | Exact processing deadline in ms from when the job becomes active |
 | `jobId` | `string` | - | Custom ID for live-generation dedup ([Custom ID limits](/guide/queue/deduplication/#custom-id-limits)) |
 | `deduplication` | `{ id, ttl?, extend?, replace? }` | - | TTL dedup, debouncing, and replacement ([Deduplication](/guide/queue/deduplication/)) |
-| `removeOnComplete` / `removeOnFail` | `boolean` | `false` | Delete job data immediately on completion or terminal failure |
+| `removeOnComplete` / `removeOnFail` | `boolean \| number \| KeepJobs` | `false` | Retention policy on completion or terminal failure (`true`/`0` = immediate delete, `N` = keep newest `N`, or `{ age?, count?, limit? }`) |
 | `stallTimeout` | `number` | - | Per-job stall timeout override in ms |
 | `repeat` | `RepeatOptions` | - | Repeat-after-completion schedule ([Cron & Schedulers](/guide/cron/)) |
 | `durable` | `boolean` | `false` | SQLite: bypass write buffer and commit synchronously |
 | `lifo` | `boolean` | `false` | Newest first within equal priority (priority still wins) |
 | `group` | `{ id, priority?, maxSize? }` | - | Fair [Job Group](/guide/queue/groups/) (`priority` 0-first ascending, `maxSize` pending cap) |
 | `parent` | `{ id, queue }` | - | Link atomically as child of an existing pending parent job |
+| `telemetry` | `{ metadata?, omitContext? }` | - | Override serialized trace context `metadata` or set `omitContext: true` to skip automatic context injection |
 | `stackTraceLimit` | `number` | `10` | Max stack trace lines stored per failure |
 | `timestamp` | `number` | `Date.now()` | Override job creation timestamp |
 | `failParentOnFailure` / `continueParentOnFailure` / `ignoreDependencyOnFailure` / `removeDependencyOnFailure` | `boolean` | `false` | Child failure policies for [FlowProducer](/guide/flow/#child-failure-policies) |

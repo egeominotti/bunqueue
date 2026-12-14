@@ -190,6 +190,33 @@ const mainWorker = new Worker('main', async (job) => {
 });
 ```
 
+## Tracing flows with OpenTelemetry
+
+Pass `telemetry` in `FlowProducerOptions` to propagate trace context automatically from `flow.add()` and `flow.addBulk()` to every parent and child node in the graph:
+
+```typescript
+const tracedFlow = new FlowProducer({ embedded: true, telemetry });
+
+// Opens a PRODUCER span and injects trace metadata onto cloned node options
+// without mutating the caller's flow tree
+await tracedFlow.add({
+  name: 'build-report',
+  queueName: 'reports',
+  data: { month: '2026-01' },
+  children: [
+    { name: 'fetch-sales', queueName: 'reports', data: { source: 'sales' } },
+    {
+      name: 'fetch-audit',
+      queueName: 'reports',
+      data: { source: 'audit' },
+      opts: { telemetry: { omitContext: true } }, // opt out on a specific node
+    },
+  ],
+});
+```
+
+Per-node and `queuesOptions[queueName].telemetry` settings override defaults (`omitContext: true` skips injection; explicit `metadata` is preserved). See [Pluggable OpenTelemetry](/guide/monitoring/#pluggable-opentelemetry) for adapter setup.
+
 ## Inspecting and managing flows
 
 Fetch an existing persisted tree from its root with `flow.getFlow()`:

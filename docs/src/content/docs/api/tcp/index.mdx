@@ -43,7 +43,7 @@ const socket = await Bun.connect({
 socket.write(frameCommand({ cmd: 'Ping', reqId: '1' }));
 ```
 
-- **Protocol negotiation (`Hello`):** Optional post-connect handshake negotiating protocol **v3** capabilities (`pipelining` and `separate-job-name`, which sends top-level `job.name` without touching `job.data`; legacy payloads without top-level `name` still unwrap string `data.name` at ingress).
+- **Protocol negotiation (`Hello`):** Optional post-connect handshake negotiating protocol **v3** capabilities (`pipelining` and `separate-job-name`, which sends top-level `job.name` without touching `job.data`; legacy payloads without top-level `name` still unwrap string `data.name` at ingress). The returned `{ server, version }` fields also back `Queue.getVersion()` in TCP mode.
 - **Authentication (`Auth`):** Required as the first command when `AUTH_TOKENS` is set (constant-time comparison). Commands sent before `Auth` return `{ "ok": false, "error": "Not authenticated" }`.
 
 ```jsonc
@@ -71,7 +71,7 @@ Clients can send multiple frames without waiting per reply. The server executes 
 
 Pipelined clients must inspect `frame.type` before correlating `reqId` because subscribed sockets receive unsolicited server push frames:
 
-- **Queue events (`SubscribeEvents` / `UnsubscribeEvents`):** Bind the socket to one queue (replaces any prior queue; `UnsubscribeEvents` detaches). Optional `eventTypes` (1-32 names, max 64 chars each; `null` = all) filters server-side. Emits `{ "type": "event", "event": { "eventType", "queue", "jobId", "timestamp", "data"? } }`.
+- **Queue events (`SubscribeEvents` / `UnsubscribeEvents`):** Bind the socket to one queue (replaces any prior queue; `UnsubscribeEvents` detaches). Optional `eventTypes` (1-32 names, max 64 chars each; `null` = all; includes `groups:paused` and `groups:resumed`) filters server-side. Emits `{ "type": "event", "event": { "eventType", "queue", "jobId", "timestamp", "groupId"?, "data"? } }`.
 - **Job streams (`SubscribeJobStream` / `UnsubscribeJobStream`):** Attach a live + replay per-job stream (max 64 subscriptions per socket). The server always writes the command ACK strictly **before** flushing unsolicited `{ "type": "stream", "jobId", "chunk" }` and terminal `{ "type": "streamEnd", "jobId", "state", "result"?, "error"?, "truncated"? }` frames. See [Streaming Commands](/api/tcp/jobs/#streaming-commands) and [Live Streaming](/guide/streaming/).
 
 ```jsonc
@@ -88,11 +88,13 @@ Pipelined clients must inspect `frame.type` before correlating `reqId` because s
 
 ## Command Groups
 
+127 wire commands grouped across three reference pages:
+
 | Reference Page | Families | Key Commands |
 | --- | --- | --- |
-| [Jobs & Flows](/api/tcp/jobs/) | Core, Streaming, Logs, Locks, Transitions, [Flows](/api/tcp/jobs/#flows) | `PUSH`, `PUSHB`, `PUSHF`, `PULL`, `PULLB`, `ACK`, `ACKB`, `FAIL`, `StreamChunk`, `AddLog`, `ExtendLock`, `MoveToWaitingChildren` |
-| [Control, DLQ & Cron](/api/tcp/control/) | Control, Limits, Job Groups (14), Dedup, Config, [DLQ](/api/tcp/control/#dlq), [Cron](/api/tcp/control/#cron) | `Cancel`, `WaitJob`, `Pause`/`Resume`, `Clean`, `RateLimit`, `SetConcurrency`, `Dlq`, `RetryDlq`, `Cron`, `CronList` |
-| [Queries, Monitoring & Workers](/api/tcp/monitoring/) | [Queries](/api/tcp/monitoring/#queries), Health, Metrics, Heartbeats, Dashboard, [Workers & Webhooks](/api/tcp/monitoring/#workers) | `GetJob`, `GetJobs`, `GetJobCounts`, `Stats`, `Metrics`, `JobHeartbeatB`, `DashboardOverview`, `RegisterWorker`, `AddWebhook` |
+| [Jobs & Flows](/api/tcp/jobs/) | Core, Streaming, Logs, Locks, Checkpoints, Transitions, [Flows](/api/tcp/jobs/#flows) | `PUSH`, `PUSHB`, `PUSHF`, `PULL`, `PULLB`, `ACK`, `ACKB`, `FAIL`, `UpdateResult`, `StreamChunk`, `AddLog`, `ExtendLock`, `MoveToWaitingChildren` |
+| [Control, DLQ & Cron](/api/tcp/control/) | Control, Limits, Job Groups (28), Dedup, Config, [DLQ](/api/tcp/control/#dlq), [Cron](/api/tcp/control/#cron) | `Cancel`, `WaitJob`, `Pause`/`Resume`, `Clean`, `Obliterate`, `RateLimit`, `SetConcurrency`, `GetGroups`, `DeleteGroup`, `Dlq`, `RetryDlq`, `Cron`, `CronList` |
+| [Queries, Monitoring & Workers](/api/tcp/monitoring/) | [Queries](/api/tcp/monitoring/#queries), Health, Metrics, Heartbeats, Dashboard, [Workers & Webhooks](/api/tcp/monitoring/#workers) | `GetJob`, `GetJobs`, `GetJobCounts`, `Hello`, `Stats`, `Metrics`, `JobHeartbeatB`, `DashboardOverview`, `RegisterWorker`, `AddWebhook` |
 
 :::tip[Related]
 - [HTTP API Reference](/api/http/) for REST, SSE, and WebSocket endpoints on port `6790`.

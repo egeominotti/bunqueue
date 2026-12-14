@@ -62,40 +62,51 @@ async function computeHeavy(items: WorkItem[]) {
 `SandboxedWorker` runs your processor module off the main event loop while keeping TCP polling, `PULLB`/`ACKB` batching, lease heartbeats, and broker registration (`bunqueue top` / Dashboard / Prometheus) on the parent thread. Choose between lightweight worker threads (`isolation: 'thread'`, default) or full OS child processes (`isolation: 'process'`) with `SIGTERM` to `SIGKILL` escalation and a hard OS RSS `maxMemory` watchdog.
 
 ```typescript
-import { SandboxedWorker } from 'bunqueue/client';
+import { ConcurrencyPool, SandboxedWorker } from 'bunqueue/client';
+
+const pool = new ConcurrencyPool({ max: 8 });
 
 const worker = new SandboxedWorker('cpu-intensive', {
   processor: './processor.ts', // string path or file: URL exporting default async (job, { signal }) => result
   isolation: 'process', // 'process' for full OS/FFI/RSS isolation, or 'thread' (default) for fast JS/TS threads
   concurrency: 4,
+  concurrencyPool: pool, // optional shared FIFO slot pool across workers
   maxMemory: 512, // hard OS RSS cap in 'process' mode (MB); 'smol' hint in 'thread' mode
-  timeout: 60_000, // kills stuck worker (0 = disabled)
+  timeout: 60_000, // hard kill timeout (0 = disabled)
+  ttl: { render: 15_000, encode: 45_000 }, // cooperative worker-side execution TTL (number | JobTtlMap)
+  group: { concurrency: 2 },
   connection: { host: '127.0.0.1', port: 6789 }, // omit for embedded Bun
 });
 
 await worker.start();
+worker.groupConcurrency = 4; // adjust group.concurrency live without restarting
 const stats = worker.getStats(); // { total, busy, idle, recycled, restarts }
 await worker.stop(); // graceful drain (pass true to force)
 ```
 
-The processor exports `default async (job, { signal })` (returning a value, `Promise`, or `Observable`) with full BullMQ `Job` properties (`queueName`, `attemptsMade`, `opts`, `token`, `priority`, `processedBy`, `parent`, `stacktrace`) and bidirectional IPC RPC methods (`updateProgress`, `log`, `stream` returning `JobStreamReceipt`, `updateData`, `extendLock`, `getState`/`is*`, `getChildrenValues`, `getDependencies`, `moveToDelayed`, `moveToWait`, `moveToWaitingChildren`, `moveToCompleted`, `moveToFailed`, `discard`, `retry`, `changeDelay`, `changePriority`, `promote`, `remove`, `clearLogs`, `toJSON`, `asJSON`). `UnrecoverableError`, `DelayedError`, `RateLimitError`, `WaitingError`, and `WaitingChildrenError` route across IPC identically to `Worker`.
+The processor exports `default async (job, { signal })` (returning a value, `Promise`, or `ObservableLike`) with full BullMQ `Job` properties (`queueName`, `attemptsMade`, `opts`, `token`, `priority`, `processedBy`, `parent`, `gid`, `stacktrace`, `returnvalue`) and bidirectional IPC RPC methods (`updateProgress`, `log`, `stream` returning `JobStreamReceipt`, `updateData`, `extendLock`, `getState`/`is*`, `getChildrenValues`, `getDependencies`, `moveToDelayed`, `moveToWait`, `moveToWaitingChildren`, `moveToCompleted`, `moveToFailed`, `discard`, `retry`, `changeDelay`, `changePriority`, `promote`, `remove`, `clearLogs`, `toJSON`, `asJSON`, `asJSONSandbox`). Observable processors persist each `next(value)` emission incrementally across IPC (`checkpointResult` RPC) so retries resume from `job.returnvalue`. `UnrecoverableError`, `DelayedError`, `RateLimitError`, `WaitingError`, and `WaitingChildrenError` route across IPC identically to `Worker`.
+
+When `ttl` expires (strictly shorter than the effective `timeout`), `SandboxedWorker` first posts a cooperative `{ type: 'abort' }` IPC frame so handlers and Observable processors can unsubscribe and drain checkpoints without killing healthy threads, then arms a bounded grace window (`Math.min(Math.max(killGraceMs, 250), 2_000)` ms) before hard termination for non-cooperative CPU loops.
 
 | Option | Default | Description |
 | --- | --- | --- |
 | `processor` | (required) | Path or `file:` URL to processor module exporting a default function |
 | `isolation` | `'thread'` | `'thread'` (worker threads) or `'process'` (isolated OS child processes with `SIGKILL` + RSS watchdog) |
 | `concurrency` | `1` | Parallel workers (`>= 1`, supports dynamic `worker.concurrency = n` scaling) |
+| `concurrencyPool` | `undefined` | Shared `ConcurrencyPool` for pre-pull FIFO slot coordination across `SandboxedWorker`, `Worker`, and `Bunqueue` instances |
 | `maxMemory` | `256` | Hard OS RSS watchdog limit in MB (`'process'` mode); V8/Bun `smol` hint (`'thread'` mode) |
 | `memoryCheckInterval` | `250` | OS RSS watchdog poll interval in ms for `'process'` mode (`<= 0` disables) |
-| `killGraceMs` | `250` | Grace window in ms between `SIGTERM` and `SIGKILL` on stop in `'process'` mode |
-| `timeout` | `30000` | Per-job kill timeout in ms (`<= 0` disables; also honors smaller per-job `job.timeout`) |
+| `killGraceMs` | `250` | Grace window in ms between `SIGTERM` and `SIGKILL` on stop in `'process'` mode (also bounds `ttl` cooperative grace) |
+| `timeout` | `30000` | Per-job hard kill timeout in ms (`<= 0` disables; also honors smaller per-job `job.timeout`) |
+| `ttl` | `undefined` | Worker-side execution TTL (`number \| JobTtlMap`) with cooperative `'abort'` IPC + bounded grace before hard kill |
+| `telemetry` | `undefined` | Optional pluggable OpenTelemetry `Telemetry` adapter (`bunqueue.worker.sandboxed: true` consumer spans and metrics) |
 | `heartbeatInterval` / `lockRenewTime` | `5000` (embedded) / `10000` (TCP) | Parent-thread lease renewal interval in ms |
 | `lockDuration` / `useLocks` / `skipLockRenewal` | broker `30000` / `true` / `false` | Lease TTL and lock-renewal controls matching `Worker` |
 | `autoRestart` / `maxRestarts` | `true` / `10` | Restart crashed workers (consecutive crash budget resets on healthy completions; timeouts do not exhaust it) |
 | `idleRecycleMs` / `idleTimeout` | `30000` / `0` | Recycle spare idle workers / stop pool after idle ms |
 | `autoStart` / `autoStartPollMs` | `false` / `5000` | Auto-restart idle-stopped pool when new jobs arrive |
-| `limiter` / `group` / `tags` / `minWaitMs` / `minWaiting` | `undefined` | Client rate limiter, FIFO group options, capability tag routing, and overflow predicates |
-| `removeOnComplete` / `removeOnFail` / `prefixKey` / `dataPath` / `embedded` | `undefined` | Retention policies, queue prefix, embedded SQLite path, and explicit transport override |
+| `limiter` / `group` / `tags` / `minWaitMs` / `minWaiting` | `undefined` | Client rate limiter, FIFO group options (live-scalable via `worker.groupConcurrency`), capability tag routing, and overflow predicates |
+| `removeOnComplete` / `removeOnFail` / `prefixKey` / `dataPath` / `embedded` | `undefined` | Retention policies (`boolean \| number \| KeepJobs`), queue prefix, embedded SQLite path, and explicit transport override |
 | `connection` / `manager` | embedded shared | TCP connection or custom embedded manager |
 
 Emits all 16 `Worker` events (`ready`, `active`, `completed`, `failed`, `progress`, `log`, `stalled`, `drained`, `paused`, `resumed`, `cancelled`, `closing`, `closed`, `error`, `lockRenewalFailed`, `locksRenewed`) with typed `on`/`once`/`off` overloads, and runs on Bun, Node.js, and Deno (unavailable in Cloudflare Workers).

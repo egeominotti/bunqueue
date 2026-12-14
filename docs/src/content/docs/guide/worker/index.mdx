@@ -80,9 +80,11 @@ const worker = new Worker('emails', processor, {
   concurrency: 50, // max parallel jobs in this process
   batchSize: 50, // up to 50 jobs per pull round trip
   pollTimeout: 5000, // long-poll up to 5s when idle (max 30000)
+  group: { concurrency: 2 },
 });
 
 worker.concurrency = 100; // adjust dynamically without restarting
+worker.groupConcurrency = 4; // scale group.concurrency live (requires initial group.concurrency)
 ```
 
 ### Native processor batches
@@ -93,7 +95,7 @@ Unlike `batchSize` (transport batching, one callback per job), `batch` delivers 
 const worker = new Worker(
   'imports',
   async (leadingJob) => {
-    const jobs = leadingJob.getBatch?.() ?? [leadingJob];
+    const jobs = leadingJob.getBatch();
     for (const job of jobs) {
       try {
         await importRow(job.data);
@@ -110,7 +112,89 @@ const worker = new Worker(
 );
 ```
 
-Throwing from the callback fails all members. `groupAffinity: true` keeps every member in the same [Job Group](/guide/queue/groups/).
+Throwing from the callback fails all members. When `groupAffinity: true` is combined with `minSize` and `timeout`, the broker evaluates each [Job Group](/guide/queue/groups/) lane independently on `PULLB` so groups below `minSize` never block other ready groups, flushing cleanly once `minSize` jobs are ready or `timeout` ms elapse.
+
+### Shared ConcurrencyPool
+
+Use `ConcurrencyPool` to enforce one process-wide concurrency ceiling across multiple `Worker`, `SandboxedWorker`, and `Bunqueue` instances:
+
+```typescript
+import { ConcurrencyPool, SandboxedWorker, Worker } from 'bunqueue/client';
+
+const pool = new ConcurrencyPool({ max: 8 });
+
+const apiWorker = new Worker('api', handleApi, { concurrency: 8, concurrencyPool: pool });
+const pdfWorker = new SandboxedWorker('pdf', {
+  processor: './pdf.ts',
+  concurrency: 4,
+  concurrencyPool: pool,
+});
+
+// Inspect and resize live without restarting workers
+console.log(pool.active, pool.waiting);
+pool.max = 12; // immediately wakes queued FIFO waiters
+
+// Direct slot leasing for custom work sharing the same budget
+const release = pool.tryAcquire() ?? (await pool.acquire(AbortSignal.timeout(5_000)));
+try {
+  await runSharedTask();
+} finally {
+  release();
+}
+```
+
+Bound workers acquire pool permits **before** pulling from the broker in strict FIFO order (no barging: `tryAcquire()` returns `null` when waiters are queued). A native `batch` invocation holds one permit, manual `getNextJob()` bypasses the pool, and unused permits release automatically on empty polls, pause, or shutdown.
+
+## Observable incremental checkpointing
+
+A processor may return a structural `ObservableLike<R>` (such as an RxJS `Observable` or any object with `subscribe({ next, error, complete })`). Every `next(value)` emission updates `job.returnvalue` synchronously and persists it sequentially to the broker (embedded `checkpointResult`, lease-fenced TCP `UpdateResult`, or PostgreSQL `bunqueue_jobs.result`):
+
+```typescript
+import { Worker, type ObservableLike } from 'bunqueue/client';
+
+interface SyncProgress { cursor: number; imported: number }
+
+const worker = new Worker<{ total: number }, SyncProgress>('sync', (job): ObservableLike<SyncProgress> => ({
+  subscribe(observer) {
+    // Resume from the last persisted checkpoint after retries or crashes
+    let cursor = (job.returnvalue as SyncProgress | undefined)?.cursor ?? 0;
+    let cancelled = false;
+    (async () => {
+      try {
+        while (!cancelled && cursor < job.data.total) {
+          cursor = await importNextPage(cursor);
+          observer.next({ cursor, imported: cursor }); // persisted durably on each step
+        }
+        if (!cancelled) observer.complete();
+      } catch (err) {
+        observer.error(err);
+      }
+    })();
+    return { unsubscribe() { cancelled = true; } };
+  },
+}));
+```
+
+On completion, error, or abort, pending checkpoint writes drain (up to `5,000` ms) before the worker settles the job. The final emitted value becomes the job's return value (completing without any emission rejects). If the attempt fails or aborts mid-stream, the next retry starts with `job.returnvalue` pre-hydrated from the last durable checkpoint across SQLite, TCP, and PostgreSQL.
+
+## Worker execution TTL
+
+Set `WorkerOptions.ttl` to enforce a cooperative per-attempt execution deadline directly on the worker, either as a single duration in ms or a per-job-name `JobTtlMap`:
+
+```typescript
+// Scalar TTL for every job on this worker
+const scalarWorker = new Worker('webhooks', deliverWebhook, { ttl: 5_000 });
+
+// Per-job-name TTL overrides (JobTtlMap)
+const routedWorker = new Worker('pipeline', async (job, context) => {
+  const res = await fetch(job.data.url, { signal: context?.signal });
+  return await res.json();
+}, {
+  ttl: { fast: 1_000, heavy: 30_000 },
+});
+```
+
+When `ttl` expires (armed only when strictly shorter than broker `job.timeout`), the worker aborts `context.signal` with `Job <id> exceeded worker TTL of <ttlMs>ms`, unsubscribes Observable processors so pending checkpoints flush, and sends broker `FAIL` so subsequent retries resume from `job.returnvalue`. See [What each timeout controls](/guide/worker/reliability/#what-each-timeout-controls) for how worker `ttl` compares to broker `job.timeout`.
 
 ## Capability routing and overflow predicates
 
@@ -150,11 +234,12 @@ const worker = new Worker<{ url: string }>('reports', async (job) => {
 
 | Member category | Properties / methods |
 | --- | --- |
-| **Identity & payload** | `id`, `name`, `data`, `queueName`, `opts`, `priority`, `delay`, `deduplicationId`, `repeatJobKey`, `parent`, `parentKey` |
+| **Identity & payload** | `id`, `name`, `data`, `queueName`, `opts`, `gid`, `priority`, `delay`, `deduplicationId`, `repeatJobKey`, `parent`, `parentKey` |
 | **Execution & result** | `timestamp`, `processedOn`, `finishedOn`, `progress`, `returnvalue`, `failedReason`, `stacktrace`, `attemptsMade`, `attemptsStarted`, `stalledCounter`, `token`, `processedBy` |
+| **Serialization & cloning** | `toJSON()`, `asJSON()`, `asJSONSandbox()`, `Job.fromJob(queue, job)`, `Job.fromJSON(queue, json, jobId?)` |
 | **Streaming, progress & logs** | `stream(data, opts?)` ([Streaming](/guide/streaming/)), `updateProgress(pct, msg?)`, `log(msg)`, `clearLogs(keep?)` |
 | **State & transitions** | `getState()`, `isWaiting()`, `isActive()`, `isDelayed()`, `isCompleted()`, `isFailed()`, `isWaitingChildren()`, `updateData(data)`, `promote()`, `changeDelay(ms)`, `changePriority(opts)`, `extendLock(token, ms)`, `remove()`, `retry()`, `discard()`, `moveToCompleted()`, `moveToFailed()`, `moveToWait()`, `moveToDelayed()`, `moveToWaitingChildren()`, `waitUntilFinished()` |
-| **Flows & batches** | `getChildrenValues()`, `getFailedChildrenValues()`, `getIgnoredChildrenFailures()`, `getDependencies()`, `removeChildDependency()`, `removeUnprocessedChildren()`, `getBatch?()`, `setAsFailed?()` |
+| **Flows & batches** | `getChildrenValues()`, `getFailedChildrenValues()`, `getIgnoredChildrenFailures()`, `getDependencies()`, `removeChildDependency()`, `removeUnprocessedChildren()`, `getBatch()`, `setBatch(jobs)`, `setAsFailed?()` |
 
 To drive your own polling loop while retaining automatic lease renewal, set `autorun: false`:
 
@@ -173,17 +258,20 @@ Shared TypeScript `WorkerOptions`; Python, Go, and Rust options are listed in [S
 | `name` | `string` | queue key | Custom worker display name stamped onto `job.processedBy` (`worker.workerName`) |
 | `embedded` / `dataPath` | `boolean` / `string` | `false` / env | Run in-process in Bun with optional SQLite path (must match `Queue`) |
 | `concurrency` | `number` | `1` | Parallel jobs (or parallel batch invocations with `batch`) |
+| `concurrencyPool` | `ConcurrencyPool` | - | Shared pre-pull FIFO slot pool across multiple `Worker`, `SandboxedWorker`, and `Bunqueue` instances |
 | `autorun` | `boolean` | `true` | Start pulling immediately on construction |
 | `batchSize` | `number` | `10` | Max jobs per transport pull (`1..1000`, capped by free `concurrency`) |
-| `batch` | `{ size, minSize?, timeout?, groupAffinity? }` | - | Native batch processor (`size` `1..1000`) |
+| `batch` | `{ size, minSize?, timeout?, groupAffinity? }` | - | Native batch processor (`size` `1..1000`; `minSize` + `timeout` + `groupAffinity: true` uses broker-side non-blocking per-group batching) |
 | `pollTimeout` / `drainDelay` | `number` | `0` / `50` | Idle long-poll ms (`0..30000`) / pause between empty polls when `pollTimeout` is `0` |
 | `useLocks` / `lockDuration` | `boolean` / `number` | `true` / `30000` | Enforce lease tokens and lock TTL in ms |
-| `heartbeatInterval` | `number` | `10000` | Per-job lease renewal interval in ms (`<= 0` disables) |
+| `heartbeatInterval` | `number` | `10000` | Per-job lease renewal interval in ms (`<= 0` disables; alias: `lockRenewTime`) |
 | `skipLockRenewal` / `skipStalledCheck` | `boolean` | `false` | Suppress heartbeats / suppress local `stalled` event listener |
+| `ttl` | `number \| JobTtlMap` | - | Worker-side execution TTL in ms (global or per job name) with cooperative `AbortSignal` and checkpoint flush |
+| `telemetry` | `Telemetry` | - | Optional zero-dependency OpenTelemetry adapter for consumer spans and meter metrics ([Monitoring](/guide/monitoring/#pluggable-opentelemetry)) |
 | `limiter` | `{ max, duration, groupKey? }` | - | Per-worker start/weight limiter (or local per-group concurrency with `groupKey`) |
 | `tags` / `minWaitMs` / `minWaiting` | `string[]` / `number` | `[]` / `0` / `0` | Capability ALL filter and overflow burst predicates |
-| `group` | `{ concurrency?, limit? }` | unlimited | Broker-enforced [Job Group](/guide/queue/groups/) defaults |
-| `removeOnComplete` / `removeOnFail` | `boolean` | `false` | Delete job record immediately on automatic settlement |
+| `group` | `{ concurrency?, limit? }` | unlimited | Broker-enforced [Job Group](/guide/queue/groups/) defaults (live-scalable via `worker.groupConcurrency`) |
+| `removeOnComplete` / `removeOnFail` | `boolean \| number \| KeepJobs` | `false` | Retention policy on automatic settlement (`true`/`0` = immediate delete, `N` = keep newest `N`, or `{ age?, count?, limit? }`) |
 | `connection` / `prefixKey` | object / `string` | `localhost:6789` / `''` | TCP connection settings (`poolSize` defaults to `min(concurrency, 8)`) and namespace prefix |
 
 **Next:** [Errors & Events](/guide/worker/errors/) · [Reliability & Stalls](/guide/worker/reliability/) · [CPU-Intensive Workers](/guide/cpu-intensive-workers/) · [Bun Background Processes](/guide/bun-background-jobs/)

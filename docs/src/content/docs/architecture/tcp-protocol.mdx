@@ -12,7 +12,7 @@ import SequenceDiagram from '@components/diagrams/SequenceDiagram.astro';
 import StateDiagram from '@components/diagrams/StateDiagram.astro';
 import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
-Length-prefixed binary MessagePack over TCP (port `6789`) encoded with bunqueue's built-in zero-dependency native codec, supporting concurrent pipelining, FIFO backpressure queues, and active dead-link detection. For command payloads, see the [TCP Protocol Reference](/api/tcp/).
+Length-prefixed binary MessagePack over TCP (port `6789`) encoded with bunqueue's built-in zero-dependency native codec, carrying **127 wire commands** with concurrent pipelining, FIFO backpressure queues, and active dead-link detection. For command payloads, see the [TCP Protocol Reference](/api/tcp/).
 
 <DocIsoDiagram id="architecture/tcp-protocol" />
 
@@ -25,7 +25,8 @@ Length-prefixed binary MessagePack over TCP (port `6789`) encoded with bunqueue'
 
 - **Max frame size:** 64 MB (oversized frames close the socket).
 - **Ordered writes:** Because Bun's TCP `write()` can write a partial prefix under backpressure, both peers queue unwritten tails and flush strictly FIFO on `drain`. Queues clear on disconnect and never blindly replay after reconnect, avoiding duplicate execution of already-committed commands.
-- **Handshake & auth:** Optional `Hello` negotiates protocol **v3** (`pipelining`, `separate-job-name`). When `AUTH_TOKENS` is set, `Auth` runs first with constant-time token comparison.
+- **Handshake & auth:** Optional `Hello` negotiates protocol **v3** (`pipelining`, `separate-job-name`) and returns `{ server, version }` (backing `Queue.getVersion()`). When `AUTH_TOKENS` is set, `Auth` runs first with constant-time token comparison.
+- **Additive wire capabilities:** `PUSH`/`PUSHB`/`PUSHF` accept optional `telemetry` (`{ metadata?, omitContext? }`) for W3C trace propagation; `PULLB` accepts `group.batch` (`{ minSize, timeoutMs }`, bounded by top-level `count`) for broker-side non-blocking per-group batching; `SetConcurrency`/`SetGroupConcurrency` accept `ttlSeconds`; `Obliterate` accepts `{ force?, count? }`; `UpdateResult` persists lease-fenced Observable checkpoints; and 14 group admin commands cover group discovery, status, metadata, deletion, and repair.
 
 ## Pipelining
 
@@ -68,7 +69,8 @@ Keep multiple commands in flight on one socket without waiting per RTT. Toggle b
 
 1. Each request carries a unique `reqId` tracked in the client's pending-request map.
 2. The broker enforces a **50 in-flight commands per connection** semaphore and echoes `reqId` as replies complete out of order.
-3. Unsolicited `SubscribeEvents` (`type: "event"`) and `SubscribeJobStream` (`type: "stream"` / `type: "streamEnd"`) frames carry no `reqId` and are routed before request correlation.
+3. Authenticated connections bypass protocol rate limiting for **settlement commands** (`SETTLEMENT_COMMANDS`: `ACK`, `ACKB`, `FAIL`, `JobHeartbeat`, `JobHeartbeatB`, `Heartbeat`, `ExtendLock`, `ExtendLocks`, `MoveToWait`, `UpdateResult`, `UnregisterWorker`) so owned work and incremental Observable checkpoints can always finish while intake and query commands stay rate-limited.
+4. Unsolicited `SubscribeEvents` (`type: "event"`, including queue-scoped `groups:paused` and `groups:resumed` carrying `event.groupId`) and `SubscribeJobStream` (`type: "stream"` / `type: "streamEnd"`) frames carry no `reqId` and are routed before request correlation.
 
 ## Connection Lifecycle & Dead-Link Detection
 

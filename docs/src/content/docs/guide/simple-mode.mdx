@@ -128,8 +128,14 @@ await app.close(); // graceful shutdown; app.close(true) forces stop
 Enable scheduling, job expiration, priority aging, deduplication, rate limits, DLQ auto-retry, and circuit-breaker pausing directly in the constructor:
 
 ```typescript
+import { ConcurrencyPool } from 'bunqueue/client';
+
+const sharedPool = new ConcurrencyPool({ max: 16 });
+
 const ops = new Bunqueue<{ payload: string }>('ops', {
   embedded: true,
+  concurrencyPool: sharedPool, // share a FIFO concurrency cap with other Workers / Bunqueue instances
+  telemetry, // optional OpenTelemetry adapter forwarded to internal Queue and Worker
   routes: {
     'daily-report': async () => ({ sent: true }),
     'verify-otp': async (job) => ({ ok: Boolean(job.data.payload) }),
@@ -153,6 +159,8 @@ ops.getCircuitState(); // 'closed' | 'open' | 'half-open'
 ops.resetCircuit();
 ```
 
+Simple Mode `ttl` (`JobTtlConfig: { defaultTtl?, perName? }`) checks **pre-execution queue age** from `job.timestamp` and rejects expired jobs with `UnrecoverableError`. For an active execution deadline per attempt with cooperative `AbortSignal` and Observable checkpoint flushing, use core [`WorkerOptions.ttl`](/guide/worker/#worker-execution-ttl) (`number | JobTtlMap`).
+
 In Python, `Bunqueue` exposes the same subsystems in `snake_case` (`retry`, `circuit_breaker`, `ttl`, `rate_limit`, `get_circuit_state()`, `reset_circuit()`, `get_signal()`).
 
 ## Options and methods reference
@@ -160,9 +168,9 @@ In Python, `Bunqueue` exposes the same subsystems in `snake_case` (`retry`, `cir
 | Category | Options / Methods | Notes |
 | --- | --- | --- |
 | **Handler** | `processor`, `routes`, `batch: { size, timeout, processor }` | Pick exactly one |
-| **Connection & storage** | `embedded`, `dataPath`, `connection`, `prefixKey`, `autoBatch` | `embedded: true` is Bun-only |
-| **Worker tuning** | `concurrency` (default `1`, Python `4`), `autorun`, `batchSize`, `heartbeatInterval`, `pollTimeout`, `removeOnComplete`, `removeOnFail` | Forwarded to internal [Worker](/guide/worker/) |
-| **Subsystems** | `retry`, `circuitBreaker`, `ttl`, `priorityAging`, `deduplication`, `rateLimit`, `dlq`, `defaultJobOptions` | All optional |
+| **Connection & storage** | `embedded`, `dataPath`, `connection`, `prefixKey`, `autoBatch`, `telemetry` | `embedded: true` is Bun-only; `telemetry` forwards to internal `Queue` and `Worker` |
+| **Worker tuning** | `concurrency` (default `1`, Python `4`), `concurrencyPool`, `autorun`, `batchSize`, `heartbeatInterval`, `lockRenewTime`, `pollTimeout`, `removeOnComplete`, `removeOnFail` | Forwarded to internal [Worker](/guide/worker/) |
+| **Subsystems** | `retry`, `circuitBreaker`, `ttl`, `priorityAging`, `deduplication`, `rateLimit`, `dlq`, `defaultJobOptions` | All optional (`ttl` is `JobTtlConfig` queue-age expiration) |
 | **Jobs & schedules** | `add()`, `addBulk()`, `getJob()`, `getJobCountsAsync()`, `countAsync()`, `cron()`, `every()`, `listCrons()`, `removeCron()` | Use `*Async` over TCP |
 | **Control & DLQ** | `use()`, `trigger()`, `cancel()`, `getSignal()`, `getCircuitState()`, `resetCircuit()`, `pauseAsync()`, `resumeAsync()`, `getDlqAsync()`, `retryDlqAsync()`, `purgeDlqAsync()`, `close(force?)` | Direct access: `app.name`, `app.queue`, `app.worker` |
 

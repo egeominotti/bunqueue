@@ -1,21 +1,21 @@
 ---
 title: 'HTTP API: Real-time Events (SSE & WebSocket)'
-description: 'Server-Sent Events (SSE) and WebSocket pub/sub protocol, command dispatch, wildcards, authentication, and the complete 86-event catalog.'
+description: 'Server-Sent Events (SSE) and WebSocket pub/sub protocol, command dispatch, wildcards, authentication, and the complete 88-event catalog.'
 ---
 
 import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
-5 real-time channels on port `6790`: **SSE** for one-way events and per-job token streaming, plus **WebSocket** for selective pub/sub (86 explicit events + wildcards) and JSON command dispatch.
+5 real-time channels on port `6790`: **SSE** for one-way events and per-job token streaming, plus **WebSocket** for selective pub/sub (88 explicit events + wildcards) and JSON command dispatch.
 
 <DocIsoDiagram id="api/http/realtime-events" />
 
 | Protocol | Path | Scope |
 | --- | --- | --- |
-| SSE | `GET /events` | All typed events + periodic snapshots |
-| SSE | `GET /events/queues/:queue` | Job events for `:queue` + periodic/dashboard events |
+| SSE | `GET /events` | All typed events (including `groups:paused`, `groups:resumed`) + periodic snapshots |
+| SSE | `GET /events/queues/:queue` | Job and `groups:*` events for `:queue` + periodic/dashboard events |
 | SSE / JSON | `GET /jobs/:id/stream` | Incremental worker chunks (`job.stream()`) with `Last-Event-ID` / `?afterSeq=` replay + `event: done` (or `?mode=json`) |
-| WebSocket | `ws://host:6790/ws` | Selective pub/sub (86 explicit events + wildcards) and JSON commands |
-| WebSocket | `ws://host:6790/ws/queues/:queue` | `job:*` scoped to `:queue` + non-job pub/sub + JSON commands |
+| WebSocket | `ws://host:6790/ws` | Selective pub/sub (88 explicit events + wildcards) and JSON commands |
+| WebSocket | `ws://host:6790/ws/queues/:queue` | `job:*` and `groups:*` scoped to `:queue` + non-job pub/sub + JSON commands |
 
 ## Server-Sent Events (SSE)
 
@@ -77,6 +77,7 @@ ws.send(JSON.stringify({ cmd: 'Pause', queue: 'emails', reqId: '2' }));
 | `*` | Every emitted event |
 | `job:*` | All 21 explicit job events (plus legacy `job:waiting` and `job:duplicated` bridge emissions; use `job:deduplicated` for exact dedup subscriptions) |
 | `queue:*` | All 10 queue events (including coalesced `queue:counts`) |
+| `groups:*` | Both group pause events (`groups:paused`, `groups:resumed`) |
 | `flow:*`, `config:*`, `batch:*`, `client:*`, `cleanup:*` | Both events in each namespace |
 | `worker:*` | All 7 worker events |
 | `dlq:*`, `cron:*`, `webhook:*` | All 6 events in each namespace |
@@ -85,7 +86,7 @@ ws.send(JSON.stringify({ cmd: 'Pause', queue: 'emails', reqId: '2' }));
 | `concurrency:*` | All 3 concurrency events |
 | `stats:*`, `health:*`, `auth:*`, `memory:*` | Single event in each namespace |
 
-## Complete Explicit Event Catalog (86 Events)
+## Complete Explicit Event Catalog (88 Events)
 
 Payload fields marked with `?` are included when available on that code path.
 
@@ -132,6 +133,15 @@ Payload fields marked with `?` are included when available on that code path.
 | `flow:completed` | `parentJobId, queue, childrenCount` | All flow children completed |
 | `flow:failed` | `parentJobId, failedChildId, queue, error` | Flow child failed terminally |
 
+### Job Groups (2)
+
+Emitted across HTTP SSE (`/events` and `/events/queues/:queue`, filtered by `:queue`) as `event: groups:paused` / `event: groups:resumed` with JSON `data` carrying `{ queue, jobId: "", groupId, timestamp }`, and over WebSocket (`/ws`, `/ws/queues/:queue`, matching `groups:*`) as `{ event, ts, data: { queue, jobId: "", groupId } }`.
+
+| Event | Payload | Trigger |
+| --- | --- | --- |
+| `groups:paused` | `queue, groupId, timestamp` (plus `jobId: ""`) | Group paused via `PauseGroup` (`changed: true`) |
+| `groups:resumed` | `queue, groupId, timestamp` (plus `jobId: ""`) | Group resumed via `ResumeGroup` (`changed: true`) |
+
 ### DLQ & Cron (12)
 
 | Event | Payload | Trigger |
@@ -164,7 +174,7 @@ Payload fields marked with `?` are included when available on that code path.
 | `ratelimit:cleared` | `queue` | Queue rate limit cleared |
 | `ratelimit:hit` | `clientId` | Client exceeded protocol/HTTP rate limit |
 | `ratelimit:rejected` | `queue` | Pull rejected by queue token bucket |
-| `concurrency:set` | `queue, concurrency` | Queue concurrency limit set |
+| `concurrency:set` | `queue, concurrency, ttlSeconds?` | Queue concurrency limit set |
 | `concurrency:cleared` | `queue` | Queue concurrency limit cleared |
 | `concurrency:rejected` | `queue` | Pull rejected because concurrency slots were full |
 | `webhook:added` | `id, url, events` | Webhook created |

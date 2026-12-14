@@ -1,6 +1,6 @@
 ---
 title: 'SQLite Persistence: WAL, Write Buffer, S3 Backups'
-description: 'bunqueue SQLite persistence layer: WAL pragmas, schema v39 tables and indexes, write buffering, 5-step crash recovery, and S3 backup pipeline.'
+description: 'bunqueue SQLite persistence layer: WAL pragmas, schema v40 tables and indexes, write buffering, 5-step crash recovery, S3 backups, and PostgreSQL v29 parity.'
 head:
   - tag: meta
     attrs:
@@ -11,7 +11,7 @@ head:
 import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
 import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
-Single-node persistence using `bun:sqlite` in WAL mode, batched write buffering, schema **v39** indexing, 5-step startup crash recovery, and WAL-safe S3 snapshots. PostgreSQL mode bypasses SQLite and runs DB-authoritative transactions ([Storage Backends](/guide/databases/)).
+Single-node persistence using `bun:sqlite` in WAL mode, batched write buffering, schema **v40** indexing, 5-step startup crash recovery, and WAL-safe S3 snapshots. PostgreSQL mode bypasses SQLite and runs DB-authoritative transactions on schema **v29** ([Storage Backends](/guide/databases/)).
 
 <DocIsoDiagram id="architecture/persistence" />
 
@@ -55,25 +55,33 @@ Admissions batch in memory and flush via cached multi-row prepared `INSERT INTO 
 - **Buffered (default):** `queue.add('job', data)` trades up to a 10ms crash window for batched throughput.
 - **Durable (opt-in):** `queue.add('job', data, { durable: true })` commits synchronously before resolving. See [Benchmarks](/guide/benchmarks/) for measured throughput across modes.
 
-## Schema v39 (13 Tables & Indexes)
+## Schema v40 (13 Tables & Indexes)
 
 | Table | Purpose |
 | --- | --- |
-| `jobs` | Primary job records (38 columns, UUIDv7 `id`, MessagePack BLOBs for payloads/metadata) |
+| `jobs` | Primary job records (39 columns, UUIDv7 `id`, MessagePack BLOBs including `extended_options` with zero-migration `opts.telemetry` and v40 `checkpoint_result` for active/retrying Observable checkpoints) |
 | `job_results` | Completed return values (`job_id`, `result` BLOB, `completed_at`) |
 | `dlq` | Dead-letter entries (`job_id`, `queue`, full MessagePack `DlqEntry` BLOB, `entered_at`) |
 | `cron_jobs` | Cron/interval schedules, execution counters, and `next_run` timestamps |
-| `queue_state` | Persisted pause flag, rate/concurrency limits, stall config, and DLQ config |
+| `queue_state` | Persisted pause flag, rate/concurrency limits (including v40 `concurrency_expires_at`), stall config, and DLQ config |
 | `flow_failures` | Durable outbox for child failure policy propagation across restarts |
 | `dependency_completions` | Payload-free completion markers for `removeOnComplete` jobs pinned by live edges |
 | `completed_job_counts` | Exact per-queue completed counts maintained by SQLite triggers on `jobs` |
-| `group_state` | Per-group pause flag, concurrency caps, and rate-limit overrides |
+| `group_state` | Per-group pause flag, concurrency caps (including v40 `concurrency_expires_at`), and rate-limit overrides |
 | `queue_event_counts` | Exact persisted per-queue retained event counts (`maxQueueEvents`, `trimEvents`) |
 | `queue_metrics_meta` | Cumulative per-queue `completed` / `failed` counters across bucket pruning |
 | `queue_metric_buckets` | Per-minute terminal count buckets for windowed metrics |
-| `migrations` | Applied schema migration version history |
+| `migrations` | Applied schema migration version history (`migration_progress` tracks resumable backfills) |
 
 **Key `jobs` indexes:** `(queue, created_at, id)` and `(queue, state, created_at, id)` for deterministic pagination, `(run_at) WHERE pending` for delayed promotion, `(state, started_at) WHERE active` for crash recovery, and `(queue, COALESCE(completed_at, created_at), id)` for completed retention sweeps.
+
+### Schema v40 & PostgreSQL v29 Parity
+
+| Storage Surface | Schema Version | Additive Columns & Payload Persistence |
+| --- | --- | --- |
+| **SQLite** | `SCHEMA_VERSION = 40` | `queue_state.concurrency_expires_at` (`INTEGER`), `group_state.concurrency_expires_at` (`INTEGER`), and `jobs.checkpoint_result` (`BLOB`, stores active/retrying Observable checkpoints and clears on completion) |
+| **PostgreSQL 17-19** | `POSTGRES_SCHEMA_VERSION = 29` | `bunqueue_queue_state.concurrency_expires_at` (`BIGINT`), `bunqueue_group_state.concurrency_expires_at` (`BIGINT`), and `bunqueue_group_state.last_worker_concurrency` (`BIGINT`, backing `getGroupStatus` `'maxed'` detection). Active Observable checkpoints reuse `bunqueue_jobs.result` and emit internal `'checkpoint'` journal events for HA snapshot refresh |
+| **OpenTelemetry `opts.telemetry`** | Zero-migration | Persisted with no extra DDL inside SQLite `jobs.extended_options` (`BLOB`) and PostgreSQL `bunqueue_jobs.payload` (`BYTEA`) |
 
 ## 5-Step Crash Recovery
 

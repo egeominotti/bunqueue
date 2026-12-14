@@ -55,19 +55,19 @@ Per-queue throughput and active-job caps (independent of per-IP HTTP rate limiti
 | Method | Path | Body | Notes |
 | --- | --- | --- | --- |
 | `PUT` / `DELETE` | `/queues/:queue/rate-limit` | `{ limit, duration?: 1000, ttl? }` | Token bucket (`ttl` optional auto-expiry in ms); broadcasts `ratelimit:set` / `ratelimit:cleared` |
-| `PUT` / `DELETE` | `/queues/:queue/concurrency` | `{ concurrency }` (or `{ limit }`) | Max active jobs for `:queue`; broadcasts `concurrency:set` / `concurrency:cleared` |
+| `PUT` / `DELETE` | `/queues/:queue/concurrency` | `{ concurrency, ttlSeconds? }` (or `{ limit, ttlSeconds? }`) | Max active jobs for `:queue` (optional positive finite `ttlSeconds` auto-expires the cap); broadcasts `concurrency:set` / `concurrency:cleared` |
 
 ```bash
 curl -X PUT http://localhost:6790/queues/emails/rate-limit \
   -H "Content-Type: application/json" -d '{"limit": 100, "duration": 60000, "ttl": 30000}'
 curl -X PUT http://localhost:6790/queues/emails/concurrency \
-  -H "Content-Type: application/json" -d '{"concurrency": 5}'
+  -H "Content-Type: application/json" -d '{"concurrency": 5, "ttlSeconds": 60}'
 ```
 
 ## Stall Detection & Job Groups
 
 - **Stall config (`GET` / `PUT /queues/:queue/stall-config`):** Configure `{ config: { enabled: true, stallInterval: 30000, maxStalls: 3, gracePeriod: 5000 } }`; broadcasts `config:stall-changed`.
-- **Job groups:** Pushes via `/queues/:queue/jobs` or `/bulk` support `groupId`. HTTP pulls honor paused groups and manual cooldowns; worker `group.concurrency`/`group.limit` require TCP `PULL`/`PULLB`. All 14 group management commands live under [TCP Job Groups](/api/tcp/control/#job-groups) and also work over [WebSocket `/ws`](/api/http/realtime-events/#sending-commands).
+- **Job groups:** Pushes via `/queues/:queue/jobs` or `/bulk` support `groupId`. HTTP pulls honor paused groups and manual cooldowns; worker `group.concurrency`, `group.limit`, and `group.batch` require TCP `PULL`/`PULLB`. All 28 group management commands live under [TCP Job Groups](/api/tcp/control/#job-groups) and also work over [WebSocket `/ws`](/api/http/realtime-events/#sending-commands).
 
 ```bash
 curl -X PUT http://localhost:6790/queues/emails/stall-config \

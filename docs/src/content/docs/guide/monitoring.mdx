@@ -99,11 +99,57 @@ curl http://localhost:6790/healthz   # liveness probe (alias: /live), returns "O
 curl http://localhost:6790/ready     # readiness probe (503 when storage/maintenance degrades)
 ```
 
+## Pluggable OpenTelemetry
+
+Pass a structural `Telemetry` adapter (`{ tracer, contextManager, meter? }`) to `Queue`, `FlowProducer`, `Worker`, `SandboxedWorker`, and `Bunqueue` for end-to-end distributed traces and client metrics with **zero runtime dependencies**. Interfaces (`Telemetry`, `Tracer`, `Span`, `SpanKind`, `ContextManager`, `Meter`, `Counter`, `Histogram`) match `@opentelemetry/api` adapters directly:
+
+```typescript
+import {
+  Bunqueue,
+  FlowProducer,
+  Queue,
+  SandboxedWorker,
+  SpanKind,
+  Worker,
+  type ContextManager,
+  type Meter,
+  type Span,
+  type Telemetry,
+  type Tracer,
+} from 'bunqueue/client';
+
+// Wire any @opentelemetry/api tracer/propagator/meter into the structural Telemetry interface
+const telemetry: Telemetry<unknown> = {
+  tracer: myOtelTracer as Tracer<unknown>,
+  contextManager: {
+    active: () => myOtelContext.active(),
+    with: (ctx, fn) => myOtelContext.with(ctx, fn),
+    // Serialize/deserialize W3C traceparent/tracestate metadata across persistence & wire
+    getMetadataFromContext: (ctx) => serializeW3CTraceContext(ctx),
+    fromMetadata: (activeCtx, metadata) => extractW3CTraceContext(activeCtx, metadata),
+  } satisfies ContextManager<unknown>,
+  meter: myOtelMeter as Meter, // optional
+};
+
+const queue = new Queue('orders', { telemetry });
+const flow = new FlowProducer({ telemetry });
+const worker = new Worker('orders', processOrder, { telemetry });
+const sandbox = new SandboxedWorker('render', { processor: './render.ts', telemetry });
+const app = new Bunqueue('billing', { processor: billAccount, telemetry });
+
+// Skip automatic trace context injection for sensitive or detached jobs
+await queue.add('audit', { id: 'a-1' }, { telemetry: { omitContext: true } });
+```
+
+- **W3C trace context propagation:** `Queue.add()`, `Queue.addBulk()`, `FlowProducer.add()`, and `FlowProducer.addBulk()` open `SpanKind.PRODUCER` spans (`add <queue>.<job>`, `addBulk <queue>`, `addFlow <queue>.<job>`, `addBulkFlows`), serialize active context via `getMetadataFromContext` (or the BullMQ-compatible `getMetadata` alias), and store it on cloned `opts.telemetry.metadata` across Embedded/SQLite, TCP, and PostgreSQL without mutating caller objects. `Worker` and `SandboxedWorker` restore the parent context via `fromMetadata` and open a `SpanKind.CONSUMER` span (`process <queue>`) with `bunqueue.queue.name`, `bunqueue.job.id`, `bunqueue.job.name`, `bunqueue.job.attempts_made` (plus `bunqueue.worker.sandboxed: true` for `SandboxedWorker`).
+- **Built-in meter instruments:** when `telemetry.meter` is provided, consumers record `bunqueue.jobs.completed` (counter), `bunqueue.jobs.failed` (counter), and `bunqueue.job.duration` (histogram in `ms` tagged with `bunqueue.queue.name`, `bunqueue.job.name`, and `bunqueue.job.status`).
+- **Fault isolation:** every telemetry hook is wrapped so a throwing tracer, context manager, or meter never fails enqueueing or job execution and never masks processor errors. Control-flow errors (`DelayedError`, `RateLimitError`, `WaitingError`, `WaitingChildrenError`) are not recorded as failed exceptions.
+
 ## Bundled alerts, Datadog, and OpenTelemetry
 
 Alert rules ship in `monitoring/alert_rules.yml` and the Grafana dashboard in `monitoring/grafana/dashboards/bunqueue.json` (covering `BunqueueDLQHigh`, `BunqueueHighFailureRate`, `BunqueueQueueBacklog`, `BunqueueNoWorkers`, `BunqueueServerDown`, `BunqueueStorageDegraded`, `BunqueueBackupStale`, `BunqueueBackupFailures`, `BunqueueQueueMetricsOmitted`, `BunqueueWorkerOverload`, and `BunqueueJobsStuck`).
 
-- **Datadog / OTel:** scrape `http://localhost:6790/prometheus` with Datadog's `openmetrics` check or the OpenTelemetry Collector `prometheus` receiver (no native OTLP exporter).
+- **Datadog / OTel:** use client-side pluggable [`Telemetry`](#pluggable-opentelemetry) for distributed OpenTelemetry traces and client meter metrics, and scrape broker-side `http://localhost:6790/prometheus` with Datadog's `openmetrics` check or the OpenTelemetry Collector `prometheus` receiver (the broker itself exposes Prometheus rather than a built-in OTLP exporter).
 - **Logs & debug:** set `LOG_FORMAT=json` for stdout log shippers; debug memory with `GET /heapstats` and `POST /gc` (requires `AUTH_TOKENS`).
 
 Next: [Terminal UI (`bunqueue top`)](/guide/top/) · [Web Dashboard](/guide/dashboard/) · [S3 Backup](/guide/backup/) · [Environment Variables](/guide/env-vars/)

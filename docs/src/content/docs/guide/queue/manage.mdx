@@ -47,10 +47,11 @@ Pause, drain, clean, retry, or mutate jobs on a live queue:
 
 ```typescript
 // Queue-wide lifecycle
+const version = await queue.getVersion(); // 'bunqueue:<version>' (embedded) or '<server>:<version>' (TCP Hello)
 await queue.pauseAsync();
 await queue.resumeAsync();
 const drained = await queue.drainAsync(); // delete waiting/delayed jobs, return count
-await queue.obliterateAsync(); // delete ALL queue data, metrics, and event history
+await queue.obliterateAsync({ force: false }); // rejects if active jobs exist; omit or force: true to wipe all
 
 // Single removal and bulk maintenance
 await queue.removeAsync('job-id');
@@ -73,7 +74,8 @@ await queue.waitUntilReady();
 await queue.disconnect(); // TCP: flush buffered autoBatch adds, then close
 ```
 
-- **Safe deletion:** `removeAsync()` deletes pending and completed jobs while refusing active or failed (DLQ) jobs. `cleanAsync(grace, limit, 'active')` is always a no-op so in-flight leases cannot leak.
+- **Safe deletion & obliterate options:** `removeAsync()` deletes pending and completed jobs while refusing active or failed (DLQ) jobs. `cleanAsync(grace, limit, 'active')` is always a no-op so in-flight leases cannot leak. `obliterate({ force?, count? })` and `obliterateAsync({ force?, count? })` reject when active jobs exist if `force: false` is passed.
+- **Job cloning & inspection:** `Job.fromJob(queue, job)` re-hydrates a cloned `Job` bound to `queue` (preserving `gid`, cloned `opts.group`, and batch members), and `job.asJSONSandbox()` exports a full `JobJsonSandbox` snapshot.
 - **Fire-and-forget warning:** sync `pause()`, `drain()`, `obliterate()`, and `remove()` do not wait for TCP confirmation; prefer `*Async`.
 
 ## Progress, logs, and waiting
@@ -96,11 +98,13 @@ const queueEvents = new QueueEvents('emails', {
   embedded: false,
   connection: { host: '127.0.0.1', port: 6789 },
 });
+queueEvents.on('groups:paused', ({ groupId }) => console.log('group paused:', groupId));
+queueEvents.on('groups:resumed', ({ groupId }) => console.log('group resumed:', groupId));
 await queueEvents.waitUntilReady();
 const result = await queue.waitJobUntilFinished('job-id', queueEvents, 30_000);
 ```
 
-`waitJobUntilFinished(id, queueEvents, ttl)` settles only on the final outcome (retryable failures do not reject early). Passing `QueueEvents` reuses one event stream for high-concurrency request/reply; passing `null` polls with a 30s default timeout (`ttl <= 0` disables timeout).
+`waitJobUntilFinished(id, queueEvents, ttl)` settles only on the final outcome (retryable failures do not reject early). Passing `QueueEvents` reuses one event stream for high-concurrency request/reply; passing `null` polls with a 30s default timeout (`ttl <= 0` disables timeout). `QueueEvents` also emits `'groups:paused'` and `'groups:resumed'` (`{ groupId }`) whenever `pauseGroup()` or `resumeGroup()` changes group state.
 
 For custom worker loops, manual BullMQ-compatible state transitions accept the active lock `token`:
 

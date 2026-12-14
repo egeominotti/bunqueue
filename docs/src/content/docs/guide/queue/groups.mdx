@@ -22,28 +22,38 @@ Tag jobs with `group: { id }` so ready groups rotate round-robin (`tenant-a`, `t
 
 ```typescript
 // Bun: 'bunqueue/client' (+ embedded: true for in-process). Node/Deno: 'bunqueue-client'.
-import { Queue, Worker } from 'bunqueue/client';
+import { GroupMaxSizeExceededError, Queue, Worker } from 'bunqueue/client';
 
 const queue = new Queue('webhooks');
 
 // Group IDs: non-empty strings (<= 256 chars) or safe integers
 await queue.add('deliver', { event: 'created' }, { group: { id: 'tenant-a' } });
-await queue.add('deliver', { event: 'updated' }, {
-  group: {
-    id: 'tenant-a',
-    priority: 1, // 0 is highest; integers 0..2,097,151 run ascending
-    maxSize: 10_000, // pending-depth cap (waiting + prioritized + delayed)
-  },
-});
+
+try {
+  await queue.add('deliver', { event: 'updated' }, {
+    group: {
+      id: 'tenant-a',
+      priority: 1, // 0 is highest; integers 0..2,097,151 run ascending
+      maxSize: 10_000, // pending-depth cap (waiting + prioritized + delayed)
+    },
+  });
+} catch (err) {
+  if (err instanceof GroupMaxSizeExceededError) {
+    // Rehydrated consistently across embedded, TCP, and PostgreSQL
+    console.warn('Tenant backlog full:', err.message);
+  } else {
+    throw err;
+  }
+}
 ```
 
-`maxSize` counts pending jobs only (not active ones) and rejects new adds when full. Ungrouped ready jobs always run ahead of grouped ones.
+`maxSize` counts pending jobs only (not active ones) and atomically rejects admission with `GroupMaxSizeExceededError` (extending `BunqueueError`) when full, bypassing TCP `autoBatch` and pre-validating `addBulk()` capacity across embedded, TCP, and PostgreSQL. Ungrouped ready jobs always run ahead of grouped ones.
 
 <DocIsoDiagram id="guide/queue/groups" />
 
 ### Per-group concurrency, rate limits, and overrides
 
-FIFO controls claim order, not parallelism. Set shared broker-enforced `group` defaults on your `Worker`, then override noisy tenants at runtime:
+FIFO controls claim order, not parallelism. Set shared broker-enforced `group` defaults on your `Worker`, scale `worker.groupConcurrency` live, or install permanent and temporary per-tenant overrides:
 
 ```typescript
 const worker = new Worker('webhooks', deliverWebhook, {
@@ -54,30 +64,104 @@ const worker = new Worker('webhooks', deliverWebhook, {
   },
 });
 
+// Scale the worker's default group.concurrency live without restarting
+worker.groupConcurrency = 4; // also supported on SandboxedWorker
+
 // Per-tenant runtime overrides (active when the Worker sets that group default)
 await queue.setGroupRateLimit('tenant-a', 5, 1000);
-await queue.setGroupConcurrency('tenant-a', 1);
+await queue.setGroupConcurrency('tenant-a', 1, { ttlSeconds: 60 }); // auto-expires in 60s
+await queue.setGroupConcurrency('tenant-a', 2); // re-calling without ttlSeconds makes it permanent
 await queue.removeGroupRateLimit('tenant-a');
-await queue.removeGroupConcurrency('tenant-a');
+await queue.deleteGroupConcurrency('tenant-a'); // alias for removeGroupConcurrency
 
 // Pause or resume one tenant without affecting others
 await queue.pauseGroup('tenant-a');
 await queue.resumeGroup('tenant-a');
 ```
 
-Inside a processor, `await worker.rateLimitGroup(job, 30_000)` applies a manual tenant cooldown and returns the active job to `waiting`; immediately `return` or `throw Worker.RateLimitError()`.
+- **Temporary concurrency caps (`ConcurrencyOptions.ttlSeconds`):** pass `{ ttlSeconds }` (any positive finite number) to `setGroupConcurrency()` for a temporary cap that expires broker-side and wakes parked pulls automatically across SQLite and PostgreSQL HA. Calling `setGroupConcurrency()` again without `ttlSeconds` clears the expiry and makes the override permanent.
+- **Live `groupConcurrency` scaling:** reading or setting `worker.groupConcurrency` (and `sandboxedWorker.groupConcurrency`) updates `group.concurrency` on subsequent pulls and wakes the pull loop immediately when raised. The worker must be created with an initial `group.concurrency` value.
+- **Manual tenant cooldown:** inside a processor, `await worker.rateLimitGroup(job, 30_000)` applies a broker-authoritative cooldown and returns the active job to `waiting`; immediately `return` or `throw Worker.RateLimitError()`.
 
-### Depth and autoscaling signals
+### Non-blocking per-group batching
+
+Combine `batch` with `groupAffinity: true` so a single worker callback receives jobs from one group at a time without head-of-line blocking:
 
 ```typescript
+const batchWorker = new Worker(
+  'webhooks',
+  async (leadingJob) => {
+    const jobs = leadingJob.getBatch();
+    await sendTenantBatch(leadingJob.gid, jobs);
+    return { count: jobs.length };
+  },
+  {
+    concurrency: 8,
+    group: { concurrency: 10 },
+    batch: { size: 50, minSize: 10, timeout: 500, groupAffinity: true },
+  }
+);
+```
+
+With `minSize` and `groupAffinity: true`, the broker evaluates each eligible group lane independently on `PULLB`. A group below `minSize` never stalls other ready groups, and flushes automatically once `minSize` jobs are ready or `timeout` ms elapse since its oldest ready job.
+
+### Group status, discovery, metadata, and maintenance
+
+Every pending group is classified into a `GroupStatus` with strict precedence **`paused` > `limited` > `maxed` > `waiting`** (`GroupStatus.Paused`, `GroupStatus.Limited`, `GroupStatus.Maxed`, `GroupStatus.Waiting`). Subscribe to `QueueEvents` `'groups:paused'` and `'groups:resumed'` to observe pause transitions across embedded, TCP, HTTP SSE, WebSocket (`'groups:*'`), and PostgreSQL HA:
+
+```typescript
+import { GroupStatus, QueueEvents } from 'bunqueue/client';
+
+// Subscribe to group pause/resume transitions
+const groupEvents = new QueueEvents('webhooks', {
+  embedded: false,
+  connection: { host: '127.0.0.1', port: 6789 },
+  eventTypes: ['groups:paused', 'groups:resumed'],
+});
+groupEvents.on('groups:paused', ({ groupId }) => console.log('paused:', groupId));
+groupEvents.on('groups:resumed', ({ groupId }) => console.log('resumed:', groupId));
+
+// Depth, status, discovery, and metadata
 const tenantDepth = await queue.getGroupJobsCount('tenant-a'); // O(1) pending count
 const totalGroupedDepth = await queue.getGroupsJobsCount();
 const tenantActive = await queue.getGroupActiveCount('tenant-a');
 const retryInMs = await queue.getGroupRateLimitTtl('tenant-a', 5); // 0 if room, -2 if none
-const jobs = await queue.getGroupJobs('tenant-a', 0, 99); // inclusive end
+const allGroups = await queue.getGroups(0, 99); // [{ id, status }]
+const limitedGroups = await queue.getGroupsByStatus(GroupStatus.Limited, 0, 99); // [{ id, count }]
+const groupTotal = await queue.getGroupsCount();
+const statusCounts = await queue.getGroupsCountByStatus(); // { limited, maxed, paused, waiting }
+const status = await queue.getGroupStatus('tenant-a'); // GroupStatus | null
+const jobs = await queue.getGroupJobs('tenant-a', 0, 99); // inclusive [start, end]
+const priorityCounts = await queue.getCountsPerPriorityForGroup('tenant-a', [0, 1, 5]);
+const meta = await queue.getGroupMeta('tenant-a'); // { concurrency?, limit? }
+
+// Cleanup and repair
+await queue.removeGroupMeta('tenant-a');
+await queue.repairMaxedGroup('tenant-a', 4);
+await queue.repairStalledKey();
+const orphansRemoved = await queue.removeOrphanedJobs(1000);
+await queue.deleteGroup('tenant-a'); // removes pending jobs and clears inactive group state
 ```
 
-Overrides and pause state persist across SQLite and PostgreSQL restarts (PostgreSQL also persists live windows and round-robin position across brokers).
+| Method | Returns | Description |
+| --- | --- | --- |
+| `getGroups(start?, end?)` | `{ id, status }[]` | Paginated pending groups (inclusive `[start, end]`) with live `GroupStatus` |
+| `getGroupsByStatus(status, start?, end?)` | `{ id, count }[]` | Pending groups matching `GroupStatus` with pending job counts |
+| `getGroupsCount()` | `number` | Total number of pending groups in the queue |
+| `getGroupsCountByStatus()` | `{ limited, maxed, paused, waiting }` | Pending group totals broken down by `GroupStatus` |
+| `getGroupStatus(groupId)` | `GroupStatus \| null` | Current group status (`paused > limited > maxed > waiting`), or `null` if unknown |
+| `getGroupJobs(groupId, start?, end?)` | `Job[]` | Pending jobs in the group (inclusive `[start, end]`, `-1` = end) |
+| `getCountsPerPriorityForGroup(groupId, priorities?)` | `Record<string, number>` | Pending job counts per group priority (optional priority filter list) |
+| `getGroupMeta(groupId)` | `{ concurrency?, limit? }` | Active concurrency and rate-limit overrides stored for the group |
+| `removeGroupMeta(groupId)` | `number` | Clears both concurrency and rate-limit overrides (`1` if removed, `0` if none) |
+| `deleteGroupConcurrency(groupId)` | `number` | Removes the group's concurrency override (alias for `removeGroupConcurrency`) |
+| `deleteGroup(groupId)` | `void` | Removes all pending jobs in the group and clears state when no active jobs remain |
+| `deleteGroups()` | `void` | Removes all pending grouped jobs across the queue and clears inactive group state |
+| `removeOrphanedJobs(count?, limit?)` | `number` | Cleans dangling index or orphaned result entries for the queue (default cap `1000`) |
+| `repairMaxedGroup(groupId, concurrency?)` | `void` | Reconciles active slot holders, optionally updates permanent concurrency, and wakes pulls |
+| `repairStalledKey()` | `void` | Reclaims expired active locks for the queue and reconciles stale stall/lock state |
+
+Overrides, temporary concurrency deadlines, and pause state persist across SQLite and PostgreSQL restarts (PostgreSQL also persists live windows, observed worker concurrency, and round-robin position across brokers).
 
 ## Namespacing
 

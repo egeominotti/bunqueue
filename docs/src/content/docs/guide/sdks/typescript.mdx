@@ -117,6 +117,54 @@ const stats = await admin.getStats();
 admin.close();
 ```
 
+## Groups, ConcurrencyPool, Worker TTL, Checkpointing & OpenTelemetry
+
+`bunqueue-client` re-exports the full native client surface across Bun, Node.js, Deno, and Cloudflare Workers (`ConcurrencyPool`, `GroupStatus`, `GroupMaxSizeExceededError`, `SpanKind`, `Telemetry`, `Tracer`, `Span`, `ContextManager`, `Meter`, `JobTtlMap`, `ObservableLike`):
+
+```typescript
+import {
+  ConcurrencyPool,
+  GroupMaxSizeExceededError,
+  GroupStatus,
+  Queue,
+  SpanKind,
+  Worker,
+  type Telemetry,
+} from 'bunqueue-client';
+
+const pool = new ConcurrencyPool({ max: 12 });
+const webhooks = new Queue('webhooks', { embedded: false, connection, telemetry });
+
+// Atomic group maxSize admission + temporary concurrency TTL
+try {
+  await webhooks.add('deliver', { event: 'paid' }, { group: { id: 'tenant-1', maxSize: 1000 } });
+} catch (err) {
+  if (err instanceof GroupMaxSizeExceededError) console.warn('Group full:', err.message);
+}
+await webhooks.setGroupConcurrency('tenant-1', 2, { ttlSeconds: 60 });
+
+// Group discovery, status, metadata, and maintenance methods
+const groups = await webhooks.getGroups(0, 49);
+const limited = await webhooks.getGroupsByStatus(GroupStatus.Limited);
+const countsByStatus = await webhooks.getGroupsCountByStatus();
+const status = await webhooks.getGroupStatus('tenant-1');
+const meta = await webhooks.getGroupMeta('tenant-1');
+
+// Shared pool, live groupConcurrency, per-job-name TTL, non-blocking group batches, Observable checkpoints
+const worker = new Worker('webhooks', processObservableOrAsync, {
+  embedded: false,
+  connection,
+  concurrency: 12,
+  concurrencyPool: pool,
+  group: { concurrency: 2 },
+  ttl: { deliver: 10_000, backfill: 60_000 },
+  telemetry,
+});
+worker.groupConcurrency = 4; // scale live on subsequent pulls
+```
+
+All 15+ group admin and maintenance methods (`getGroups`, `getGroupsByStatus`, `getGroupsCount`, `getGroupsCountByStatus`, `getGroupStatus`, `getGroupJobs`, `getCountsPerPriorityForGroup`, `getGroupMeta`, `removeGroupMeta`, `deleteGroupConcurrency`, `deleteGroup`, `deleteGroups`, `removeOrphanedJobs`, `repairMaxedGroup`, `repairStalledKey`), `QueueEvents` `'groups:paused'` / `'groups:resumed'`, `queue.getVersion()`, `queue.obliterateAsync({ force?, count? })`, `Job.fromJob()`, `job.gid`, `job.asJSONSandbox()`, and Observable incremental `returnvalue` checkpointing work identically over TCP across every supported TypeScript runtime.
+
 ## Cloudflare Workers
 
 Enable `compatibility_flags = ["nodejs_compat"]` in `wrangler.toml`, cap `poolSize: 1` (Cloudflare limits each invocation to 6 outbound connections), and call `await queue.disconnect()` in `finally`:

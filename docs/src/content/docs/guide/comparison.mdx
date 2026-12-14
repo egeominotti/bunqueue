@@ -59,7 +59,9 @@ Dedicated AMD Ryzen 9 9950X host (fresh Debian 13 Proxmox KVM VM with isolated b
 | Rate limiting | Per-worker, per-queue, weighted TPM | Queue-wide (on worker) |
 | Cron / Job Schedulers | Built-in (`upsertJobScheduler`) | Via Job Scheduler |
 | Parent-child flows | Yes (`FlowProducer`) | Yes (`FlowProducer`) |
-| Job groups & native processor batches | Built-in (MIT) | BullMQ Pro |
+| Job groups, non-blocking per-group batches & group admin/repair | Built-in (MIT) | BullMQ Pro |
+| Shared `ConcurrencyPool`, Observable checkpointing & per-job-name Worker `ttl` | Built-in (MIT) | BullMQ Pro / manual |
+| OpenTelemetry tracing & metrics | Built-in zero-dep `Telemetry` + `/prometheus` (MIT) | Separate `bullmq-otel` / Pro |
 | Persistence | Memory / SQLite WAL / PostgreSQL 17-19 | Redis server |
 | Horizontal broker scaling | Stateless brokers + PostgreSQL 17-19 | Redis Cluster |
 | Built-in S3 backups | SQLite mode | Manual |
@@ -71,12 +73,14 @@ Dedicated AMD Ryzen 9 9950X host (fresh Debian 13 Proxmox KVM VM with isolated b
 | Capability | bunqueue | BullMQ |
 | --- | --- | --- |
 | Parent-child DAGs (`FlowProducer`) | Free (MIT) | Free (MIT) |
-| Job Groups (per-tenant FIFO, rate caps, pause) | Free (MIT) | Commercial (BullMQ Pro) |
-| Native processor batches (`batch`) & `AbortSignal` | Free (MIT, TS clients) | Commercial (BullMQ Pro) |
-| Group-aware flows & Pro aliases (`QueuePro`, `WorkerPro`) | Free (MIT) | Commercial (BullMQ Pro) |
+| Job Groups (per-tenant FIFO, `GroupStatus`, discovery, meta, repair, TTL concurrency, pause events) | Free (MIT) | Commercial (BullMQ Pro) |
+| Non-blocking per-group Batches (`minSize` + `timeout`) & `AbortSignal` | Free (MIT, TS clients) | Commercial (BullMQ Pro) |
+| Shared `ConcurrencyPool`, Observable incremental `returnvalue` checkpointing & per-job-name Worker `ttl` | Free (MIT, TS clients) | Commercial (BullMQ Pro) |
+| Pluggable zero-dep OpenTelemetry `Telemetry` & Prometheus metrics | Free (MIT) | Separate adapter / Pro |
+| Group-aware flows & legacy compatibility aliases (`QueuePro`, `WorkerPro`, `QueueEventsPro`, `JobPro`) | Free (MIT) | Commercial (BullMQ Pro) |
 | Durable Saga Workflows (`bunqueue/workflow`) | Free (MIT) | Not included |
 | Terminal UI (`bunqueue top`), Web Dashboard & 79-tool MCP | Free (MIT) | Separate tools / commercial |
-| Official NestJS module & Pro telemetry | Native Prometheus metrics | Commercial (BullMQ Pro) |
+| Official NestJS wrapper module | Not included (use standard DI) | Commercial (BullMQ Pro) |
 
 ## bunqueue vs BullMQ vs RabbitMQ
 
