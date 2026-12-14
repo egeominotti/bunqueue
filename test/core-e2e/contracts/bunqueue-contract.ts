@@ -92,14 +92,24 @@ export async function runBunqueueContract(mode: CoreE2eMode): Promise<CoverageTr
       tracker.call('Bunqueue', 'isPaused', () => app.isPaused()),
       'Bunqueue.pause failed'
     );
+    await eventually(
+      () => app.queue.isPausedAsync(),
+      (paused) => paused === true,
+      'Bunqueue.pause did not reach server'
+    );
     tracker.call('Bunqueue', 'resume', () => app.resume());
+    await eventually(
+      () => app.queue.isPausedAsync(),
+      (paused) => paused === false,
+      'Bunqueue.resume did not reach server'
+    );
     await tracker.invoke('Bunqueue', 'pauseAsync', () => app.pauseAsync());
     ensure(await app.queue.isPausedAsync(), 'Bunqueue.pauseAsync did not pause its queue');
     await tracker.invoke('Bunqueue', 'resumeAsync', () => app.resumeAsync());
     ensure(!(await app.queue.isPausedAsync()), 'Bunqueue.resumeAsync did not resume its queue');
     await eventually(
-      () => processed,
-      (count) => Number(count) >= 4,
+      () => processed >= 4 && activeEvents >= 4 && completedOnce === 1,
+      (ready) => ready === true,
       'simple pipeline did not run'
     );
     ensure(middlewareCalls >= 4, 'middleware did not wrap source, bulk, and triggered jobs');

@@ -64,8 +64,8 @@ export async function runBrokerAdminContract(
     ensure(typeof storage.diskFull === 'boolean', 'getStorageStatus bad');
     await tracker.invoke('BrokerAdmin', 'compactMemory', () => admin.compactMemory());
 
-    await queue.setGlobalRateLimit(25, 2_000);
-    await queue.setGlobalConcurrency(6);
+    await queue.setGlobalRateLimitAsync(25, 2_000);
+    await queue.setGlobalConcurrencyAsync(6);
     const job = await queue.add('inspect-job', { step: 1 }, { jobId: customId });
     await queue.addJobLog(job.id, 'admin-log-entry');
 

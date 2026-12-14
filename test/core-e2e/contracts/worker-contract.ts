@@ -48,6 +48,12 @@ export async function runWorkerContract(mode: CoreE2eMode): Promise<CoverageTrac
       (state) => state === 'completed',
       'lifecycle worker did not complete job'
     );
+    await eventually(
+      () => activeEvents === 1 && completedEvents === 1,
+      (ready) => ready === true,
+      'worker event methods did not fire once',
+      5_000
+    );
     ensure(
       activeEvents === 1 && completedEvents === 1,
       'worker event methods did not fire exactly once'

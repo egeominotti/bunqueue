@@ -102,6 +102,12 @@ export async function runSandboxedWorkerContract(mode: CoreE2eMode): Promise<Cov
       'sandboxed worker did not complete its real queue job',
       20_000
     );
+    await eventually(
+      () => active === 1 && completed === 1,
+      (ready) => ready === true,
+      'sandboxed lifecycle events did not fire once',
+      5_000
+    );
     ensure(active === 1 && completed === 1, 'sandboxed lifecycle events did not fire once');
     ensure(progress === 50, `sandboxed progress was ${progress}`);
     ensure(log === 'sandbox processor completed', `sandboxed log was ${JSON.stringify(log)}`);
