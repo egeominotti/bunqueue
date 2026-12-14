@@ -232,10 +232,11 @@ export async function runQueueLimitsWorkerContract(mode: CoreE2eMode): Promise<C
 
     release();
     await eventually(
-      () => queue.getJobState(active.id),
-      (state) => state === 'completed',
+      async () => await Promise.all([queue.getJobState(active.id), queue.getJobState(owner.id)]),
+      (states) => (states as string[]).every((state) => state === 'completed'),
       'metrics fixture did not complete'
     );
+    await worker.close();
     const metrics = await tracker.invoke('Queue', 'getMetrics', () =>
       queue.getMetrics('completed', 0, -1)
     );

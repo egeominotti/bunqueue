@@ -210,24 +210,24 @@ jobs:
           pid_sqlite=$!
           (cd sdk/conformance && bun runner.ts --driver "bun drivers/typescript.ts") >"$logs/pg.log" 2>&1 &
           pid_pg=$!
-          bun scripts/certify-sdk-client.ts --skip-build --out-dir /tmp/sdk-certify-bun --runtimes bun-embedded,bun-tcp,postgres-tcp --postgres-url "$SDK_POSTGRES_URL" >"$logs/certify.log" 2>&1 &
-          pid_cert=$!
           rc=0
           wait "$pid_shared" || rc=1
           wait "$pid_sqlite" || rc=1
           wait "$pid_pg" || rc=1
-          wait "$pid_cert" || rc=1
           for pair in \
             "shared:Shared behavior contract" \
             "sqlite:SQLite conformance" \
-            "pg:PostgreSQL conformance" \
-            "certify:SDK client certification (bun + postgres)"; do
+            "pg:PostgreSQL conformance"; do
             key=${pair%%:*}
             title=${pair#*:}
             echo "=== $title ==="
             cat "$logs/$key.log"
           done
           exit "$rc"
+      - name: SDK client certification (bun + postgres)
+        run: |
+          set -euo pipefail
+          bun scripts/certify-sdk-client.ts --skip-build --out-dir /tmp/sdk-certify-bun --runtimes bun-embedded,bun-tcp,postgres-tcp --postgres-url "$SDK_POSTGRES_URL"
       - name: Weekly sustained SDK soak
         if: env.RUN_SOAK == 'true'
         working-directory: sdk/typescript
