@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Testing
 
+- **CI `SIGINT=SIG_IGN` hardening in `test_worker_pull_errors.py`:** Temporarily install `signal.default_int_handler` (restoring the previous disposition in `finally`) and add a bounded failsafe close in `test_base_exception_still_ends_a_blocking_run` so non-interactive CI background jobs inheriting `SIGINT=SIG_IGN` deliver `_thread.interrupt_main()` reliably without hanging.
 - **Zero-mock Python SDK test suite (`sdk/python/tests/real_tcp_proxy.py`):** Deleted `tests/worker_fakes.py` and eliminated all `ScriptedConnection`, `FakeSock`, fake `Queue`/`Worker` stubs, inline scripted MsgPack/TLS servers, and `monkeypatch` usages across `42` Python SDK test files, running all `pytest` and `run_e2e.py` tests against real spawned `bunqueue` brokers (including real TLS and auth brokers), real OS `socketpair()`/`F_DUPFD` sockets, and transparent `RealTcpProxy` wire fault injection.
 
 ### Added

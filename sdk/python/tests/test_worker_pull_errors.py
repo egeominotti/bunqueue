@@ -18,6 +18,7 @@ from __future__ import annotations
 import _thread
 import logging
 import os
+import signal
 import sys
 import threading
 import time
@@ -437,44 +438,53 @@ def test_base_exception_still_ends_a_blocking_run() -> None:
             pullb_seen.set()
         return "forward"
 
-    with RealTcpProxy(srv.port, on_request=on_request) as proxy:
-        worker = Worker(
-            qname,
-            lambda _j: "ok",
-            host="127.0.0.1",
-            port=proxy.port,
-            concurrency=1,
-            poll_timeout_ms=5000,
-            heartbeat_interval_s=0,
-            autorun=False,
-        )
-        worker.on("error", lambda _e: None)
-        closed: List[bool] = []
-        worker.on("closed", lambda: closed.append(True))
+    # Non-interactive CI background subshells inherit SIGINT=SIG_IGN, which makes
+    # _thread.interrupt_main() a silent no-op unless default_int_handler is active.
+    prev_sigint = signal.getsignal(signal.SIGINT)
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        with RealTcpProxy(srv.port, on_request=on_request) as proxy:
+            worker = Worker(
+                qname,
+                lambda _j: "ok",
+                host="127.0.0.1",
+                port=proxy.port,
+                concurrency=1,
+                poll_timeout_ms=200,
+                heartbeat_interval_s=0,
+                autorun=False,
+            )
+            worker.on("error", lambda _e: None)
+            closed: List[bool] = []
+            worker.on("closed", lambda: closed.append(True))
 
-        def trigger_interrupt() -> None:
-            if pullb_seen.wait(5.0) and not done_run.is_set():
-                time.sleep(0.05)
-                if not done_run.is_set():
-                    _thread.interrupt_main()
+            def trigger_interrupt() -> None:
+                if pullb_seen.wait(5.0) and not done_run.is_set():
+                    time.sleep(0.05)
+                    if not done_run.is_set():
+                        _thread.interrupt_main()
+                    if not done_run.wait(3.0):
+                        worker.close(timeout=1.0, force=True)
 
-        interrupter = threading.Thread(target=trigger_interrupt, daemon=True)
-        interrupter.start()
-        try:
+            interrupter = threading.Thread(target=trigger_interrupt, daemon=True)
+            interrupter.start()
             try:
-                worker.run()
-                raise AssertionError("run() must propagate KeyboardInterrupt")
-            except KeyboardInterrupt:
-                pass
+                try:
+                    worker.run()
+                    raise AssertionError("run() must propagate KeyboardInterrupt")
+                except KeyboardInterrupt:
+                    pass
+                finally:
+                    done_run.set()
+                assert worker.is_closed() and closed == [True]
+                unregs = [c for c in proxy.commands if c.get("cmd") == "UnregisterWorker"]
+                assert len(unregs) == 1
             finally:
                 done_run.set()
-            assert worker.is_closed() and closed == [True]
-            unregs = [c for c in proxy.commands if c.get("cmd") == "UnregisterWorker"]
-            assert len(unregs) == 1
-        finally:
-            done_run.set()
-            interrupter.join(2.0)
-            worker.close(timeout=2.0)
+                interrupter.join(2.0)
+                worker.close(timeout=2.0)
+    finally:
+        signal.signal(signal.SIGINT, prev_sigint)
 
 
 def test_classification_and_backoff_schedule() -> None:

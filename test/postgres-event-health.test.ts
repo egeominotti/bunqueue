@@ -165,7 +165,7 @@ describe('PostgreSQL event stream health', () => {
       const namespace = `event-health-activity-${Date.now()}-${crypto.randomUUID()}`;
       const realSql = new SQL(postgresUrl!, { max: 2 });
       const events: boolean[] = [];
-      const ctx = makeRealContext(realSql, namespace);
+      const ctx = makeRealContext(realSql, namespace, 5_000);
       const stream = new PostgresEventStream(ctx, (active) => events.push(active));
       const retry = stream as unknown as RetriableEventStream;
 
@@ -174,7 +174,13 @@ describe('PostgreSQL event stream health', () => {
         retry.retentionQueues.add('contended');
         retry.scheduleRetentionRetry();
         await (stream as unknown as DrainableEventStream).drain();
-        expect(events).toEqual([true, false]);
+        // Drain starts active (true) and always ends inactive (false); if the 250ms retry
+        // timer fires mid-drain under slow DB load, drainLoop may emit an extra active tick
+        // before settling to false in finally.
+        expect(events.length).toBeGreaterThanOrEqual(2);
+        expect(events[0]).toBe(true);
+        expect(events[events.length - 1]).toBe(false);
+        expect(events.slice(0, -1).every((active) => active === true)).toBe(true);
       } finally {
         await stream.close();
         await realSql.close({ timeout: 5 });
