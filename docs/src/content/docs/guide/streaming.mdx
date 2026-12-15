@@ -145,7 +145,7 @@ es.addEventListener('done', (event) => {
 
 - **Zero gaps, zero duplicates:** Subscribers attach before reading the replay snapshot and deduplicate live arrivals by `seq`.
 - **Retry continuity & lease fencing:** Retryable failures keep the stream open with strictly increasing `seq` across attempts, while expired worker leases are rejected before emitting chunks. `done` fires only on terminal states (`completed`, terminal `failed`, or `removed`), and late subscribers connecting within the 5-minute post-terminal TTL receive all buffered chunks followed by `done`.
-- **Multi-broker PostgreSQL HA:** Chunks persist in PostgreSQL and stream seamlessly even when a worker runs on Broker A and a client subscribes on Broker B, executing a final read before emitting `done` (including with `removeOnComplete: true`).
+- **Multi-broker PostgreSQL HA:** Chunks persist in PostgreSQL and stream across brokers even when a worker runs on Broker A and a client subscribes on Broker B, executing a final read before emitting `done` (including with `removeOnComplete: true`).
 
 | Limit | Default / Cap | Notes |
 | --- | --- | --- |

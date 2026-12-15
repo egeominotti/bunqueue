@@ -1,4 +1,6 @@
+import { VERSION } from '../../../shared/version';
 import { QueueEvents } from '../../events';
+import { JobScheduler } from '../../jobScheduler';
 import type { Span, SpanKind } from '../../telemetry';
 import { safeRecordQueueJobCounts } from '../../telemetryCore';
 import { trace as traceWithTelemetry } from '../../telemetryTrace';
@@ -93,6 +95,37 @@ export class QueueCompatibility<
       callback,
       srcPropagationMetadata
     );
+  }
+
+  /** Metadata values mirrored for BullMQ v6/v7 `Queue.metaValues` compatibility. */
+  get metaValues(): Record<string, string | number> {
+    return {
+      'opts.maxLenEvents': this.opts.streams?.events?.maxLen ?? 10_000,
+      version: `bunqueue:${VERSION}`,
+    };
+  }
+
+  /** Lazily create and return a `JobScheduler` bound to this queue's transport (BullMQ v6/v7). */
+  get jobScheduler(): Promise<JobScheduler> {
+    if (this.queueClosed || this._closing !== undefined) {
+      return Promise.reject(new Error('Queue is closed'));
+    }
+    if (!this.jobSchedulerInstance || this.jobSchedulerInstance.closing !== undefined) {
+      const scheduler = new JobScheduler(this.name, {
+        embedded: this.embedded,
+        dataPath: this.opts.dataPath,
+        connection: this.opts.connection,
+        defaultJobOptions: this.opts.defaultJobOptions,
+        settings: this.opts.settings,
+        telemetry: this.opts.telemetry,
+        ...(this.prefixKey ? { prefixKey: this.prefixKey } : {}),
+      });
+      scheduler.on('error', (err) => {
+        if (this.listenerCount('error') > 0) this.emit('error', err);
+      });
+      this.jobSchedulerInstance = scheduler;
+    }
+    return Promise.resolve(this.jobSchedulerInstance);
   }
 
   /** Lazily create and return a `QueueEvents` instance bound to this queue's transport (BullMQ v6). */

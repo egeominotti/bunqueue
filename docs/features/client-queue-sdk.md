@@ -48,8 +48,9 @@ Does NOT own:
 ## Construction & Embedded Singleton
 
 - `new Queue<T>(name, opts?)` sets `queueKey = (opts.prefixKey ?? opts.prefix ?? '') + name` (all
-  contexts forward `queueKey`; workers must use the same prefix). Also exposes getters
-  `defaultJobOptions`, `qualifiedName` (`<prefix || 'bull'>:<name>`), and `closing`.
+  contexts forward `queueKey`; workers must use the same prefix). Also exposes `token` (per-instance
+  UUID), `jobsOpts`, `defaultJobOptions`, `qualifiedName` (`<prefix || 'bull'>:<name>`),
+  `metaValues`, `jobScheduler` (lazily bound `JobScheduler` closed with the queue), and `closing`.
 - `embedded = opts.embedded ?? FORCE_EMBEDDED`. In TCP mode, `rejectLegacyConnectionOptions()`
   throws immediately if top-level `host`, `port`, `token`, or `tls` is passed instead of
   `connection: { host, port, token, tls }` (enforced across `Queue`, `Worker`,
@@ -238,9 +239,10 @@ All group methods are async in both runtimes: `getGroupJobsCount`, `getGroupsJob
 - **`QueueEvents` & `QueueEventsProducer`:** defaults to embedded when called without options; pass
   `{ connection }` or `{ embedded: false, connection }` for a dedicated authenticated TCP event
   socket that auto-resubscribes on reconnect, `{ prefix? }` (alias of `prefixKey`), `{ autorun: false }`
-  to defer subscription until `run()`, and `{ lastEventId? }` (`'0-0'`, `'<ts>-<seq>'`, or `'$'`) to
+  to defer subscription until `run()`, `{ telemetry? }`, and `{ lastEventId? }` (`'0-0'`, `'<ts>-<seq>'`, or `'$'`) to
   replay buffered queue events before live delivery (deduplicating live arrivals across the replay
-  boundary in embedded and TCP/PostgreSQL modes). Supports typed `on`/`once`/`off`, per-job
+  boundary in embedded and TCP/PostgreSQL modes). Both `QueueEvents` and `QueueEventsProducer`
+  extend `EventEmitter` and expose `opts`, `qualifiedName`, `closing`, and `trace()`. `QueueEvents` supports typed `on`/`once`/`off`, per-job
   `${event}:${jobId}` listeners, and emits `waiting`, `added` (`{ jobId, name }`), `active`,
   `completed`, `failed` (with `terminal: boolean`), `retries-exhausted` (`{ jobId, attemptsMade }`),
   `progress`, `stalled`, `removed`, `delayed`, `duplicated`,

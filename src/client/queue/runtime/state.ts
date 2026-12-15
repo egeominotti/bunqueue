@@ -7,6 +7,7 @@ import type {
   QueueOptions,
 } from '../../types';
 import type { QueueEvents } from '../../events';
+import type { JobScheduler } from '../../jobScheduler';
 import { resolvePrefixKey } from '../../jobPrefix';
 import { rejectLegacyConnectionOptions } from '../../legacyConnectionOptions';
 import { getSharedManager } from '../../manager';
@@ -26,6 +27,8 @@ import type { QueueEventMap } from '../types/events';
 /** Owns Queue connection state and builds the shared operation contexts. */
 export class QueueState<T = unknown, R = unknown, N extends string = string> extends EventEmitter {
   readonly name: string;
+  readonly token: `${string}-${string}-${string}-${string}-${string}` = crypto.randomUUID();
+  readonly jobsOpts: JobOptions;
   protected readonly queueKey: string;
   protected readonly prefixKey: string;
   readonly opts: QueueOptions;
@@ -34,6 +37,7 @@ export class QueueState<T = unknown, R = unknown, N extends string = string> ext
   protected readonly useSharedPool: boolean;
   protected readonly addBatcher: AddBatcher<unknown> | null;
   protected queueEventsInstance: QueueEvents | null = null;
+  protected jobSchedulerInstance: JobScheduler | null = null;
   protected _closing: Promise<void> | undefined;
   protected queueClosed = false;
   private connectionReleased = false;
@@ -80,6 +84,7 @@ export class QueueState<T = unknown, R = unknown, N extends string = string> ext
     this.prefixKey = resolvePrefixKey(opts);
     this.queueKey = this.prefixKey + name;
     this.opts = opts;
+    this.jobsOpts = opts.defaultJobOptions ?? {};
     this.embedded = opts.embedded ?? FORCE_EMBEDDED;
     rejectLegacyConnectionOptions('Queue', opts, this.embedded);
 
@@ -132,7 +137,7 @@ export class QueueState<T = unknown, R = unknown, N extends string = string> ext
   }
 
   get defaultJobOptions(): JobOptions {
-    return this.opts.defaultJobOptions ?? {};
+    return this.opts.defaultJobOptions ?? this.jobsOpts;
   }
 
   get qualifiedName(): string {

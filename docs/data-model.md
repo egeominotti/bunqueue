@@ -239,9 +239,12 @@ normalizes `id` (non-empty `<= 256` chars, no `\0`) to `groupId`.
   (adding internal `affinity?` and `batch?: GroupBatchPullOptions`) travel with `PULL`/`PULLB`.
   Client runtime types also include `QueueOptions` (`prefix?`, `streams?: QueueStreamOptions`,
   `skipMetasUpdate?`, `settings?: QueueSettings { repeatStrategy? }`), `QueueMeta`, `JobRangeType`,
-  `WorkerOptions` (`prefix?`, `maxStartedAttempts?`, `maximumRateLimitDelay?`, `stalledInterval?`,
+  `QueueEventsOptions` (`prefix?`, `lastEventId?`, `telemetry?`), `QueueEventsProducerOptions`
+  (`prefix?`, `telemetry?`), `WorkerOptions` (`prefix?`, `maxStartedAttempts?`,
+  `maximumRateLimitDelay?`, `stalledInterval?`, `runRetryDelay?`,
   `metrics?: MetricsOptions`, `useWorkerThreads?`, `workerForkOptions?`, `workerThreadsOptions?`),
-  `MoveToDelayedOpts { fetchNext?, fieldsToUpdate?, skipAttempt? }`,
+  `JobOptions` (`prevMillis?`, `repeatJobKey?`), `SandboxedJob` / `JobJsonSandbox` (`finishedOn?`,
+  `debounceId?`), `MoveToDelayedOpts { fetchNext?, fieldsToUpdate?, skipAttempt? }`,
   `RetryJobOpts { fieldsToUpdate?, resetAttemptsMade?, resetAttemptsStarted? }`,
   `GetDependenciesOpts { processed?, unprocessed?, failed?, ignored? }` (`DependenciesOpts { cursor?, count? }`),
   `FlowEntry`, `JobScheduler` / `isJobScheduler`, `ConcurrencyPool` / `ConcurrencyPoolOptions`,

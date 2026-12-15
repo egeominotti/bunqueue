@@ -15,6 +15,8 @@ import {
   type QueueEventsListenerMap,
 } from './queue-events/dispatch';
 import type { QueueEventsOptions } from './types/events';
+import type { Span, SpanKind } from './telemetry';
+import { trace as traceWithTelemetry } from './telemetryTrace';
 
 export type {
   ActiveEvent,
@@ -46,14 +48,16 @@ export type {
  */
 export class QueueEvents<R = unknown, P = unknown> extends EventEmitter {
   readonly name: string;
+  readonly opts: QueueEventsOptions;
   private running = false;
   private closed = false;
+  private _closing: Promise<void> | undefined;
   private unsubscribe: (() => void) | null = null;
   private subscription: TcpEventSubscription | null = null;
   private replayPromise: Promise<void> | null = null;
   private ready = false;
+  private readonly prefixKey: string;
   private readonly queueKey: string;
-  private readonly options: QueueEventsOptions;
 
   constructor(name: string, options: QueueEventsOptions = {}) {
     super();
@@ -61,14 +65,45 @@ export class QueueEvents<R = unknown, P = unknown> extends EventEmitter {
     // are rejected unless the caller explicitly selected embedded mode.
     rejectLegacyConnectionOptions('QueueEvents', options, options.embedded === true);
     this.name = name;
-    this.options = options;
-    this.queueKey = resolvePrefixKey(options) + name;
+    this.opts = options;
+    this.prefixKey = resolvePrefixKey(options);
+    this.queueKey = this.prefixKey + name;
     if (options.autorun !== false) this.start();
+  }
+
+  /** Fully qualified queue name (`<prefix>:<name>`). */
+  get qualifiedName(): string {
+    const prefix = this.prefixKey.replace(/:+$/, '');
+    return `${prefix || 'bull'}:${this.name}`;
+  }
+
+  /** Promise settled once this instance has begun closing, or `undefined` while open. */
+  get closing(): Promise<void> | undefined {
+    return this._closing;
   }
 
   /** Whether this QueueEvents instance has been closed. */
   get isClosed(): boolean {
     return this.closed;
+  }
+
+  /** Wrap `callback` in a fault-isolated telemetry span scoped to this queue. */
+  trace<U>(
+    spanKind: SpanKind,
+    operation: string,
+    destination: string,
+    callback: (span?: Span, dstPropagationMetadata?: string) => U | Promise<U>,
+    srcPropagationMetadata?: string
+  ): Promise<U> {
+    return traceWithTelemetry(
+      this.opts.telemetry,
+      spanKind,
+      this.name,
+      operation,
+      destination,
+      callback,
+      srcPropagationMetadata
+    );
   }
 
   /** Start listening when constructed with `{ autorun: false }` (BullMQ v5). */
@@ -110,8 +145,8 @@ export class QueueEvents<R = unknown, P = unknown> extends EventEmitter {
     if (this.running || this.unsubscribe || this.subscription) return;
     this.running = true;
 
-    const brokerEventTypes = this.options.eventTypes?.length
-      ? mapClientEventTypesToBroker(this.options.eventTypes)
+    const brokerEventTypes = this.opts.eventTypes?.length
+      ? mapClientEventTypesToBroker(this.opts.eventTypes)
       : undefined;
     const allowed = brokerEventTypes ? new Set<string>(brokerEventTypes) : null;
     const handler = (event: JobEvent) => {
@@ -124,10 +159,10 @@ export class QueueEvents<R = unknown, P = unknown> extends EventEmitter {
       }
     };
 
-    const embedded = this.options.embedded ?? this.options.connection === undefined;
+    const embedded = this.opts.embedded ?? this.opts.connection === undefined;
     if (embedded) {
-      const manager = getSharedManager(this.options.dataPath);
-      const lastEventId = this.options.lastEventId;
+      const manager = getSharedManager(this.opts.dataPath);
+      const lastEventId = this.opts.lastEventId;
       if (lastEventId !== undefined && lastEventId !== '$') {
         let replaying = true;
         const pendingLive: JobEvent[] = [];
@@ -172,10 +207,10 @@ export class QueueEvents<R = unknown, P = unknown> extends EventEmitter {
     }
 
     this.subscription = new TcpEventSubscription({
-      connection: this.options.connection,
+      connection: this.opts.connection,
       queue: this.queueKey,
       eventTypes: brokerEventTypes,
-      lastEventId: this.options.lastEventId,
+      lastEventId: this.opts.lastEventId,
       onEvent: handler,
       onError: (error) => this.emitTransportError(error),
       onResubscribed: () => signalEventStream(this, 'resubscribed'),
@@ -212,11 +247,12 @@ export class QueueEvents<R = unknown, P = unknown> extends EventEmitter {
   /** Disconnect from the event stream (alias for close()). */
   disconnect(): Promise<void> {
     this.close();
-    return Promise.resolve();
+    return this._closing ?? Promise.resolve();
   }
 
   /** Close the event listener and remove all listeners */
   close(): void {
+    this._closing ??= Promise.resolve();
     this.closed = true;
     this.running = false;
     this.ready = false;

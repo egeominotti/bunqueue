@@ -19,6 +19,7 @@ export interface ExtendedWorkerOptions {
   batchSize: number;
   pollTimeout: number;
   embedded: boolean;
+  dataPath?: string;
   useLocks: boolean;
   skipLockRenewal: boolean;
   skipStalledCheck: boolean;
@@ -39,6 +40,7 @@ export interface ExtendedWorkerOptions {
   maxStartedAttempts?: number;
   maximumRateLimitDelay?: number;
   stalledInterval?: number;
+  runRetryDelay?: number;
   metrics?: MetricsOptions;
   useWorkerThreads?: boolean;
   workerForkOptions?: Record<string, unknown>;

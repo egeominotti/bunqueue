@@ -80,6 +80,8 @@ export interface WorkerOptions {
    * Broker-side stall detection cadence is configured via `Queue.setStallConfig({ stallInterval })`.
    */
   stalledInterval?: number;
+  /** Delay in milliseconds before retrying the worker loop after a pull error (BullMQ v6). */
+  runRetryDelay?: number;
   /**
    * Validated BullMQ v6 compatibility option (`maxDataPoints` > 0).
    * Metrics retention is managed broker-side and queried via `Queue.getMetrics()`.

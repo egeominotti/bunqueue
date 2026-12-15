@@ -86,6 +86,14 @@ export function parseJobFromResponse(
     stallTimeout: null,
     lastHeartbeat: now,
     repeat: null,
+    debounceId:
+      typeof jobData.debounceId === 'string' && jobData.debounceId.length > 0
+        ? jobData.debounceId
+        : null,
+    debounceTtl:
+      typeof jobData.debounceTtl === 'number' && Number.isFinite(jobData.debounceTtl)
+        ? jobData.debounceTtl
+        : null,
   } as InternalJob;
   if (
     typeof jobData.weight === 'number' &&

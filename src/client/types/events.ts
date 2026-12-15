@@ -1,4 +1,5 @@
 import type { ConnectionOptions } from './connection';
+import type { Telemetry } from '../telemetry';
 
 /** Lifecycle event type names accepted by server-side `SubscribeEvents` filtering. */
 export type QueueEventType =
@@ -42,6 +43,8 @@ export interface QueueEventsOptions {
   eventTypes?: readonly QueueEventType[];
   /** Optional stream cursor (`'0-0'`, `<ts>-<seq>`, or `'$'`) to replay buffered events from. */
   lastEventId?: string;
+  /** Optional pluggable OpenTelemetry-compatible telemetry adapter. */
+  telemetry?: Telemetry;
 }
 
 export interface AddedEvent {

@@ -52,6 +52,10 @@ class Worker<T = unknown, R = unknown, N extends string = string> extends EventE
   readonly name: string; // logical queue name (BullMQ v5 parity)
   readonly workerName: string; // effective registered name (`opts.name ?? queueKey`)
   readonly opts: ExtendedWorkerOptions;
+  get qualifiedName(): string; // `<prefix || 'bull'>:<name>`
+  get jobScheduler(): Promise<JobScheduler>; // lazily bound scheduler closed on worker.close()
+  get minimumBlockTimeout(): number; // 0.001 s
+  get maximumBlockTimeout(): number; // 10 s
 
   run(): void; // throws 'No process function is defined.' when constructed with null/undefined processor
   pause(): void;
@@ -68,6 +72,7 @@ class Worker<T = unknown, R = unknown, N extends string = string> extends EventE
   getHealth(): WorkerHealth;
 
   getNextJob(token?: string, opts?: { block?: boolean }): Promise<ManualJob<T, N> | undefined>;
+  processJob(job, token?, fetchNextCallback?): Promise<ManualJob<T, N> | undefined>;
   processJobManually(job, token?, fetchNextCallback?): Promise<ManualJob<T, N> | undefined>;
   extendJobLocks(jobIds: string[], tokens: string[], duration?: number | null): Promise<number>;
 

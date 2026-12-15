@@ -1,10 +1,15 @@
 import { jobId } from '../../../domain/types/job';
+import { JobScheduler } from '../../jobScheduler';
 import { getSharedManager } from '../../manager';
 import { sendOnPrimaryConnection } from '../../tcp/poolControl';
 import { releaseHeldPoolLease } from '../poolLease';
 import { safeEmitWorkerEvent } from '../safeEmit';
+import type { ManualJob } from '../types';
 import { WorkerManual } from './manual';
 import type { WorkerDelivery } from './state';
+
+const MINIMUM_BLOCK_TIMEOUT_SECONDS = 0.001;
+const MAXIMUM_BLOCK_TIMEOUT_SECONDS = 10;
 
 export abstract class WorkerLifecycle<
   T = unknown,
@@ -12,6 +17,67 @@ export abstract class WorkerLifecycle<
   N extends string = string,
 > extends WorkerManual<T, R, N> {
   private returningBatches = 0;
+  private jobSchedulerInstance: JobScheduler | null = null;
+
+  /** Fully qualified queue name (`<prefix>:<name>`). */
+  get qualifiedName(): string {
+    const prefix = (this.opts.prefix ?? '').replace(/:+$/, '');
+    return `${prefix || 'bull'}:${this.name}`;
+  }
+
+  /** Minimum blocking poll timeout granularity in seconds (BullMQ v6 compatible). */
+  get minimumBlockTimeout(): number {
+    return MINIMUM_BLOCK_TIMEOUT_SECONDS;
+  }
+
+  /** Maximum blocking poll timeout in seconds (BullMQ v6 compatible). */
+  get maximumBlockTimeout(): number {
+    return MAXIMUM_BLOCK_TIMEOUT_SECONDS;
+  }
+
+  /**
+   * Process a manually fetched job (BullMQ v6 compatible).
+   * Supports both BullMQ's `() => boolean` callback (pulling the next job when true)
+   * and an async callback returning the next `ManualJob`.
+   */
+  processJob(
+    job: ManualJob<T, N>,
+    token?: string,
+    fetchNextCallback?: () => boolean | Promise<boolean | ManualJob<T, N> | undefined>
+  ): Promise<ManualJob<T, N> | undefined> {
+    if (!fetchNextCallback) {
+      return this.processJobManually(job, token);
+    }
+    return this.processJobManually(job, token, async () => {
+      const next = await fetchNextCallback();
+      if (typeof next === 'boolean') {
+        if (!next || this._closing || this.closed || this.paused) return undefined;
+        return this.getNextJob(token);
+      }
+      return next;
+    });
+  }
+
+  /** Lazily create and return a `JobScheduler` bound to this worker's queue and transport. */
+  get jobScheduler(): Promise<JobScheduler> {
+    if (this.closed || this._closing) {
+      return Promise.reject(new Error('Worker is closed'));
+    }
+    if (!this.jobSchedulerInstance || this.jobSchedulerInstance.closing !== undefined) {
+      const scheduler = new JobScheduler(this.name, {
+        embedded: this.embedded,
+        dataPath: this.opts.dataPath,
+        connection: this.opts.connection,
+        telemetry: this.opts.telemetry,
+        ...(this.opts.prefix ? { prefixKey: this.opts.prefix } : {}),
+      });
+      scheduler.on('error', (err) => {
+        if (this.listenerCount('error') > 0) this.emit('error', err);
+      });
+      this.jobSchedulerInstance = scheduler;
+    }
+    return Promise.resolve(this.jobSchedulerInstance);
+  }
 
   async close(force = false): Promise<void> {
     if (this.closed) return;
@@ -97,6 +163,11 @@ export abstract class WorkerLifecycle<
     if (this.groupLimiter) this.groupLimiter.clear();
 
     if (this.sandboxCleanup) await this.sandboxCleanup();
+    if (this.jobSchedulerInstance) {
+      const scheduler = this.jobSchedulerInstance;
+      this.jobSchedulerInstance = null;
+      await scheduler.close();
+    }
     if (this.tcpPool) this.tcpPool.close();
     this.poolLease?.releaseAllLive();
     this.closed = true;

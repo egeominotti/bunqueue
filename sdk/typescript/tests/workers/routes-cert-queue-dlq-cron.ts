@@ -1,6 +1,6 @@
 /** Workerd certification route: Queue DLQ, stall config, schedulers, QueueEventsProducer. */
 
-import { Queue, QueueEventsProducer, TcpConnectionPool } from 'bunqueue-client';
+import { Queue, QueueEventsProducer, SpanKind, TcpConnectionPool } from 'bunqueue-client';
 import {
   ackWireJob,
   ensure,
@@ -217,6 +217,10 @@ export async function certQueueDlqCron(env: Env): Promise<Record<string, unknown
     await tracker.invoke('QueueEventsProducer', 'waitUntilReady', () =>
       eventsProdA.waitUntilReady()
     );
+    const qepTraced = await tracker.invoke('QueueEventsProducer', 'trace', () =>
+      eventsProdA.trace(SpanKind.PRODUCER, 'wk-publish-op', queue.name, () => 'wk-qep-ok')
+    );
+    ensure(qepTraced === 'wk-qep-ok', 'QueueEventsProducer.trace returned unexpected value');
     await tracker.invoke('QueueEventsProducer', 'publishEvent', () =>
       eventsProdA.publishEvent({ eventName: 'wk-custom-event', ok: true })
     );

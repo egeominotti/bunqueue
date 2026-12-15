@@ -45,11 +45,12 @@ bun remove bullmq ioredis && bun add bunqueue
 | --- | --- | --- | --- |
 | **Queue & Worker** | `new Queue(name, { connection })` | `{ embedded: true, dataPath }` or `{ connection }` | Same options (`priority`, `delay`, `attempts`, `jobId`) |
 | **FlowProducer** | `flow.add()`, `addBulk()`, `getFlow()` | Same API + `addChain()`, `addBulkThen()` | Atomic broker-side graph creation |
-| **QueueEvents** | `completed`, `failed`, `progress`, `stalled`, `drained` | Same names and payload shapes | Retryable `failed` sets `terminal: false` |
-| **Job Schedulers** | `upsertJobScheduler(id, { pattern }, template)` | Same BullMQ v5 methods (`upsert`, `get`, `remove`) | Supports `{ pattern }` and `{ every }` ([Cron](/guide/cron/)) |
+| **QueueEvents** | `completed`, `failed`, `progress`, `stalled`, `drained` | Same names, payload shapes, `lastEventId` replay & `QueueEventsProducer` | Retryable `failed` sets `terminal: false` |
+| **Job Schedulers** | `upsertJobScheduler(id, { pattern }, template)` | Same methods (`upsert`, `get`, `remove`), standalone `JobScheduler`, `queue.jobScheduler` | Supports `{ pattern }`, `{ every }`, `tz`, `startDate`/`endDate`, `repeatStrategy` ([Cron](/guide/cron/)) |
+| **Topic Pub/Sub (`Relay`)** | `Relay` / Redis Pub/Sub | Native `Relay` (`*`/`>` wildcards, retained topics, bounded inboxes) | Runs on Memory, SQLite WAL v41, or PostgreSQL v31 HA ([Relay](/guide/relay/)) |
 | **DLQ** | Failed set only | `getDlqAsync`, `retryDlqAsync`, `setDlqConfigAsync` | Auto-retry, reason filters, retention ([DLQ](/guide/dlq/)) |
 | **Rate Limiting** | Worker `limiter` is queue-wide | Worker `limiter` is per-worker; `setGlobalRateLimitAsync()` is queue-wide | See [Rate Limiting](/guide/rate-limiting/) |
-| **Groups, Batches & Telemetry** | BullMQ Pro (paid) | Native Job Groups (status, discovery, meta, repair, TTL concurrency, events), non-blocking per-group `batch` (`minSize` + `timeout`), `ConcurrencyPool`, Observable checkpointing, Worker `ttl`, pluggable OpenTelemetry `Telemetry` | Built-in under MIT (only an official NestJS wrapper module is excluded) |
+| **Groups, Batches, Pool & Telemetry** | BullMQ Pro (paid) | Native Job Groups (status, discovery, meta, repair, TTL concurrency, events), non-blocking per-group `batch` (`minSize` + `timeout`), `ConcurrencyPool`, `AsyncFifoQueue`, `LockManager`, Observable checkpointing, Worker `ttl`, pluggable OpenTelemetry `Telemetry` | Built-in under MIT (only an official NestJS wrapper module is excluded) |
 
 ## Five behavioral differences
 

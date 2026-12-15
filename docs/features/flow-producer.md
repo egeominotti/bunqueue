@@ -27,7 +27,7 @@ addBulkThen<T>(parallel: FlowStep<T>[], final: FlowStep<T>): Promise<{ parallelI
 addTree<T>(root: FlowStep<T>): Promise<{ jobIds: string[] }>
 getParentResult<R>(id: string): R | undefined | Promise<R | undefined>
 getParentResults<R>(ids: string[]): Map<string, R> | Promise<Map<string, R>>
-waitUntilReady(): Promise<void>; closing: Promise<void> | null; close(): Promise<void>; disconnect(): Promise<void>
+waitUntilReady(): Promise<void>; opts: FlowProducerOptions; closing: Promise<void> | null; close(): Promise<void>; disconnect(): Promise<void>
 ```
 
 - `getParentResult` / `getParentResults` are authoritative in both modes (sync in embedded, Promise in TCP; portable callers should `await`). `getParentResults` preserves input order and falsy values (`0`, `false`, `''`, `null`), omitting missing IDs; a single missing ID returns `undefined` (distinct from persisted `null`).

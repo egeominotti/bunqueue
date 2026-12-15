@@ -149,7 +149,7 @@ export function buildJobOpts(
           }
         : undefined,
     debounce:
-      job.debounceId && job.debounceTtl !== null
+      job.debounceId && typeof job.debounceTtl === 'number' && Number.isFinite(job.debounceTtl)
         ? { id: job.debounceId, ttl: job.debounceTtl }
         : undefined,
     group: job.groupId ? { id: job.groupId } : undefined,

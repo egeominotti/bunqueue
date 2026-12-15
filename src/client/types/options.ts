@@ -99,4 +99,8 @@ export interface JobOptions {
   telemetry?: TelemetryJobOptions;
   /** Deferred failure message: when set, the job fails as unrecoverable upon claim. */
   deferredFailure?: string;
+  /** Internal BullMQ-compatible timestamp used by repeatable jobs. */
+  prevMillis?: number;
+  /** Internal BullMQ-compatible base repeat job key. */
+  repeatJobKey?: string;
 }

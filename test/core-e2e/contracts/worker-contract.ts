@@ -79,6 +79,22 @@ export async function runWorkerContract(mode: CoreE2eMode): Promise<CoverageTrac
       'processJobManually did not acknowledge job'
     );
 
+    const processJobAdded = await manualQueue.add('manual-v6', { value: 9 }, { durable: true });
+    const processJobPulled = await manual.getNextJob();
+    ensure(
+      processJobPulled && String(processJobPulled.id) === processJobAdded.id,
+      'getNextJob for processJob returned wrong job'
+    );
+    const processJobNext = await tracker.invoke('Worker', 'processJob', () =>
+      manual.processJob(processJobPulled, undefined, () => false)
+    );
+    ensure(processJobNext === undefined, 'processJob returned an unexpected job');
+    await eventually(
+      () => manualQueue.getJobState(processJobAdded.id),
+      (state) => state === 'completed',
+      'processJob did not acknowledge job'
+    );
+
     const lockQueue = harness.queue<{ value: number }>('lock');
     let lockWorker: Worker<{ value: number }>;
     let extended = -1;

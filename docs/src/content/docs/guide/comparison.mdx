@@ -57,8 +57,9 @@ Dedicated AMD Ryzen 9 9950X host (fresh Debian 13 Proxmox KVM VM with isolated b
 | Priorities, delays, LIFO, jittered backoff | Yes | Yes |
 | Dead letter queue (auto-retry, filters, expiry) | Built-in | Partial (failed set) |
 | Rate limiting | Per-worker, per-queue, weighted TPM | Queue-wide (on worker) |
-| Cron / Job Schedulers | Built-in (`upsertJobScheduler`) | Via Job Scheduler |
+| Cron / Job Schedulers | Built-in (`upsertJobScheduler` + standalone `JobScheduler`) | Via Job Scheduler |
 | Parent-child flows | Yes (`FlowProducer`) | Yes (`FlowProducer`) |
+| Topic pub/sub (`Relay`) | Built-in (`*`/`>` wildcards, retained topics, durable inboxes, PG HA) | Separate Redis pub/sub / Relay |
 | Job groups, non-blocking per-group batches & group admin/repair | Built-in (MIT) | BullMQ Pro |
 | Shared `ConcurrencyPool`, Observable checkpointing & per-job-name Worker `ttl` | Built-in (MIT) | BullMQ Pro / manual |
 | OpenTelemetry tracing & metrics | Built-in zero-dep `Telemetry` + `/prometheus` (MIT) | Separate `bullmq-otel` / Pro |
@@ -96,7 +97,7 @@ Dedicated AMD Ryzen 9 9950X host (fresh Debian 13 Proxmox KVM VM with isolated b
 
 - **Redis Cluster is already your HA standard** and costs your team nothing extra to operate.
 - **Durable disk drains above ~9,000 jobs/s on one SQLite file** are your main bottleneck (scale bunqueue horizontally with PostgreSQL 17-19 when you need higher durable throughput).
-- **You rely on Redis primitives** like custom Lua scripts or Redis pub/sub fan-out.
+- **You rely on Redis primitives** like custom Redis Lua scripts or Redis Streams/keyspace notifications.
 - **You cannot deploy a Bun broker** in your infrastructure.
 
 **Next:** [Benchmark vs BullMQ](/guide/bullmq-benchmark/) · [Replace BullMQ](/guide/migration/) · [Storage Backends](/guide/databases/) · [Deployment](/guide/deployment/#production-checklist)

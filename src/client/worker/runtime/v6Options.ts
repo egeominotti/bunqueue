@@ -10,10 +10,12 @@ import { TcpEventSubscription } from '../../queue-events/tcpSubscription';
 import type { TcpConnection } from '../types';
 
 export interface ResolvedWorkerV6Options {
+  readonly dataPath?: string;
   readonly prefix?: string;
   readonly maxStartedAttempts?: number;
   readonly maximumRateLimitDelay?: number;
   readonly stalledInterval?: number;
+  readonly runRetryDelay?: number;
   readonly metrics?: MetricsOptions;
   readonly useWorkerThreads?: boolean;
   readonly workerForkOptions?: Record<string, unknown>;
@@ -62,6 +64,12 @@ export function resolveWorkerV6Options(options: WorkerOptions): ResolvedWorkerV6
           min: 1,
         })
       : undefined;
+  const runRetryDelay =
+    options.runRetryDelay !== undefined
+      ? assertDuration(coerceNumericString(options.runRetryDelay), 'Worker: runRetryDelay', {
+          min: 1,
+        })
+      : undefined;
   const metrics = resolveMetricsOption(options.metrics);
   if (options.useWorkerThreads !== undefined && typeof options.useWorkerThreads !== 'boolean') {
     throw new TypeError('Worker: useWorkerThreads must be a boolean');
@@ -73,12 +81,14 @@ export function resolveWorkerV6Options(options: WorkerOptions): ResolvedWorkerV6
   );
   const rawPrefix = resolvePrefixKey(options);
   return {
+    ...(options.dataPath !== undefined ? { dataPath: options.dataPath } : {}),
     ...(rawPrefix.length > 0 ? { prefix: rawPrefix } : {}),
     ...(options.maxStartedAttempts !== undefined
       ? { maxStartedAttempts: options.maxStartedAttempts }
       : {}),
     ...(maximumRateLimitDelay !== undefined ? { maximumRateLimitDelay } : {}),
     ...(stalledInterval !== undefined ? { stalledInterval } : {}),
+    ...(runRetryDelay !== undefined ? { runRetryDelay } : {}),
     ...(metrics !== undefined ? { metrics } : {}),
     ...(options.useWorkerThreads !== undefined
       ? { useWorkerThreads: options.useWorkerThreads }
@@ -120,6 +130,16 @@ export function computeRateLimitPollDelay(waitTime: number, maxDelay?: number): 
   return maxDelay !== undefined
     ? Math.min(Math.max(waitTime, 1), maxDelay)
     : Math.max(waitTime, 10);
+}
+
+export function computePullErrorDelay(
+  consecutiveErrors: number,
+  runRetryDelay: number | undefined,
+  baseBackoffMs: number,
+  maxBackoffMs: number
+): number {
+  if (runRetryDelay !== undefined) return runRetryDelay;
+  return Math.min(baseBackoffMs * Math.pow(2, consecutiveErrors - 1), maxBackoffMs);
 }
 
 export function subscribeWorkerStalledEvents(params: {

@@ -248,7 +248,7 @@ import { AsyncFifoQueue, LockManager, Worker } from 'bunqueue/client';
 
 const manual = new Worker<{ n: number }, number>('calc', async (job) => job.data.n * 2, { autorun: false });
 const next = await manual.getNextJob();
-if (next) await manual.processJobManually(next);
+if (next) await manual.processJob(next, next.token, () => false); // or processJobManually(next)
 
 // AsyncFifoQueue yields settled promises strictly in completion order
 const fifo = new AsyncFifoQueue<number>();

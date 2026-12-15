@@ -6,7 +6,7 @@ import { pullEmbedded, pullTcp, type PullConfig } from '../workerPull';
 import { resolvePullBatchBudget } from './batchAssembly';
 import { WorkerBuffer } from './buffer';
 import type { WorkerDelivery } from './state';
-import { computeRateLimitPollDelay } from './v6Options';
+import { computePullErrorDelay, computeRateLimitPollDelay } from './v6Options';
 
 /**
  * Transient pull refusal (`isQuietPullFailure`: rate limit, lock timeout, redacted internal error)
@@ -269,20 +269,14 @@ export abstract class WorkerPolling<
     this.pollDeadline = deadline;
   }
 
-  /**
-   * A failed pull: a thrown transport error or a permanent broker refusal (a transient
-   * one never gets here: `doPullBatch` returns 'refused' without a job). Retry after
-   * 100 ms doubling to 30 s, then report it with `context: 'pull'` (`reportPullFailure`,
-   * `PullFailureLog`): as `error` to an attached listener (one that throws is logged);
-   * without one, a permanent failure is logged at most once a minute and a transient
-   * thrown error (a timeout, a lost connection) stays quiet. No unheard `error` is
-   * emitted, so a refusal never crashes the process, and the retry is armed first.
-   */
+  /** Schedule backoff retry and report pull errors via `PullFailureLog`. */
   protected handlePullError(errorValue: unknown): void {
     this.consecutiveErrors++;
     const error = errorValue instanceof Error ? errorValue : new Error(String(errorValue));
-    const backoffMs = Math.min(
-      WORKER_CONSTANTS.BASE_BACKOFF_MS * Math.pow(2, this.consecutiveErrors - 1),
+    const backoffMs = computePullErrorDelay(
+      this.consecutiveErrors,
+      this.opts.runRetryDelay,
+      WORKER_CONSTANTS.BASE_BACKOFF_MS,
       WORKER_CONSTANTS.MAX_BACKOFF_MS
     );
     this.schedulePoll(backoffMs);

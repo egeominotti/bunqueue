@@ -49,7 +49,11 @@ export function buildIpcJobRequest(
       ...(pub.processedBy ? { processedBy: pub.processedBy } : {}),
       stalledCounter: pub.stalledCounter,
       ...(pub.processedOn !== undefined ? { processedOn: pub.processedOn } : {}),
+      ...(pub.finishedOn !== undefined ? { finishedOn: pub.finishedOn } : {}),
       ...(pub.deduplicationId ? { deduplicationId: pub.deduplicationId } : {}),
+      ...((job.debounceId ?? pub.opts.debounce?.id)
+        ? { debounceId: job.debounceId ?? pub.opts.debounce?.id }
+        : {}),
       ...(pub.repeatJobKey ? { repeatJobKey: pub.repeatJobKey } : {}),
       ...(pub.gid !== undefined ? { gid: pub.gid } : {}),
       ...(pub.deferredFailure !== undefined ? { deferredFailure: pub.deferredFailure } : {}),

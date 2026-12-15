@@ -115,7 +115,9 @@ export interface SerializedSandboxJob {
   processedBy?: string;
   stalledCounter: number;
   processedOn?: number;
+  finishedOn?: number;
   deduplicationId?: string;
+  debounceId?: string;
   repeatJobKey?: string;
   gid?: string;
   deferredFailure?: string;
@@ -148,7 +150,9 @@ export interface SandboxedJob<T = unknown, R = unknown, N extends string = strin
   processedBy?: string;
   stalledCounter: number;
   processedOn?: number;
+  finishedOn?: number;
   deduplicationId?: string;
+  debounceId?: string;
   repeatJobKey?: string;
   gid?: string;
   deferredFailure?: string;

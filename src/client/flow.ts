@@ -52,6 +52,7 @@ const FORCE_EMBEDDED = Bun.env.BUNQUEUE_EMBEDDED === '1';
 
 /** FlowProducer creates job flows with automatic dependencies (BullMQ v5 compatible). */
 export class FlowProducer extends EventEmitter {
+  readonly opts: FlowProducerOptions;
   closing: Promise<void> | null = null;
   private readonly embedded: boolean;
   private readonly tcp: TcpConnectionPool | null;
@@ -63,6 +64,7 @@ export class FlowProducer extends EventEmitter {
 
   constructor(opts: FlowProducerOptions = {}) {
     super();
+    this.opts = opts;
     this.embedded = opts.embedded ?? FORCE_EMBEDDED;
     this.dataPath = opts.dataPath;
     this.prefixKey = resolvePrefixKey(opts);

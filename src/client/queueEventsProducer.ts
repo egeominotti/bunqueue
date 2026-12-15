@@ -1,4 +1,7 @@
+import { EventEmitter } from 'node:events';
 import type { ConnectionOptions } from './types/connection';
+import type { Span, SpanKind, Telemetry } from './telemetry';
+import { trace as traceWithTelemetry } from './telemetryTrace';
 import { resolvePrefixKey } from './jobPrefix';
 import { rejectLegacyConnectionOptions } from './legacyConnectionOptions';
 import { getSharedManager } from './manager';
@@ -16,25 +19,33 @@ export interface QueueEventsProducerOptions {
   prefix?: string;
   /** Namespace prefix applied to the queue name. */
   prefixKey?: string;
+  /** Optional pluggable OpenTelemetry-compatible telemetry adapter. */
+  telemetry?: Telemetry;
 }
 
 /**
- * BullMQ v5 compatible QueueEventsProducer for publishing custom events onto a queue's event stream.
+ * BullMQ v5/v6 compatible QueueEventsProducer for publishing custom events onto a queue's event stream.
  */
-export class QueueEventsProducer {
+export class QueueEventsProducer extends EventEmitter {
   readonly name: string;
+  readonly opts: QueueEventsProducerOptions;
+  private readonly prefixKey: string;
   private readonly queueKey: string;
   private readonly embedded: boolean;
   private readonly dataPath?: string;
   private readonly tcp: TcpConnectionPool | null;
   private readonly useSharedPool: boolean;
   private closed = false;
+  private _closing: Promise<void> | undefined;
 
   constructor(name: string, opts: QueueEventsProducerOptions = {}) {
+    super();
     this.embedded = opts.embedded ?? opts.connection === undefined;
     rejectLegacyConnectionOptions('QueueEventsProducer', opts, this.embedded);
     this.name = name;
-    this.queueKey = resolvePrefixKey(opts) + name;
+    this.opts = opts;
+    this.prefixKey = resolvePrefixKey(opts);
+    this.queueKey = this.prefixKey + name;
     this.dataPath = opts.dataPath;
 
     if (this.embedded) {
@@ -89,6 +100,36 @@ export class QueueEventsProducer {
     }
   }
 
+  /** Fully qualified queue name (`<prefix>:<name>`). */
+  get qualifiedName(): string {
+    const prefix = this.prefixKey.replace(/:+$/, '');
+    return `${prefix || 'bull'}:${this.name}`;
+  }
+
+  /** Memoized close promise once closing has started, or `undefined` while open. */
+  get closing(): Promise<void> | undefined {
+    return this._closing;
+  }
+
+  /** Wrap `callback` in a fault-isolated telemetry span scoped to this queue. */
+  trace<U>(
+    spanKind: SpanKind,
+    operation: string,
+    destination: string,
+    callback: (span?: Span, dstPropagationMetadata?: string) => U | Promise<U>,
+    srcPropagationMetadata?: string
+  ): Promise<U> {
+    return traceWithTelemetry(
+      this.opts.telemetry,
+      spanKind,
+      this.name,
+      operation,
+      destination,
+      callback,
+      srcPropagationMetadata
+    );
+  }
+
   /** Wait until the underlying embedded manager or TCP broker connection is ready. */
   async waitUntilReady(): Promise<void> {
     if (this.closed) throw new Error('QueueEventsProducer is closed');
@@ -138,12 +179,21 @@ export class QueueEventsProducer {
     }
   }
 
-  async close(): Promise<void> {
-    if (this.closed) return;
-    this.closed = true;
-    if (!this.tcp) return;
-    if (this.useSharedPool) releaseSharedPool(this.tcp);
-    else this.tcp.close();
+  close(): Promise<void> {
+    this._closing ??= this.performClose();
+    return this._closing;
+  }
+
+  private performClose(): Promise<void> {
+    if (!this.closed) {
+      this.closed = true;
+      if (this.tcp) {
+        if (this.useSharedPool) releaseSharedPool(this.tcp);
+        else this.tcp.close();
+      }
+      this.removeAllListeners();
+    }
+    return Promise.resolve();
   }
 
   disconnect(): Promise<void> {

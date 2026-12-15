@@ -22,6 +22,11 @@ export class QueueConnection<
       await this.addBatcher.waitForInFlight();
       this.addBatcher.stop();
     }
+    if (this.jobSchedulerInstance) {
+      const scheduler = this.jobSchedulerInstance;
+      this.jobSchedulerInstance = null;
+      await scheduler.close();
+    }
     this.finalizeClose();
   }
 
@@ -36,6 +41,10 @@ export class QueueConnection<
     if (this.queueEventsInstance) {
       this.queueEventsInstance.close();
       this.queueEventsInstance = null;
+    }
+    if (this.jobSchedulerInstance) {
+      void this.jobSchedulerInstance.close();
+      this.jobSchedulerInstance = null;
     }
     this.releaseConnection();
     // Write the shared manager's buffered inserts so a resolved add() survives an

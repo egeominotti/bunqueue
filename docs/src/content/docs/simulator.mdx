@@ -51,6 +51,6 @@ Then compose your own: pause a queue mid-burst, drain it, or crank the failure r
 | Retries | Exponential backoff, DLQ after 3 attempts | Configurable `attempts`/`backoff` per job |
 | Rate limit | Token bucket, jobs/sec per queue | [`RateLimit`](/guide/rate-limiting/) command |
 | Storage | In-memory, resets on reload | Memory/SQLite, or authoritative PostgreSQL for multi-broker servers |
-| Workers | Simulated processing time (0.45–1.5s; the priority demo uses a slower 1.1–2s worker) | Your code, over TCP or [embedded](/guide/quickstart/) |
+| Workers | Simulated processing time (0.45-1.5s; the priority demo uses a slower 1.1-2s worker) | Your code, over TCP or [embedded](/guide/quickstart/) |
 
 Ready for the real thing? Start with the [quick start](/guide/quickstart/), meet the [Queue](/guide/queue/) and [Worker](/guide/worker/) APIs, or test multi-broker Kubernetes failover and lease fencing in the [Kubernetes Cluster Simulator](/k8s-simulator/).

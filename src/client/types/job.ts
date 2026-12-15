@@ -66,6 +66,7 @@ export interface JobJsonSandbox<
   parent?: { id: string; queueQualifiedName: string };
   processedBy?: string;
   deduplicationId?: string;
+  debounceId?: string;
   repeatJobKey?: string;
 }
 

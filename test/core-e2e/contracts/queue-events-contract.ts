@@ -27,6 +27,12 @@ export async function runQueueEventsContract(mode: CoreE2eMode): Promise<Coverag
     );
     ensure(observedErrors === 2, 'QueueEvents on/once listeners did not both receive emitError');
     tracker.call('QueueEvents', 'off', () => events.off('error', onError));
+    const qeTraced = await tracker.invoke('QueueEvents', 'trace', () =>
+      events.trace(harness.client.SpanKind.CONSUMER, 'events-op', queue.name, () => 'qe-ok')
+    );
+    ensure(qeTraced === 'qe-ok', 'QueueEvents.trace returned unexpected value');
+    ensure(events.qualifiedName.endsWith(`:${queue.name}`), 'QueueEvents.qualifiedName mismatch');
+    ensure(events.closing === undefined, 'open QueueEvents should not have closing set');
 
     const manualEvents = new QueueEvents(queue.name, { ...harness.queueOptions(), autorun: false });
     harness.addCleanup(() => manualEvents.close());
@@ -38,6 +44,14 @@ export async function runQueueEventsContract(mode: CoreE2eMode): Promise<Coverag
     const producer = new QueueEventsProducer(queue.name, harness.queueOptions());
     harness.addCleanup(() => producer.close());
     await tracker.invoke('QueueEventsProducer', 'waitUntilReady', () => producer.waitUntilReady());
+    const qepTraced = await tracker.invoke('QueueEventsProducer', 'trace', () =>
+      producer.trace(harness.client.SpanKind.PRODUCER, 'publish-op', queue.name, () => 'qep-ok')
+    );
+    ensure(qepTraced === 'qep-ok', 'QueueEventsProducer.trace returned unexpected value');
+    ensure(
+      producer.qualifiedName.endsWith(`:${queue.name}`),
+      'QueueEventsProducer.qualifiedName mismatch'
+    );
     await tracker.invoke('QueueEventsProducer', 'publishEvent', () =>
       producer.publishEvent({ eventName: 'custom-e2e', ok: true })
     );

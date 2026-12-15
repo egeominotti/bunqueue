@@ -168,6 +168,7 @@ export function buildBaseJobJsonSandbox<T, R, N extends string>(
     json.gid ??
     (json.opts?.group?.id !== undefined ? String(json.opts.group.id) : undefined);
   const deferredFailure = job.deferredFailure ?? json.deferredFailure;
+  const debounceId = json.opts?.debounce?.id;
   return {
     ...json,
     queueName: job.queueName,
@@ -179,6 +180,7 @@ export function buildBaseJobJsonSandbox<T, R, N extends string>(
     ...(job.parent !== undefined ? { parent: job.parent } : {}),
     ...(job.processedBy !== undefined ? { processedBy: job.processedBy } : {}),
     ...(job.deduplicationId !== undefined ? { deduplicationId: job.deduplicationId } : {}),
+    ...(debounceId !== undefined ? { debounceId } : {}),
     ...(job.repeatJobKey !== undefined ? { repeatJobKey: job.repeatJobKey } : {}),
     ...(gid !== undefined ? { gid } : {}),
     ...(deferredFailure !== undefined ? { deferredFailure } : {}),
