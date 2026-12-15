@@ -10,18 +10,10 @@ import {
 } from './control';
 import { drainPostgresQueue, obliteratePostgresQueue } from './queueDestruction';
 import { promotePostgresJobs } from './promotion';
-import {
-  type ChangePostgresDelayOptions,
-  changePostgresDelay,
-  changePostgresPriority,
-  clearPostgresJobUniqueKey,
-  movePostgresJobToWaitingChildren,
-  promotePostgresJob,
-  updatePostgresJobData,
-  updatePostgresProgress,
-} from './mutations';
+import * as pgMutations from './mutations';
+import type { ChangePostgresDelayOptions } from './mutations';
 import { removePostgresJob, retryPostgresTerminalJob } from './destructiveMutations';
-import { checkpointPostgresResult } from './checkpointResult';
+import { checkpointPostgresResult, checkpointPostgresResultWithResult } from './checkpointResult';
 import { completePostgresJob } from './completionOutcome';
 import { failPostgresJob } from './outcomes';
 import {
@@ -87,6 +79,7 @@ import { removePostgresGroupConcurrency, removePostgresGroupRateLimit } from './
 import { removePostgresGroupMeta } from './groupMaintenance';
 import { prunePostgresGroupStates } from './groupStateRetention';
 import {
+  getPostgresQueueCountsAndPaused,
   loadPostgresJobProjections,
   loadPostgresManagerSnapshot,
   loadPostgresQueueReadModel,
@@ -125,15 +118,22 @@ export class PostgresQueueStore extends PostgresLeaseStore {
   async complete(id: JobId, token: string, result?: unknown, remove: KeepJobsPolicy = false) {
     await this.initialize();
     const transition = await completePostgresJob(this.context, id, token, result, remove);
-    if (transition.applied && transition.removed) await pruneCompletionTombstones(this.context);
-    else await runPostgresCompletionKeepJobs(this.context, [transition], [remove]);
+    if (transition.applied && transition.removed && transition.completionOverflow) {
+      await pruneCompletionTombstones(this.context);
+    } else if (!transition.removed) {
+      await runPostgresCompletionKeepJobs(this.context, [transition], [remove]);
+    }
     if (transition.applied && transition.job?.groupId) await pruneInactiveGroups(this.context);
     return transition;
   }
   async completeMany(items: readonly PostgresCompletionInput[]) {
     await this.initialize();
     const transitions = await completePostgresJobs(this.context, items);
-    if (transitions.some((transition) => transition.applied && transition.removed)) {
+    if (
+      transitions.some(
+        (transition) => transition.applied && transition.removed && transition.completionOverflow
+      )
+    ) {
       await pruneCompletionTombstones(this.context);
     }
     await runPostgresCompletionKeepJobs(
@@ -194,6 +194,7 @@ export class PostgresQueueStore extends PostgresLeaseStore {
     findMissingPostgresDependencies(this.context, ids);
   getResult = (id: JobId) => getPostgresCompletionResult(this.context, id);
   getCounts = (queue?: string) => getPostgresCounts(this.context, queue);
+  getCountsAndPaused = (queue: string) => getPostgresQueueCountsAndPaused(this.context, queue);
   getQueues = () => listPostgresQueues(this.context);
   getDlq = (queue: string, limit?: number) => listPostgresDlq(this.context, queue, limit);
   getChildrenValues = (id: JobId) => getPostgresChildrenValues(this.context, id);
@@ -229,24 +230,42 @@ export class PostgresQueueStore extends PostgresLeaseStore {
   loadQueueReadModel = (queue: string) => loadPostgresQueueReadModel(this.context, queue);
   loadJobProjections = (requests: Parameters<typeof loadPostgresJobProjections>[1]) =>
     loadPostgresJobProjections(this.context, requests);
-  updateData = (id: JobId, data: unknown) => updatePostgresJobData(this.context, id, data);
+  updateData = (id: JobId, data: unknown) =>
+    pgMutations.updatePostgresJobData(this.context, id, data);
+  updateDataWithResult = (id: JobId, data: unknown) =>
+    pgMutations.updatePostgresJobDataWithResult(this.context, id, data);
   updateProgress = (id: JobId, value: number, message?: string) =>
-    updatePostgresProgress(this.context, id, value, message);
+    pgMutations.updatePostgresProgress(this.context, id, value, message);
+  updateProgressWithResult = (id: JobId, value: number, message?: string) =>
+    pgMutations.updatePostgresProgressWithResult(this.context, id, value, message);
   checkpointResult = (id: JobId, result: unknown, token?: string) =>
     checkpointPostgresResult(this.context, id, result, token);
+  checkpointResultWithResult = (id: JobId, result: unknown, token?: string) =>
+    checkpointPostgresResultWithResult(this.context, id, result, token);
   changePriority = (id: JobId, priority: number, lifo?: boolean) =>
-    changePostgresPriority(this.context, id, priority, lifo);
+    pgMutations.changePostgresPriority(this.context, id, priority, lifo);
+  changePriorityWithResult = (id: JobId, priority: number, lifo?: boolean) =>
+    pgMutations.changePostgresPriorityWithResult(this.context, id, priority, lifo);
   changeDelay = (id: JobId, runAt: number, token?: string, options?: ChangePostgresDelayOptions) =>
-    changePostgresDelay(this.context, id, runAt, token, options);
+    pgMutations.changePostgresDelay(this.context, id, runAt, token, options);
+  changeDelayWithResult = (
+    id: JobId,
+    runAt: number,
+    token?: string,
+    options?: ChangePostgresDelayOptions
+  ) => pgMutations.changePostgresDelayWithResult(this.context, id, runAt, token, options);
   moveToWaitingChildren = (id: JobId, token?: string) =>
-    movePostgresJobToWaitingChildren(this.context, id, token);
-  clearUniqueKey = (id: JobId) => clearPostgresJobUniqueKey(this.context, id);
+    pgMutations.movePostgresJobToWaitingChildren(this.context, id, token);
+  clearUniqueKey = (id: JobId) => pgMutations.clearPostgresJobUniqueKey(this.context, id);
+  clearUniqueKeyWithResult = (id: JobId) =>
+    pgMutations.clearPostgresJobUniqueKeyWithResult(this.context, id);
   removeDependency = (id: JobId) => removePostgresChildDependency(this.context, id);
   removeUnprocessedChildren = (parentId: JobId) =>
     removePostgresUnprocessedChildren(this.context, parentId);
   updateParent = (childId: JobId, parentId: JobId) =>
     updatePostgresJobParent(this.context, childId, parentId);
-  promote = (id: JobId) => promotePostgresJob(this.context, id);
+  promote = (id: JobId) => pgMutations.promotePostgresJob(this.context, id);
+  promoteWithResult = (id: JobId) => pgMutations.promotePostgresJobWithResult(this.context, id);
   cancel = async (id: JobId) => (await cancelPostgresJob(this.context, id)) !== null;
   /** `cancel` that returns the removed job's queue, or null when nothing was removed. */
   cancelReturningQueue = (id: JobId) => cancelPostgresJob(this.context, id);

@@ -168,9 +168,13 @@ function readCommandMap(s: DecoderState, count: number): Record<string, unknown>
   return obj;
 }
 
-/** Decode a TCP command frame, keeping JSON-safe PUSH/PUSHB `data` as `RawMsgpackData`. */
-export function decodeTcpCommand<T = unknown>(buffer: Uint8Array): T {
-  const state = acquireDecoderState(buffer, false);
+/** Decode a TCP command frame span `[start, end)`, keeping JSON-safe PUSH/PUSHB `data` as `RawMsgpackData`. */
+export function decodeTcpCommandSpan<T = unknown>(
+  buffer: Uint8Array,
+  start: number,
+  end: number
+): T {
+  const state = acquireDecoderState(buffer, false, start, end);
   try {
     const count = readMapCount(state);
     const result = count >= 0 ? readCommandMap(state, count) : readMsgpackValue(state, 0);
@@ -179,4 +183,9 @@ export function decodeTcpCommand<T = unknown>(buffer: Uint8Array): T {
   } finally {
     releaseDecoderState(state);
   }
+}
+
+/** Decode a TCP command frame, keeping JSON-safe PUSH/PUSHB `data` as `RawMsgpackData`. */
+export function decodeTcpCommand<T = unknown>(buffer: Uint8Array): T {
+  return decodeTcpCommandSpan<T>(buffer, 0, buffer.byteLength);
 }

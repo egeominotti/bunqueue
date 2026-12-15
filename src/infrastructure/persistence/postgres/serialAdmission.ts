@@ -84,7 +84,8 @@ async function persistFinalRows(
   if (prepared.length === 0) return;
   await tx`
     UPDATE bunqueue_jobs AS job
-    SET payload = decode(batch.payload_base64, 'base64'), state = batch.state
+    SET payload = decode(batch.payload_base64, 'base64'), last_heartbeat = NULL, state_meta = NULL,
+        state = batch.state
     FROM unnest(
       ${tx.array(
         prepared.map(({ id }) => id),

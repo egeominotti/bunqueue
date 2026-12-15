@@ -56,7 +56,7 @@ export abstract class SqliteMutations extends SqliteJobs {
     this.safeWrite(() => {
       const transaction = this.db.transaction(() => {
         const result = this.db
-          .prepare(
+          .query(
             `UPDATE jobs SET
                attempts = ?, stall_count = ?, run_at = ?, state = 'waiting',
                started_at = NULL, completed_at = NULL, progress = ?,
@@ -105,21 +105,21 @@ export abstract class SqliteMutations extends SqliteJobs {
     let dependencyCompletions: DependencyCompletionRecord[] = [];
     this.safeWrite(() => {
       this.db.transaction(() => {
-        this.db.prepare(DELETE_QUEUE_JOB_RESULTS_FROM_JOBS_SQL).run(queue, queue);
-        this.db.prepare(DELETE_QUEUE_JOB_RESULTS_FROM_DLQ_SQL).run(queue, queue, queue);
+        this.db.query(DELETE_QUEUE_JOB_RESULTS_FROM_JOBS_SQL).run(queue, queue);
+        this.db.query(DELETE_QUEUE_JOB_RESULTS_FROM_DLQ_SQL).run(queue, queue, queue);
         this.db
-          .prepare(DELETE_QUEUE_FLOW_FAILURES_SQL)
+          .query(DELETE_QUEUE_FLOW_FAILURES_SQL)
           .run(queue, queue, queue, queue, queue, queue, queue, queue);
-        this.db.prepare('DELETE FROM jobs WHERE queue = ?').run(queue);
-        this.db.prepare('DELETE FROM dlq WHERE queue = ?').run(queue);
-        this.db.prepare('DELETE FROM dependency_completions WHERE queue = ?').run(queue);
+        this.db.query('DELETE FROM jobs WHERE queue = ?').run(queue);
+        this.db.query('DELETE FROM dlq WHERE queue = ?').run(queue);
+        this.db.query('DELETE FROM dependency_completions WHERE queue = ?').run(queue);
         dependencyCompletions = this.dependencyCompletionStore.reconcilePinsInTransaction(
           referencedDependencyIds,
           dependencyRetentionLimit
         );
         this.telemetryStore.deleteQueueTelemetryRows(queue);
-        this.db.prepare('DELETE FROM queue_state WHERE name = ?').run(queue);
-        this.db.prepare('DELETE FROM group_state WHERE queue = ?').run(queue);
+        this.db.query('DELETE FROM queue_state WHERE name = ?').run(queue);
+        this.db.query('DELETE FROM group_state WHERE queue = ?').run(queue);
       })();
     });
     this.telemetryStore.markQueueTelemetryCleared(queue);
@@ -194,7 +194,7 @@ export abstract class SqliteMutations extends SqliteJobs {
     });
     this.safeWrite(
       () =>
-        this.db.prepare('UPDATE jobs SET data = ? WHERE id = ?').run(pack(data), jobId).changes > 0
+        this.db.query('UPDATE jobs SET data = ? WHERE id = ?').run(pack(data), jobId).changes > 0
     );
   }
 
@@ -204,7 +204,7 @@ export abstract class SqliteMutations extends SqliteJobs {
       (job as { uniqueKey: string | null }).uniqueKey = null;
     });
     this.safeWrite(
-      () => this.db.prepare('UPDATE jobs SET unique_key = NULL WHERE id = ?').run(jobId).changes > 0
+      () => this.db.query('UPDATE jobs SET unique_key = NULL WHERE id = ?').run(jobId).changes > 0
     );
   }
 
@@ -218,7 +218,7 @@ export abstract class SqliteMutations extends SqliteJobs {
     this.safeWrite(
       () =>
         this.db
-          .prepare('UPDATE jobs SET priority = ?, lifo = ? WHERE id = ?')
+          .query('UPDATE jobs SET priority = ?, lifo = ? WHERE id = ?')
           .run(priority, lifo ? 1 : 0, jobId).changes > 0
     );
   }
@@ -253,7 +253,7 @@ export abstract class SqliteMutations extends SqliteJobs {
     this.safeWrite(
       () =>
         this.db
-          .prepare('UPDATE jobs SET run_at = ?, state = ?, started_at = NULL WHERE id = ?')
+          .query('UPDATE jobs SET run_at = ?, state = ?, started_at = NULL WHERE id = ?')
           .run(runAt, state, jobId).changes > 0
     );
   }
@@ -274,7 +274,7 @@ export abstract class SqliteMutations extends SqliteJobs {
     }
     this.safeWrite(() => {
       let changes = 0;
-      const stmt = this.db.prepare(
+      const stmt = this.db.query(
         'UPDATE jobs SET run_at = ?, state = ?, started_at = NULL WHERE id = ?'
       );
       this.db.transaction((ids: readonly JobId[]) => {
@@ -292,7 +292,7 @@ export abstract class SqliteMutations extends SqliteJobs {
     this.safeWrite(
       () =>
         this.db
-          .prepare('UPDATE jobs SET children_ids = ? WHERE id = ?')
+          .query('UPDATE jobs SET children_ids = ? WHERE id = ?')
           .run(childrenIds.length > 0 ? pack(childrenIds) : null, jobId).changes > 0
     );
   }

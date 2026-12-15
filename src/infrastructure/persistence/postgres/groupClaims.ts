@@ -125,20 +125,20 @@ export async function recordPostgresWorkerGroupConcurrency(
   `;
 }
 
-/** Consume group budgets and move the durable round-robin cursor after row locks are secured. */
-export async function commitPostgresGroupClaims(
-  tx: TransactionSQL,
-  ctx: PostgresContext,
-  input: {
-    queue: string;
-    rows: readonly PostgresJobRow[];
-    options?: GroupPullOptions;
-    sequence: number;
-  }
-): Promise<void> {
-  const { queue, rows, options, sequence } = input;
+export interface PreparedPostgresGroupClaimTurns {
+  readonly entries: ReadonlyArray<readonly [string, { last: number; weight: number }]>;
+  readonly nextSequence: number;
+  readonly hasRateLimit: boolean;
+  readonly workerConcurrency: number | null;
+}
+
+export function preparePostgresGroupClaimTurns(
+  rows: readonly PostgresJobRow[],
+  options: GroupPullOptions | undefined,
+  sequence: number
+): PreparedPostgresGroupClaimTurns | null {
   const grouped = rows.filter((row) => row.group_id !== null);
-  if (grouped.length === 0) return;
+  if (grouped.length === 0) return null;
   const hasRateLimit = options?.limit !== undefined;
   const turns = new Map<string, { last: number; weight: number }>();
   for (let index = 0; index < grouped.length; index++) {
@@ -150,36 +150,57 @@ export async function commitPostgresGroupClaims(
       weight: hasRateLimit ? (current?.weight ?? 0) + Math.max(1, Number(row.weight ?? 1)) : 0,
     });
   }
-  const entries = [...turns.entries()];
-  const workerConcurrency = options?.concurrency ?? null;
+  return {
+    entries: [...turns.entries()],
+    nextSequence: sequence + grouped.length,
+    hasRateLimit,
+    workerConcurrency: options?.concurrency ?? null,
+  };
+}
+
+/** Consume group budgets and move the durable round-robin cursor after row locks are secured. */
+export async function commitPostgresGroupClaims(
+  tx: TransactionSQL,
+  ctx: PostgresContext,
+  input: {
+    queue: string;
+    rows: readonly PostgresJobRow[];
+    options?: GroupPullOptions;
+    sequence: number;
+  }
+): Promise<void> {
+  const prepared = preparePostgresGroupClaimTurns(input.rows, input.options, input.sequence);
+  if (!prepared) return;
+  const { queue } = input;
+  const { entries, nextSequence, hasRateLimit, workerConcurrency } = prepared;
   await tx`
-    UPDATE bunqueue_group_state AS groups
-    SET last_served = batch.last_served,
-        rate_count = groups.rate_count + CASE WHEN ${options?.limit !== undefined}
-          THEN batch.claimed_weight ELSE 0 END,
-        last_worker_concurrency = COALESCE(
-          CAST(${workerConcurrency} AS BIGINT),
-          groups.last_worker_concurrency
-        )
-    FROM unnest(
-      ${tx.array(
-        entries.map(([groupId]) => groupId),
-        'TEXT'
-      )},
-      ${tx.array(
-        entries.map(([, value]) => value.last),
-        'BIGINT'
-      )},
-      ${tx.array(
-        entries.map(([, value]) => value.weight),
-        'BIGINT'
-      )}
-    ) AS batch(group_id, last_served, claimed_weight)
-    WHERE groups.namespace = ${ctx.config.namespace} AND groups.queue = ${queue}
-      AND groups.group_id = batch.group_id
-  `;
-  await tx`
-    UPDATE bunqueue_queue_state SET group_sequence = ${sequence + grouped.length}
+    WITH updated_groups AS (
+      UPDATE bunqueue_group_state AS groups
+      SET last_served = batch.last_served,
+          rate_count = groups.rate_count + CASE WHEN ${hasRateLimit}
+            THEN batch.claimed_weight ELSE 0 END,
+          last_worker_concurrency = COALESCE(
+            CAST(${workerConcurrency} AS BIGINT),
+            groups.last_worker_concurrency
+          )
+      FROM unnest(
+        ${tx.array(
+          entries.map(([groupId]) => groupId),
+          'TEXT'
+        )},
+        ${tx.array(
+          entries.map(([, value]) => value.last),
+          'BIGINT'
+        )},
+        ${tx.array(
+          entries.map(([, value]) => value.weight),
+          'BIGINT'
+        )}
+      ) AS batch(group_id, last_served, claimed_weight)
+      WHERE groups.namespace = ${ctx.config.namespace} AND groups.queue = ${queue}
+        AND groups.group_id = batch.group_id
+    )
+    UPDATE bunqueue_queue_state SET group_sequence = ${nextSequence}
     WHERE namespace = ${ctx.config.namespace} AND queue = ${queue}
   `;
 }

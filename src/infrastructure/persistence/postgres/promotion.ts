@@ -30,8 +30,8 @@ export async function promotePostgresJobs(
       }
       await tx`
         UPDATE bunqueue_jobs
-        SET payload = ${encodePostgresValue(job)}, run_at = ${now}, state = ${state},
-            version = version + 1
+        SET payload = ${encodePostgresValue(job)}, last_heartbeat = NULL, state_meta = NULL,
+            run_at = ${now}, state = ${state}, version = version + 1
         WHERE namespace = ${ctx.config.namespace} AND id = ${row.id}
       `;
       await recordPostgresEvent(tx, ctx, {

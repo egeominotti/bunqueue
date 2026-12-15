@@ -1,9 +1,6 @@
 /**
  * Single-pass validated, zero-dependency, runtime-neutral MessagePack decoder.
- *
- * Enforces upfront container bounds, nesting depth (`<= 128`), UTF-8/WTF-8 validity,
- * extension policy, owned `Uint8Array` binary copies (`copyBuffers`), safe `__proto__`
- * own-property definition, non-primitive map-key rejection, and zero trailing bytes.
+ * Enforces bounds, depth (`<= 128`), UTF-8/WTF-8, ext policy, owned binary copies, and `__proto__` safety.
  */
 
 import {
@@ -259,22 +256,26 @@ export function readMsgpackValue(s: DecoderState, depth: number): unknown {
   }
 }
 
-export function acquireDecoderState(buffer: Uint8Array, strictUtf8: boolean): DecoderState {
-  const len = buffer.byteLength;
-  if (len === 0) throw new Error('Empty MessagePack payload');
-  const buf =
-    HAS_BUFFER && !Buffer.isBuffer(buffer)
-      ? Buffer.from(buffer.buffer, buffer.byteOffset, len)
-      : buffer;
-  if (!decoderActive) {
-    decoderActive = true;
-    sharedDecoder.buf = buf;
-    sharedDecoder.end = len;
-    sharedDecoder.strictUtf8 = strictUtf8;
-    sharedDecoder.pos = 0;
-    return sharedDecoder;
+export function acquireDecoderState(
+  buffer: Uint8Array,
+  strictUtf8: boolean,
+  start = 0,
+  end = buffer.byteLength
+): DecoderState {
+  if (!(start >= 0 && end <= buffer.byteLength && end > start)) {
+    throw new Error('Empty MessagePack payload');
   }
-  return { buf, end: len, strictUtf8, pos: 0 };
+  const wrap = HAS_BUFFER && !Buffer.isBuffer(buffer);
+  const buf = wrap ? Buffer.from(buffer.buffer, buffer.byteOffset + start, end - start) : buffer;
+  const pos = wrap ? 0 : start;
+  const limit = wrap ? end - start : end;
+  if (decoderActive) return { buf, end: limit, strictUtf8, pos };
+  decoderActive = true;
+  sharedDecoder.buf = buf;
+  sharedDecoder.end = limit;
+  sharedDecoder.strictUtf8 = strictUtf8;
+  sharedDecoder.pos = pos;
+  return sharedDecoder;
 }
 
 export function releaseDecoderState(state: DecoderState): void {

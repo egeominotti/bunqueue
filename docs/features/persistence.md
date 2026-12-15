@@ -149,8 +149,9 @@ for full DDL.
    Synchronous `pushBatch` defers threshold flushes across the admission loop (supporting
    nesting) and performs at most one flush on outer exit. `flush()` atomically swaps
    `activeBuffer <-> flushBuffer` under a reentrancy guard; `BatchInsertManager` executes
-   a cached transaction of multi-row upserts chunked at `128` rows (bounded statement cache
-   for small `<= 32`, full `128`, and up to `16` remainder chunk sizes).
+   a cached transaction of multi-row upserts decomposed into fixed permanently-cached chunk
+   sizes `{128, 100, 64, 32, 1..31}` (`<= 35` prepared statements total, directly covering
+   `DEFAULT_WRITE_BUFFER_CHUNK = 100` and `MAX_ROWS_PER_INSERT = 128`).
 2. **Immediate durable (`durable: true`, `PUSHF`, or retiring admission):** bypasses
    `WriteBuffer`, commits under `safeWrite` (single transaction for batches/flows), then
    calls `writeBuffer.removePending(id)` so stale buffered inserts cannot overwrite the
@@ -190,9 +191,9 @@ for full DDL.
   or `undefined` (triggering scalar fallback) if any job is still buffered, closed, or
   already in a transaction. `settleCompletionWrite` preserves identical `safeWrite` and
   disk-full reporting.
-- Hot-path statements outside `prepareStatements` (`updateForRetry`, `runDeleteJobRows`
-  flow-failure delete, `runClearActiveDedupKey`, `markWaitingChildren`, `commitFailedJob`
-  flow-failure upsert) use Bun's cached `db.query(sql)` instead of per-call `db.prepare`.
+- Static SQL statements outside `prepareStatements` across `mutations.ts`, `flows.ts`,
+  `control.ts`, `jobs.ts`, and `removeUnprocessedSql.ts` use Bun's cached `db.query(sql)`
+  instead of per-call `db.prepare`, avoiding repeated statement compilation on hot paths.
 
 ### Telemetry, destruction, flow failures & removed completions
 
@@ -236,8 +237,10 @@ for full DDL.
 - **Schema migrations (`sqliteMigration.ts`):** rejects databases newer than
   `SCHEMA_VERSION = 40` (v40 adds `queue_state.concurrency_expires_at`,
   `group_state.concurrency_expires_at`, and `jobs.checkpoint_result`; PostgreSQL advances
-  to `POSTGRES_SCHEMA_VERSION = 29` while `opts.telemetry` persists without new DDL in
-  SQLite `extended_options` and PostgreSQL `payload`), ensures base schema idempotently, and commits each version
+  to `POSTGRES_SCHEMA_VERSION = 30`, adding v30 `last_heartbeat`/`state_meta` overlay
+  columns, lock-free O(1) completion retention tables/triggers, and 1-RTT PL/pgSQL log
+  helpers on top of v29 concurrency/group columns, while `opts.telemetry` persists without
+  new DDL in SQLite `extended_options` and PostgreSQL `payload`), ensures base schema idempotently, and commits each version
   sequentially (ignoring only exact duplicate object/column errors; I/O or corruption
   aborts without marking complete). Resumable data backfills commit keyset cursors in
   `migration_progress` (500 rows or 8 MiB per transaction, stderr progress logs).

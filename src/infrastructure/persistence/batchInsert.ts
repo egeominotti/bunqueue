@@ -6,10 +6,9 @@ import { pack, persistedJobStateForWrite, persistedStallCount } from './sqliteSe
 import type { BatchInsertResult } from './types/batch';
 
 const COLUMNS_PER_ROW = 39;
-// SQLite 3.32+ supports 32,766 bind parameters; 128 * 38 = 4,864 keeps chunks large and bounded.
+// SQLite 3.32+ supports 32,766 bind parameters; 128 * 39 = 4,992 keeps chunks large and bounded.
 const MAX_ROWS_PER_INSERT = Math.min(128, Math.floor(32_766 / COLUMNS_PER_ROW));
-const SMALL_STMT_CACHE_LIMIT = 32;
-const MAX_REMAINDER_STMT_CACHE = 16;
+const DEFAULT_WRITE_BUFFER_CHUNK = 100;
 
 function isConstraintError(error: Error): boolean {
   const code = (error as { code?: string }).code ?? '';
@@ -25,10 +24,23 @@ export class BatchInsertManager {
 
   constructor(db: Database) {
     this.db = db;
+    // Decompose every batch into fixed permanently-cached sizes {128, 100, 64, 32, 1..31} (<= 35 statements).
     this.batchTx = db.transaction((jobs: Job[], now: number) => {
-      for (let offset = 0; offset < jobs.length; offset += MAX_ROWS_PER_INSERT) {
-        const end = Math.min(offset + MAX_ROWS_PER_INSERT, jobs.length);
-        this.insertJobsChunk(jobs, offset, end, now);
+      let offset = 0;
+      while (offset < jobs.length) {
+        const remaining = jobs.length - offset;
+        const chunkSize =
+          remaining >= MAX_ROWS_PER_INSERT
+            ? MAX_ROWS_PER_INSERT
+            : remaining >= DEFAULT_WRITE_BUFFER_CHUNK
+              ? DEFAULT_WRITE_BUFFER_CHUNK
+              : remaining >= 64
+                ? 64
+                : remaining >= 32
+                  ? 32
+                  : remaining;
+        this.insertJobsChunk(jobs, offset, offset + chunkSize, now);
+        offset += chunkSize;
       }
     });
   }
@@ -96,18 +108,7 @@ export class BatchInsertManager {
         last_heartbeat=excluded.last_heartbeat, stacktrace=excluded.stacktrace,
         checkpoint_result=excluded.checkpoint_result`;
       statement = this.db.prepare(sql);
-      if (size <= SMALL_STMT_CACHE_LIMIT || size === MAX_ROWS_PER_INSERT) {
-        this.cache.set(size, statement);
-      } else {
-        if (this.remainderCache.size >= MAX_REMAINDER_STMT_CACHE) {
-          const oldestKey = this.remainderCache.keys().next().value;
-          if (oldestKey !== undefined) {
-            this.remainderCache.get(oldestKey)?.finalize();
-            this.remainderCache.delete(oldestKey);
-          }
-        }
-        this.remainderCache.set(size, statement);
-      }
+      this.cache.set(size, statement);
     }
     return statement;
   }

@@ -7,12 +7,17 @@ import {
   type JobId,
 } from '../../../domain/types/job';
 import { buildRepeatSuccessor } from '../../../application/repeatJobs';
-import { decodePostgresJob, encodePostgresValue } from './codec';
-import { databaseNow, type PostgresContext } from './context';
+import { decodePostgresJob, encodePostgresJobStateMeta, encodePostgresValue } from './codec';
+import type { PostgresContext } from './context';
 import { admitPostgresJob } from './admission';
 import { admitPostgresDedupNextJobPostCommit } from './deduplication';
-import { recordPostgresCompletionEvents } from './completionEvents';
-import { planPostgresDependencyCompletion } from './dependencyPromotion';
+import { finalizePostgresCompletionEventsAndMetrics } from './completionEvents';
+import {
+  executeCompletionWriteCte,
+  lockCompletionPreamble,
+  type PreparedCompletionWrite,
+} from './completionSql';
+import { promotePostgresCompletionConsumers } from './dependencyPromotion';
 import type {
   PostgresBatchCompletionResult,
   PostgresCompletionInput,
@@ -21,13 +26,9 @@ import type {
 import { runPostgresTransactionWithRetry } from './transactionRetry';
 import { tryLockPostgresRepeatQueues } from './queueLifecycle';
 
-interface AppliedCompletion {
+interface AppliedCompletion extends PreparedCompletionWrite {
   readonly input: PostgresCompletionInput;
-  readonly job: ReturnType<typeof decodePostgresJob>['job'];
   readonly dedupNextInput?: ReturnType<typeof decodePostgresJob>['job']['deduplicationNextJob'];
-  readonly payload: Uint8Array;
-  readonly resultPayload: Uint8Array;
-  readonly removed: boolean;
 }
 
 function invalidToken(id: string): Error {
@@ -65,6 +66,7 @@ function prepareCompletions(
     const dedupNextInput = row.unique_key ? job.deduplicationNextJob : undefined;
     delete job.deduplicationNextJob;
     job.completedAt = now;
+    job.lastHeartbeat = now;
     job.progress = 100;
     if (job.timeline.length < MAX_TIMELINE_ENTRIES) {
       job.timeline.push({ state: 'completed', timestamp: now });
@@ -74,122 +76,14 @@ function prepareCompletions(
       input,
       job,
       dedupNextInput,
-      payload: encodePostgresValue(job),
+      result: input.result,
       resultPayload: encodePostgresValue(input.result),
+      stateMeta: removed ? null : encodePostgresJobStateMeta(job, { clearedDedupNext: true }),
       removed,
     });
     return { applied: true, alreadyFinalized: false, job, state: 'completed', removed };
   });
   return { applied, results };
-}
-
-async function lockRows(
-  tx: TransactionSQL,
-  ctx: PostgresContext,
-  inputs: readonly PostgresCompletionInput[]
-): Promise<PostgresJobRow[]> {
-  const ids = inputs.map((input) => String(input.id)).sort();
-  return await tx<PostgresJobRow[]>`
-    SELECT * FROM bunqueue_jobs
-    WHERE namespace = ${ctx.config.namespace}
-      AND id = ANY(${tx.array(ids, 'TEXT')})
-    ORDER BY id
-    FOR UPDATE
-  `;
-}
-
-async function storeResults(
-  tx: TransactionSQL,
-  ctx: PostgresContext,
-  applied: readonly AppliedCompletion[],
-  now: number
-): Promise<void> {
-  await tx`
-    INSERT INTO bunqueue_completions (namespace, job_id, queue, completed_at, result)
-    SELECT
-      ${ctx.config.namespace}, batch.id, batch.queue, ${now}, batch.result
-    FROM unnest(
-      ${tx.array(
-        applied.map(({ job }) => String(job.id)),
-        'TEXT'
-      )},
-      ${tx.array(
-        applied.map(({ job }) => job.queue),
-        'TEXT'
-      )},
-      ${tx.array(
-        applied.map(({ resultPayload }) => resultPayload),
-        'BYTEA'
-      )}
-    ) AS batch(id, queue, result)
-    ON CONFLICT (namespace, job_id) DO UPDATE SET
-      queue = excluded.queue,
-      completed_at = excluded.completed_at,
-      result = excluded.result
-  `;
-}
-
-async function updateRetainedJobs(
-  tx: TransactionSQL,
-  ctx: PostgresContext,
-  applied: readonly AppliedCompletion[],
-  now: number
-): Promise<void> {
-  const retained = applied.filter((item) => !item.removed);
-  if (retained.length === 0) return;
-  const ids = tx.array(
-    retained.map(({ job }) => String(job.id)),
-    'TEXT'
-  );
-  await tx`
-    UPDATE bunqueue_jobs AS job
-    SET payload = batch.payload,
-        state = 'completed',
-        completed_at = ${now},
-        result = batch.result,
-        lease_owner = NULL,
-        lease_token = NULL,
-        lease_broker_id = NULL, lease_broker_session_id = NULL,
-        lease_until = NULL,
-        lease_duration_ms = NULL,
-        dlq_retry_state = NULL,
-        version = job.version + 1
-    FROM unnest(
-      ${ids},
-      ${tx.array(
-        retained.map(({ payload }) => payload),
-        'BYTEA'
-      )},
-      ${tx.array(
-        retained.map(({ resultPayload }) => resultPayload),
-        'BYTEA'
-      )}
-    ) AS batch(id, payload, result)
-    WHERE job.namespace = ${ctx.config.namespace}
-      AND job.id = batch.id
-      AND job.id = ANY(${ids})
-  `;
-}
-
-async function deleteRemovedJobs(
-  tx: TransactionSQL,
-  ctx: PostgresContext,
-  applied: readonly AppliedCompletion[]
-): Promise<void> {
-  const ids = applied.filter((item) => item.removed).map(({ job }) => String(job.id));
-  if (ids.length === 0) return;
-  await tx`
-    DELETE FROM bunqueue_job_logs
-    WHERE namespace = ${ctx.config.namespace} AND job_id = ANY(${tx.array(ids, 'TEXT')})
-  `;
-  await tx`
-    DELETE FROM bunqueue_dependencies
-    WHERE namespace = ${ctx.config.namespace} AND job_id = ANY(${tx.array(ids, 'TEXT')})
-  `;
-  await tx`
-    DELETE FROM bunqueue_jobs
-    WHERE namespace = ${ctx.config.namespace} AND id = ANY(${tx.array(ids, 'TEXT')})
-  `;
 }
 
 async function createRepeatSuccessors(
@@ -220,7 +114,7 @@ async function createRepeatSuccessors(
   return successors;
 }
 
-/** Complete a unique ACK batch atomically with set-based persistence. */
+/** Complete a unique ACK batch atomically with coalesced preamble, write, and finalize CTEs. */
 export async function completePostgresJobs(
   ctx: PostgresContext,
   inputs: readonly PostgresCompletionInput[]
@@ -230,13 +124,11 @@ export async function completePostgresJobs(
     throw new Error('PostgreSQL batch completion requires unique job IDs');
   }
   const outcome = await runPostgresTransactionWithRetry(ctx, async (tx) => {
-    const now = await databaseNow(tx);
-    const dependencyCompletion = await planPostgresDependencyCompletion(
+    const { now, parentIds, rows } = await lockCompletionPreamble(
       tx,
       ctx,
       inputs.map(({ id }) => id)
     );
-    const rows = await lockRows(tx, ctx, inputs);
     const { applied, results } = prepareCompletions(rows, inputs, now);
     if (applied.length === 0) return { results, dedupNextJobs: [] };
     const repeatQueues = applied.flatMap(({ job }) => {
@@ -248,25 +140,21 @@ export async function completePostgresJobs(
     if (!(await tryLockPostgresRepeatQueues(tx, ctx, repeatQueues))) {
       throw new Error('A repeat queue is being obliterated; retry batch completion');
     }
-    const ids = applied.map(({ job }) => String(job.id));
-    await tx`
-      DELETE FROM bunqueue_flow_failures
-      WHERE namespace = ${ctx.config.namespace} AND parent_id = ANY(${tx.array(ids, 'TEXT')})
-    `;
-    await storeResults(tx, ctx, applied, now);
-    await updateRetainedJobs(tx, ctx, applied, now);
-    await deleteRemovedJobs(tx, ctx, applied);
-    const eventInputs = applied.map(({ job, input, removed }) => ({
-      job,
-      result: input.result,
-      removed,
-    }));
-    // Insert events before staging metrics so event-commit(ns) precedes metric_totals/buckets.
-    const eventIds = await recordPostgresCompletionEvents(tx, ctx, eventInputs, now);
+    const { eventIds, completionOverflow } = await executeCompletionWriteCte(tx, ctx, applied, now);
+    // Stage metrics in Statement 3 (after INSERT INTO bunqueue_events) so event-commit(ns) precedes metric_totals.
+    await finalizePostgresCompletionEventsAndMetrics(
+      tx,
+      ctx,
+      applied.map(({ job, input, removed }) => ({ job, result: input.result, removed })),
+      eventIds,
+      now
+    );
     const eventIdByJobId = new Map<JobId, number>(
       applied.map(({ job }, index) => [job.id, eventIds[index]])
     );
-    await dependencyCompletion.promote(now);
+    if (parentIds.length > 0) {
+      await promotePostgresCompletionConsumers(tx, ctx, parentIds, now);
+    }
     const successors = await createRepeatSuccessors(tx, ctx, applied, now);
     const dedupNextJobs = applied.flatMap(({ job, dedupNextInput }) =>
       dedupNextInput ? [{ queue: job.queue, input: dedupNextInput }] : []
@@ -275,9 +163,10 @@ export async function completePostgresJobs(
       results: results.map((result) => {
         const eventId = result.job ? eventIdByJobId.get(result.job.id) : undefined;
         const repeatSuccessorId = result.job ? successors.get(result.job.id) : undefined;
-        if (eventId === undefined && !repeatSuccessorId) return result;
+        if (!result.applied) return result;
         return {
           ...result,
+          completionOverflow,
           ...(eventId !== undefined && { eventId }),
           ...(repeatSuccessorId && { repeatSuccessorId }),
         };

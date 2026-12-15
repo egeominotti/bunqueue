@@ -138,7 +138,9 @@ export abstract class WorkerState<
     this.groupLimiter = GroupConcurrencyLimiter.fromOptions(options.limiter);
     this.poolLease =
       this.processor && this.opts.concurrencyPool
-        ? new WorkerPoolLease(this.opts.concurrencyPool)
+        ? new WorkerPoolLease(this.opts.concurrencyPool, this.opts.concurrency, () =>
+            this.onPoolPeerIdle()
+          )
         : null;
     this.ackBatcher = new AckBatcher({
       batchSize: this.opts.batchSize,
@@ -289,6 +291,7 @@ export abstract class WorkerState<
     );
   }
 
+  protected onPoolPeerIdle(): void {}
   abstract run(): void;
   protected abstract registerWithServer(): void;
   protected abstract getHeartbeatDeps(): HeartbeatDeps;

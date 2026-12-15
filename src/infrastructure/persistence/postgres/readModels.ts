@@ -1,6 +1,6 @@
 import type { CronJob } from '../../../domain/types/cron';
 import type { JobId } from '../../../domain/types/job';
-import { decodePostgresCompletionResult, numeric } from './codec';
+import { decodePostgresCompletionResult, decodePostgresJob, numeric } from './codec';
 import { loadPostgresCompletionResults } from './completionQueries';
 import { getPostgresQueueState } from './control';
 import { listPostgresCrons } from './crons';
@@ -12,12 +12,18 @@ import {
 import {
   countPostgresCompletedByQueue,
   getPostgresCounts,
-  getPostgresJobs,
   listPostgresQueues,
   loadAllPostgresJobs,
   loadQueuePostgresJobs,
 } from './queries';
-import type { PostgresCompletionResult, PostgresQueueState, PostgresStoredJob } from './types';
+import type {
+  PostgresCompletionResult,
+  PostgresCounts,
+  PostgresJobRow,
+  PostgresJobState,
+  PostgresQueueState,
+  PostgresStoredJob,
+} from './types';
 import { assertPostgresSnapshotBudget } from './snapshotBudget';
 
 export interface PostgresManagerSnapshot {
@@ -111,47 +117,106 @@ export async function loadPostgresQueueReadModel(
   });
 }
 
-/** Batch current rows and consult completion evidence only for removed jobs. */
+interface JoinedProjectionRow extends PostgresJobRow {
+  readonly req_id: string;
+  readonly comp_job_id: string | null;
+  readonly comp_queue: string | null;
+  readonly comp_result: Uint8Array | null;
+}
+
+/** Single-RTT batch load: jobs + fallback completion tombstones via conditional LEFT JOIN. */
 export async function loadPostgresJobProjections(
   ctx: PostgresContext,
   requests: readonly PostgresProjectionRequest[]
 ): Promise<ReadonlyMap<JobId, PostgresJobProjection>> {
   if (requests.length === 0) return new Map();
-  const rows = await getPostgresJobs(
-    ctx,
-    requests.map(({ id }) => id)
-  );
-  const byId = new Map(rows.map((row) => [row.job.id, row]));
-  const missing = requests.filter(({ id }) => !byId.has(id));
-  const completions =
-    missing.length === 0
-      ? []
-      : await ctx.sql<{ job_id: string; queue: string; result: Uint8Array | null }[]>`
-          SELECT job_id, queue, result FROM bunqueue_completions
-          WHERE namespace = ${ctx.config.namespace}
-            AND job_id = ANY(${ctx.sql.array(
-              missing.map(({ id }) => String(id)),
-              'TEXT'
-            )})
-        `;
-  const completionById = new Map(completions.map((row) => [row.job_id, row]));
+  const uniqueIds = [...new Set(requests.map(({ id }) => String(id)))];
+  const ns = ctx.config.namespace;
+  const rows = await ctx.sql<JoinedProjectionRow[]>`
+    SELECT
+      req.id AS req_id,
+      job.namespace, job.id, job.queue, job.payload, job.state, job.priority, job.lifo,
+      job.run_at, job.created_at, job.started_at, job.completed_at, job.last_heartbeat,
+      job.state_meta, job.attempts, job.max_attempts, job.ttl, job.timeout, job.unique_key,
+      job.unique_expires_at, job.custom_id, job.group_id, job.group_order, job.parent_id,
+      job.lease_owner, job.lease_broker_id, job.lease_broker_session_id, job.lease_token,
+      job.lease_until, job.lease_duration_ms, job.lease_renewals, job.weight, job.tags,
+      job.result, job.dlq_entry, job.dlq_retry_state, job.error, job.failure_reason,
+      job.version,
+      comp.job_id AS comp_job_id,
+      comp.queue AS comp_queue,
+      comp.result AS comp_result
+    FROM unnest(${ctx.sql.array(uniqueIds, 'TEXT')}) AS req(id)
+    LEFT JOIN bunqueue_jobs AS job
+      ON job.namespace = ${ns} AND job.id = req.id
+    LEFT JOIN bunqueue_completions AS comp
+      ON job.id IS NULL
+     AND comp.namespace = ${ns} AND comp.job_id = req.id
+  `;
+  const byId = new Map<string, PostgresJobProjection>();
+  for (const row of rows) {
+    if (row.id !== null) {
+      byId.set(row.req_id, { row: decodePostgresJob(row), completion: null });
+    } else if (row.comp_job_id !== null && row.comp_queue !== null) {
+      byId.set(row.req_id, {
+        row: null,
+        completion: {
+          jobId: requests.find((r) => String(r.id) === row.req_id)!.id,
+          queue: row.comp_queue,
+          result: decodePostgresCompletionResult(
+            row.comp_result,
+            `postgresCompletion:${row.req_id}`
+          ),
+          pinned: false,
+        },
+      });
+    } else {
+      byId.set(row.req_id, { row: null, completion: null });
+    }
+  }
   return new Map(
-    requests.map(({ id }) => {
-      const row = byId.get(id) ?? null;
-      const completionRow = completionById.get(String(id));
-      const completion =
-        !row && completionRow !== undefined
-          ? {
-              jobId: id,
-              queue: completionRow.queue,
-              result: decodePostgresCompletionResult(
-                completionRow.result,
-                `postgresCompletion:${String(id)}`
-              ),
-              pinned: false,
-            }
-          : null;
-      return [id, { row, completion }];
-    })
+    requests.map(({ id }) => [id, byId.get(String(id)) ?? { row: null, completion: null }])
   );
+}
+
+/** Authoritative queue job counts and paused status in 1 SQL round-trip on 1 pool connection. */
+export async function getPostgresQueueCountsAndPaused(
+  ctx: PostgresContext,
+  queue: string
+): Promise<{ counts: PostgresCounts; isPaused: boolean }> {
+  const ns = ctx.config.namespace;
+  const rows = await ctx.sql<
+    Array<{
+      state: PostgresJobState | null;
+      count: number | string | bigint;
+      paused: boolean | null;
+    }>
+  >`
+    SELECT state, COUNT(*)::bigint AS count, NULL::boolean AS paused
+    FROM bunqueue_jobs
+    WHERE namespace = ${ns} AND queue = ${queue}
+    GROUP BY state
+    UNION ALL
+    SELECT NULL::text AS state, 0::bigint AS count, paused
+    FROM bunqueue_queue_state
+    WHERE namespace = ${ns} AND queue = ${queue}
+  `;
+  const byState = new Map<PostgresJobState, number>();
+  let isPaused = false;
+  for (const row of rows) {
+    if (row.state !== null) byState.set(row.state, Number(row.count));
+    else if (row.paused !== null) isPaused = row.paused;
+  }
+  return {
+    counts: {
+      waiting: byState.get('waiting') ?? 0,
+      active: byState.get('active') ?? 0,
+      completed: byState.get('completed') ?? 0,
+      failed: byState.get('failed') ?? 0,
+      delayed: byState.get('delayed') ?? 0,
+      prioritized: byState.get('prioritized') ?? 0,
+      waitingChildren: byState.get('waiting-children') ?? 0,
+    },
+    isPaused,
+  };
 }

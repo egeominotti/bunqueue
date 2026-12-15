@@ -14,6 +14,7 @@
  */
 
 const EMPTY_BYTES = new Uint8Array(0);
+const DEFAULT_COALESCE_FLUSH_BYTES = 32 * 1024;
 
 function detachIfOversized(chunk: Uint8Array): Uint8Array {
   if (chunk.buffer.byteLength > 65_536 && chunk.buffer.byteLength > chunk.byteLength * 2) {
@@ -26,8 +27,15 @@ function detachIfOversized(chunk: Uint8Array): Uint8Array {
 }
 
 /** Minimal write surface a socket must expose for the queue. */
-interface WritableSocket {
+export interface WritableSocket {
   write(data: Uint8Array): number;
+}
+
+/** Opt-in microtask coalescing options for small-frame TCP write batching. */
+export interface SocketWriteQueueOptions {
+  coalesce?: boolean;
+  coalesceFlushBytes?: number;
+  onFlushError?: (socket: WritableSocket) => void;
 }
 
 /** Per-socket pending write state. Stored on `socket.data`. */
@@ -38,18 +46,37 @@ export class SocketWriteQueue {
   private head = 0;
   /** Byte offset into pending[head] already written by a short write. */
   private offset = 0;
-  /** Total queued bytes (for bounds / observability). */
+  /** Total queued bytes awaiting kernel drain (for bounds / observability). */
   private queuedBytes = 0;
   /** Max queued bytes before the queue reports over-budget (0 = unbounded). */
   private readonly maxBytes: number;
+  /** Whether small frames coalesce until microtask or byte threshold. */
+  private readonly coalesce: boolean;
+  /** Flush coalesced frames immediately once buffered bytes reach this threshold. */
+  private readonly coalesceFlushBytes: number;
+  /** Error handler invoked if a deferred microtask flush fails. */
+  private readonly onFlushError?: (socket: WritableSocket) => void;
+  /** Small frames awaiting deferred microtask coalesced flush. */
+  private coalesceFrames: Uint8Array[] = [];
+  /** Total bytes currently held in `coalesceFrames`. */
+  private coalesceBytes = 0;
+  /** Socket associated with pending `coalesceFrames`. */
+  private coalesceSocket: WritableSocket | null = null;
+  /** Whether a microtask flush is currently queued. */
+  private flushScheduled = false;
 
   /**
    * @param maxBytes Soft cap on buffered bytes. When `bytesQueued` exceeds this,
    *   `isOverBudget` becomes true and the owner should drop the connection
    *   (bounds write-side memory for a client that stopped reading). 0 disables.
    */
-  constructor(maxBytes = 0) {
+  constructor(maxBytes = 0, options?: SocketWriteQueueOptions) {
     this.maxBytes = maxBytes > 0 ? maxBytes : 0;
+    this.coalesce = options?.coalesce === true;
+    const flushBytes = options?.coalesceFlushBytes;
+    this.coalesceFlushBytes =
+      flushBytes !== undefined && flushBytes > 0 ? flushBytes : DEFAULT_COALESCE_FLUSH_BYTES;
+    this.onFlushError = options?.onFlushError;
   }
 
   /**
@@ -57,50 +84,115 @@ export class SocketWriteQueue {
    * expected to terminate the connection and `clear()` the queue.
    */
   get isOverBudget(): boolean {
-    return this.maxBytes > 0 && this.queuedBytes > this.maxBytes;
+    return this.maxBytes > 0 && this.queuedBytes + this.coalesceBytes > this.maxBytes;
   }
 
-  /**
-   * Enqueue `data` for delivery on `socket`, preserving order.
-   * Returns false if the socket appears closed (write threw / returned < 0).
-   */
+  /** Enqueue `data` for delivery on `socket`, preserving FIFO order. Returns false if closed. */
   write(socket: WritableSocket, data: Uint8Array): boolean {
     if (data.length === 0) return true;
-
-    // If a tail is already pending, do NOT write ahead of it — append and wait
-    // for drain to flush in order.
+    // If a tail is already pending, do NOT write ahead of it — append and wait for drain.
     if (this.head < this.pending.length) {
-      const queued = detachIfOversized(data);
-      this.pending.push(queued);
-      this.queuedBytes += queued.length;
+      this.enqueuePending(data);
       return true;
     }
+    if (!this.coalesce) return this.writeImmediate(socket, data);
 
+    if (data.length >= this.coalesceFlushBytes) {
+      if (this.coalesceFrames.length > 0) {
+        if (!this.flushCoalesced(this.coalesceSocket ?? socket)) return false;
+        if (this.head < this.pending.length) {
+          this.enqueuePending(data);
+          return true;
+        }
+      }
+      return this.writeImmediate(socket, data);
+    }
+
+    if (
+      this.coalesceSocket !== null &&
+      this.coalesceSocket !== socket &&
+      this.coalesceFrames.length > 0
+    ) {
+      if (!this.flushCoalesced(this.coalesceSocket)) return false;
+      if (this.head < this.pending.length) {
+        this.enqueuePending(data);
+        return true;
+      }
+    }
+
+    this.coalesceFrames.push(data);
+    this.coalesceBytes += data.length;
+    this.coalesceSocket = socket;
+
+    if (
+      this.coalesceBytes >= this.coalesceFlushBytes ||
+      (this.maxBytes > 0 && this.coalesceBytes > this.maxBytes)
+    ) {
+      return this.flushCoalesced(socket);
+    }
+    if (!this.flushScheduled) {
+      this.flushScheduled = true;
+      queueMicrotask(() => this.flushCoalescedOnMicrotask());
+    }
+    return true;
+  }
+
+  private enqueuePending(data: Uint8Array): void {
+    const queued = detachIfOversized(data);
+    this.pending.push(queued);
+    this.queuedBytes += queued.length;
+  }
+
+  private writeImmediate(socket: WritableSocket, data: Uint8Array): boolean {
     let written: number;
     try {
       written = socket.write(data);
     } catch {
       return false;
     }
-
-    if (written < 0) {
-      // Socket closed.
-      return false;
-    }
-
-    if (written < data.length) {
-      // Short write: buffer the unwritten tail; flush on drain.
-      const tail = detachIfOversized(data.subarray(written));
-      this.pending.push(tail);
-      this.queuedBytes += tail.length;
-    }
+    if (written < 0) return false;
+    if (written < data.length) this.enqueuePending(data.subarray(written));
     return true;
+  }
+
+  private flushCoalesced(socket: WritableSocket): boolean {
+    const count = this.coalesceFrames.length;
+    if (count === 0) return true;
+    if (count === 1) {
+      const frame = this.coalesceFrames[0];
+      this.coalesceFrames[0] = EMPTY_BYTES;
+      this.coalesceFrames.length = 0;
+      this.coalesceBytes = 0;
+      this.coalesceSocket = null;
+      return this.writeImmediate(socket, frame);
+    }
+    const combined = new Uint8Array(this.coalesceBytes);
+    let pos = 0;
+    for (let i = 0; i < count; i++) {
+      const frame = this.coalesceFrames[i];
+      combined.set(frame, pos);
+      pos += frame.length;
+      this.coalesceFrames[i] = EMPTY_BYTES;
+    }
+    this.coalesceFrames.length = 0;
+    this.coalesceBytes = 0;
+    this.coalesceSocket = null;
+    return this.writeImmediate(socket, combined);
+  }
+
+  private flushCoalescedOnMicrotask(): void {
+    this.flushScheduled = false;
+    const socket = this.coalesceSocket;
+    if (!socket || this.coalesceFrames.length === 0) return;
+    if (!this.flushCoalesced(socket)) {
+      this.onFlushError?.(socket);
+    }
   }
 
   /**
    * Flush as much of the pending queue as the socket accepts.
-   * Call from the socket's `drain` handler. Stops at the first short write,
-   * leaving the remainder queued for the next drain.
+   * Call from the socket's `drain` handler or right before `socket.end()`.
+   * Stops at the first short write, leaving the remainder queued for the next drain.
    */
   flush(socket: WritableSocket): boolean {
     while (this.head < this.pending.length) {
@@ -140,17 +232,20 @@ export class SocketWriteQueue {
         this.head = 0;
       }
     }
+    if (this.coalesceFrames.length > 0) {
+      return this.flushCoalesced(socket);
+    }
     return true;
   }
 
-  /** Number of bytes still buffered awaiting drain. */
+  /** Number of bytes still buffered awaiting drain or coalesced flush. */
   get bytesQueued(): number {
-    return this.queuedBytes;
+    return this.queuedBytes + this.coalesceBytes;
   }
 
-  /** Whether there is unwritten data awaiting drain. */
+  /** Whether there is unwritten data awaiting drain or coalesced flush. */
   get hasPending(): boolean {
-    return this.head < this.pending.length;
+    return this.head < this.pending.length || this.coalesceBytes > 0;
   }
 
   /** Drop all buffered data (e.g. on close). */
@@ -159,5 +254,8 @@ export class SocketWriteQueue {
     this.head = 0;
     this.offset = 0;
     this.queuedBytes = 0;
+    this.coalesceFrames = [];
+    this.coalesceBytes = 0;
+    this.coalesceSocket = null;
   }
 }

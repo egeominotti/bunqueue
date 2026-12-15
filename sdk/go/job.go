@@ -1,12 +1,18 @@
 package bunqueue
 
-import "sync/atomic"
+import (
+	"sync"
+	"sync/atomic"
+)
 
 // Job is a job as seen by the client: the raw server fields plus per-id
 // operations. The lock Token is set only on jobs pulled by a Worker.
 type Job struct {
 	Raw                    map[string]any
 	Token                  string
+	wire                   *wireJob
+	rawOnce                sync.Once
+	rawCache               map[string]any
 	connection             *Connection
 	externallyTransitioned atomic.Bool
 	onTransition           func()
@@ -14,6 +20,29 @@ type Job struct {
 
 func newJob(raw map[string]any, connection *Connection, token string) *Job {
 	return &Job{Raw: raw, Token: token, connection: connection}
+}
+
+func newWireJob(wire *wireJob, connection *Connection, token string) *Job {
+	return &Job{wire: wire, Token: token, connection: connection}
+}
+
+// RawMap returns the raw server field map, lazily materializing and caching it
+// once on jobs decoded via the typed wire path (PULLB / GetJobs). It is safe
+// for concurrent use with Job accessors and does not mutate Job.Raw.
+func (j *Job) RawMap() map[string]any {
+	if j == nil {
+		return nil
+	}
+	if j.Raw != nil {
+		return j.Raw
+	}
+	if j.wire == nil {
+		return nil
+	}
+	j.rawOnce.Do(func() {
+		j.rawCache = j.wire.toMap()
+	})
+	return j.rawCache
 }
 
 func (j *Job) markExternallyTransitioned() {
@@ -31,25 +60,42 @@ func (j *Job) isExternallyTransitioned() bool {
 
 // ID returns the server-assigned job id.
 func (j *Job) ID() string {
-	return toIDString(j.Raw["id"])
+	if j == nil {
+		return ""
+	}
+	if j.Raw != nil {
+		return toIDString(j.Raw["id"])
+	}
+	if j.wire != nil {
+		return j.wire.id
+	}
+	return ""
 }
 
 // Name returns the top-level name, with legacy data-envelope compatibility.
 func (j *Job) Name() string {
-	if name, ok := j.Raw["name"].(string); ok {
-		return name
+	if j == nil {
+		return ""
 	}
-	return asString(asMap(j.Raw["data"])["name"])
+	if j.Raw != nil {
+		if name, ok := j.Raw["name"].(string); ok {
+			return name
+		}
+		return asString(asMap(j.Raw["data"])["name"])
+	}
+	if j.wire == nil {
+		return ""
+	}
+	if j.wire.hasNonNull(wjName) {
+		return j.wire.name
+	}
+	return asString(asMap(j.wire.data)["name"])
 }
 
-// Data preserves modern user data and unwraps only a legacy name envelope.
-func (j *Job) Data() any {
-	if _, ok := j.Raw["name"].(string); ok {
-		return j.Raw["data"]
-	}
-	data := asMap(j.Raw["data"])
+func unwrapLegacyData(raw any) any {
+	data := asMap(raw)
 	if _, ok := data["name"].(string); !ok {
-		return j.Raw["data"]
+		return raw
 	}
 	out := make(map[string]any, len(data))
 	for key, value := range data {
@@ -60,27 +106,93 @@ func (j *Job) Data() any {
 	return out
 }
 
+// Data preserves modern user data and unwraps only a legacy name envelope.
+func (j *Job) Data() any {
+	if j == nil {
+		return nil
+	}
+	if j.Raw != nil {
+		if _, ok := j.Raw["name"].(string); ok {
+			return j.Raw["data"]
+		}
+		return unwrapLegacyData(j.Raw["data"])
+	}
+	if j.wire == nil {
+		return nil
+	}
+	if j.wire.hasNonNull(wjName) {
+		return j.wire.data
+	}
+	return unwrapLegacyData(j.wire.data)
+}
+
 // State returns the job state carried on the raw payload, if any.
 func (j *Job) State() string {
-	return asString(j.Raw["state"])
+	if j == nil {
+		return ""
+	}
+	if j.Raw != nil {
+		return asString(j.Raw["state"])
+	}
+	if j.wire != nil {
+		return j.wire.state
+	}
+	return ""
 }
 
 // AttemptsMade returns how many attempts the job has consumed.
 func (j *Job) AttemptsMade() int {
-	return asInt(j.Raw["attempts"])
+	if j == nil {
+		return 0
+	}
+	if j.Raw != nil {
+		return asInt(j.Raw["attempts"])
+	}
+	if j.wire != nil {
+		return j.wire.attempts
+	}
+	return 0
 }
 
 // ChildrenIDs lists the ids of flow children, if any.
 func (j *Job) ChildrenIDs() []string {
-	return asStrings(j.Raw["childrenIds"])
+	if j == nil {
+		return []string{}
+	}
+	if j.Raw != nil {
+		return asStrings(j.Raw["childrenIds"])
+	}
+	if j.wire == nil || len(j.wire.childrenIds) == 0 {
+		return []string{}
+	}
+	out := make([]string, len(j.wire.childrenIds))
+	copy(out, j.wire.childrenIds)
+	return out
 }
 
 // Stacktrace returns the persisted failure stack lines, if any.
 func (j *Job) Stacktrace() []string {
-	if j.Raw["stacktrace"] == nil {
+	if j == nil {
 		return nil
 	}
-	return asStrings(j.Raw["stacktrace"])
+	if j.Raw != nil {
+		if j.Raw["stacktrace"] == nil {
+			return nil
+		}
+		return asStrings(j.Raw["stacktrace"])
+	}
+	if j.wire == nil {
+		return nil
+	}
+	if j.wire.hasNonNull(wjStacktrace) {
+		out := make([]string, len(j.wire.stacktrace))
+		copy(out, j.wire.stacktrace)
+		return out
+	}
+	if j.wire.extra != nil && j.wire.extra["stacktrace"] != nil {
+		return []string{}
+	}
+	return nil
 }
 
 // Weight returns the job's effective rate-limit weight (default 1 when omitted).
@@ -88,144 +200,79 @@ func (j *Job) Weight() int64 {
 	if j == nil {
 		return 1
 	}
-	return parseJobWeight(j.Raw["weight"])
+	if j.Raw != nil {
+		return parseJobWeight(j.Raw["weight"])
+	}
+	if j.wire != nil && j.wire.weight > 1 {
+		return j.wire.weight
+	}
+	return 1
 }
 
 // Tags returns a defensive copy of the job's routing tags, if any.
 func (j *Job) Tags() []string {
-	if j == nil || j.Raw == nil {
+	if j == nil {
 		return nil
 	}
-	return parseJobTags(j.Raw["tags"])
+	if j.Raw != nil {
+		return parseJobTags(j.Raw["tags"])
+	}
+	if j.wire == nil || len(j.wire.tags) == 0 {
+		return nil
+	}
+	out := make([]string, len(j.wire.tags))
+	copy(out, j.wire.tags)
+	return out
 }
 
 // ProcessedBy returns the name (or id) of the worker that claimed or processed
 // the job, or "" if the broker has not recorded one.
 func (j *Job) ProcessedBy() string {
-	if j == nil || j.Raw == nil {
+	if j == nil {
 		return ""
 	}
-	return asString(j.Raw["processedBy"])
+	if j.Raw != nil {
+		return asString(j.Raw["processedBy"])
+	}
+	if j.wire != nil {
+		return j.wire.processedBy
+	}
+	return ""
 }
 
-// UpdateProgress reports progress (the server requires the job to be ACTIVE).
-func (j *Job) UpdateProgress(progress float64, message string) error {
-	command := map[string]any{"cmd": "Progress", "id": j.ID(), "progress": progress}
-	if message != "" {
-		command["message"] = message
+func (j *Job) stackTraceLimit() int {
+	if j.Raw != nil {
+		return asInt(j.Raw["stackTraceLimit"])
 	}
-	_, err := j.connection.Call(command)
-	return err
+	if j.wire != nil {
+		return j.wire.stackTraceLimit
+	}
+	return 0
 }
 
-// Log appends a log line to the job.
-func (j *Job) Log(message string, level string) error {
-	command := map[string]any{"cmd": "AddLog", "id": j.ID(), "message": message}
-	if level != "" {
-		command["level"] = level
+func (j *Job) maxAttemptsOrDefault(fallback int) int {
+	if j.Raw != nil {
+		return asIntDefault(j.Raw["maxAttempts"], fallback)
 	}
-	_, err := j.connection.Call(command)
-	return err
+	if j.wire != nil {
+		if j.wire.hasNonNull(wjMaxAttempts) {
+			return j.wire.maxAttempts
+		}
+		if j.wire.extra != nil {
+			if raw, ok := j.wire.extra["maxAttempts"]; ok {
+				return asIntDefault(raw, fallback)
+			}
+		}
+	}
+	return fallback
 }
 
-// ExtendLock renews this job's lock for durationMs more milliseconds. Call it
-// from inside a long-running processor when the heartbeat interval alone is
-// not enough.
-func (j *Job) ExtendLock(durationMs int) error {
-	_, err := j.connection.Call(map[string]any{
-		"cmd":      "ExtendLock",
-		"id":       j.ID(),
-		"token":    j.Token,
-		"duration": durationMs,
-	})
-	return err
-}
-
-// GetState fetches the job's current state from the server.
-func (j *Job) GetState() (string, error) {
-	response, err := j.connection.Call(map[string]any{"cmd": "GetState", "id": j.ID()})
-	if err != nil {
-		return "", err
+func (j *Job) customBackoffType() (string, bool) {
+	if j.Raw != nil {
+		return customBackoffType(j.Raw)
 	}
-	return asString(response["state"]), nil
-}
-
-// GetResult fetches the job's persisted result, if any.
-func (j *Job) GetResult() (any, error) {
-	response, err := j.connection.Call(map[string]any{"cmd": "GetResult", "id": j.ID()})
-	if err != nil {
-		return nil, err
+	if j.wire != nil {
+		return customBackoffTypeFromValue(j.wire.backoffConfig)
 	}
-	return response["result"], nil
-}
-
-// MoveToDelayed moves this job back to delayed state using its bound lock token when active.
-func (j *Job) MoveToDelayed(delayMs int) error {
-	_, err := j.connection.Call(compact(map[string]any{
-		"cmd":   "MoveToDelayed",
-		"id":    j.ID(),
-		"delay": delayMs,
-		"token": nonEmpty(j.Token),
-	}))
-	if err == nil {
-		j.markExternallyTransitioned()
-	}
-	return err
-}
-
-// MoveToWaitingChildren moves an active job to waiting-children using its bound lock token.
-func (j *Job) MoveToWaitingChildren() (bool, error) {
-	response, err := j.connection.Call(compact(map[string]any{
-		"cmd":   "MoveToWaitingChildren",
-		"id":    j.ID(),
-		"token": nonEmpty(j.Token),
-	}))
-	if err != nil {
-		return false, err
-	}
-	moved := asBool(asMap(response["data"])["moved"])
-	if moved {
-		j.markExternallyTransitioned()
-	}
-	return moved, nil
-}
-
-// MoveToWait moves this job to waiting state using its bound lock token when active.
-func (j *Job) MoveToWait() error {
-	_, err := j.connection.Call(compact(map[string]any{
-		"cmd":   "MoveToWait",
-		"id":    j.ID(),
-		"token": nonEmpty(j.Token),
-	}))
-	if err == nil {
-		j.markExternallyTransitioned()
-	}
-	return err
-}
-
-// ChangeDelay updates this job's remaining delay using its bound lock token when active.
-func (j *Job) ChangeDelay(delayMs int) error {
-	_, err := j.connection.Call(compact(map[string]any{
-		"cmd":   "ChangeDelay",
-		"id":    j.ID(),
-		"delay": delayMs,
-		"token": nonEmpty(j.Token),
-	}))
-	if err == nil {
-		j.markExternallyTransitioned()
-	}
-	return err
-}
-
-// Discard marks this job so it will not be retried again, passing its bound lock token when active.
-func (j *Job) Discard() error {
-	_, err := j.connection.Call(compact(map[string]any{
-		"cmd":   "Discard",
-		"id":    j.ID(),
-		"token": nonEmpty(j.Token),
-	}))
-	if err == nil {
-		j.markExternallyTransitioned()
-	}
-	return err
+	return "", false
 }

@@ -18,29 +18,38 @@ export class PostgresQueueManagerQueries extends PostgresQueueManagerGroups {
   override getJobIndex() {
     return this.postgresSnapshot.locations();
   }
-
   override getCompletedJobs() {
     return this.postgresSnapshot.completedIds();
   }
-
   override getDepCompletions() {
     return this.postgresSnapshot.completionIds();
   }
 
-  override async getJob(jobId: JobId): Promise<Job | null> {
+  private async fetchJobRow(jobId: JobId) {
     return await this.runPostgresOperation(async () => {
       await this.postgresReady;
-      const row = await this.fetchPostgresJob(jobId);
-      return row?.job ?? null;
+      return await this.fetchPostgresJob(jobId);
     });
   }
 
+  override async getJob(jobId: JobId): Promise<Job | null> {
+    return (await this.fetchJobRow(jobId))?.job ?? null;
+  }
+
   override async getJobState(jobId: JobId): Promise<string> {
-    return await this.runPostgresOperation(async () => {
-      await this.postgresReady;
-      const row = await this.fetchPostgresJob(jobId);
-      return row?.state ?? 'unknown';
-    });
+    return (await this.fetchJobRow(jobId))?.state ?? 'unknown';
+  }
+
+  async getJobWithState(
+    jobId: JobId
+  ): Promise<{ job: Job; state: string; result: unknown } | null> {
+    const row = await this.fetchJobRow(jobId);
+    if (!row) return null;
+    return {
+      job: row.job,
+      state: row.state,
+      result: row.state === 'completed' ? row.result : undefined,
+    };
   }
 
   override getResult(jobId: JobId): unknown {
@@ -94,38 +103,30 @@ export class PostgresQueueManagerQueries extends PostgresQueueManagerGroups {
   ): Job[] {
     return this.postgresSnapshot.list(queue, options);
   }
-
   override count(queue: string): number {
     const counts = this.postgresSnapshot.counts(queue);
     return counts.waiting + counts.prioritized + counts.delayed;
   }
-
   override listQueues(): string[] {
     return this.postgresSnapshot.queueNames();
   }
-
   override getCountsPerPriority(queue: string): Record<number, number> {
     return this.postgresSnapshot.priorities(queue);
   }
-
   override getDlq(queue: string, count?: number): Job[] {
     return this.postgresSnapshot
       .dlq(queue, count === undefined ? undefined : { limit: count })
       .map((entry) => entry.job);
   }
-
   override getDlqEntries(queue: string, filter?: DlqFilter): DlqEntry[] {
     return this.postgresSnapshot.dlq(queue, filter);
   }
-
   override getDlqCount(queue: string): number {
     return this.postgresSnapshot.counts(queue).failed;
   }
-
   override getDlqStats(queue: string): DlqStats {
     return buildPostgresDlqStats(this.postgresSnapshot.dlq(queue), queue);
   }
-
   override isPaused(queue: string): boolean {
     return this.postgresSnapshot.queueState(queue)?.paused ?? false;
   }
@@ -167,6 +168,18 @@ export class PostgresQueueManagerQueries extends PostgresQueueManagerGroups {
     return formatPostgresJobCounts(counts, this.perQueueMetrics.get(queueName));
   }
 
+  async getQueueJobCountsAndPausedDurable(queueName: string) {
+    const { counts, isPaused } = await this.runPostgresOperation(async () => {
+      await this.postgresReady;
+      return await this.postgresStore.getCountsAndPaused(queueName);
+    });
+    this.postgresSnapshot.reconcileCompletedCount(queueName, counts.completed);
+    return {
+      counts: formatPostgresJobCounts(counts, this.perQueueMetrics.get(queueName)),
+      isPaused,
+    };
+  }
+
   override getQueueJobCountsBatch(queueNames: Iterable<string>) {
     return new Map([...queueNames].map((queue) => [queue, this.getQueueJobCounts(queue)]));
   }
@@ -182,14 +195,14 @@ export class PostgresQueueManagerQueries extends PostgresQueueManagerGroups {
 
   override getPerQueueStats() {
     return new Map(
-      [...this.postgresSnapshot.countsByQueue()].map(([queue, counts]) => [
-        queue,
+      [...this.postgresSnapshot.countsByQueue()].map(([q, c]) => [
+        q,
         {
-          waiting: counts.waiting,
-          prioritized: counts.prioritized,
-          delayed: counts.delayed,
-          active: counts.active,
-          dlq: counts.failed,
+          waiting: c.waiting,
+          prioritized: c.prioritized,
+          delayed: c.delayed,
+          active: c.active,
+          dlq: c.failed,
         },
       ])
     );
@@ -229,20 +242,18 @@ export class PostgresQueueManagerQueries extends PostgresQueueManagerGroups {
   }
 
   override getQueuesSummary() {
-    return [...this.postgresSnapshot.countsByQueue()].map(([name, counts]) => {
-      return {
-        name,
-        paused: this.isPaused(name),
-        counts: {
-          waiting: counts.waiting,
-          prioritized: counts.prioritized,
-          active: counts.active,
-          completed: counts.completed,
-          failed: counts.failed,
-          delayed: counts.delayed,
-        },
-      };
-    });
+    return [...this.postgresSnapshot.countsByQueue()].map(([name, c]) => ({
+      name,
+      paused: this.isPaused(name),
+      counts: {
+        waiting: c.waiting,
+        prioritized: c.prioritized,
+        active: c.active,
+        completed: c.completed,
+        failed: c.failed,
+        delayed: c.delayed,
+      },
+    }));
   }
 
   override readonly storageBackend: 'sqlite' | 'postgres' = 'postgres';
@@ -259,7 +270,6 @@ export class PostgresQueueManagerQueries extends PostgresQueueManagerGroups {
   override flushPersistence(): number {
     return 0;
   }
-
   override flushPendingWrites(): number {
     return 0;
   }

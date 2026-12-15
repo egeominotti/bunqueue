@@ -1,18 +1,14 @@
-use std::collections::{HashSet, VecDeque};
+use std::collections::VecDeque;
+#[cfg(test)]
+use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, ThreadId};
 use std::time::{Duration, Instant};
 
+pub(crate) use crate::worker_leases::ActiveLease;
 use crate::worker_runtime::{HeartbeatLoopGuard, InFlightBatchGuard, RunGuard, clamped_deadline};
 use crate::{Error, Result};
-
-pub(crate) struct ActiveLease {
-    pub(crate) delivery_id: u64,
-    pub(crate) job_id: String,
-    pub(crate) token: String,
-    pub(crate) lock_lost: bool,
-}
 
 pub(crate) struct WorkerState {
     pub(crate) stopped: bool,
@@ -22,6 +18,8 @@ pub(crate) struct WorkerState {
     pub(crate) heartbeat_loop_active: bool,
     pub(crate) in_flight_batches: usize,
     pub(crate) in_flight_jobs: usize,
+    pub(crate) waiting_for_slots: usize,
+    pub(crate) drain_waiters: usize,
     pub(crate) registered_generation: i64,
     pub(crate) last_pull_generation: i64,
     pub(crate) settling_errors: VecDeque<Error>,
@@ -34,12 +32,19 @@ impl WorkerState {
     pub(crate) fn has_in_flight_work(&self) -> bool {
         self.in_flight_batches > 0 || self.in_flight_jobs > 0 || !self.active_leases.is_empty()
     }
+
+    pub(crate) fn should_notify_drained(&self) -> bool {
+        !self.has_in_flight_work() && (self.stopped || self.drain_waiters > 0)
+    }
 }
 
 pub(crate) struct WorkerSync {
     state: Mutex<WorkerState>,
     wake: Condvar,
+    slot_cv: Condvar,
     register_lock: Mutex<()>,
+    #[cfg(test)]
+    wake_notifications: AtomicUsize,
 }
 
 impl WorkerSync {
@@ -53,6 +58,8 @@ impl WorkerSync {
                 heartbeat_loop_active: false,
                 in_flight_batches: 0,
                 in_flight_jobs: 0,
+                waiting_for_slots: 0,
+                drain_waiters: 0,
                 registered_generation: -1,
                 last_pull_generation: -1,
                 settling_errors: VecDeque::new(),
@@ -61,7 +68,10 @@ impl WorkerSync {
                 processor_threads: Vec::new(),
             }),
             wake: Condvar::new(),
+            slot_cv: Condvar::new(),
             register_lock: Mutex::new(()),
+            #[cfg(test)]
+            wake_notifications: AtomicUsize::new(0),
         }
     }
 
@@ -98,6 +108,19 @@ impl WorkerSync {
         }
     }
 
+    pub(crate) fn wait_slot<'a>(
+        &self,
+        guard: MutexGuard<'a, WorkerState>,
+    ) -> MutexGuard<'a, WorkerState> {
+        match self.slot_cv.wait(guard) {
+            Ok(next) => next,
+            Err(poisoned) => {
+                self.state.clear_poison();
+                poisoned.into_inner()
+            }
+        }
+    }
+
     fn wait_timeout<'a>(
         &self,
         guard: MutexGuard<'a, WorkerState>,
@@ -113,7 +136,18 @@ impl WorkerSync {
     }
 
     pub(crate) fn notify_all(&self) {
+        #[cfg(test)]
+        self.wake_notifications.fetch_add(1, Ordering::SeqCst);
         self.wake.notify_all();
+    }
+
+    pub(crate) fn notify_slot(&self) {
+        self.slot_cv.notify_one();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn wake_notifications(&self) -> usize {
+        self.wake_notifications.load(Ordering::SeqCst)
     }
 
     pub(crate) fn try_enter_run(self: &Arc<Self>) -> Result<RunGuard> {
@@ -151,38 +185,55 @@ impl WorkerSync {
         self.lock_state().has_in_flight_work()
     }
 
+    fn notify_stop(&self, wake_slots: bool) {
+        if wake_slots {
+            self.slot_cv.notify_all();
+        }
+        self.notify_all();
+    }
+
     pub(crate) fn signal_stop_and_check_idle(&self) -> bool {
-        let mut guard = self.lock_state();
-        guard.stopped = true;
-        let idle = !guard.has_in_flight_work();
-        self.wake.notify_all();
+        let (idle, wake_slots) = {
+            let mut guard = self.lock_state();
+            guard.stopped = true;
+            (!guard.has_in_flight_work(), guard.waiting_for_slots > 0)
+        };
+        self.notify_stop(wake_slots);
         idle
     }
 
     pub(crate) fn signal_force_close(&self) {
-        let mut guard = self.lock_state();
-        guard.stopped = true;
-        guard.force_closing = true;
-        guard.deferred_close = false;
-        self.wake.notify_all();
+        let wake_slots = {
+            let mut guard = self.lock_state();
+            guard.stopped = true;
+            guard.force_closing = true;
+            guard.deferred_close = false;
+            guard.waiting_for_slots > 0
+        };
+        self.notify_stop(wake_slots);
     }
 
     pub(crate) fn request_deferred_close_if_processor(&self) -> bool {
         let current = thread::current().id();
-        let mut guard = self.lock_state();
-        if !guard.processor_threads.contains(&current) {
-            return false;
-        }
-        guard.stopped = true;
-        guard.deferred_close = true;
-        self.wake.notify_all();
+        let wake_slots = {
+            let mut guard = self.lock_state();
+            if !guard.processor_threads.contains(&current) {
+                return false;
+            }
+            guard.stopped = true;
+            guard.deferred_close = true;
+            guard.waiting_for_slots > 0
+        };
+        self.notify_stop(wake_slots);
         true
     }
 
     pub(crate) fn set_flag_and_notify(&self, flag: &AtomicBool) {
-        let _guard = self.lock_state();
-        flag.store(true, Ordering::Release);
-        self.wake.notify_all();
+        {
+            let _guard = self.lock_state();
+            flag.store(true, Ordering::Release);
+        }
+        self.notify_all();
     }
 
     pub(crate) fn wait_or_stop(&self, duration: Duration) {
@@ -229,57 +280,17 @@ impl WorkerSync {
 
     pub(crate) fn wait_in_flight_drained(&self, timeout: Duration) -> bool {
         let current = thread::current().id();
-        let guard = self.wait_while(timeout, |guard| {
-            !guard.processor_threads.contains(&current) && guard.has_in_flight_work()
-        });
+        let deadline = clamped_deadline(timeout);
+        let mut guard = self.lock_state();
+        guard.drain_waiters += 1;
+        while !guard.processor_threads.contains(&current) && guard.has_in_flight_work() {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            guard = self.wait_timeout(guard, remaining);
+        }
+        guard.drain_waiters = guard.drain_waiters.saturating_sub(1);
         !guard.has_in_flight_work()
-    }
-
-    pub(crate) fn remove_active_lease(&self, delivery_id: u64) {
-        let mut guard = self.lock_state();
-        guard
-            .active_leases
-            .retain(|lease| lease.delivery_id != delivery_id);
-        if !guard.has_in_flight_work() {
-            self.wake.notify_all();
-        }
-    }
-
-    pub(crate) fn snapshot_active_leases(&self) -> Vec<(u64, String, String)> {
-        self.lock_state()
-            .active_leases
-            .iter()
-            .filter(|lease| !lease.lock_lost)
-            .map(|lease| (lease.delivery_id, lease.job_id.clone(), lease.token.clone()))
-            .collect()
-    }
-
-    pub(crate) fn settle_heartbeat_chunk(
-        &self,
-        chunk: &[(u64, String, String)],
-        stale_ids: &HashSet<String>,
-    ) -> (Vec<String>, Vec<String>) {
-        let mut guard = self.lock_state();
-        let mut renewed = Vec::new();
-        let mut failed = Vec::new();
-        for (delivery_id, job_id, _) in chunk {
-            let Some(lease) = guard
-                .active_leases
-                .iter_mut()
-                .find(|lease| lease.delivery_id == *delivery_id)
-            else {
-                continue;
-            };
-            if lease.lock_lost {
-                continue;
-            }
-            if stale_ids.contains(job_id) {
-                lease.lock_lost = true;
-                failed.push(job_id.clone());
-            } else {
-                renewed.push(job_id.clone());
-            }
-        }
-        (renewed, failed)
     }
 }

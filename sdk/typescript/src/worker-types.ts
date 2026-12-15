@@ -157,6 +157,23 @@ export function buildFailCommand(
   return { error, command };
 }
 
+let cachedHostname: string | undefined;
+
+/** Resolve a hostname from `provider`, falling back to `'unknown'` when denied or empty. */
+export function resolveHostname(provider: () => string = hostname): string {
+  try {
+    return provider() || 'unknown';
+  } catch {
+    return 'unknown';
+  }
+}
+
+/** Cached `os.hostname()` safe under Deno without `--allow-sys`. */
+export function safeHostname(): string {
+  if (cachedHostname === undefined) cachedHostname = resolveHostname();
+  return cachedHostname;
+}
+
 /** Build a RegisterWorker command for a worker instance. */
 export function buildRegisterCommand(info: {
   name: string;
@@ -170,7 +187,7 @@ export function buildRegisterCommand(info: {
     queues: [info.queue],
     concurrency: info.concurrency,
     workerId: info.workerId,
-    hostname: hostname(),
+    hostname: safeHostname(),
     pid: process.pid,
     startedAt: Date.now(),
   };

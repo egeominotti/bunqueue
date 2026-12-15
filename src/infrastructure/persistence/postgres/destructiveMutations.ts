@@ -170,7 +170,8 @@ export async function retryPostgresTerminalJob(
       `;
       await tx`
         UPDATE bunqueue_jobs
-        SET payload = ${encodePostgresValue(job)}, state = ${state}, run_at = ${timestamp},
+        SET payload = ${encodePostgresValue(job)}, last_heartbeat = NULL, state_meta = NULL,
+            state = ${state}, run_at = ${timestamp},
             tags = ${tx.array(postgresJobTags(job), 'TEXT')},
             started_at = NULL, completed_at = NULL, result = NULL, dlq_entry = NULL,
             error = NULL, failure_reason = NULL, lease_owner = NULL, lease_token = NULL,

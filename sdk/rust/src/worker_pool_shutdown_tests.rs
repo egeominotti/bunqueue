@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread;
@@ -7,9 +8,9 @@ use rmpv::Value;
 
 use crate::real_test_broker::{RealBroker, unique_queue};
 use crate::wire::{command, get, id_string, map};
-use crate::worker_ack_batch::{AckBatcher, AckWaiter, FlushLeaderGuard, PendingAck};
+use crate::worker_ack_batch::{FlushGuard, PendingAck};
 use crate::worker_outcome::extract_pulled_batch;
-use crate::worker_pool::PoolContext;
+use crate::worker_pool::{BatchTracker, PoolContext, WorkerPoolHandle};
 use crate::worker_runtime::WorkerStats;
 use crate::worker_state::WorkerSync;
 use crate::{Connection, ConnectionOptions, Error, JobOptions, Queue, Worker, WorkerOptions};
@@ -173,7 +174,7 @@ fn ack_batcher_unwind_resolves_drained_followers_without_deadlock() {
         heartbeat_interval: None,
         ..Default::default()
     };
-    let ctx = Arc::new(PoolContext {
+    let pool = WorkerPoolHandle::new(PoolContext {
         id: "w-unwind".into(),
         pull_connection: Connection::new(opts.connection.clone()),
         command_connection: Connection::new(opts.connection.clone()),
@@ -182,6 +183,9 @@ fn ack_batcher_unwind_resolves_drained_followers_without_deadlock() {
         sync: Arc::new(WorkerSync::new()),
         stats: Arc::new(WorkerStats::new()),
     });
+    pool.ensure_started().expect("start pool and flusher");
+    let core = pool.core();
+    let ctx = &core.ctx;
 
     // Pull 3 real active leased jobs from RealBroker and register their leases in ctx.sync.
     let pulled_resp = ctx
@@ -206,12 +210,17 @@ fn ack_batcher_unwind_resolves_drained_followers_without_deadlock() {
     let d0_id = get(&d0.raw, "id").and_then(id_string).expect("d0 id");
     let d1_id = get(&d1.raw, "id").and_then(id_string).expect("d1 id");
     let d2_id = get(&d2.raw, "id").and_then(id_string).expect("d2 id");
+    for _ in 0..3 {
+        ctx.stats.enter_active().defuse();
+    }
     assert_eq!(ctx.sync.snapshot_active_leases().len(), 3);
 
-    let batcher = Arc::new(AckBatcher::new());
-    let w0 = AckWaiter::new();
-    let w1 = AckWaiter::new();
-    let drained = vec![
+    let (t0, t1, t2) = (
+        BatchTracker::new(1),
+        BatchTracker::new(1),
+        BatchTracker::new(1),
+    );
+    let drained = VecDeque::from([
         PendingAck {
             delivery_id: d0.delivery_id,
             id: d0_id,
@@ -219,7 +228,7 @@ fn ack_batcher_unwind_resolves_drained_followers_without_deadlock() {
             result: Value::Nil,
             remove_on_complete: None,
             queued_at: Instant::now(),
-            waiter: w0.clone(),
+            tracker: Some(t0.clone()),
         },
         PendingAck {
             delivery_id: d1.delivery_id,
@@ -228,65 +237,61 @@ fn ack_batcher_unwind_resolves_drained_followers_without_deadlock() {
             result: Value::Nil,
             remove_on_complete: None,
             queued_at: Instant::now(),
-            waiter: w1.clone(),
+            tracker: Some(t1.clone()),
         },
-    ];
+    ]);
 
-    // Hold the real FlushLeaderGuard while a follower enters real settle_ack() for d2.
-    let leader = FlushLeaderGuard::enter_for_unwind(&batcher, &ctx, &drained);
-    batcher.add_producers(1);
-    let (tx, rx) = mpsc::channel();
-    let (b_follow, c_follow, d2_id_follow, d2_token) = (
-        batcher.clone(),
-        ctx.clone(),
-        d2_id.clone(),
-        d2.token.clone(),
+    // Hold FlushGuard while d2 is submitted; flusher must block until FlushGuard unwinds.
+    let guard = FlushGuard::enter_for_unwind(&core.ack_batcher, ctx, drained);
+    core.ack_batcher.add_producers(1);
+    core.ack_batcher.submit_ack(
+        ctx,
+        PendingAck {
+            delivery_id: d2.delivery_id,
+            id: d2_id.clone(),
+            token: d2.token,
+            result: Value::from("recovered"),
+            remove_on_complete: None,
+            queued_at: Instant::now(),
+            tracker: Some(t2.clone()),
+        },
     );
-    let follower = thread::spawn(move || {
-        let res = b_follow.settle_ack(
-            &c_follow,
-            d2.delivery_id,
-            d2_id_follow,
-            d2_token,
-            Value::from("recovered"),
-        );
-        let _ = tx.send(res);
+    let (tx, rx) = mpsc::channel();
+    let t2_wait = t2.clone();
+    let waiter = thread::spawn(move || {
+        let _ = tx.send(t2_wait.wait());
     });
-
-    // Follower must remain blocked while the active flush guard is held.
     assert!(
         rx.recv_timeout(Duration::from_millis(30)).is_err(),
-        "follower must wait until FlushLeaderGuard releases flushing"
+        "flusher must wait until FlushGuard releases flushing"
     );
 
-    // Unwind FlushLeaderGuard via panic: unresolved drained waiters must fail cleanly,
-    // their active leases must be cleared, and the blocked follower must wake and flush d2
-    // to RealBroker via real flush_batch().
     let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-        let _guard = leader;
+        let _guard = guard;
         panic!("simulated flush_batch unwind");
     }));
     assert!(unwound.is_err(), "expected panic unwind");
 
     let follow_up = rx
         .recv_timeout(Duration::from_secs(5))
-        .expect("follower must unblock and settle on RealBroker after unwind");
-    follower.join().expect("follower thread");
+        .expect("flusher must unblock and settle d2 on RealBroker after unwind");
+    waiter.join().expect("waiter thread");
 
-    assert!(w0.is_done() && w1.is_done());
-    assert!(matches!(w0.take(), Err(Error::Connection(_))));
-    assert!(matches!(w1.take(), Err(Error::Connection(_))));
+    assert!(matches!(t0.wait(), Err(Error::Connection(_))));
+    assert!(matches!(t1.wait(), Err(Error::Connection(_))));
     assert!(
         follow_up.is_ok(),
         "post-unwind real ACK flush failed: {follow_up:?}"
     );
     assert!(ctx.sync.snapshot_active_leases().is_empty());
-    assert_eq!(ctx.stats.snapshot().1, 1);
+    assert!(!ctx.sync.has_in_flight_work());
+    assert_eq!(ctx.stats.snapshot(), (0, 1, 0));
     assert_eq!(
         queue.get_state(&d2_id).expect("d2 state on RealBroker"),
         "completed"
     );
 
+    pool.shutdown_and_join_timeout(Duration::from_secs(2));
     ctx.command_connection.close();
     ctx.pull_connection.close();
     queue.obliterate().expect("cleanup queue");

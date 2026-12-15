@@ -1,4 +1,4 @@
-import { hostname } from 'node:os';
+import { safeHostname } from '../../../shared/hostname';
 import { jobId } from '../../../domain/types/job';
 import { EventType } from '../../../domain/types/queue';
 import { assertDuration } from '../../../shared/durations';
@@ -37,7 +37,7 @@ export abstract class WorkerControl<
     if (this.embedded && !this.registered) {
       getSharedManager().registerWorker(this.workerName, [this.queueKey], this.opts.concurrency, {
         workerId: this.workerId,
-        hostname: hostname(),
+        hostname: safeHostname(),
         pid: process.pid,
         startedAt: this.startedAt,
       });
@@ -175,6 +175,7 @@ export abstract class WorkerControl<
     const previous = this.opts.concurrency;
     (this.opts as { concurrency: number }).concurrency = clamped;
     this.ackBatcher.notifyCapacityChanged();
+    this.poolLease?.setWorkerCap(clamped);
     if (clamped <= this.activeJobs) this.poolLease?.cancelWaitAndReleaseReserved();
     if (clamped > previous && this.running && !this._closing) this.poll();
   }
@@ -246,6 +247,11 @@ export abstract class WorkerControl<
     const ms = coerceNumericString(expireTimeMs ?? 0);
     if (typeof ms !== 'number') assertDuration(ms, 'Worker.rateLimit: expireTimeMs');
     this.rateLimiter.rateLimit(ms as number);
+    if (this.rateLimiter.isRateLimited()) {
+      const wasWaiting = this.poolLease?.isWaiting() ?? false;
+      this.poolLease?.cancelWaitAndReleaseReserved();
+      if (wasWaiting && this.running && !this._closing) this.poll();
+    }
     this.ackBatcher.notifyCapacityChanged();
   }
 

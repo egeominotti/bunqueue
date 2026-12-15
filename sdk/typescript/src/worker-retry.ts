@@ -5,13 +5,12 @@
  */
 
 import { randomBytes } from 'node:crypto';
-import { hostname } from 'node:os';
 import { Connection } from './connection.js';
 import type { Command, Response } from './connection-types.js';
 import { CommandError, CommandTimeoutError, ConnectionClosedError } from './errors.js';
 import { terminalOutcomeWasApplied } from './terminal-outcome.js';
 import { safeTimeout } from './timing.js';
-import { jitteredBackoff, type WorkerOptions } from './worker-types.js';
+import { jitteredBackoff, safeHostname, type WorkerOptions } from './worker-types.js';
 
 export const DEFAULT_SETTLEMENT_MAX_RETRIES = 5;
 export const DEFAULT_SETTLEMENT_BASE_DELAY_MS = 50;
@@ -120,7 +119,7 @@ export async function dispatchWorkerCall(
 
 /** Generate a unique per-instance worker identifier. */
 export function createWorkerId(): string {
-  return `ts-${hostname()}-${process.pid}-${randomBytes(4).toString('hex')}`;
+  return `ts-${safeHostname()}-${process.pid}-${randomBytes(4).toString('hex')}`;
 }
 
 /** Construct a Worker's dedicated TCP Connection from WorkerOptions. */

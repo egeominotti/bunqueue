@@ -2,7 +2,7 @@ import { storageLog } from '../../../shared/logger';
 import { listPostgresCrons, reconcilePostgresCronsOnStartup } from './crons';
 import { maintainPostgresDlq, repairPostgresDlq } from './dlqMaintenance';
 import { prunePostgresEventCommits } from './eventJournal';
-import { tryPrunePostgresCompletionTombstones } from './completionLifecycle';
+import { sweepPostgresCompletionRetention } from './completionLifecycle';
 import { prunePostgresGroupStates } from './groupStateRetention';
 import { pruneExpiredPostgresJobStreams } from './jobStreams';
 import { recoverExpiredPostgresLeases } from './recovery';
@@ -108,7 +108,7 @@ export async function runPostgresStartupMaintenance(
   await runStartupMaintenanceStep(
     ctx,
     'completion-retention',
-    () => tryPrunePostgresCompletionTombstones(ctx),
+    () => sweepPostgresCompletionRetention(ctx),
     signal
   );
   await runStartupMaintenanceStep(
@@ -148,7 +148,7 @@ export function runPostgresPeriodicSweeps(
   });
   void postCommitMaintenance.run('event-retention', () => sweepPostgresEventRetention(ctx));
   void postCommitMaintenance.run('completion-retention', async () =>
-    (await tryPrunePostgresCompletionTombstones(ctx)) === null ? POSTGRES_MAINTENANCE_CONTENDED : 0
+    (await sweepPostgresCompletionRetention(ctx)) === null ? POSTGRES_MAINTENANCE_CONTENDED : 0
   );
   void postCommitMaintenance.run('group-state-retention', () => prunePostgresGroupStates(ctx));
   void postCommitMaintenance.run('job-stream-retention', () => pruneExpiredPostgresJobStreams(ctx));

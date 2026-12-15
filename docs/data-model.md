@@ -6,7 +6,7 @@ Authoritative reference for bunqueue's data representations across its four boun
 | --- | --- | --- |
 | **In-memory** | `CompactJob` (internal queue storage) / plain TS `Job` + collections | `src/domain/types/*`, `src/domain/job/compactJob.ts`, `src/application/types/*` |
 | **Local persistence** | SQLite rows, `BLOB` = MessagePack (`SCHEMA_VERSION = 40`) | `src/infrastructure/persistence/schema.ts` |
-| **Multi-broker persistence** | PostgreSQL 17-19 rows, `BYTEA` = MessagePack (`POSTGRES_SCHEMA_VERSION = 29`) | `src/infrastructure/persistence/postgres/schema.ts` |
+| **Multi-broker persistence** | PostgreSQL 17-19 rows, `BYTEA` = MessagePack (`POSTGRES_SCHEMA_VERSION = 30`) | `src/infrastructure/persistence/postgres/schema.ts` |
 | **On-wire** | MessagePack-encoded `Command` / `Response` frames | `src/domain/types/commands/*`, `responses/*`, [Wire Protocol](./protocol.md) |
 
 In memory/SQLite mode, jobs live in sharded `PriorityQueue`s and flush through
@@ -502,7 +502,7 @@ CREATE TABLE IF NOT EXISTS migration_progress (
 
 ## PostgreSQL 17-19 Schema
 
-Source: `src/infrastructure/persistence/postgres/schema.ts` (`POSTGRES_SCHEMA_VERSION = 29`).
+Source: `src/infrastructure/persistence/postgres/schema.ts` (`POSTGRES_SCHEMA_VERSION = 30`).
 Server-only multi-broker backend validated on PostgreSQL 17, 18.6, and 19.0 (minimum 17;
 19.0 pinned and recommended). Every tenant table partitions by `namespace` (default
 `'default'`).
@@ -514,14 +514,14 @@ Primary key: `(namespace, id)`.
 | Column family | Columns / meaning |
 | --- | --- |
 | Identity | `namespace`, `id`, `queue` |
-| Encoded model | `payload BYTEA` (complete MessagePack `Job`, including `processedBy` and `telemetry`) |
-| Lifecycle | `state` (`waiting`/`prioritized`/`delayed`/`waiting-children`/`active`/`completed`/`failed`), `run_at`, `created_at`, `started_at`, `completed_at`, `attempts`, `max_attempts`, `ttl`, `timeout`, `version` |
+| Encoded model | `payload BYTEA` (complete MessagePack `Job`, including `processedBy` and `telemetry`), plus unindexed nullable `state_meta BYTEA` (v30 MessagePack overlay for `processedBy`, `progress`, `progressMessage`, `timeline`, lossless float/`>int32` `priority`, `lifo`, and `clearedDedupNext`, avoiding full `payload` rewrites on claim, renew, ack, progress, and priority mutations; cleared to `NULL` on full-`payload` writes) |
+| Lifecycle | `state` (`waiting`/`prioritized`/`delayed`/`waiting-children`/`active`/`completed`/`failed`), `run_at`, `created_at`, `started_at`, `completed_at`, unindexed nullable `last_heartbeat BIGINT` (v30, enabling `payload`-free lease renewals and PostgreSQL HOT updates in `updatePostgresProgress`; cleared on full-`payload` writes), `attempts`, `max_attempts`, `ttl`, `timeout`, `version` |
 | Ordering & routing | `priority`, `lifo`, `group_id`, `group_order BIGINT` (from `bunqueue_group_order_seq CACHE 1`), `weight BIGINT NOT NULL DEFAULT 1`, `tags TEXT[] NOT NULL DEFAULT '{}'` |
 | Idempotency & parent | `unique_key`, `unique_expires_at`, `custom_id`, `parent_id` |
 | Lease fence | `lease_owner`, `lease_broker_id`, `lease_broker_session_id`, `lease_token`, `lease_until` (`[0, 8640000000000000]`, see [Lease deadlines](./features/postgres-multibroker.md#lease-deadlines)), `lease_duration_ms BIGINT` (`[1, 8640000000000000]` while active, `NULL` otherwise), `lease_renewals` |
 | Terminal & checkpoint state | `result` (completed returnvalue, or active/retrying incremental Observable checkpoint decoded to `checkpointResult`), `dlq_entry`, `dlq_retry_state`, `error`, `failure_reason` |
 
-Active v29 indexes on `bunqueue_jobs`:
+Active v30 indexes on `bunqueue_jobs` (`last_heartbeat` and `state_meta` are intentionally unindexed to preserve HOT updates):
 
 - `bunqueue_jobs_ready_idx(namespace, queue, priority DESC, run_at, id)` (pending)
 - `bunqueue_jobs_state_idx(namespace, queue, state, created_at, id)`
@@ -541,6 +541,7 @@ Active v29 indexes on `bunqueue_jobs`:
 | --- | --- | --- |
 | `bunqueue_dependencies` | `(namespace, job_id, dependency_id)` | Durable edges; reverse index `(namespace, dependency_id, job_id)`. Serialized with admission/completion/removal via sorted 64-bit domain-separated advisory locks. |
 | `bunqueue_completions` | `(namespace, job_id)` | Completion proof + optional result (`NULL` result = completed job removed by `Cancel`); queue & retention indexes; unreferenced rows capped at `maxCompletedJobs`, live-referenced proofs pinned. |
+| `bunqueue_completion_retention_state` / `_deltas` | `namespace` / `(namespace, transaction_id)` | v30 lock-free O(1) completion retention counters (`total_count BIGINT NOT NULL DEFAULT 0` + per-transaction `delta_count BIGINT NOT NULL`) maintained by `AFTER INSERT` and `AFTER DELETE FOR EACH STATEMENT` triggers on `bunqueue_completions`; compacted via `FOR UPDATE SKIP LOCKED` under the namespace `completion-retention` advisory lock. |
 | `bunqueue_flow_failures` | `(namespace, parent_id, child_id)` | Durable child failure policy (`fail`/`remove`/`ignore`/`continue`), error, timestamp; pending propagation rows vs live `ignore`/`continue` values; background repair pass heals legacy missing rows. |
 | `bunqueue_repeat_links` | `(namespace, original_id)` | Exactly one successor per completed repeat job. |
 | `bunqueue_queue_state` | `(namespace, queue)` | `paused`, `BIGINT` `rate_limit`/`rate_count`, `rate_duration_ms`, `rate_window_started_at`, `rate_expires_at`, `concurrency_limit`, `concurrency_expires_at` (v29), `group_sequence`, MessagePack `stall_config`/`dlq_config`. Default-policy claims take `FOR SHARE`; configured limits take `FOR UPDATE`. |
@@ -550,7 +551,7 @@ Active v29 indexes on `bunqueue_jobs`:
 | `bunqueue_brokers` | `(namespace, broker_id)` | `session_id`, `started_at`, `heartbeat_at` for duplicate detection, stale takeover, and oldest-live-session reconciliation. |
 | `bunqueue_events` / `_commits` / `_commit_seq` | `BIGSERIAL id` / `(namespace, transaction_id)` | Commit-ordered outbox: deferred constraint trigger takes namespace advisory lock, allocates `CACHE 1` `commit_seq`, stamps compact commit envelope; replay joins on `(commit_seq, id)` while `pg_notify` is a hint only. |
 | `bunqueue_event_retention_state` / `_deltas` / `_prune_watermarks` | `(namespace, queue)` / `(_, transaction_id)` / `(_, source_event_id)` | Statement-level triggers append transaction-private deltas (no shared counter lock); retention consolidates under per-queue lock and records cumulative `pruned_commit_seq` / `self_pruned_commit_seq` frontiers. |
-| `bunqueue_job_logs` | `BIGSERIAL id` | `(namespace, job_id, id)` logs (`info`/`warn`/`error`), serialized under owning `bunqueue_jobs` row lock. |
+| `bunqueue_job_logs` | `BIGSERIAL id` | `(namespace, job_id, id)` logs (`info`/`warn`/`error`), serialized under owning `bunqueue_jobs` row lock via 1-RTT linearizable PL/pgSQL helpers `bunqueue_add_job_log` and `bunqueue_clear_job_logs` (v30). |
 | `bunqueue_job_streams` | `(namespace, job_id, seq)` | Bounded incremental job stream chunks (`event`, MessagePack `payload BYTEA`, `created_at`) with `NOTIFY bunqueue_job_streams` hints. |
 | `bunqueue_metric_buckets` / `_totals` / `_pending` | `(namespace, queue, metric_type, minute)` | Commit-deferred `bunqueue_apply_metric_pending` trigger drains transaction-private `_pending` rows and prunes expired buckets via `FOR UPDATE SKIP LOCKED` inside `COMMIT` (lock order: `event-commit(ns)` -> `buckets` -> `totals`). |
 | `bunqueue_schema_migrations` | `version` | Database-global version + `applied_at` + `min_compatible_version`. |

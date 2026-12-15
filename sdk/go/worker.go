@@ -77,17 +77,12 @@ type Worker struct {
 	lastPullGeneration   int
 	processed            int
 	failed               int
-	ackEligible          int
-	ackPending           []pendingAck
-	ackFlushing          bool
-	ackTimer             *time.Timer
-	ackTimerSeq          uint64
+	workerAckBatcher
 
 	registerMu       sync.Mutex
 	slots            chan struct{}
 	loopWG           sync.WaitGroup
 	inFlight         sync.WaitGroup
-	ackFlushWG       sync.WaitGroup
 	stopHb           chan struct{}
 	heartbeatWG      sync.WaitGroup
 	hbStarted        bool

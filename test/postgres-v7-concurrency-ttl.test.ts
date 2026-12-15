@@ -68,7 +68,7 @@ afterAll(async () => {
 
 describe.skipIf(!postgresUrl)('PostgreSQL v29 ConcurrencyOptions.ttlSeconds', () => {
   test('upgrades a v28 PostgreSQL database cleanly to v29 with all additive columns', async () => {
-    expect(POSTGRES_SCHEMA_VERSION).toBe(29);
+    expect(POSTGRES_SCHEMA_VERSION).toBeGreaterThanOrEqual(29);
     await withIsolatedDatabase(async (sql, url) => {
       const ctx = makeCtx(sql, url, 'schema-v29');
       await initializePostgresSchema(ctx);
@@ -94,7 +94,7 @@ describe.skipIf(!postgresUrl)('PostgreSQL v29 ConcurrencyOptions.ttlSeconds', ()
       const [ver] = await sql<{ version: number }[]>`
         SELECT MAX(version) AS version FROM bunqueue_schema_migrations
       `;
-      expect(Number(ver.version)).toBe(29);
+      expect(Number(ver.version)).toBe(POSTGRES_SCHEMA_VERSION);
 
       const cols = await sql<{ table_name: string; column_name: string; data_type: string }[]>`
         SELECT table_name, column_name, data_type

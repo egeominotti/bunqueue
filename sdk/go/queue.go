@@ -35,26 +35,26 @@ func (q *Queue) Add(name string, data any, opts JobOptions) (*Job, error) {
 	if err != nil {
 		return nil, err
 	}
-	payload := jobPayload(name, data)
-	command := map[string]any{"cmd": "PUSH", "queue": q.Name}
-	for key, value := range payload {
-		command[key] = value
-	}
+	command := make(map[string]any, 5+len(wire))
+	command["cmd"] = "PUSH"
+	command["queue"] = q.Name
+	command["name"] = name
+	command["data"] = data
 	for key, value := range wire {
 		command[key] = value
 	}
-	response, err := q.Connection.Call(command)
-	if err != nil {
+	var reply pushReply
+	if _, err := q.Connection.callTypedWithGen(command, 0, nil, reply.decode); err != nil {
 		return nil, err
 	}
-	id := toIDString(response["id"])
-	if id == "" {
+	if reply.id == "" {
 		return nil, fmt.Errorf("invalid PUSH response: missing job id")
 	}
-	raw := map[string]any{"id": id, "queue": q.Name}
-	for key, value := range payload {
-		raw[key] = value
-	}
+	raw := make(map[string]any, 6)
+	raw["id"] = reply.id
+	raw["queue"] = q.Name
+	raw["name"] = name
+	raw["data"] = data
 	if weight, ok := wire["weight"]; ok {
 		raw["weight"] = weight
 	}
@@ -78,36 +78,37 @@ func (q *Queue) AddBulk(entries []BulkEntry) ([]string, error) {
 			wire["customId"] = id
 			delete(wire, "jobId")
 		}
-		input := jobPayload(entry.Name, entry.Data)
+		input := make(map[string]any, 2+len(wire))
+		input["name"] = entry.Name
+		input["data"] = entry.Data
 		for key, value := range wire {
 			input[key] = value
 		}
 		inputs = append(inputs, input)
 	}
-	response, err := q.Connection.Call(map[string]any{
+	command := map[string]any{
 		"cmd":   "PUSHB",
 		"queue": q.Name,
 		"jobs":  inputs,
-	})
-	if err != nil {
+		"reqId": "",
+	}
+	var reply pushBatchReply
+	if _, err := q.Connection.callTypedWithGen(command, 0, nil, reply.decode); err != nil {
 		return nil, err
 	}
-	rawIDs, ok := response["ids"].([]any)
-	if !ok && len(entries) > 0 {
+	if (!reply.hasIDs || reply.invalidIDs) && len(entries) > 0 {
 		return nil, fmt.Errorf("invalid PUSHB response: missing ids")
 	}
-	ids := make([]string, 0, len(rawIDs))
-	for _, item := range rawIDs {
-		id := toIDString(item)
-		if id == "" {
-			return nil, fmt.Errorf("invalid PUSHB response: empty job id")
-		}
-		ids = append(ids, id)
+	if reply.emptyID {
+		return nil, fmt.Errorf("invalid PUSHB response: empty job id")
 	}
-	if len(ids) != len(entries) {
-		return nil, fmt.Errorf("invalid PUSHB response: got %d ids for %d entries", len(ids), len(entries))
+	if len(reply.ids) != len(entries) {
+		return nil, fmt.Errorf("invalid PUSHB response: got %d ids for %d entries", len(reply.ids), len(entries))
 	}
-	return ids, nil
+	if reply.ids == nil {
+		return []string{}, nil
+	}
+	return reply.ids, nil
 }
 
 // Close releases the underlying connection when this queue owns it.

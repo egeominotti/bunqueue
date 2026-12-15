@@ -866,8 +866,8 @@ describe('Pre-commit skeptic regressions: PostgreSQL HA & Workflow (real PG)', (
         const { sql: trackedSql } = wrapRealPgWithFaultProxy(origSql, {
           onQuery: (sqlText) => {
             if (
-              sqlText.includes('SELECT * FROM bunqueue_jobs') &&
-              sqlText.includes('id = ANY(') &&
+              sqlText.includes('AS req_id') &&
+              sqlText.includes('LEFT JOIN bunqueue_jobs AS job') &&
               !sqlText.includes('FOR UPDATE')
             ) {
               b1Loads++;

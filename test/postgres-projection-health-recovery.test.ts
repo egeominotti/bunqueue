@@ -39,19 +39,33 @@ function createManager(label: string, pollIntervalMs: number): PostgresQueueMana
 
 function isProjectionLoadQuery(sqlText: string): boolean {
   return (
-    sqlText.includes('SELECT * FROM bunqueue_jobs') &&
-    sqlText.includes('id = ANY(') &&
+    sqlText.includes('AS req_id') &&
+    sqlText.includes('LEFT JOIN bunqueue_jobs AS job') &&
     !sqlText.includes('FOR UPDATE')
   );
 }
 
+function invalidateDirectQueueEpoch(manager: PostgresQueueManager, queue: string): void {
+  const state = manager as unknown as { directEvents: { onInvalidation(q: string): void } };
+  state.directEvents.onInvalidation(queue);
+}
+
 /** Make every per-job projection read fail until restored, as during a short database blip. */
-function failProjectionLoads(manager: PostgresQueueManager): ProjectionOutage {
+function failProjectionLoads(
+  manager: PostgresQueueManager,
+  invalidateOnUpdateQueue?: string
+): ProjectionOutage {
   const store = postgresManagerStore(manager);
   const originalSql = store.context.sql;
   let attempts = 0;
+  let invalidated = false;
   store.context.sql = wrapRealPgWithFaultProxy(originalSql, {
     onQuery: (sqlText) => {
+      if (invalidateOnUpdateQueue && !invalidated && sqlText.includes('UPDATE bunqueue_jobs')) {
+        invalidated = true;
+        invalidateDirectQueueEpoch(manager, invalidateOnUpdateQueue);
+        return 'forward';
+      }
       if (isProjectionLoadQuery(sqlText)) {
         attempts++;
         return { throwError: createPgError('synthetic projection outage', '08006') };
@@ -68,8 +82,12 @@ function failProjectionLoads(manager: PostgresQueueManager): ProjectionOutage {
 }
 
 /** Record a projection-refresh failure whose background retry is left pending. */
-async function degradeProjection(manager: PostgresQueueManager, id: JobId): Promise<void> {
-  const outage = failProjectionLoads(manager);
+async function degradeProjection(
+  manager: PostgresQueueManager,
+  queue: string,
+  id: JobId
+): Promise<void> {
+  const outage = failProjectionLoads(manager, queue);
   try {
     expect(await manager.updateJobData(id, { degraded: true })).toBe(true);
     expect(await eventually(() => outage.attempts() >= 2)).toBe(true);
@@ -103,7 +121,7 @@ describe('PostgreSQL projection health recovery', () => {
         const claim = await manager.pullWithLock(queue, 'renewal-worker');
         expect(claim.job?.id).toBe(id);
         await pausePostgresEventStream(manager);
-        await degradeProjection(manager, id);
+        await degradeProjection(manager, queue, id);
 
         expect(await manager.heartbeatBatchDurable([id], [claim.token!])).toBe(1);
 
@@ -126,7 +144,7 @@ describe('PostgreSQL projection health recovery', () => {
         const { id } = await manager.push(queue, { data: { complete: true } });
         const claim = await manager.pullWithLock(queue, 'completion-worker');
         await pausePostgresEventStream(manager);
-        await degradeProjection(manager, id);
+        await degradeProjection(manager, queue, id);
 
         await manager.ackBatchWithResults([{ id, token: claim.token!, result: { done: true } }]);
 
@@ -148,7 +166,7 @@ describe('PostgreSQL projection health recovery', () => {
         const queue = 'projection-health-queue-refresh';
         const { id } = await manager.push(queue, { data: { waiting: true } });
         await pausePostgresEventStream(manager);
-        await degradeProjection(manager, id);
+        await degradeProjection(manager, queue, id);
 
         await manager.pauseDurable(queue, true);
 

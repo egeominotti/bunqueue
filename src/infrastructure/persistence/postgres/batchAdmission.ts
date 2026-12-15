@@ -12,7 +12,11 @@ import {
   postgresAdmissionLockKeys,
   rebasePostgresJobClock,
 } from './batchAdmissionSql';
-import { recordPostgresJobEvents } from './batchEvents';
+import {
+  buildPostgresBatchEventPayload,
+  finalizePostgresJobEventsAfterInsert,
+  recordPostgresJobEvents,
+} from './batchEvents';
 import { encodePostgresValue, postgresStateForJob } from './codec';
 import type { PostgresContext } from './context';
 import { postgresPriorityColumn } from './priorityColumn';
@@ -149,13 +153,25 @@ export async function admitPostgresJobsBatchWithAdmissions(
   const prepared = prepareAdmissions(jobs, now, options?.rebaseTimestamps);
   const records = toRecords(tx, prepared, ctx.config.namespace, now, groupOrders);
 
+  let eventIds: number[];
   if (records.length <= 1000) {
-    const { insertedCount, hasPriorCompletions } = await insertSingleChunkAndRegisterQueues(
+    const queues = prepared.map(({ job }) => job.queue);
+    const jobIds = jobs.map((job) => String(job.id));
+    const eventPayloads = prepared.map(({ job, state }) =>
+      buildPostgresBatchEventPayload({ job, type: 'pushed', state })
+    );
+    const {
+      insertedCount,
+      hasPriorCompletions,
+      eventIds: insertedEventIds,
+    } = await insertSingleChunkAndRegisterQueues(
       tx,
       ctx,
       records,
-      prepared.map(({ job }) => job.queue),
-      jobs.map((job) => String(job.id))
+      queues,
+      jobIds,
+      now,
+      eventPayloads
     );
     if (insertedCount !== prepared.length) throw new PostgresBatchAdmissionConflict();
     if (hasPriorCompletions) {
@@ -165,6 +181,7 @@ export async function admitPostgresJobsBatchWithAdmissions(
         jobs.map((job) => job.id)
       );
     }
+    eventIds = await finalizePostgresJobEventsAfterInsert(tx, ctx, queues, insertedEventIds);
   } else {
     await insertLargeBatchRows(tx, records, prepared.length, signal);
     await registerPostgresAdmissionQueues(
@@ -177,14 +194,13 @@ export async function admitPostgresJobsBatchWithAdmissions(
       ctx,
       jobs.map((job) => job.id)
     );
+    eventIds = await recordPostgresJobEvents(
+      tx,
+      ctx,
+      prepared.map(({ job, state }) => ({ job, type: 'pushed', state })),
+      now
+    );
   }
-
-  const eventIds = await recordPostgresJobEvents(
-    tx,
-    ctx,
-    prepared.map(({ job, state }) => ({ job, type: 'pushed', state })),
-    now
-  );
   return prepared.map(({ job, state, timelineIndex }, index) => ({
     job,
     inserted: true,

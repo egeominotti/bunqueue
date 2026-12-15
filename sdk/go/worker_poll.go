@@ -1,9 +1,6 @@
 package bunqueue
 
-import (
-	"fmt"
-	"time"
-)
+import "time"
 
 const maxSafeInt int64 = (1 << 53) - 1 // JS Number.MAX_SAFE_INTEGER
 
@@ -25,7 +22,7 @@ func (w *Worker) MinWaitMs() int { return w.minWaitMs }
 func (w *Worker) MinWaiting() int { return w.minWaiting }
 
 type pulledJob struct {
-	raw   map[string]any
+	wire  *wireJob
 	id    string
 	token string
 }
@@ -84,6 +81,7 @@ func (w *Worker) pollOnce() error {
 		"timeout": w.pollTimeoutMs,
 		"owner":   w.WorkerID,
 		"lockTtl": w.lockTtlMs,
+		"reqId":   "",
 	}
 	if w.customName != "" {
 		command["workerName"] = w.customName
@@ -100,11 +98,13 @@ func (w *Worker) pollOnce() error {
 	if len(w.tags) > 0 {
 		command["tags"] = w.tags
 	}
-	response, err := w.Connection.CallTimeout(
+	reply := pullBatchReply{expectedQueue: w.Queue, expectedWorker: w.name}
+	if _, err := w.Connection.callTypedWithGen(
 		command,
 		time.Duration(w.pollTimeoutMs)*time.Millisecond+10*time.Second,
-	)
-	if err != nil {
+		nil,
+		reply.decode,
+	); err != nil {
 		return err
 	}
 	afterPullGen := w.Connection.Generation()
@@ -128,7 +128,7 @@ func (w *Worker) pollOnce() error {
 		}
 	}
 
-	batch, err := parsePullBatch(response)
+	batch, err := reply.validate()
 	if err != nil {
 		return err
 	}
@@ -169,7 +169,7 @@ func (w *Worker) pollOnce() error {
 	for i, item := range batch {
 		w.slots <- struct{}{} // bounded pool: blocks when concurrency is saturated
 		w.inFlight.Add(1)
-		go w.runJob(deliveryIDs[i], item.raw, item.token)
+		go w.runJob(deliveryIDs[i], item.wire, item.token)
 	}
 	return nil
 }
@@ -191,47 +191,27 @@ func (w *Worker) waitSlotOrStop(d time.Duration) {
 	}
 }
 
-func parsePullBatch(response map[string]any) ([]pulledJob, error) {
-	rawJobs, ok := response["jobs"].([]any)
-	if !ok {
-		return nil, fmt.Errorf("invalid PULLB response: jobs must be an array")
+func (w *Worker) maxPendingAcks() int {
+	limit := max(w.concurrency*4, w.effectiveAckBatchMax()*2)
+	return min(max(1, limit), maxBatchCommandItems)
+}
+
+func (w *Worker) freeSlotsLocked() int {
+	if w.slotReleasedCount >= w.maxPendingAcks() {
+		return 0
 	}
-	if len(rawJobs) == 0 {
-		if rawTokens, present := response["tokens"]; present && rawTokens != nil {
-			tokens, ok := rawTokens.([]any)
-			if !ok || len(tokens) != 0 {
-				return nil, fmt.Errorf("invalid PULLB response: tokens length mismatch")
-			}
-		}
-		return nil, nil
+	remainingCap := w.maxPendingAcks() - len(w.active)
+	if remainingCap <= 0 {
+		return 0
 	}
-	rawTokens, ok := response["tokens"].([]any)
-	if !ok || len(rawTokens) != len(rawJobs) {
-		return nil, fmt.Errorf("invalid PULLB response: tokens must match jobs length")
-	}
-	batch := make([]pulledJob, len(rawJobs))
-	for i, rawAny := range rawJobs {
-		raw, ok := rawAny.(map[string]any)
-		if !ok {
-			return nil, fmt.Errorf("invalid PULLB response: job at index %d is not a map", i)
-		}
-		id, ok := raw["id"].(string)
-		if !ok || id == "" {
-			return nil, fmt.Errorf("invalid PULLB response: job at index %d missing non-empty string id", i)
-		}
-		token, ok := rawTokens[i].(string)
-		if !ok || token == "" {
-			return nil, fmt.Errorf("invalid PULLB response: token at index %d must be a non-empty string", i)
-		}
-		batch[i] = pulledJob{raw: raw, id: id, token: token}
-	}
-	return batch, nil
+	processing := len(w.active) - w.slotReleasedCount
+	return min(w.concurrency-processing, remainingCap)
 }
 
 func (w *Worker) freeSlots() int {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.concurrency - len(w.active)
+	return w.freeSlotsLocked()
 }
 
 func (w *Worker) registeredGenerationSnapshot() int {

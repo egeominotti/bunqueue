@@ -2,8 +2,6 @@ package bunqueue
 
 import (
 	"fmt"
-	"math"
-	"strconv"
 )
 
 // JobOptions carries per-job options with the same names as the TypeScript
@@ -54,71 +52,6 @@ var optionPassthrough = map[string]bool{
 	"ignoreDependencyOnFailure": true, "continueParentOnFailure": true,
 }
 
-func normalizeGroupIDOption(value any) (string, error) {
-	switch v := value.(type) {
-	case string:
-		return v, nil
-	case int:
-		v64 := int64(v)
-		if v64 < -9007199254740991 || v64 > 9007199254740991 {
-			return "", fmt.Errorf("numeric groupId must be a safe integer")
-		}
-		return strconv.FormatInt(v64, 10), nil
-	case int8:
-		return strconv.FormatInt(int64(v), 10), nil
-	case int16:
-		return strconv.FormatInt(int64(v), 10), nil
-	case int32:
-		return strconv.FormatInt(int64(v), 10), nil
-	case int64:
-		if v < -9007199254740991 || v > 9007199254740991 {
-			return "", fmt.Errorf("numeric groupId must be a safe integer")
-		}
-		return strconv.FormatInt(v, 10), nil
-	case uint:
-		if uint64(v) > 9007199254740991 {
-			return "", fmt.Errorf("numeric groupId must be a safe integer")
-		}
-		return strconv.FormatUint(uint64(v), 10), nil
-	case uint8:
-		return strconv.FormatUint(uint64(v), 10), nil
-	case uint16:
-		return strconv.FormatUint(uint64(v), 10), nil
-	case uint32:
-		return strconv.FormatUint(uint64(v), 10), nil
-	case uint64:
-		if v > 9007199254740991 {
-			return "", fmt.Errorf("numeric groupId must be a safe integer")
-		}
-		return strconv.FormatUint(v, 10), nil
-	case float32:
-		return normalizeFloatGroupID(float64(v))
-	case float64:
-		return normalizeFloatGroupID(v)
-	default:
-		return "", fmt.Errorf("groupId must be a string or safe integer")
-	}
-}
-
-func normalizeFloatGroupID(v float64) (string, error) {
-	if math.IsNaN(v) || math.IsInf(v, 0) || v != math.Trunc(v) || v < -9007199254740991 || v > 9007199254740991 {
-		return "", fmt.Errorf("numeric groupId must be a safe integer")
-	}
-	return strconv.FormatInt(int64(v), 10), nil
-}
-
-func validateAllowedKeys(m map[string]any, optionName string, allowed map[string]bool) error {
-	for key, val := range m {
-		if val == nil {
-			continue
-		}
-		if !allowed[key] {
-			return fmt.Errorf("unknown %s option: %s", optionName, key)
-		}
-	}
-	return nil
-}
-
 var (
 	dedupAllowedKeys    = map[string]bool{"id": true, "ttl": true, "extend": true, "replace": true}
 	debounceAllowedKeys = map[string]bool{"id": true, "ttl": true}
@@ -134,15 +67,19 @@ func applyDeduplicationOption(out map[string]any, value any) error {
 		return err
 	}
 	if _, present := out["uniqueKey"]; !present {
-		if id, ok := dedup["id"]; ok && id != nil {
+		if id := dedup["id"]; id != nil {
 			out["uniqueKey"] = id
 		}
 	}
-	fields := compact(map[string]any{
-		"ttl":     dedup["ttl"],
-		"extend":  dedup["extend"],
-		"replace": dedup["replace"],
-	})
+	var fields map[string]any
+	for _, k := range [3]string{"ttl", "extend", "replace"} {
+		if v := dedup[k]; v != nil {
+			if fields == nil {
+				fields = make(map[string]any, 3)
+			}
+			fields[k] = v
+		}
+	}
 	if len(fields) > 0 {
 		out["dedup"] = fields
 	}
@@ -155,7 +92,7 @@ func optionsToWire(opts JobOptions) (map[string]any, error) {
 	if len(opts) == 0 {
 		return nil, nil
 	}
-	out := map[string]any{}
+	out := make(map[string]any, len(opts))
 	var groupRaw any
 	for key, value := range opts {
 		if value == nil {
@@ -210,8 +147,12 @@ func optionsToWire(opts JobOptions) (map[string]any, error) {
 			if err := validateAllowedKeys(debounce, "debounce", debounceAllowedKeys); err != nil {
 				return nil, err
 			}
-			out["debounceId"] = debounce["id"]
-			out["debounceTtl"] = debounce["ttl"]
+			if id := debounce["id"]; id != nil {
+				out["debounceId"] = id
+			}
+			if ttl := debounce["ttl"]; ttl != nil {
+				out["debounceTtl"] = ttl
+			}
 		default:
 			return nil, fmt.Errorf("unknown job option: %s", key)
 		}
@@ -224,21 +165,21 @@ func optionsToWire(opts JobOptions) (map[string]any, error) {
 		if err := validateAllowedKeys(group, "group", groupAllowedKeys); err != nil {
 			return nil, err
 		}
-		if id, ok := group["id"]; ok && id != nil {
+		if id := group["id"]; id != nil {
 			normalized, err := normalizeGroupIDOption(id)
 			if err != nil {
 				return nil, err
 			}
 			out["groupId"] = normalized
 		}
-		if maxSize, ok := group["maxSize"]; ok && maxSize != nil {
+		if maxSize := group["maxSize"]; maxSize != nil {
 			out["groupMaxSize"] = maxSize
 		}
-		if priority, ok := group["priority"]; ok && priority != nil {
+		if priority := group["priority"]; priority != nil {
 			out["priority"] = priority
 		}
 	}
-	return compact(out), nil
+	return out, nil
 }
 
 // applySchedulerJobOpts validates scheduler template.Opts and writes supported

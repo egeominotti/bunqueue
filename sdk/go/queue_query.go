@@ -46,16 +46,23 @@ func (q *Queue) GetJobs(state any, start, end int) ([]*Job, error) {
 	if limit < 0 {
 		limit = 0
 	}
-	response, err := q.call(map[string]any{
-		"cmd": "GetJobs", "queue": q.Name, "state": state, "offset": start, "limit": limit,
-	})
-	if err != nil {
+	command := map[string]any{
+		"cmd":    "GetJobs",
+		"queue":  q.Name,
+		"offset": start,
+		"limit":  limit,
+		"reqId":  "",
+	}
+	if state != nil {
+		command["state"] = state
+	}
+	reply := getJobsReply{expectedQueue: q.Name}
+	if _, err := q.Connection.callTypedWithGen(command, 0, nil, reply.decode); err != nil {
 		return nil, err
 	}
-	items := asSlice(response["jobs"])
-	jobs := make([]*Job, 0, len(items))
-	for _, item := range items {
-		jobs = append(jobs, newJob(asMap(item), q.Connection, ""))
+	jobs := make([]*Job, len(reply.jobs))
+	for i, wj := range reply.jobs {
+		jobs[i] = newWireJob(wj, q.Connection, "")
 	}
 	return jobs, nil
 }

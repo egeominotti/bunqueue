@@ -168,40 +168,68 @@ export async function acquireBatchAdmissionPreamble(
 }
 
 /**
- * Single-round-trip insert + queue-state registration + prior completion tombstone probe
- * for batches up to 1,000 jobs.
+ * Single-round-trip insert + queue-state registration + pushed event insert +
+ * prior completion tombstone probe for batches up to 1,000 jobs.
  */
 export async function insertSingleChunkAndRegisterQueues(
   tx: TransactionSQL,
   ctx: PostgresContext,
   records: readonly BatchAdmissionRecord[],
   queues: readonly string[],
-  jobIds: readonly string[]
-): Promise<{ insertedCount: number; hasPriorCompletions: boolean }> {
+  jobIds: readonly string[],
+  now: number,
+  eventPayloads: readonly Uint8Array[]
+): Promise<{ insertedCount: number; hasPriorCompletions: boolean; eventIds: number[] }> {
   const queueNames = sortedUnique(queues);
   const uniqueJobIds = sortedUnique(jobIds);
-  const [row] = await tx<Array<{ inserted_count: number; has_prior_completions: boolean }>>`
+  const [row] = await tx<
+    Array<{
+      inserted_count: number;
+      has_prior_completions: boolean;
+      event_ids: Array<number | string | bigint> | null;
+    }>
+  >`
     WITH inserted AS (
       INSERT INTO bunqueue_jobs ${tx(records as BatchAdmissionRecord[], ...BATCH_ADMISSION_COLUMNS)}
       ON CONFLICT DO NOTHING
       RETURNING id
+    ), inserted_count AS MATERIALIZED (
+      SELECT COUNT(*)::integer AS cnt FROM inserted
     ), registered_queues AS (
       INSERT INTO bunqueue_queue_state (namespace, queue)
       SELECT ${ctx.config.namespace}, admitted.queue
       FROM unnest(${tx.array(queueNames, 'TEXT')}) AS admitted(queue)
-      WHERE (SELECT COUNT(*) FROM inserted) = ${records.length}
+      WHERE (SELECT cnt FROM inserted_count) = ${records.length}
       ON CONFLICT (namespace, queue) DO NOTHING
+    ), inserted_events AS (
+      INSERT INTO bunqueue_events
+        (namespace, queue, event_type, job_id, occurred_at, payload)
+      SELECT
+        ${ctx.config.namespace}, batch.queue, 'pushed', batch.job_id, ${now}, batch.payload
+      FROM unnest(
+        ${tx.array([...queues], 'TEXT')},
+        ${tx.array([...jobIds], 'TEXT')},
+        ${tx.array([...eventPayloads], 'BYTEA')}
+      ) WITH ORDINALITY AS batch(queue, job_id, payload, position)
+      WHERE (SELECT cnt FROM inserted_count) = ${records.length}
+      ORDER BY batch.position
+      RETURNING id
     )
     SELECT
-      (SELECT COUNT(*)::integer FROM inserted) AS inserted_count,
+      (SELECT cnt FROM inserted_count) AS inserted_count,
       EXISTS (
         SELECT 1 FROM bunqueue_completions
         WHERE namespace = ${ctx.config.namespace}
           AND job_id = ANY(${tx.array(uniqueJobIds, 'TEXT')})
-      ) AS has_prior_completions
+      ) AS has_prior_completions,
+      COALESCE(
+        (SELECT array_agg(id ORDER BY id) FROM inserted_events),
+        ARRAY[]::BIGINT[]
+      ) AS event_ids
   `;
   return {
     insertedCount: Number(row?.inserted_count ?? 0),
     hasPriorCompletions: Boolean(row?.has_prior_completions),
+    eventIds: (row?.event_ids ?? []).map(Number),
   };
 }

@@ -19,6 +19,8 @@ export async function hasCurrentPostgresCatalogObjects(tx: TransactionSQL): Prom
         ('bunqueue_jobs', 'lease_duration_ms', 'bigint', FALSE, 'none'),
         ('bunqueue_jobs', 'weight', 'bigint', TRUE, 'one'),
         ('bunqueue_jobs', 'tags', 'text[]', TRUE, 'empty_text_array'),
+        ('bunqueue_jobs', 'last_heartbeat', 'bigint', FALSE, 'none'),
+        ('bunqueue_jobs', 'state_meta', 'bytea', FALSE, 'none'),
         ('bunqueue_workers', 'broker_session_id', 'text', FALSE, 'none'),
         ('bunqueue_queue_state', 'rate_limit', 'bigint', FALSE, 'none'),
         ('bunqueue_queue_state', 'rate_count', 'bigint', TRUE, 'zero'),
@@ -47,7 +49,12 @@ export async function hasCurrentPostgresCatalogObjects(tx: TransactionSQL): Prom
         ('bunqueue_job_streams', 'seq', 'bigint', TRUE, 'none'),
         ('bunqueue_job_streams', 'event', 'text', TRUE, 'none'),
         ('bunqueue_job_streams', 'payload', 'bytea', TRUE, 'none'),
-        ('bunqueue_job_streams', 'created_at', 'bigint', TRUE, 'none')
+        ('bunqueue_job_streams', 'created_at', 'bigint', TRUE, 'none'),
+        ('bunqueue_completion_retention_state', 'namespace', 'text', TRUE, 'none'),
+        ('bunqueue_completion_retention_state', 'total_count', 'bigint', TRUE, 'zero'),
+        ('bunqueue_completion_retention_deltas', 'namespace', 'text', TRUE, 'none'),
+        ('bunqueue_completion_retention_deltas', 'transaction_id', 'bigint', TRUE, 'none'),
+        ('bunqueue_completion_retention_deltas', 'delta_count', 'bigint', TRUE, 'none')
     ), expected_indexes(
       index_name, table_name, columns, descending, predicate, is_unique, is_primary
     ) AS (
@@ -93,7 +100,11 @@ export async function hasCurrentPostgresCatalogObjects(tx: TransactionSQL): Prom
          'group_idisnullandnotlifoandstate=anyarray[''waiting''::text,''prioritized''::text,' ||
          '''delayed''::text]', FALSE, FALSE),
         ('bunqueue_job_streams_pkey', 'bunqueue_job_streams',
-         ARRAY['namespace', 'job_id', 'seq'], ARRAY[FALSE, FALSE, FALSE], '', TRUE, TRUE)
+         ARRAY['namespace', 'job_id', 'seq'], ARRAY[FALSE, FALSE, FALSE], '', TRUE, TRUE),
+        ('bunqueue_completion_retention_state_pkey', 'bunqueue_completion_retention_state',
+         ARRAY['namespace'], ARRAY[FALSE], '', TRUE, TRUE),
+        ('bunqueue_completion_retention_deltas_pkey', 'bunqueue_completion_retention_deltas',
+         ARRAY['namespace', 'transaction_id'], ARRAY[FALSE, FALSE], '', TRUE, TRUE)
     ), expected_triggers(
       trigger_name, table_name, function_name, trigger_type, new_table, old_table,
       is_constraint, is_deferrable
@@ -112,7 +123,11 @@ export async function hasCurrentPostgresCatalogObjects(tx: TransactionSQL): Prom
         ('bunqueue_assign_event_commit', 'bunqueue_event_commits',
          'bunqueue_assign_event_commit', 5, NULL, NULL, TRUE, TRUE),
         ('bunqueue_apply_metric_pending', 'bunqueue_metric_pending',
-         'bunqueue_apply_metric_pending', 5, NULL, NULL, TRUE, TRUE)
+         'bunqueue_apply_metric_pending', 5, NULL, NULL, TRUE, TRUE),
+        ('bunqueue_completions_track_retention_insert', 'bunqueue_completions',
+         'bunqueue_track_completion_insertions', 4, 'new_completion_rows', NULL, FALSE, FALSE),
+        ('bunqueue_completions_track_retention_delete', 'bunqueue_completions',
+         'bunqueue_track_completion_deletions', 8, NULL, 'old_completion_rows', FALSE, FALSE)
     )
     SELECT
       EXISTS (

@@ -1,20 +1,13 @@
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
-#[cfg(test)]
-use std::thread::{self, ThreadId};
 use std::time::Duration;
 
 use crate::Error;
 use crate::telemetry::{TelemetryEvent, emit};
-use crate::wire::{Map, command, get, id_string};
+use crate::wire::{Map, command};
 use crate::worker::Worker;
 use crate::worker_limits::build_pull_fields_for_slots;
 use crate::worker_outcome::{dispatch_pulled_batch, extract_pulled_batch, fail_unspawned_batch};
-use crate::worker_pool::ReservedDelivery;
-#[cfg(test)]
-use crate::worker_runtime::ActiveLeaseGuard;
-use crate::worker_runtime::{ActiveLeaseHandle, InFlightBatchGuard, jittered_duration};
-use crate::worker_state::{ActiveLease, WorkerSync};
+use crate::worker_runtime::{InFlightBatchGuard, jittered_duration};
+use crate::worker_state::WorkerSync;
 
 type PulledBatch = (Vec<(Map, String)>, Option<InFlightBatchGuard>);
 
@@ -167,27 +160,59 @@ impl WorkerSync {
         self.lock_state().settling_errors.pop_front()
     }
 
-    pub(crate) fn remove_active_leases(&self, delivery_ids: &[u64]) {
-        let mut guard = self.lock_state();
-        guard
-            .active_leases
-            .retain(|lease| !delivery_ids.contains(&lease.delivery_id));
-        if !guard.has_in_flight_work() {
+    pub(crate) fn finish_delivery_and_error(&self, delivery_id: u64, error: Option<Error>) -> bool {
+        let (wake_slots, wake_drain, interrupt_pull) = {
+            let mut guard = self.lock_state();
+            guard
+                .active_leases
+                .retain(|lease| lease.delivery_id != delivery_id);
+            if let Some(error) = error {
+                guard.settling_errors.push_back(error);
+            }
+            guard.in_flight_jobs = guard.in_flight_jobs.saturating_sub(1);
+            (
+                guard.waiting_for_slots > 0,
+                guard.should_notify_drained(),
+                guard.stopped && !guard.has_in_flight_work(),
+            )
+        };
+        if wake_slots {
+            self.notify_slot();
+        }
+        if wake_drain {
             self.notify_all();
         }
+        interrupt_pull
     }
 
-    pub(crate) fn finish_delivery_and_error(&self, delivery_id: u64, error: Option<Error>) -> bool {
-        let mut guard = self.lock_state();
-        guard
-            .active_leases
-            .retain(|lease| lease.delivery_id != delivery_id);
-        if let Some(error) = error {
-            guard.settling_errors.push_back(error);
+    pub(crate) fn finish_deliveries_batch(
+        &self,
+        batch_len: usize,
+        mut matches_delivery: impl FnMut(u64) -> bool,
+        errors: impl IntoIterator<Item = Error>,
+    ) -> bool {
+        if batch_len == 0 {
+            return false;
         }
-        guard.in_flight_jobs = guard.in_flight_jobs.saturating_sub(1);
-        let interrupt_pull = guard.stopped && !guard.has_in_flight_work();
-        self.notify_all();
+        let (wake_slots, wake_drain, interrupt_pull) = {
+            let mut guard = self.lock_state();
+            guard
+                .active_leases
+                .retain(|lease| !matches_delivery(lease.delivery_id));
+            guard.settling_errors.extend(errors);
+            guard.in_flight_jobs = guard.in_flight_jobs.saturating_sub(batch_len);
+            (
+                guard.waiting_for_slots > 0,
+                guard.should_notify_drained(),
+                guard.stopped && !guard.has_in_flight_work(),
+            )
+        };
+        if wake_slots {
+            self.notify_slot();
+        }
+        if wake_drain {
+            self.notify_all();
+        }
         interrupt_pull
     }
 
@@ -197,7 +222,9 @@ impl WorkerSync {
             && guard.settling_errors.is_empty()
             && guard.in_flight_jobs >= concurrency
         {
-            guard = self.wait_state(guard);
+            guard.waiting_for_slots += 1;
+            guard = self.wait_slot(guard);
+            guard.waiting_for_slots = guard.waiting_for_slots.saturating_sub(1);
         }
         if guard.stopped || !guard.settling_errors.is_empty() {
             0
@@ -208,83 +235,10 @@ impl WorkerSync {
 
     pub(crate) fn wait_until_drained_or_force_close(&self) {
         let mut guard = self.lock_state();
+        guard.drain_waiters += 1;
         while !guard.force_closing && guard.has_in_flight_work() {
             guard = self.wait_state(guard);
         }
-    }
-
-    pub(crate) fn reserve_deliveries(
-        self: &Arc<Self>,
-        batch: Vec<(Map, String)>,
-    ) -> Vec<ReservedDelivery> {
-        let mut guard = self.lock_state();
-        guard.in_flight_jobs += batch.len();
-        let mut out = Vec::with_capacity(batch.len());
-        for (raw, token) in batch {
-            guard.next_delivery_id = guard.next_delivery_id.wrapping_add(1);
-            let delivery_id = guard.next_delivery_id;
-            let job_id = get(&raw, "id").and_then(id_string).unwrap_or_default();
-            guard.active_leases.push(ActiveLease {
-                delivery_id,
-                job_id,
-                token: token.clone(),
-                lock_lost: false,
-            });
-            let transitioned = Arc::new(AtomicBool::new(false));
-            let lease_handle =
-                ActiveLeaseHandle::new(transitioned.clone(), self.clone(), delivery_id);
-            out.push(ReservedDelivery {
-                delivery_id,
-                raw,
-                token,
-                lease_handle,
-                transitioned,
-            });
-        }
-        out
-    }
-
-    #[cfg(test)]
-    pub(crate) fn register_active_lease(
-        self: &Arc<Self>,
-        job_id: String,
-        token: String,
-    ) -> (ActiveLeaseGuard, ActiveLeaseHandle, Arc<AtomicBool>) {
-        let thread_id = thread::current().id();
-        let delivery_id = {
-            let mut guard = self.lock_state();
-            guard.next_delivery_id = guard.next_delivery_id.wrapping_add(1);
-            let id = guard.next_delivery_id;
-            guard.active_leases.push(ActiveLease {
-                delivery_id: id,
-                job_id,
-                token,
-                lock_lost: false,
-            });
-            guard.processor_threads.push(thread_id);
-            id
-        };
-        let transitioned = Arc::new(AtomicBool::new(false));
-        let handle = ActiveLeaseHandle::new(transitioned.clone(), self.clone(), delivery_id);
-        let lease_guard = ActiveLeaseGuard::new(self.clone(), delivery_id, thread_id);
-        (lease_guard, handle, transitioned)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn release_active_lease(&self, delivery_id: u64, thread_id: ThreadId) {
-        let mut guard = self.lock_state();
-        guard
-            .active_leases
-            .retain(|lease| lease.delivery_id != delivery_id);
-        if let Some(pos) = guard
-            .processor_threads
-            .iter()
-            .position(|id| *id == thread_id)
-        {
-            guard.processor_threads.swap_remove(pos);
-        }
-        if !guard.has_in_flight_work() {
-            self.notify_all();
-        }
+        guard.drain_waiters = guard.drain_waiters.saturating_sub(1);
     }
 }

@@ -48,9 +48,27 @@ function calculateShardCount(): number {
  */
 export const SHARD_COUNT = calculateShardCount();
 export const SHARD_MASK = SHARD_COUNT - 1;
+export const MAX_SHARD_CACHE_SIZE = 4096;
+
+const shardCache = new Map<string, number>();
 
 export function shardIndex(key: string): number {
-  return fnv1a(key) & SHARD_MASK;
+  if (typeof key !== 'string') {
+    throw new TypeError('fnv1a input must be a string');
+  }
+  const cached = shardCache.get(key);
+  if (cached !== undefined) return cached;
+  const idx = fnv1a(key) & SHARD_MASK;
+  if (shardCache.size >= MAX_SHARD_CACHE_SIZE) {
+    shardCache.clear();
+  }
+  shardCache.set(key, idx);
+  return idx;
+}
+
+/** Current entry count in the bounded `shardIndex` cache (for diagnostics and tests). */
+export function getShardCacheSize(): number {
+  return shardCache.size;
 }
 
 /**

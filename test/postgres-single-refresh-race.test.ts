@@ -11,6 +11,7 @@ import {
   eventually,
   postgresManagerStore,
 } from './support/postgres-event-race';
+import { wrapRealPgWithFaultProxy } from './support/real-pg-fault-proxy';
 
 const postgresUrl = Bun.env.BUNQUEUE_TEST_POSTGRES_URL;
 const namespaces: string[] = [];
@@ -75,16 +76,33 @@ describe('PostgreSQL single-job refresh fencing', () => {
       const first = manager(value, 'refresh-helper-a');
       const second = manager(value, 'refresh-helper-b');
       let delayed: DelayedGetJob | null = null;
+      let origSql: ReturnType<typeof postgresManagerStore>['context']['sql'] | null = null;
 
       try {
         await Promise.all([first.waitUntilReady(), second.waitUntilReady()]);
         const job = await first.push(queue, { data: { marker: 'refresh-helper' } });
         const claim = await first.pullWithLock(queue, 'refresh-worker');
         expect(claim.job?.id).toBe(job.id);
-        delayed = delayNextGetJob(postgresManagerStore(first));
+        const firstStore = postgresManagerStore(first);
+        origSql = firstStore.context.sql;
+        let invalidated = false;
+        firstStore.context.sql = wrapRealPgWithFaultProxy(origSql, {
+          onQuery: (sqlText) => {
+            if (!invalidated && sqlText.includes('UPDATE bunqueue_jobs')) {
+              invalidated = true;
+              (
+                first as unknown as { directEvents: { onInvalidation(q: string): void } }
+              ).directEvents.onInvalidation(queue);
+            }
+            return 'forward';
+          },
+        }).sql;
+        delayed = delayNextGetJob(firstStore);
 
         const updating = first.updateProgress(job.id, 10, 'stale-progress');
         expect((await delayed.captured)?.state).toBe('active');
+        firstStore.context.sql = origSql;
+        origSql = null;
         await second.ack(job.id, { done: true }, claim.token ?? undefined);
         expect(await eventually(() => hasState(first, queue, job.id, 'completed'))).toBe(true);
 
@@ -98,6 +116,7 @@ describe('PostgreSQL single-job refresh fencing', () => {
         expect(hasState(first, queue, job.id, 'completed')).toBe(true);
         expect(first.getProgress(job.id)).toBeNull();
       } finally {
+        if (origSql) postgresManagerStore(first).context.sql = origSql;
         delayed?.release();
         delayed?.restore();
         await Promise.allSettled([first.shutdownPostgres(), second.shutdownPostgres()]);

@@ -111,10 +111,10 @@ export async function loadAllPostgresJobs(
   const rows = await sql<PostgresJobRow[]>`
     WITH recent_completed AS (
       SELECT id, completed_at,
-        SUM(octet_length(payload) + COALESCE(octet_length(result), 0))
+        SUM(octet_length(payload) + COALESCE(octet_length(result), 0) + COALESCE(octet_length(state_meta), 0))
           OVER (ORDER BY completed_at DESC NULLS LAST, id DESC) AS cumulative_bytes
       FROM (
-        SELECT id, completed_at, payload,
+        SELECT id, completed_at, payload, state_meta,
           CASE WHEN ${includeResult}::boolean THEN result ELSE NULL::bytea END AS result
         FROM bunqueue_jobs
         WHERE namespace = ${ctx.config.namespace} AND state = 'completed'
@@ -127,7 +127,7 @@ export async function loadAllPostgresJobs(
     )
     SELECT * FROM (
       SELECT
-        id, payload, state, created_at,
+        id, payload, state, created_at, started_at, completed_at, last_heartbeat, state_meta,
         result,
         error, dlq_entry, dlq_retry_state,
         lease_token, lease_owner, lease_broker_id, lease_until, lease_duration_ms,
@@ -136,7 +136,8 @@ export async function loadAllPostgresJobs(
       WHERE namespace = ${ctx.config.namespace} AND state <> 'completed'
       UNION ALL
       SELECT
-        job.id, job.payload, job.state, job.created_at,
+        job.id, job.payload, job.state, job.created_at, job.started_at, job.completed_at,
+        job.last_heartbeat, job.state_meta,
         CASE WHEN ${includeResult}::boolean THEN job.result ELSE NULL::bytea END AS result,
         job.error, job.dlq_entry, job.dlq_retry_state,
         job.lease_token, job.lease_owner, job.lease_broker_id, job.lease_until,
@@ -160,10 +161,10 @@ export async function loadQueuePostgresJobs(
   const rows = await sql<PostgresJobRow[]>`
     WITH recent_completed AS (
       SELECT id, completed_at,
-        SUM(octet_length(payload) + COALESCE(octet_length(result), 0))
+        SUM(octet_length(payload) + COALESCE(octet_length(result), 0) + COALESCE(octet_length(state_meta), 0))
           OVER (ORDER BY completed_at DESC NULLS LAST, id DESC) AS cumulative_bytes
       FROM (
-        SELECT id, completed_at, payload,
+        SELECT id, completed_at, payload, state_meta,
           CASE WHEN ${includeResult}::boolean THEN result ELSE NULL::bytea END AS result
         FROM bunqueue_jobs
         WHERE namespace = ${ctx.config.namespace} AND queue = ${queue} AND state = 'completed'
@@ -176,7 +177,7 @@ export async function loadQueuePostgresJobs(
     )
     SELECT * FROM (
       SELECT
-        id, payload, state, created_at,
+        id, payload, state, created_at, started_at, completed_at, last_heartbeat, state_meta,
         result,
         error, dlq_entry, dlq_retry_state,
         lease_token, lease_owner, lease_broker_id, lease_until, lease_duration_ms,
@@ -185,7 +186,8 @@ export async function loadQueuePostgresJobs(
       WHERE namespace = ${ctx.config.namespace} AND queue = ${queue} AND state <> 'completed'
       UNION ALL
       SELECT
-        job.id, job.payload, job.state, job.created_at,
+        job.id, job.payload, job.state, job.created_at, job.started_at, job.completed_at,
+        job.last_heartbeat, job.state_meta,
         CASE WHEN ${includeResult}::boolean THEN job.result ELSE NULL::bytea END AS result,
         job.error, job.dlq_entry, job.dlq_retry_state,
         job.lease_token, job.lease_owner, job.lease_broker_id, job.lease_until,

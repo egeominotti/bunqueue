@@ -40,6 +40,65 @@ export function decodePostgresCompletionResult(value: Uint8Array | null, context
   return value === null ? undefined : unpack<unknown>(value, null, context);
 }
 
+export interface PostgresJobStateMeta {
+  readonly processedBy?: string | null;
+  readonly progress?: number;
+  readonly progressMessage?: string | null;
+  readonly timeline?: Job['timeline'];
+  readonly priority?: number;
+  readonly lifo?: boolean;
+  readonly clearedDedupNext?: boolean;
+}
+
+export function encodePostgresJobStateMeta(
+  job: Job,
+  options?: { readonly clearedDedupNext?: boolean }
+): Uint8Array {
+  const meta: PostgresJobStateMeta = {
+    processedBy: job.processedBy === undefined ? null : job.processedBy,
+    progress: job.progress,
+    progressMessage: job.progressMessage,
+    timeline: job.timeline,
+    priority: job.priority,
+    lifo: job.lifo,
+    ...(options?.clearedDedupNext && { clearedDedupNext: true }),
+  };
+  return encodePostgresValue(meta);
+}
+
+function applyStateMetaOverlay(job: Job, row: PostgresJobRow): Job {
+  const meta = row.state_meta
+    ? decodePostgresValue<PostgresJobStateMeta | null>(
+        row.state_meta,
+        null,
+        `postgresStateMeta:${row.id}`
+      )
+    : null;
+  const normalized: Job = {
+    ...job,
+    id: jobId(String(job.id)),
+    ...(meta?.priority !== undefined && { priority: meta.priority }),
+    ...(meta?.lifo !== undefined && { lifo: meta.lifo }),
+  };
+  if (row.started_at !== undefined) normalized.startedAt = numeric(row.started_at);
+  if (row.completed_at !== undefined) normalized.completedAt = numeric(row.completed_at);
+  if (row.last_heartbeat !== undefined && row.last_heartbeat !== null) {
+    normalized.lastHeartbeat = numeric(row.last_heartbeat) ?? normalized.lastHeartbeat;
+  }
+  if (!meta) return normalized;
+  if (Object.hasOwn(meta, 'processedBy')) {
+    if (meta.processedBy === null || meta.processedBy === undefined) delete normalized.processedBy;
+    else normalized.processedBy = meta.processedBy;
+  }
+  if (meta.progress !== undefined) normalized.progress = meta.progress;
+  if (Object.hasOwn(meta, 'progressMessage')) {
+    normalized.progressMessage = meta.progressMessage ?? null;
+  }
+  if (meta.timeline !== undefined) normalized.timeline = meta.timeline;
+  if (meta.clearedDedupNext) delete normalized.deduplicationNextJob;
+  return normalized;
+}
+
 export function decodePostgresJob(row: PostgresJobRow): PostgresStoredJob {
   const job = decodePostgresValue<Job | null>(row.payload, null, `postgresJob:${row.id}`);
   if (!job) throw new Error(`Corrupt PostgreSQL payload for job ${row.id}`);
@@ -48,7 +107,7 @@ export function decodePostgresJob(row: PostgresJobRow): PostgresStoredJob {
     null,
     `postgresDlqRetry:${row.id}`
   );
-  const normalizedJob: Job = { ...job, id: jobId(String(job.id)) };
+  const normalizedJob = applyStateMetaOverlay(job, row);
   if (row.state === 'completed') {
     delete normalizedJob.checkpointResult;
   } else if (row.result !== null) {

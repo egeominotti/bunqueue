@@ -1,27 +1,25 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::time::Instant;
 
 use rmpv::Value;
 
 use crate::wire::{Map, as_map, command, get, id_string, map, value_as_i64};
 use crate::worker::Worker;
+use crate::worker_ack_batch::PendingAck;
+#[cfg(test)]
+pub(crate) use crate::worker_ack_outcome::is_transient_settlement_error;
+use crate::worker_ack_outcome::{settle_with_retry, terminal_outcome_applied};
 use crate::worker_backoff::{CustomBackoffOutcome, maybe_resolve_custom_backoff, panic_message};
 use crate::worker_lifecycle::WorkerHeartbeatGuard;
-use crate::worker_pool::{PoolCore, ReservedDelivery};
-use crate::worker_runtime::{ProcessorThreadGuard, jittered_duration};
-use crate::worker_state::WorkerSync;
-use crate::{Connection, Error, Job, KeepJobs, ProcessError, Result};
+use crate::worker_pool::{BatchTracker, PoolCore, ReservedDelivery};
+use crate::{Error, Job, KeepJobs, ProcessError, Result};
 
-const MAX_SETTLEMENT_RETRIES: usize = 5;
-const TRANSIENT_BROKER_ERRORS: &[&str] = &[
-    "postgresql operation queue is saturated",
-    "postgresql queue manager is shutting down",
-    "internal server error",
-    "storage unavailable",
-    "rate limit exceeded",
-    "write lock acquisition timed out",
-];
+pub(crate) enum DeliveryDisposition {
+    HandedToAckBatcher,
+    Settled(Result<()>),
+}
 
 /// Pre-validates and moves every job snapshot and non-empty lease token without cloning `raw`.
 pub(crate) fn extract_pulled_batch(response: Map) -> Result<Vec<(Map, String)>> {
@@ -104,10 +102,13 @@ where
     worker.pool.submit_and_wait(batch)
 }
 
-pub(crate) fn process_reserved_delivery(core: &PoolCore, delivery: ReservedDelivery) -> Result<()> {
+pub(crate) fn process_reserved_delivery(
+    core: &PoolCore,
+    delivery: ReservedDelivery,
+    tracker: &mut Option<Arc<BatchTracker>>,
+) -> DeliveryDisposition {
     let ctx = &core.ctx;
-    let _active = ctx.stats.enter_active();
-    let _proc_thread = ProcessorThreadGuard::enter(&ctx.sync);
+    let active = ctx.stats.enter_active();
     let ReservedDelivery {
         delivery_id,
         raw,
@@ -136,15 +137,33 @@ pub(crate) fn process_reserved_delivery(core: &PoolCore, delivery: ReservedDeliv
         Ok(Ok(value)) => {
             if transitioned.load(Ordering::Acquire) {
                 core.ack_batcher.release_non_ack_producer();
-                return Ok(());
+                return DeliveryDisposition::Settled(Ok(()));
             }
-            core.ack_batcher
-                .settle_ack(ctx, delivery_id, id, token, value)
+            let remove_on_complete = ctx
+                .options
+                .remove_on_complete
+                .as_ref()
+                .map(KeepJobs::normalize)
+                .filter(KeepJobs::is_active);
+            active.defuse();
+            core.ack_batcher.submit_ack(
+                ctx,
+                PendingAck {
+                    delivery_id,
+                    id,
+                    token,
+                    result: value,
+                    remove_on_complete,
+                    queued_at: Instant::now(),
+                    tracker: tracker.take(),
+                },
+            );
+            DeliveryDisposition::HandedToAckBatcher
         }
         Ok(Err(error)) => {
             core.ack_batcher.release_non_ack_producer();
             if transitioned.load(Ordering::Acquire) {
-                return Ok(());
+                return DeliveryDisposition::Settled(Ok(()));
             }
             let backoff_outcome = maybe_resolve_custom_backoff(
                 ctx.options.backoff_strategy.as_ref(),
@@ -162,11 +181,11 @@ pub(crate) fn process_reserved_delivery(core: &PoolCore, delivery: ReservedDeliv
             );
             let outcome = settle_with_retry(&ctx.command_connection, &ctx.sync, fail);
             ctx.sync.remove_active_lease(delivery_id);
-            outcome.map(|response| {
+            DeliveryDisposition::Settled(outcome.map(|response| {
                 if terminal_outcome_applied(&response) {
                     ctx.stats.record_failed();
                 }
-            })
+            }))
         }
         Err(payload) => {
             core.ack_batcher.release_non_ack_producer();
@@ -188,7 +207,9 @@ pub(crate) fn process_reserved_delivery(core: &PoolCore, delivery: ReservedDeliv
                 }
             }
             ctx.sync.remove_active_lease(delivery_id);
-            Err(Error::Command(format!("processor panicked: {message}")))
+            DeliveryDisposition::Settled(Err(Error::Command(format!(
+                "processor panicked: {message}"
+            ))))
         }
     }
 }
@@ -249,49 +270,4 @@ fn build_fail_command(
         }
     }
     command("FAIL", fields)
-}
-
-pub(crate) fn settle_with_retry(
-    connection: &Connection,
-    sync: &WorkerSync,
-    cmd: Map,
-) -> Result<Map> {
-    let mut backoff = Duration::from_millis(50);
-    for attempt in 0..=MAX_SETTLEMENT_RETRIES {
-        match connection.call(cmd.clone()) {
-            Ok(response) => return Ok(response),
-            Err(error) => {
-                if attempt == MAX_SETTLEMENT_RETRIES || !is_transient_settlement_error(&error) {
-                    return Err(error);
-                }
-                let delay = jittered_duration(backoff);
-                if sync.wait_until_closing(delay) || connection.is_closed() {
-                    return Err(Error::Closed);
-                }
-                backoff = (backoff * 2).min(Duration::from_millis(500));
-            }
-        }
-    }
-    Err(Error::Connection("settlement retries exhausted".into()))
-}
-
-pub(crate) fn is_transient_settlement_error(error: &Error) -> bool {
-    match error {
-        Error::Connection(_) | Error::Timeout(_) => true,
-        Error::Command(message) => {
-            let lower = message.to_ascii_lowercase();
-            TRANSIENT_BROKER_ERRORS
-                .iter()
-                .any(|pattern| lower.contains(pattern))
-        }
-        Error::Auth(_) | Error::Serialization(_) | Error::Closed => false,
-    }
-}
-
-pub(crate) fn terminal_outcome_applied(response: &Map) -> bool {
-    get(response, "data")
-        .and_then(Value::as_map)
-        .and_then(|data| get(data, "applied"))
-        .and_then(Value::as_bool)
-        != Some(false)
 }

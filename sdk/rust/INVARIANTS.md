@@ -139,20 +139,28 @@ the public entry points are listed in [`README.md`](README.md).
   re-polls with zero delay or every few milliseconds. `run_once` itself never
   waits.
 - Each pulled job and lease token travel together into a persistent fixed
-  `concurrency`-thread pool (lazily spawned via non-panicking
-  `thread::Builder::new().spawn` and joined cleanly on `close()` or `Drop`)
-  after pre-validating every job map and non-empty token in the `PULLB` batch
-  (unspawned jobs send `FAIL` to release broker leases if pool startup fails).
-  `Worker::run()` tracks `free_slots = concurrency - in_flight` and wakes on a
-  condvar to pull `min(batch_size, free_slots)` jobs whenever slots free up
-  without blocking behind slow jobs. Concurrent completions coalesce through a
-  dynamic-frontier `AckBatcher` (sending single `ACK` for 1 ready item and
-  `ACKB` for `>= 2` items, honoring `ignoredIndices`/`ignoredIds` lease fencing
-  and per-item `ACK` fallback on item-scoped command errors). `ACK`/`ACKB`/`FAIL`
-  and `Job` operations run on a dedicated command connection separate from
-  `PULLB`, retrying up to 5 times with bounded jitter and interruptible condvar
-  waits on transient transport, timeout, and broker overload errors while
-  failing fast on permanent errors.
+  `concurrency`-thread pool plus a dedicated `bunqueue-ack-{worker_id}` flusher
+  thread (both lazily spawned via non-panicking `thread::Builder::new().spawn`
+  and joined cleanly on `close()` or `Drop`) after pre-validating every job map
+  and non-empty token in the `PULLB` batch (unspawned jobs send `FAIL` to
+  release broker leases if pool startup fails). Pool workers hoist
+  `ProcessorThreadGuard` once per thread and use chain-wakeup (`notify_one()`
+  gated by `idle_workers` on enqueue and handoff) to preserve full
+  `min(tasks, concurrency)` parallelism without broadcast wakeups.
+  `Worker::run()` tracks `free_slots = concurrency - in_flight` and parks on a
+  dedicated `slot_cv` condvar (separated from the heartbeat/drain `wake`
+  condvar so active draining emits zero spurious heartbeat wakeups) to pull
+  `min(batch_size, free_slots)` jobs whenever slots free up without blocking
+  behind slow jobs. Completed jobs hand off non-blockingly to the
+  dynamic-frontier `AckBatcher` (defusing `ActiveJobGuard` until settlement,
+  with panic-safe `FlushGuard` unwind recovery, single `ACK` for 1 ready item
+  and `ACKB` for `>= 2` items, `ignoredIndices`/`ignoredIds` lease fencing,
+  per-item `ACK` fallback on item-scoped command errors, and single-lock
+  batched lease/`in_flight_jobs`/`stats` settlement without nested mutex locks).
+  `ACK`/`ACKB`/`FAIL` and `Job` operations run on a dedicated command
+  connection separate from `PULLB`, retrying up to 5 times with bounded jitter
+  and interruptible condvar waits on transient transport, timeout, and broker
+  overload errors while failing fast on permanent errors.
 - Active jobs register `(delivery_id, job_id, token)` in `WorkerSync` upon pull
   and are renewed in chunked (`<= 10_000`) `JobHeartbeatB` batches over a single
   shared `job_heartbeat_connection` (zero per-job connections, threads, or

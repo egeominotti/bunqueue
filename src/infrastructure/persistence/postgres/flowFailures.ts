@@ -120,7 +120,7 @@ async function failParent(input: FlowFailureMutation, deferMetrics: boolean) {
   await tx`DELETE FROM bunqueue_flow_failures WHERE namespace = ${ctx.config.namespace} AND parent_id = ${String(parent.id)}`;
   await tx`
     UPDATE bunqueue_jobs
-    SET payload = ${encodePostgresValue(parent)}, state = 'failed', completed_at = ${now},
+    SET payload = ${encodePostgresValue(parent)}, last_heartbeat = NULL, state_meta = NULL, state = 'failed', completed_at = ${now},
         error = ${message}, failure_reason = ${FailureReason.Unknown},
         dlq_entry = ${encodePostgresValue(entry)}, dlq_retry_state = NULL, version = version + 1
     WHERE namespace = ${ctx.config.namespace} AND id = ${String(parent.id)}
@@ -167,7 +167,7 @@ async function releaseDependencies(
   if (parentState === 'active') {
     await tx`
       UPDATE bunqueue_jobs
-      SET payload = ${encodePostgresValue(updated)}, version = version + 1
+      SET payload = ${encodePostgresValue(updated)}, last_heartbeat = NULL, state_meta = NULL, version = version + 1
       WHERE namespace = ${ctx.config.namespace} AND id = ${String(parent.id)}
     `;
     return;
@@ -176,7 +176,7 @@ async function releaseDependencies(
   const state = resolved ? readyState(updated, now) : 'waiting-children';
   await tx`
     UPDATE bunqueue_jobs
-    SET payload = ${encodePostgresValue(updated)}, state = ${state}, version = version + 1
+    SET payload = ${encodePostgresValue(updated)}, last_heartbeat = NULL, state_meta = NULL, state = ${state}, version = version + 1
     WHERE namespace = ${ctx.config.namespace} AND id = ${String(parent.id)}
   `;
   if (resolved) {

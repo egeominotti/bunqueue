@@ -71,7 +71,8 @@ async function releaseLeaseRow(
   const state = job.priority > 0 ? 'prioritized' : 'waiting';
   await tx`
     UPDATE bunqueue_jobs
-    SET payload = ${encodePostgresValue(job)}, state = ${state}, run_at = ${job.runAt},
+    SET payload = ${encodePostgresValue(job)}, last_heartbeat = NULL, state_meta = NULL,
+        state = ${state}, run_at = ${job.runAt},
         started_at = NULL, lease_owner = NULL, lease_token = NULL, lease_until = NULL,
         lease_duration_ms = NULL, lease_broker_id = NULL, lease_broker_session_id = NULL,
         lease_renewals = 0, version = version + 1

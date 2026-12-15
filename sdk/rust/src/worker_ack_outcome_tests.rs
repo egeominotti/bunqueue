@@ -6,7 +6,7 @@ use rmpv::Value;
 
 use crate::real_test_broker::{RealBroker, RealTcpProxy, frame_cmd, unique_queue};
 use crate::wire::{command, get, map};
-use crate::worker_ack_batch::{AckWaiter, PendingAck};
+use crate::worker_ack_batch::PendingAck;
 use crate::worker_ack_outcome::ignored_ack_positions;
 use crate::{Connection, ConnectionOptions, JobOptions, Queue, Worker, WorkerOptions};
 
@@ -175,7 +175,7 @@ fn pending(id: &str) -> PendingAck {
         result: Value::Nil,
         remove_on_complete: None,
         queued_at: Instant::now(),
-        waiter: AckWaiter::new(),
+        tracker: None,
     }
 }
 

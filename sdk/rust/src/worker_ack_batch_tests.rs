@@ -104,11 +104,13 @@ fn continuous_pull_bypasses_slow_job_wave_barrier_and_coalesces_ackb() {
         move |job| {
             if job.name() == "slow" {
                 slow_w.store(true, Ordering::Release);
-                // Hold the slow slot until sibling fast slots settle >= 15 jobs (bounded by 5s
-                // so a broken wave barrier fails cleanly instead of hanging, while loaded
-                // container CPUs never flake on a short fixed sleep).
+                // Hold the slow slot until all sibling fast jobs settle (bounded by 5s so a
+                // broken wave barrier fails cleanly instead of hanging, while ensuring the slow
+                // job finishes alone as a single trailing ACK instead of coalescing into ACKB).
                 let gate_deadline = Instant::now() + Duration::from_secs(5);
-                while acks_w.load(Ordering::Acquire) < 15 && Instant::now() < gate_deadline {
+                while acks_w.load(Ordering::Acquire) < TOTAL_JOBS - 1
+                    && Instant::now() < gate_deadline
+                {
                     thread::sleep(Duration::from_millis(5));
                 }
                 settled_w.store(acks_w.load(Ordering::Acquire), Ordering::Release);
@@ -147,8 +149,9 @@ fn continuous_pull_bypasses_slow_job_wave_barrier_and_coalesces_ackb() {
     assert_eq!(worker.processed_count(), TOTAL_JOBS as u64);
     let fast_during_slow = settled_while_slow.load(Ordering::Acquire);
     assert!(
-        fast_during_slow >= 15,
-        "fast slots must keep pulling & settling while 200ms slow job runs (expected >= 15 settled, got {fast_during_slow})"
+        fast_during_slow >= TOTAL_JOBS - 1,
+        "fast slots must keep pulling & settling while slow job runs (expected >= {}, got {fast_during_slow})",
+        TOTAL_JOBS - 1
     );
     assert!(
         batch_acks.load(Ordering::Acquire) >= 1 && max_ackb_len.load(Ordering::Acquire) >= 2,

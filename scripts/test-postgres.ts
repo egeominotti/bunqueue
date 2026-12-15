@@ -50,6 +50,7 @@ export const POSTGRES_SERIAL_FILES = [
   'test/repro-postgres-round2-profiling-optimizations.test.ts',
   'test/repro-postgres-schema-init-lock-timeout.test.ts',
   'test/repro-postgres-skeptic-pg-workflow.test.ts',
+  'test/repro-postgres-v30-rtt-wal-retention.test.ts',
   'test/repro-postgres-vpc-admission-rtt.test.ts',
 ] as const;
 

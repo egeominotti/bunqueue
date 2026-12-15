@@ -1,4 +1,14 @@
 import type { ConcurrencyPool } from '../concurrencyPool';
+import {
+  allocateLeaseId,
+  computeFairShareTarget,
+  getContenderCount,
+  notifyDeferredPeers,
+  registerContender,
+  unregisterContender,
+} from './poolFairShare';
+
+export { SandboxedPoolLease } from './sandboxedPoolLease';
 
 export type PoolRelease = () => void;
 
@@ -41,12 +51,13 @@ export interface PullLeasePlan {
   freshBatchLease: PoolRelease | null;
 }
 
-/** Acquire pre-pull lease(s) for either scalar or native-batch pulls, or null if pool is full. */
+/** Acquire pre-pull lease(s) for scalar or native-batch pulls, `'deferred'`, or `null` if full. */
 export function acquirePullLeasePlan(
   poolLease: WorkerPoolLease | null,
   isBatch: boolean,
-  batchSize: number
-): PullLeasePlan | null {
+  batchSize: number,
+  workerCap?: number
+): PullLeasePlan | 'deferred' | null {
   if (!poolLease) return { pullCount: batchSize, scalarLeases: null, freshBatchLease: null };
   if (isBatch) {
     const acquired = poolLease.acquireBatchForPull();
@@ -54,10 +65,10 @@ export function acquirePullLeasePlan(
       ? { pullCount: batchSize, scalarLeases: null, freshBatchLease: acquired.lease }
       : null;
   }
-  const scalarLeases = poolLease.acquireScalarForPull(batchSize);
-  return scalarLeases
-    ? { pullCount: scalarLeases.length, scalarLeases, freshBatchLease: null }
-    : null;
+  const scalar = poolLease.acquireScalarForPull(batchSize, workerCap);
+  if (scalar === null) return null;
+  if (!Array.isArray(scalar)) return 'deferred';
+  return { pullCount: scalar.length, scalarLeases: scalar, freshBatchLease: null };
 }
 
 /**
@@ -68,12 +79,48 @@ export function acquirePullLeasePlan(
  * leaked leases across empty pulls, pull errors, pause, close, and scale-down.
  */
 export class WorkerPoolLease {
+  readonly leaseId = allocateLeaseId();
   private reservedLease: PoolRelease | null = null;
   private batchLease: PoolRelease | null = null;
   private waitAbort: AbortController | null = null;
   private readonly liveLeases = new Set<PoolRelease>();
+  private workerCap: number;
+  private readonly onPeerIdle?: () => void;
+  private deferred = false;
 
-  constructor(private readonly pool: ConcurrencyPool) {}
+  constructor(
+    private readonly pool: ConcurrencyPool,
+    workerCap = Number.POSITIVE_INFINITY,
+    onPeerIdle?: () => void
+  ) {
+    this.workerCap = workerCap;
+    this.onPeerIdle = onPeerIdle;
+  }
+
+  getWorkerCap(): number {
+    return this.workerCap;
+  }
+
+  setWorkerCap(cap: number): void {
+    const prev = this.workerCap;
+    this.workerCap = cap;
+    if (cap < prev) notifyDeferredPeers(this.pool, this);
+  }
+
+  wakeIfDeferred(): void {
+    if (!this.deferred) return;
+    this.deferred = false;
+    this.onPeerIdle?.();
+  }
+
+  markContending(): void {
+    registerContender(this.pool, this);
+  }
+
+  markIdle(): void {
+    this.deferred = false;
+    unregisterContender(this.pool, this);
+  }
 
   private track(raw: PoolRelease): PoolRelease {
     const tracked: PoolRelease = () => {
@@ -116,14 +163,31 @@ export class WorkerPoolLease {
     release();
   }
 
-  /** Acquire `1..maxCount` leases without blocking for a scalar broker pull. */
-  acquireScalarForPull(maxCount: number): PoolRelease[] | null {
+  /** Acquire `1..maxCount` leases without blocking for a scalar broker pull, honoring fair share. */
+  acquireScalarForPull(
+    maxCount: number,
+    workerCap = this.workerCap
+  ): PoolRelease[] | { readonly kind: 'deferred' } | null {
+    this.workerCap = workerCap;
+    this.markContending();
+    const contenders = getContenderCount(this.pool);
+    const activeHeld = this.liveLeases.size - (this.reservedLease ? 1 : 0);
+    let target = maxCount;
+    if (contenders > 1) {
+      const fairShare = computeFairShareTarget(this.pool, this, maxCount, workerCap);
+      if (this.reservedLease === null && activeHeld > 0 && activeHeld >= fairShare) {
+        this.deferred = true;
+        return { kind: 'deferred' };
+      }
+      target = Math.max(1, Math.min(maxCount, Math.max(1, fairShare - activeHeld)));
+    }
+    this.deferred = false;
     const leases: PoolRelease[] = [];
     if (this.reservedLease) {
       leases.push(this.reservedLease);
       this.reservedLease = null;
     }
-    while (leases.length < maxCount) {
+    while (leases.length < target) {
       const lease = this.tryAcquireTracked();
       if (!lease) break;
       leases.push(lease);
@@ -169,10 +233,12 @@ export class WorkerPoolLease {
       if (canUseSlot()) onGranted();
       else {
         this.releaseReserved();
+        this.markIdle();
         onDeferred?.();
       }
       return;
     }
+    this.markContending();
     const ac = new AbortController();
     this.waitAbort = ac;
     void this.pool.acquire(ac.signal).then(
@@ -180,7 +246,10 @@ export class WorkerPoolLease {
         if (this.waitAbort === ac) this.waitAbort = null;
         if (ac.signal.aborted || !canUseSlot()) {
           rawRelease();
-          if (!ac.signal.aborted) onDeferred?.();
+          if (!ac.signal.aborted) {
+            this.markIdle();
+            onDeferred?.();
+          }
           return;
         }
         if (this.reservedLease !== null) {
@@ -202,67 +271,28 @@ export class WorkerPoolLease {
     this.waitAbort = null;
     ac?.abort();
     this.releaseReserved();
+    this.markIdle();
   }
 
   /** Cancel active wait and release both reserved and pending batch leases. */
   cancelAndReleaseHeld(): void {
-    this.cancelWaitAndReleaseReserved();
+    const ac = this.waitAbort;
+    this.waitAbort = null;
+    ac?.abort();
+    this.releaseReserved();
     this.releaseBatchLease();
+    this.markIdle();
   }
 
   /** Unconditionally release every live lease acquired by this worker (used on close). */
   releaseAllLive(): void {
-    this.cancelAndReleaseHeld();
-    for (const release of [...this.liveLeases]) release();
-    this.liveLeases.clear();
-  }
-}
-
-/** Per-SandboxedWorker coordinator for async pre-pull `ConcurrencyPool` acquisition. */
-export class SandboxedPoolLease {
-  private waitAbort: AbortController | null = null;
-
-  constructor(private readonly pool: ConcurrencyPool) {}
-
-  abortWait(): void {
     const ac = this.waitAbort;
     this.waitAbort = null;
     ac?.abort();
-  }
-
-  async acquireForPull(
-    maxCount: number,
-    canContinue: () => boolean,
-    getIdleCount: () => number
-  ): Promise<PoolRelease[] | null> {
-    let first = this.pool.tryAcquire();
-    if (!first) {
-      const ac = new AbortController();
-      this.waitAbort = ac;
-      try {
-        first = await this.pool.acquire(ac.signal);
-      } catch {
-        return null;
-      } finally {
-        if (this.waitAbort === ac) this.waitAbort = null;
-      }
-      if (ac.signal.aborted || !canContinue()) {
-        first();
-        return null;
-      }
-    }
-    const idleNow = getIdleCount();
-    if (!canContinue() || idleNow <= 0) {
-      first();
-      return null;
-    }
-    const target = Math.min(maxCount, idleNow);
-    const leases: PoolRelease[] = [first];
-    while (leases.length < target) {
-      const extra = this.pool.tryAcquire();
-      if (!extra) break;
-      leases.push(extra);
-    }
-    return leases;
+    this.reservedLease = null;
+    this.batchLease = null;
+    for (const release of [...this.liveLeases]) release();
+    this.liveLeases.clear();
+    this.markIdle();
   }
 }

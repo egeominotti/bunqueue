@@ -77,12 +77,8 @@ export interface RecordPostgresEventInput {
   readonly deferMetrics?: boolean;
 }
 
-export async function recordPostgresEvent(
-  tx: TransactionSQL,
-  ctx: PostgresContext,
-  input: RecordPostgresEventInput
-): Promise<number> {
-  const payload = eventPayload({
+export function buildPostgresEventPayload(input: RecordPostgresEventInput): Uint8Array {
+  return eventPayload({
     ...(input.job && { job: input.job }),
     ...(input.state && { state: input.state }),
     ...(Object.hasOwn(input, 'result') && { result: input.result }),
@@ -95,14 +91,15 @@ export async function recordPostgresEvent(
     }),
     ...(input.groupId !== undefined && { groupId: input.groupId }),
   });
-  const [row] = await tx<{ id: number | string | bigint }[]>`
-    INSERT INTO bunqueue_events
-      (namespace, queue, event_type, job_id, occurred_at, payload)
-    VALUES
-      (${ctx.config.namespace}, ${input.queue}, ${input.type}, ${String(input.jobId)},
-       ${input.occurredAt}, ${payload})
-    RETURNING id
-  `;
+}
+
+/** Finalize metrics, inline event retention, watermarks, and notify AFTER `INSERT INTO bunqueue_events`. */
+export async function finalizePostgresEventAfterInsert(
+  tx: TransactionSQL,
+  ctx: PostgresContext,
+  input: Pick<RecordPostgresEventInput, 'queue' | 'type' | 'occurredAt' | 'state' | 'deferMetrics'>,
+  eventId: number
+): Promise<number> {
   const metricType = input.deferMetrics
     ? null
     : input.type === 'completed'
@@ -119,7 +116,6 @@ export async function recordPostgresEvent(
       input.occurredAt
     );
   }
-  const eventId = Number(row.id);
   const eventLimit = ctx.config.maxQueueEvents;
   const basePayload = {
     namespace: ctx.config.namespace,
@@ -156,4 +152,21 @@ export async function recordPostgresEvent(
     })
   );
   return eventId;
+}
+
+export async function recordPostgresEvent(
+  tx: TransactionSQL,
+  ctx: PostgresContext,
+  input: RecordPostgresEventInput
+): Promise<number> {
+  const payload = buildPostgresEventPayload(input);
+  const [row] = await tx<{ id: number | string | bigint }[]>`
+    INSERT INTO bunqueue_events
+      (namespace, queue, event_type, job_id, occurred_at, payload)
+    VALUES
+      (${ctx.config.namespace}, ${input.queue}, ${input.type}, ${String(input.jobId)},
+       ${input.occurredAt}, ${payload})
+    RETURNING id
+  `;
+  return await finalizePostgresEventAfterInsert(tx, ctx, input, Number(row.id));
 }

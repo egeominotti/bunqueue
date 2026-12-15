@@ -91,7 +91,7 @@ export abstract class SqliteControl extends SqliteQueries {
 
   deleteCron(name: string): void {
     this.safeWrite(() => {
-      this.db.prepare('DELETE FROM cron_jobs WHERE name = ?').run(name);
+      this.db.query('DELETE FROM cron_jobs WHERE name = ?').run(name);
     });
   }
 
@@ -167,7 +167,7 @@ export abstract class SqliteControl extends SqliteQueries {
   saveGroupRateLimit(queue: string, groupId: string, max: number, duration: number): void {
     this.safeWrite(() => {
       this.db
-        .prepare(
+        .query(
           `INSERT INTO group_state (queue, group_id, rate_limit, rate_duration)
            VALUES (?, ?, ?, ?)
            ON CONFLICT(queue, group_id) DO UPDATE SET
@@ -182,7 +182,7 @@ export abstract class SqliteControl extends SqliteQueries {
     this.safeWrite(() => {
       const transaction = this.db.transaction(() => {
         this.db
-          .prepare(
+          .query(
             `UPDATE group_state SET rate_limit = NULL, rate_duration = NULL
              WHERE queue = ? AND group_id = ?`
           )
@@ -201,7 +201,7 @@ export abstract class SqliteControl extends SqliteQueries {
   ): void {
     this.safeWrite(() => {
       this.db
-        .prepare(
+        .query(
           `INSERT INTO group_state (queue, group_id, concurrency_limit, concurrency_expires_at)
            VALUES (?, ?, ?, ?)
            ON CONFLICT(queue, group_id) DO UPDATE SET
@@ -216,7 +216,7 @@ export abstract class SqliteControl extends SqliteQueries {
     this.safeWrite(() => {
       const transaction = this.db.transaction(() => {
         this.db
-          .prepare(
+          .query(
             `UPDATE group_state SET concurrency_limit = NULL, concurrency_expires_at = NULL
              WHERE queue = ? AND group_id = ?`
           )
@@ -230,7 +230,7 @@ export abstract class SqliteControl extends SqliteQueries {
   saveGroupPaused(queue: string, groupId: string, paused: boolean): void {
     this.safeWrite(() => {
       this.db
-        .prepare(
+        .query(
           `INSERT INTO group_state (queue, group_id, paused)
            VALUES (?, ?, ?)
            ON CONFLICT(queue, group_id) DO UPDATE SET paused = excluded.paused`
@@ -268,7 +268,7 @@ export abstract class SqliteControl extends SqliteQueries {
 
   deleteGroupState(queue: string): void {
     this.safeWrite(() => {
-      this.db.prepare('DELETE FROM group_state WHERE queue = ?').run(queue);
+      this.db.query('DELETE FROM group_state WHERE queue = ?').run(queue);
     });
   }
 
@@ -280,7 +280,7 @@ export abstract class SqliteControl extends SqliteQueries {
 
   private deleteEmptyGroupState(queue: string, groupId: string): void {
     this.db
-      .prepare(
+      .query(
         `DELETE FROM group_state
          WHERE queue = ? AND group_id = ?
            AND rate_limit IS NULL AND concurrency_limit IS NULL AND paused = 0`

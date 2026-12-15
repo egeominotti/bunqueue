@@ -9,11 +9,17 @@ commands are summarized in [CLAUDE.md](CLAUDE.md).
 - Each TCP frame is a four-byte big-endian length plus one MessagePack map. The
   payload alone is capped at 64 MiB and sent with pooled outbound buffers and
   zero-copy `net.Buffers` framing. Incoming frames read through a persistent
-  per-connection `bufio.Reader` (reset on socket close/reconnect), using direct
-  bounded reads up to 64 KiB and incremental chunked growth above 64 KiB, and
-  are validated iteratively before `msgpack.Unmarshal` (checking all 32-bit
-  container/string/binary/ext lengths against remaining bytes, nesting depth
-  `<= 128`, reserved `0xc1`, and trailing bytes).
+  per-connection `bufio.Reader` and reusable `<= 64 KiB` `readBuf` (both reset
+  on socket close/reconnect, with incremental chunked growth above 64 KiB and
+  defensive copies for all retained decoded `[]byte` values so they never alias
+  `readBuf`), and are validated iteratively before decoding (checking all
+  32-bit container/string/binary/ext lengths against remaining bytes, nesting
+  depth `<= 128`, reserved `0xc1`, root map tag, and trailing bytes).
+- Hot RPC replies (`PUSH`, `PUSHB`, `PULLB`, `ACK`, `ACKB`, `GetJobs`) decode
+  directly from validated frame bytes through `callTypedWithGen`, `mpReader`,
+  and typed `wireJob` (with concurrency-safe lazy `Job.RawMap()` materialization
+  and internal `sync.Once` caching without mutating `Job.Raw`), preserving identical `reqId` correlation, event skipping,
+  and error classification as untyped `Call()`.
 - `Connection` serializes calls with its mutex, exposes lock-free atomic
   `IsConnected()` and `Generation()`, clones `*TLSOptions` on construction,
   rejects `nil` commands, and copies caller command maps before attaching
@@ -32,8 +38,10 @@ commands are summarized in [CLAUDE.md](CLAUDE.md).
   calls classify as `*ConnectionError` without `"timeout"` telemetry). A later
   call reconnects and authenticates instead of continuing on a framing-ambiguous
   stream.
-- MessagePack ext-0 payloads validate non-negative lengths and drain via
-  `io.CopyN(io.Discard, ...)` so wire lengths never trigger large allocations.
+- MessagePack ext-0 payloads validate non-negative lengths and drain without
+  heap allocations for small payloads (`<= 64` bytes via `io.ByteReader` /
+  stack buffer; larger via `io.CopyN(io.Discard, ...)`), and `normalizeIncoming`
+  mutates maps/slices in place only when a slot holds `jsUndefined`.
 - TLS verification is on by default. Telemetry is payload-free, skips
   allocations when `OnEvent == nil`, runs outside the connection mutex, and
   recovers callback panics.
@@ -41,9 +49,9 @@ commands are summarized in [CLAUDE.md](CLAUDE.md).
 ## Go values and wire options
 
 - `encodeFrame` applies `jsSafe` (non-reflective fast path for primitives,
-  `[]byte`, `time.Time`, `[]any`, and `map[string]any` with stack-backed cycle
-  tracking, falling back to reflection for custom types; enforcing depth
-  `<= 128`) and MessagePack compact integers. Typed maps, slices (keyed by
+  `[]byte`, `[]string`, `time.Time`, `[]any`, and `map[string]any` with
+  stack-backed cycle tracking, falling back to reflection for custom types;
+  enforcing depth `<= 128`) and MessagePack compact integers. Typed maps, slices (keyed by
   `{kind, typ, ptr, len}` so non-cyclic prefix sub-slices and empty slices never
   false-positive), pointers, structs, and interfaces all receive the same
   int64/uint64 conversion, non-string-key rejection, and cycle guard.
@@ -130,12 +138,20 @@ commands are summarized in [CLAUDE.md](CLAUDE.md).
   `ChangeDelay`, `Discard`) suppress further lease heartbeats and skip auto-`ACK`/`FAIL`.
   Worker `ACK`/`ACKB`/`FAIL` retry transient connection/timeout/broker
   rejections up to 5 times with jittered exponential backoff while failing fast
-  on permanent errors. Concurrent completions coalesce via a dynamic-frontier
-  batcher (`ACK` for solo completions, `ACKB` for `>= 2` items, flushing
-  immediately when `len(pending) >= maxBatch` or no unsettled active ACK
-  candidates remain, isolating item-scoped permanent rejections via individual
-  `ACK` fallback, and draining completely before `Close()` closes
-  `commandConnection`).
+  on permanent errors. Concurrent completions decouple processor slots from
+  broker ACK RTT: on processor success, `runJob` releases `<-w.slots` before
+  acquiring `w.mu` to mark `slotReleased` and enqueue a channel-free
+  `pendingAck` into the double-buffered dynamic-frontier batcher (`ACK` for
+  solo completions, `ACKB` for `>= 2` items, flushing immediately when
+  `len(pending) >= maxBatch` or no unsettled active ACK candidates remain,
+  isolating item-scoped permanent rejections via individual `ACK` fallback).
+  Active deliveries remain tracked in `w.active` until broker ACK settles so
+  leases keep renewing, `"drained"` waits for ACKs, and `Close()` keeps `PULLB`
+  open and drains `ackFlushWG` completely before stopping heartbeats or closing
+  `commandConnection`. `freeSlotsLocked()` bounds processor concurrency to
+  `w.concurrency` and enforces pending-ACK backpressure at `maxPendingAcks()`
+  (`max(concurrency*4, effectiveAckBatchMax()*2)` capped at
+  `maxBatchCommandItems`).
 - Saturated `pollOnce` waits wake immediately on `slotChanged` whenever
   `freeSlots()` transitions `0 -> >0` (with `stopCh` cancellation and a 20 ms
   safety fallback timer).

@@ -18,8 +18,8 @@ function nextNamespace(label: string): string {
 
 function isProjectionLoadQuery(sqlText: string): boolean {
   return (
-    sqlText.includes('SELECT * FROM bunqueue_jobs') &&
-    sqlText.includes('id = ANY(') &&
+    sqlText.includes('AS req_id') &&
+    sqlText.includes('LEFT JOIN bunqueue_jobs AS job') &&
     !sqlText.includes('FOR UPDATE')
   );
 }
@@ -226,17 +226,18 @@ describe.if(Boolean(postgresUrl))(
         const fetchedDone = await queue.getJob(doneJob.id);
         expect(fetchedDone).not.toBeNull();
         expect(fetchedDone?.returnvalue).toEqual(doneResult);
-        expect(completionLookups).toBe(1);
+        // P0-2 GetJob returns authoritative bunqueue_jobs.result in 1 RTT without a separate completion lookup.
+        expect(completionLookups).toBe(0);
 
         // Cached falsy result (0) must be preserved without querying bunqueue_completions.
         const fetchedFalsy = await queue.getJob(falsyJob.id);
         expect(fetchedFalsy?.returnvalue).toBe(0);
-        expect(completionLookups).toBe(1);
+        expect(completionLookups).toBe(0);
 
         // Non-completed job must not query bunqueue_completions.
         const fetchedWaiting = await queue.getJob(waitingJob.id);
         expect(fetchedWaiting?.id).toBe(waitingJob.id);
-        expect(completionLookups).toBe(1);
+        expect(completionLookups).toBe(0);
       } finally {
         if (origSql) postgresManagerStore(manager).context.sql = origSql;
         queue?.close();

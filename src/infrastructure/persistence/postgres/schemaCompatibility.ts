@@ -11,6 +11,10 @@
 
 import type { TransactionSQL } from 'bun';
 import {
+  POSTGRES_TRACK_COMPLETION_DELETIONS_BODY,
+  POSTGRES_TRACK_COMPLETION_INSERTIONS_BODY,
+} from './completionRetentionSchema';
+import {
   POSTGRES_ASSIGN_EVENT_COMMIT_BODY,
   POSTGRES_REGISTER_EVENT_ROWS_BODY,
   POSTGRES_REGISTER_WATERMARK_ROWS_BODY,
@@ -19,6 +23,7 @@ import {
   POSTGRES_TRACK_EVENT_DELETIONS_BODY,
   POSTGRES_TRACK_EVENT_INSERTIONS_BODY,
 } from './eventRetentionSchema';
+import { POSTGRES_ADD_JOB_LOG_BODY, POSTGRES_CLEAR_JOB_LOGS_BODY } from './jobLogSchema';
 import { POSTGRES_APPLY_METRIC_PENDING_BODY } from './metricSchema';
 
 interface FunctionState {
@@ -27,24 +32,78 @@ interface FunctionState {
   canonical: boolean;
 }
 
-const EXPECTED_FUNCTION_BODIES = new Map([
-  ['bunqueue_register_event_rows', POSTGRES_REGISTER_EVENT_ROWS_BODY],
-  ['bunqueue_register_watermark_rows', POSTGRES_REGISTER_WATERMARK_ROWS_BODY],
-  ['bunqueue_assign_event_commit', POSTGRES_ASSIGN_EVENT_COMMIT_BODY],
-  ['bunqueue_track_event_insertions', POSTGRES_TRACK_EVENT_INSERTIONS_BODY],
-  ['bunqueue_track_event_deletions', POSTGRES_TRACK_EVENT_DELETIONS_BODY],
-  ['bunqueue_apply_metric_pending', POSTGRES_APPLY_METRIC_PENDING_BODY],
-]);
+interface ExpectedPostgresFunction {
+  readonly signature: string;
+  readonly returnType: string;
+  readonly body: string;
+}
+
+const EXPECTED_FUNCTIONS: readonly ExpectedPostgresFunction[] = [
+  {
+    signature: 'bunqueue_register_event_rows()',
+    returnType: 'trigger',
+    body: POSTGRES_REGISTER_EVENT_ROWS_BODY,
+  },
+  {
+    signature: 'bunqueue_register_watermark_rows()',
+    returnType: 'trigger',
+    body: POSTGRES_REGISTER_WATERMARK_ROWS_BODY,
+  },
+  {
+    signature: 'bunqueue_assign_event_commit()',
+    returnType: 'trigger',
+    body: POSTGRES_ASSIGN_EVENT_COMMIT_BODY,
+  },
+  {
+    signature: 'bunqueue_track_event_insertions()',
+    returnType: 'trigger',
+    body: POSTGRES_TRACK_EVENT_INSERTIONS_BODY,
+  },
+  {
+    signature: 'bunqueue_track_event_deletions()',
+    returnType: 'trigger',
+    body: POSTGRES_TRACK_EVENT_DELETIONS_BODY,
+  },
+  {
+    signature: 'bunqueue_apply_metric_pending()',
+    returnType: 'trigger',
+    body: POSTGRES_APPLY_METRIC_PENDING_BODY,
+  },
+  {
+    signature: 'bunqueue_track_completion_insertions()',
+    returnType: 'trigger',
+    body: POSTGRES_TRACK_COMPLETION_INSERTIONS_BODY,
+  },
+  {
+    signature: 'bunqueue_track_completion_deletions()',
+    returnType: 'trigger',
+    body: POSTGRES_TRACK_COMPLETION_DELETIONS_BODY,
+  },
+  {
+    signature: 'bunqueue_add_job_log(text,text,text,text,bigint)',
+    returnType: 'boolean',
+    body: POSTGRES_ADD_JOB_LOG_BODY,
+  },
+  {
+    signature: 'bunqueue_clear_job_logs(text,text,bigint)',
+    returnType: 'void',
+    body: POSTGRES_CLEAR_JOB_LOGS_BODY,
+  },
+];
+
+const EXPECTED_FUNCTION_BODIES = new Map(
+  EXPECTED_FUNCTIONS.map((entry) => [entry.signature, entry.body])
+);
 
 function normalizeFunctionBody(value: string): string {
   return value.replaceAll(/\s+/g, ' ').trim();
 }
 
-/** Verify canonical trigger functions (journal, event retention, and deferred metric commit). */
+/** Verify canonical PL/pgSQL functions (triggers and 1-RTT job-log helpers). */
 export async function hasCanonicalEventFunctions(tx: TransactionSQL): Promise<boolean> {
   const functions = await tx<FunctionState[]>`
-    SELECT expected.name, functions.prosrc AS body,
-           functions.prorettype = to_regtype('trigger')
+    SELECT expected.signature AS name, functions.prosrc AS body,
+           functions.prorettype = to_regtype(expected.return_type)
              AND language.lanname = 'plpgsql'
              AND functions.prokind = 'f'
              AND functions.provolatile = 'v'
@@ -53,9 +112,18 @@ export async function hasCanonicalEventFunctions(tx: TransactionSQL): Promise<bo
              AND NOT functions.proisstrict
              AND functions.proconfig IS NULL
              AND NOT functions.proleakproof AS canonical
-    FROM unnest(${tx.array([...EXPECTED_FUNCTION_BODIES.keys()], 'TEXT')}) AS expected(name)
+    FROM unnest(
+      ${tx.array(
+        EXPECTED_FUNCTIONS.map((entry) => entry.signature),
+        'TEXT'
+      )},
+      ${tx.array(
+        EXPECTED_FUNCTIONS.map((entry) => entry.returnType),
+        'TEXT'
+      )}
+    ) AS expected(signature, return_type)
     LEFT JOIN pg_proc AS functions
-      ON functions.oid = to_regprocedure(expected.name || '()')
+      ON functions.oid = to_regprocedure(expected.signature)
     LEFT JOIN pg_language AS language ON language.oid = functions.prolang
   `;
   return (

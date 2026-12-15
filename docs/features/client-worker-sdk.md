@@ -1,6 +1,6 @@
 # Client SDK: Worker (& sandboxed)
 
-> **Category:** Client SDK · **Source:** `src/client/concurrencyPool.ts`, `src/client/telemetry.ts`, `src/client/telemetryCore.ts`, `src/client/telemetryHelpers.ts`, `src/client/telemetryConsumer.ts`, `src/client/worker/worker.ts`, `src/client/worker/runtime/`, `src/client/worker/types/`, `src/client/worker/handlers/`, `src/client/worker/lazyAbort.ts`, `src/client/worker/poolLease.ts`, `src/client/worker/checkpointHook.ts`, `src/client/worker/workerTtl.ts`, `src/client/worker/processor.ts`, `src/client/worker/processorOutcome.ts`, `src/client/worker/outcomeRetry.ts`, `src/client/worker/processorResult.ts`, `src/client/worker/sandboxProcessor.ts`, `src/client/worker/batchExecution.ts`, `src/client/worker/ackBatcher.ts`, `src/client/worker/ackFrontier.ts`, `src/client/worker/workerPull.ts`, `src/client/worker/pullFailureLog.ts`, `src/client/worker/workerHeartbeat.ts`, `src/domain/job/timeoutRule.ts`, `src/client/queue-events/tcpSubscription.ts`, `src/client/sandboxed/worker.ts`, `src/client/sandboxed/runtime/`, `src/client/sandboxed/types/`, `src/client/sandboxed/wrapper.ts`, `src/client/sandboxed/queueOps.ts`
+> **Category:** Client SDK · **Source:** `src/client/concurrencyPool.ts`, `src/client/telemetry.ts`, `src/client/telemetryCore.ts`, `src/client/telemetryHelpers.ts`, `src/client/telemetryConsumer.ts`, `src/client/worker/worker.ts`, `src/client/worker/runtime/`, `src/client/worker/types/`, `src/client/worker/handlers/`, `src/client/worker/lazyAbort.ts`, `src/client/worker/poolLease.ts`, `src/client/worker/poolFairShare.ts`, `src/client/worker/sandboxedPoolLease.ts`, `src/client/worker/checkpointHook.ts`, `src/client/worker/workerTtl.ts`, `src/client/worker/processor.ts`, `src/client/worker/processorOutcome.ts`, `src/client/worker/outcomeRetry.ts`, `src/client/worker/processorResult.ts`, `src/client/worker/sandboxProcessor.ts`, `src/client/worker/batchExecution.ts`, `src/client/worker/ackBatcher.ts`, `src/client/worker/ackFrontier.ts`, `src/client/worker/workerPull.ts`, `src/client/worker/pullFailureLog.ts`, `src/client/worker/workerHeartbeat.ts`, `src/shared/hostname.ts`, `src/domain/job/timeoutRule.ts`, `src/client/queue-events/tcpSubscription.ts`, `src/client/sandboxed/worker.ts`, `src/client/sandboxed/runtime/`, `src/client/sandboxed/types/`, `src/client/sandboxed/wrapper.ts`, `src/client/sandboxed/queueOps.ts`
 
 ## Purpose
 
@@ -184,7 +184,9 @@ when `useLocks: false`, `batchSize` under native `batch`) are skipped. All timer
 
 - **`run()`:** sets running, defers `ready` via `queueMicrotask`, subscribes to queue-scoped
   `stalled` events (TCP: dedicated socket with `eventTypes: ['stalled']`), calls
-  `RegisterWorker` (retrying on initial failure and reconnect), and starts lease +
+  `RegisterWorker` (retrying on initial failure and reconnect, resolving hostname via
+  cached `safeHostname()` in `src/shared/hostname.ts` so Deno runs safely without
+  `--allow-sys` by falling back to `'unknown'`), and starts lease +
   registration heartbeats. The TCP job-lease loop (`workerHeartbeat.ts`) uses a
   single-flight chained `safeTimeout` timed with monotonic `performance.now()`
   (`Math.max(0, intervalMs - elapsed)` on success, full `intervalMs` on error/`ok: false`)
@@ -216,14 +218,22 @@ when `useLocks: false`, `batchSize` under native `batch`) are skipped. All timer
   broker skips below-threshold groups without head-of-line blocking while waiting for
   `minSize` or `timeout`. Global rate limiters reject `minSize > limiter.max` and cap
   assembled batch count/weight to `limiter.max`.
-- **Shared `ConcurrencyPool` (`src/client/concurrencyPool.ts`, `src/client/worker/poolLease.ts`):**
+- **Shared `ConcurrencyPool` (`src/client/concurrencyPool.ts`, `src/client/worker/poolFairShare.ts`, `poolLease.ts`, `sandboxedPoolLease.ts`):**
   `new ConcurrencyPool({ max })` exposes `max` (dynamic getter/setter waking FIFO waiters
   immediately on increase), `active`, `waiting`, `tryAcquire()`, and `acquire(signal?)`.
-  Bound `Worker`, `SandboxedWorker`, and `Bunqueue` instances acquire pool slots before
-  issuing pulls (1 native batch = 1 slot; manual `getNextJob()` bypasses the pool),
-  queue in strict FIFO order without barging, and release unused slots on empty/refused
-  pulls, pause, or close (`ConcurrencyPool.tla`: 145,552 generated / 12,861 distinct
-  states, 0 errors).
+  Bound `Worker`, `SandboxedWorker` (`SandboxedPoolLease`), and `Bunqueue` instances
+  acquire pool slots before issuing pulls (1 native batch = 1 slot; manual `getNextJob()`
+  bypasses the pool), queue in strict FIFO order without barging (`tryAcquire()` never
+  skips queued waiters), and release unused slots on empty/refused pulls, pause, or close.
+  Under contended multi-worker scalar pulls, `poolFairShare.ts` tracks active contenders in
+  an external `WeakMap<ConcurrencyPool, Set<FairShareContender>>` (preserving
+  `ConcurrencyPool`'s 3/6 inline JSC object shape with zero Butterfly spill) and computes
+  water-filling max-min fair-share targets (`computeFairShareTarget`, ascending `workerCap`
+  with deterministic `leaseId` tie-breaking, deferring over-share workers and waking
+  deferred peers on peer idle or scale-down) to prevent `count=1` pull/ack collapse
+  (`ConcurrencyPool.tla`: `145,552` generated / `12,861` distinct states, `0` errors;
+  `ConcurrencyPoolFairShare.tla`: `11,879,974` generated / `691,209` distinct states,
+  depth `46`, `0` errors, `2/2` mutants caught).
 - **Manual mode (`getNextJob` / `processJobManually`):** respects `block: true`, returns
   `undefined` once closing (re-queuing any late delivery), reuses the tracked lease token
   when omitted, and runs the configured job heartbeat while manual processors execute
@@ -304,7 +314,9 @@ when `useLocks: false`, `batchSize` under native `batch`) are skipped. All timer
   stop, hard OS RSS `maxMemory` watchdog via Linux `/proc/<pid>/status` (`VmRSS:`) and
   async macOS IPC + `ps` fallback, and `process.once('exit')` zero-orphan cleanup).
 - **Lifecycle & hardened wrappers (`wrapper.ts`, `lifecycle.ts`, `poolHelpers.ts`):**
-  accepts `string | URL` (`file:`) processor specifiers, creates `$TMPDIR/bunqueue-workers`
+  accepts `string | URL` (`file:`) processor specifiers, resolves process UID safely via
+  `resolveProcessUid()` (falling back to `null` on Windows or Deno without `--allow-sys`),
+  creates `$TMPDIR/bunqueue-workers`
   with `0o700`, writes exclusive `O_EXCL` (`'wx'`, `0o600`) wrapper files with CSPRNG
   `crypto.randomUUID()` names (`.ts` in `'thread'` mode, `.mjs` in `'process'` mode),
   tracks active wrappers for `process.once('exit')` sync cleanup, and awaits pending

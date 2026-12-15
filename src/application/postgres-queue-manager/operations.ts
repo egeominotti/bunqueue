@@ -18,9 +18,23 @@ import {
   type ClientReleaseDeps,
   type ClientReleaseSession,
 } from './clientRelease';
+import { runDirectPostgresMutation, type DirectMutationContext } from './directMutations';
 
 export class PostgresQueueManagerOperations extends PostgresQueueManagerCloud {
   protected readonly clientReleaseSessions = new Map<string, ClientReleaseSession>();
+
+  private directMutationContext(): DirectMutationContext {
+    return {
+      snapshot: this.postgresSnapshot,
+      activeTokens: this.activeTokens,
+      directEvents: this.directEvents,
+      projectionRefreshes: this.projectionRefreshes,
+      invalidateQueueRefreshes: (queue, id) => this.invalidateQueueRefreshes(queue, id),
+      detachClient: (id) => this.detachClient(id),
+      forgetToken: (id) => this.forgetToken(id),
+      refreshJob: (id, queue, ownWrite) => this.refreshJob(id, queue, ownWrite),
+    };
+  }
 
   override async shutdownPostgres(): Promise<void> {
     try {
@@ -49,9 +63,9 @@ export class PostgresQueueManagerOperations extends PostgresQueueManagerCloud {
     const update = normalizeProgress(progress, message);
     return await this.runPostgresOperation(async () => {
       await this.postgresReady;
-      const updated = await this.postgresStore.updateProgress(id, update.progress, update.message);
-      if (updated) await this.refreshJob(id);
-      return updated;
+      return await runDirectPostgresMutation(this.directMutationContext(), id, () =>
+        this.postgresStore.updateProgressWithResult(id, update.progress, update.message)
+      );
     }, 'critical');
   }
 
@@ -64,9 +78,9 @@ export class PostgresQueueManagerOperations extends PostgresQueueManagerCloud {
           : this.locklessClaims.has(id)
             ? (this.activeTokens.get(id) ?? undefined)
             : undefined;
-      const applied = await this.postgresStore.checkpointResult(id, result, effectiveToken);
-      if (applied) await this.refreshJob(id);
-      return applied;
+      return await runDirectPostgresMutation(this.directMutationContext(), id, () =>
+        this.postgresStore.checkpointResultWithResult(id, result, effectiveToken)
+      );
     }, 'critical');
   }
 
@@ -76,9 +90,9 @@ export class PostgresQueueManagerOperations extends PostgresQueueManagerCloud {
     if (dataError) throw new Error(dataError);
     return await this.runPostgresOperation(async () => {
       await this.postgresReady;
-      const updated = await this.postgresStore.updateData(id, data);
-      if (updated) await this.refreshJob(id);
-      return updated;
+      return await runDirectPostgresMutation(this.directMutationContext(), id, () =>
+        this.postgresStore.updateDataWithResult(id, data)
+      );
     });
   }
 
@@ -87,18 +101,18 @@ export class PostgresQueueManagerOperations extends PostgresQueueManagerCloud {
     const change = priorityChange(priority, lifo);
     return await this.runPostgresOperation(async () => {
       await this.postgresReady;
-      const updated = await this.postgresStore.changePriority(id, change.priority, change.lifo);
-      if (updated) await this.refreshJob(id);
-      return updated;
+      return await runDirectPostgresMutation(this.directMutationContext(), id, () =>
+        this.postgresStore.changePriorityWithResult(id, change.priority, change.lifo)
+      );
     });
   }
 
   override async promote(id: JobId): Promise<boolean> {
     return await this.runPostgresOperation(async () => {
       await this.postgresReady;
-      const promoted = await this.postgresStore.promote(id);
-      if (promoted) await this.refreshJob(id);
-      return promoted;
+      return await runDirectPostgresMutation(this.directMutationContext(), id, () =>
+        this.postgresStore.promoteWithResult(id)
+      );
     });
   }
 
@@ -122,35 +136,32 @@ export class PostgresQueueManagerOperations extends PostgresQueueManagerCloud {
     const delay = Math.max(0, delayArgument(rawDelay));
     return await this.runPostgresOperation(async () => {
       await this.postgresReady;
-      const now = await this.postgresStore.now();
       const usedToken = this.tokenFor(id, token) ?? undefined;
-      const changed = await this.postgresStore.changeDelay(id, now + delay, usedToken);
-      if (changed) {
-        if (usedToken !== undefined && this.activeTokens.get(id) === usedToken) {
-          this.forgetToken(id);
-        }
-        await this.refreshJob(id);
-      }
-      return changed;
+      return await runDirectPostgresMutation(
+        this.directMutationContext(),
+        id,
+        () =>
+          this.postgresStore.changeDelayWithResult(id, 0, usedToken, { relativeDelayMs: delay }),
+        { forgetToken: usedToken }
+      );
     });
   }
 
   override async moveActiveToWait(id: JobId, token?: string): Promise<boolean> {
     return await this.runPostgresOperation(async () => {
       await this.postgresReady;
-      const now = await this.postgresStore.now();
       const usedToken = this.tokenFor(id, token) ?? undefined;
-      const moved = await this.postgresStore.changeDelay(id, now, usedToken, {
-        preserveEarlierRunAt: true,
-        onlyActive: true,
-      });
-      if (moved) {
-        if (usedToken !== undefined && this.activeTokens.get(id) === usedToken) {
-          this.forgetToken(id);
-        }
-        await this.refreshJob(id);
-      }
-      return moved;
+      return await runDirectPostgresMutation(
+        this.directMutationContext(),
+        id,
+        () =>
+          this.postgresStore.changeDelayWithResult(id, 0, usedToken, {
+            preserveEarlierRunAt: true,
+            onlyActive: true,
+            relativeDelayMs: 0,
+          }),
+        { forgetToken: usedToken }
+      );
     }, 'critical');
   }
 
@@ -219,8 +230,9 @@ export class PostgresQueueManagerOperations extends PostgresQueueManagerCloud {
     return await this.runPostgresOperation(async () => {
       const job = this.postgresSnapshot.getByUniqueKey(queue, key);
       if (!job) return 0;
-      const removed = await this.postgresStore.clearUniqueKey(job.id);
-      if (removed) await this.refreshJob(job.id);
+      const removed = await runDirectPostgresMutation(this.directMutationContext(), job.id, () =>
+        this.postgresStore.clearUniqueKeyWithResult(job.id)
+      );
       return removed ? 1 : 0;
     });
   }
@@ -228,9 +240,9 @@ export class PostgresQueueManagerOperations extends PostgresQueueManagerCloud {
   override async removeJobDeduplicationKey(id: string): Promise<boolean> {
     return await this.runPostgresOperation(async () => {
       await this.postgresReady;
-      const removed = await this.postgresStore.clearUniqueKey(id as JobId);
-      if (removed) await this.refreshJob(id as JobId);
-      return removed;
+      return await runDirectPostgresMutation(this.directMutationContext(), id as JobId, () =>
+        this.postgresStore.clearUniqueKeyWithResult(id as JobId)
+      );
     });
   }
 

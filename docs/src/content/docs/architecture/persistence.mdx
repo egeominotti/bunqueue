@@ -1,6 +1,6 @@
 ---
 title: 'SQLite Persistence: WAL, Write Buffer, S3 Backups'
-description: 'bunqueue SQLite persistence layer: WAL pragmas, schema v40 tables and indexes, write buffering, 5-step crash recovery, S3 backups, and PostgreSQL v29 parity.'
+description: 'bunqueue SQLite persistence layer: WAL pragmas, schema v40 tables and indexes, write buffering, 5-step crash recovery, S3 backups, and PostgreSQL v30 parity.'
 head:
   - tag: meta
     attrs:
@@ -11,7 +11,7 @@ head:
 import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
 import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
-Single-node persistence using `bun:sqlite` in WAL mode, batched write buffering, schema **v40** indexing, 5-step startup crash recovery, and WAL-safe S3 snapshots. PostgreSQL mode bypasses SQLite and runs DB-authoritative transactions on schema **v29** ([Storage Backends](/guide/databases/)).
+Single-node persistence using `bun:sqlite` in WAL mode, batched write buffering, schema **v40** indexing, 5-step startup crash recovery, and WAL-safe S3 snapshots. PostgreSQL mode bypasses SQLite and runs DB-authoritative transactions on schema **v30** ([Storage Backends](/guide/databases/)).
 
 <DocIsoDiagram id="architecture/persistence" />
 
@@ -42,7 +42,7 @@ Admissions batch in memory and flush via cached multi-row prepared `INSERT INTO 
   steps={[
     { step: '01', title: 'Queue in WriteBuffer', sub: 'Accumulate up to 100 jobs', tone: 'indigo' },
     { step: '02', title: 'Trigger Flush', sub: '100 jobs reached OR 10ms timer fires', tone: 'amber' },
-    { step: '03', title: 'Single-Tx Batch Insert', sub: 'Cached 1-100 row prepared statement', tone: 'pink' },
+    { step: '03', title: 'Single-Tx Batch Insert', sub: 'Fixed cached chunks ({128, 100, 64, 32, 1..31}, <= 35 stmts)', tone: 'pink' },
     { step: '04', title: 'Commit to WAL', sub: 'Clear active buffer; release memory', tone: 'emerald' },
   ]}
   branchesTitle="Failure & bypass paths"
@@ -75,12 +75,12 @@ Admissions batch in memory and flush via cached multi-row prepared `INSERT INTO 
 
 **Key `jobs` indexes:** `(queue, created_at, id)` and `(queue, state, created_at, id)` for deterministic pagination, `(run_at) WHERE pending` for delayed promotion, `(state, started_at) WHERE active` for crash recovery, and `(queue, COALESCE(completed_at, created_at), id)` for completed retention sweeps.
 
-### Schema v40 & PostgreSQL v29 Parity
+### Schema v40 & PostgreSQL v30 Parity
 
 | Storage Surface | Schema Version | Additive Columns & Payload Persistence |
 | --- | --- | --- |
 | **SQLite** | `SCHEMA_VERSION = 40` | `queue_state.concurrency_expires_at` (`INTEGER`), `group_state.concurrency_expires_at` (`INTEGER`), and `jobs.checkpoint_result` (`BLOB`, stores active/retrying Observable checkpoints and clears on completion) |
-| **PostgreSQL 17-19** | `POSTGRES_SCHEMA_VERSION = 29` | `bunqueue_queue_state.concurrency_expires_at` (`BIGINT`), `bunqueue_group_state.concurrency_expires_at` (`BIGINT`), and `bunqueue_group_state.last_worker_concurrency` (`BIGINT`, backing `getGroupStatus` `'maxed'` detection). Active Observable checkpoints reuse `bunqueue_jobs.result` and emit internal `'checkpoint'` journal events for HA snapshot refresh |
+| **PostgreSQL 17-19** | `POSTGRES_SCHEMA_VERSION = 30` | v29: `bunqueue_queue_state.concurrency_expires_at` (`BIGINT`), `bunqueue_group_state.concurrency_expires_at` (`BIGINT`), `bunqueue_group_state.last_worker_concurrency` (`BIGINT`, backing `getGroupStatus` `'maxed'` detection), and active Observable checkpoints reusing `bunqueue_jobs.result` with internal `'checkpoint'` journal events. v30: unindexed nullable `bunqueue_jobs.last_heartbeat` (`BIGINT`) and `state_meta` (`BYTEA` MessagePack overlay for `processedBy`, `progress`, `progressMessage`, `timeline`, lossless float/`>int32` `priority`, `lifo`, and `clearedDedupNext`, avoiding full `payload` rewrites on claim, renew, ack, progress, and priority mutations, executing `updatePostgresProgress` as a PostgreSQL HOT update, and clearing on full-`payload` writes); `bunqueue_completion_retention_state` and `bunqueue_completion_retention_deltas` tables with statement-level `AFTER INSERT`/`AFTER DELETE` triggers for lock-free O(1) completion retention probing and `FOR UPDATE SKIP LOCKED` compaction; and 1-RTT linearizable PL/pgSQL helpers `bunqueue_add_job_log` and `bunqueue_clear_job_logs` |
 | **OpenTelemetry `opts.telemetry`** | Zero-migration | Persisted with no extra DDL inside SQLite `jobs.extended_options` (`BLOB`) and PostgreSQL `bunqueue_jobs.payload` (`BYTEA`) |
 
 ## 5-Step Crash Recovery

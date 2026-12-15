@@ -17,6 +17,7 @@ import {
 } from '../../shared/msgpack/slab';
 import { encodeCompactJob } from './compactJobMsgpack';
 import { COMPACT_JOB_PROTOTYPE_DEFAULTS, EMPTY_JOB_IDS, EMPTY_TAGS } from './constants';
+import { copyGroupFifoOrder } from './groupFifoOrder';
 
 export { EMPTY_JOB_IDS, EMPTY_TAGS };
 
@@ -279,8 +280,20 @@ export function materializeJob(job: Job): Job {
 export function cloneJob(job: Job, overrides?: Partial<Job>): Job {
   const out =
     job instanceof CompactJob
-      ? (Object.assign(Object.create(CompactJob.prototype), job) as unknown as Job)
+      ? (Object.assign(
+          new CompactJob(
+            job.id,
+            job.queue,
+            job.name,
+            undefined,
+            job.createdAt,
+            job.runAt,
+            job.priority
+          ),
+          job
+        ) as unknown as Job)
       : ({ ...job } as Job);
   if (overrides) Object.assign(out, overrides);
+  copyGroupFifoOrder(job, out);
   return out;
 }

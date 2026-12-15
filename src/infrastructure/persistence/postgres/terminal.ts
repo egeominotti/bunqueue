@@ -174,7 +174,8 @@ export async function discardPostgresJob(
     await deleteParentFailureValues(tx, ctx, id);
     await tx`
       UPDATE bunqueue_jobs
-      SET payload = ${encodePostgresValue(job)}, state = 'failed', completed_at = ${now},
+      SET payload = ${encodePostgresValue(job)}, last_heartbeat = NULL, state_meta = NULL,
+          state = 'failed', completed_at = ${now},
           lease_owner = NULL, lease_broker_id = NULL, lease_broker_session_id = NULL,
           lease_token = NULL, lease_until = NULL, lease_duration_ms = NULL,
           error = NULL, failure_reason = ${FailureReason.Unknown},

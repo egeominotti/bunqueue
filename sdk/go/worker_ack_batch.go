@@ -1,17 +1,33 @@
 package bunqueue
 
-import "time"
+import (
+	"sync"
+	"time"
+)
 
 const (
 	ackCoalesceInterval  = time.Millisecond
 	defaultAckBatchFloor = 64
+	ackBufRecycleCapMin  = 256
 )
+
+type workerAckBatcher struct {
+	ackEligible       int
+	slotReleasedCount int
+	ackPending        []pendingAck
+	ackFlushBuf       []pendingAck
+	ackFlushing       bool
+	ackTimer          *time.Timer
+	ackTimerSeq       uint64
+	ackFlushWG        sync.WaitGroup
+}
 
 type activeDelivery struct {
 	jobID        string
 	token        string
 	transitioned bool
-	ackSettling  bool
+	ackRetired   bool
+	slotReleased bool
 	lockLost     bool
 }
 
@@ -21,10 +37,12 @@ type ackResult struct {
 }
 
 type pendingAck struct {
-	id     string
-	result any
-	token  string
-	done   chan ackResult
+	deliveryID uint64
+	job        *Job
+	id         string
+	result     any
+	token      string
+	done       chan ackResult
 }
 
 // BatchSize exposes the clamped batch size (server PULLB cap is 1000).
@@ -45,8 +63,8 @@ func (w *Worker) effectiveAckBatchMax() int {
 }
 
 func (w *Worker) retireAckEligibilityLocked(deliveryID uint64) {
-	if entry, ok := w.active[deliveryID]; ok && !entry.ackSettling {
-		entry.ackSettling = true
+	if entry, ok := w.active[deliveryID]; ok && !entry.ackRetired {
+		entry.ackRetired = true
 		w.active[deliveryID] = entry
 		if w.ackEligible > 0 {
 			w.ackEligible--
@@ -64,12 +82,48 @@ func (w *Worker) retireAckAndCheckFlush(deliveryID uint64) {
 	}
 }
 
+// enqueueAck submits a processor completion to the async ACK batcher without
+// allocating a per-job response channel or blocking the processor slot.
+func (w *Worker) enqueueAck(deliveryID uint64, job *Job, result any, token string) {
+	item := pendingAck{
+		deliveryID: deliveryID,
+		job:        job,
+		id:         job.ID(),
+		result:     result,
+		token:      token,
+	}
+	w.mu.Lock()
+	if entry, ok := w.active[deliveryID]; ok {
+		if !entry.slotReleased {
+			entry.slotReleased = true
+			w.slotReleasedCount++
+		}
+		if !entry.ackRetired {
+			entry.ackRetired = true
+			if w.ackEligible > 0 {
+				w.ackEligible--
+			}
+		}
+		w.active[deliveryID] = entry
+	}
+	w.ackPending = append(w.ackPending, item)
+	w.notifyActiveChanged()
+	shouldFlush := w.maybeTriggerAckFlushLocked()
+	w.mu.Unlock()
+	if shouldFlush {
+		go w.runAckFlushLoop()
+	}
+}
+
+// ackJob synchronously enqueues and awaits a single ACK outcome (used by
+// internal tests exercising retention and batcher paths directly).
 func (w *Worker) ackJob(deliveryID uint64, jobID string, result any, token string) (bool, error) {
 	item := pendingAck{
-		id:     jobID,
-		result: result,
-		token:  token,
-		done:   make(chan ackResult, 1),
+		deliveryID: deliveryID,
+		id:         jobID,
+		result:     result,
+		token:      token,
+		done:       make(chan ackResult, 1),
 	}
 	w.mu.Lock()
 	w.retireAckEligibilityLocked(deliveryID)
@@ -157,20 +211,41 @@ func (w *Worker) runAckFlushLoop() {
 			w.mu.Unlock()
 			return
 		}
-		n := min(len(w.ackPending), w.effectiveAckBatchMax())
-		batch := make([]pendingAck, n)
-		copy(batch, w.ackPending[:n])
-		clear(w.ackPending[:n])
-		w.ackPending = w.ackPending[n:]
-		if len(w.ackPending) == 0 {
-			w.ackPending = nil
+		maxBatch := w.effectiveAckBatchMax()
+		var batch []pendingAck
+		if len(w.ackPending) <= maxBatch {
+			batch = w.ackPending
+			w.ackPending = w.ackFlushBuf[:0]
+			w.ackFlushBuf = nil
+		} else {
+			if cap(w.ackFlushBuf) < maxBatch {
+				w.ackFlushBuf = make([]pendingAck, maxBatch)
+			}
+			batch = w.ackFlushBuf[:maxBatch]
+			copy(batch, w.ackPending[:maxBatch])
+			rem := len(w.ackPending) - maxBatch
+			copy(w.ackPending[:rem], w.ackPending[maxBatch:])
+			clear(w.ackPending[rem:])
+			w.ackPending = w.ackPending[:rem]
+			w.ackFlushBuf = nil
 		}
 		w.mu.Unlock()
 
 		w.flushAckBatch(batch)
 
+		clear(batch)
+		capLimit := max(ackBufRecycleCapMin, maxBatch)
+
 		w.mu.Lock()
+		if cap(batch) <= capLimit && cap(batch) > cap(w.ackFlushBuf) {
+			w.ackFlushBuf = batch[:0]
+		}
 		if len(w.ackPending) == 0 {
+			if cap(w.ackPending) > capLimit {
+				w.ackPending = nil
+			} else {
+				w.ackPending = w.ackPending[:0]
+			}
 			w.ackFlushing = false
 			w.mu.Unlock()
 			return
@@ -184,83 +259,5 @@ func (w *Worker) runAckFlushLoop() {
 			return
 		}
 		w.mu.Unlock()
-	}
-}
-
-func (w *Worker) flushSingleAck(item pendingAck) {
-	ackCmd := map[string]any{
-		"cmd":    "ACK",
-		"id":     item.id,
-		"result": item.result,
-	}
-	if item.token != "" {
-		ackCmd["token"] = item.token
-	}
-	if w.retention.removeOnCompleteWire != nil {
-		ackCmd["removeOnComplete"] = w.retention.removeOnCompleteWire
-	}
-	response, err := w.callTerminalWithRetry(ackCmd)
-	if err != nil {
-		item.done <- ackResult{err: err}
-		return
-	}
-	applied, outcomeErr := terminalOutcomeApplied(response)
-	item.done <- ackResult{applied: applied, err: outcomeErr}
-}
-
-func (w *Worker) flushAckBatch(batch []pendingAck) {
-	if len(batch) == 1 {
-		w.flushSingleAck(batch[0])
-		return
-	}
-	ids := make([]any, len(batch))
-	results := make([]any, len(batch))
-	tokens := make([]any, len(batch))
-	hasToken := false
-	for i, item := range batch {
-		ids[i] = item.id
-		results[i] = item.result
-		tokens[i] = item.token
-		if item.token != "" {
-			hasToken = true
-		}
-	}
-	cmd := map[string]any{
-		"cmd":     "ACKB",
-		"ids":     ids,
-		"results": results,
-	}
-	if hasToken {
-		cmd["tokens"] = tokens
-	}
-	if w.retention.removeOnCompleteWire != nil {
-		removeOnCompletes := make([]any, len(batch))
-		for i := range batch {
-			removeOnCompletes[i] = w.retention.removeOnCompleteWire
-		}
-		cmd["removeOnCompletes"] = removeOnCompletes
-	}
-	response, err := w.callAckBatchWithRetry(cmd)
-	if err != nil {
-		if isItemPermanentAckError(err) || isBatchEncodeError(err) {
-			for _, item := range batch {
-				w.flushSingleAck(item)
-			}
-			return
-		}
-		for _, item := range batch {
-			item.done <- ackResult{err: err}
-		}
-		return
-	}
-	ignored, outcomeErr := ackBatchIgnoredSet(response, batch)
-	if outcomeErr != nil {
-		for _, item := range batch {
-			item.done <- ackResult{err: outcomeErr}
-		}
-		return
-	}
-	for i, item := range batch {
-		item.done <- ackResult{applied: !ignored[i]}
 	}
 }

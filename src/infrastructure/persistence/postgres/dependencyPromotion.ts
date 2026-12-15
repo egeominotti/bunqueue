@@ -159,6 +159,8 @@ async function persistPromotions(
   await tx`
     UPDATE bunqueue_jobs AS parent
     SET payload = batch.payload,
+        last_heartbeat = NULL,
+        state_meta = NULL,
         state = batch.state,
         version = parent.version + 1
     FROM unnest(

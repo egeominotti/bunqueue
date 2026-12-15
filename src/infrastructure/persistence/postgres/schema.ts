@@ -1,10 +1,12 @@
+import { POSTGRES_COMPLETION_RETENTION_SCHEMA } from './completionRetentionSchema';
 import { POSTGRES_EVENT_JOURNAL_SCHEMA } from './eventJournalSchema';
 import { POSTGRES_EVENT_RETENTION_SCHEMA } from './eventRetentionSchema';
 import { POSTGRES_GROUP_SCHEMA } from './groupSchema';
+import { POSTGRES_JOB_LOG_SCHEMA } from './jobLogSchema';
 import { POSTGRES_JOB_STREAM_SCHEMA } from './jobStreamSchema';
 import { POSTGRES_METRIC_PENDING_SCHEMA } from './metricSchema';
 
-export const POSTGRES_SCHEMA_VERSION = 29;
+export const POSTGRES_SCHEMA_VERSION = 30;
 /** Minimum broker schema version compatible with this schema during expand-and-contract rolling upgrades. */
 export const POSTGRES_MIN_COMPATIBLE_SCHEMA_VERSION = POSTGRES_SCHEMA_VERSION;
 
@@ -33,6 +35,8 @@ CREATE TABLE IF NOT EXISTS bunqueue_jobs (
   created_at BIGINT NOT NULL,
   started_at BIGINT,
   completed_at BIGINT,
+  last_heartbeat BIGINT,
+  state_meta BYTEA,
   attempts INTEGER NOT NULL DEFAULT 0,
   max_attempts INTEGER NOT NULL DEFAULT 3,
   ttl BIGINT,
@@ -98,7 +102,9 @@ ALTER TABLE bunqueue_jobs
   ADD COLUMN IF NOT EXISTS lease_duration_ms BIGINT,
   ADD COLUMN IF NOT EXISTS dlq_retry_state BYTEA,
   ADD COLUMN IF NOT EXISTS weight BIGINT NOT NULL DEFAULT 1,
-  ADD COLUMN IF NOT EXISTS tags TEXT[] NOT NULL DEFAULT '{}';
+  ADD COLUMN IF NOT EXISTS tags TEXT[] NOT NULL DEFAULT '{}',
+  ADD COLUMN IF NOT EXISTS last_heartbeat BIGINT,
+  ADD COLUMN IF NOT EXISTS state_meta BYTEA;
 UPDATE bunqueue_jobs SET tags = '{}' WHERE tags IS NULL;
 ALTER TABLE bunqueue_jobs
   ALTER COLUMN tags SET DEFAULT '{}',
@@ -116,8 +122,7 @@ CREATE TABLE IF NOT EXISTS bunqueue_dependencies (
   dependency_id TEXT NOT NULL,
   PRIMARY KEY (namespace, job_id, dependency_id)
 );
-CREATE INDEX IF NOT EXISTS bunqueue_dependencies_dependency_idx
-  ON bunqueue_dependencies(namespace, dependency_id, job_id);
+CREATE INDEX IF NOT EXISTS bunqueue_dependencies_dependency_idx ON bunqueue_dependencies(namespace, dependency_id, job_id);
 
 CREATE TABLE IF NOT EXISTS bunqueue_flow_failures (
   namespace TEXT NOT NULL,
@@ -129,8 +134,7 @@ CREATE TABLE IF NOT EXISTS bunqueue_flow_failures (
   created_at BIGINT NOT NULL,
   PRIMARY KEY (namespace, parent_id, child_id)
 );
-CREATE INDEX IF NOT EXISTS bunqueue_flow_failures_parent_idx
-  ON bunqueue_flow_failures(namespace, parent_id, mode);
+CREATE INDEX IF NOT EXISTS bunqueue_flow_failures_parent_idx ON bunqueue_flow_failures(namespace, parent_id, mode);
 
 CREATE TABLE IF NOT EXISTS bunqueue_repeat_links (
   namespace TEXT NOT NULL,
@@ -138,19 +142,9 @@ CREATE TABLE IF NOT EXISTS bunqueue_repeat_links (
   successor_id TEXT NOT NULL,
   PRIMARY KEY (namespace, original_id)
 );
-CREATE INDEX IF NOT EXISTS bunqueue_repeat_links_successor_idx
-  ON bunqueue_repeat_links(namespace, successor_id);
+CREATE INDEX IF NOT EXISTS bunqueue_repeat_links_successor_idx ON bunqueue_repeat_links(namespace, successor_id);
 
-CREATE TABLE IF NOT EXISTS bunqueue_job_logs (
-  id BIGSERIAL PRIMARY KEY,
-  namespace TEXT NOT NULL,
-  job_id TEXT NOT NULL,
-  timestamp BIGINT NOT NULL,
-  level TEXT NOT NULL CHECK (level IN ('info', 'warn', 'error')),
-  message TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS bunqueue_job_logs_job_idx
-  ON bunqueue_job_logs(namespace, job_id, id);
+${POSTGRES_JOB_LOG_SCHEMA}
 ${POSTGRES_JOB_STREAM_SCHEMA}
 CREATE TABLE IF NOT EXISTS bunqueue_crons (
   namespace TEXT NOT NULL,
@@ -211,11 +205,9 @@ CREATE TABLE IF NOT EXISTS bunqueue_completions (
   result BYTEA,
   PRIMARY KEY (namespace, job_id)
 );
-CREATE INDEX IF NOT EXISTS bunqueue_completions_queue_idx
-  ON bunqueue_completions(namespace, queue, job_id);
-CREATE INDEX IF NOT EXISTS bunqueue_completions_recent_idx
-  ON bunqueue_completions(namespace, completed_at DESC, job_id DESC);
-
+CREATE INDEX IF NOT EXISTS bunqueue_completions_queue_idx ON bunqueue_completions(namespace, queue, job_id);
+CREATE INDEX IF NOT EXISTS bunqueue_completions_recent_idx ON bunqueue_completions(namespace, completed_at DESC, job_id DESC);
+${POSTGRES_COMPLETION_RETENTION_SCHEMA}
 CREATE TABLE IF NOT EXISTS bunqueue_queue_state (
   namespace TEXT NOT NULL,
   queue TEXT NOT NULL,

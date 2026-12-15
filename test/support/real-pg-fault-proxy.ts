@@ -10,7 +10,7 @@ export type PgFaultAction =
   | 'forward'
   | { readonly throwError: Error }
   | { readonly beforeWait: Promise<void> }
-  | { readonly afterWait: Promise<void> };
+  | { readonly afterWait: Promise<void>; readonly onAfter?: () => void };
 
 export interface RealPgFaultProxyOptions {
   onQuery?: (sqlText: string, callIndex: number) => PgFaultAction | Promise<PgFaultAction>;
@@ -57,6 +57,7 @@ function wrapSqlCallable<T extends object>(
     }
     const result = await Reflect.apply(fn, thisArg, args);
     if (action !== 'forward' && 'afterWait' in action) {
+      action.onAfter?.();
       await action.afterWait;
     }
     return result;

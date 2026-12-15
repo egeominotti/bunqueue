@@ -25,7 +25,7 @@ import {
   wantedEventTypes,
 } from './eventFanout';
 import { EventSubscriberIndex } from './eventSubscriberIndex';
-import { safeTerminateSocket, shedDegradedSockets } from './storageGuard';
+import { abortAndTerminateSocket, safeTerminateSocket, shedDegradedSockets } from './storageGuard';
 
 /** Owns per-client state, slowloris timers, backpressure, and disconnect cleanup. */
 export class TcpConnectionRegistry {
@@ -68,7 +68,10 @@ export class TcpConnectionRegistry {
         connectionSignal: abortController.signal,
       },
       semaphore: new Semaphore(MAX_CONCURRENT_PER_CONNECTION, MAX_QUEUED_PER_CONNECTION),
-      writeQueue: new SocketWriteQueue(this.maxWriteQueueBytes),
+      writeQueue: new SocketWriteQueue(this.maxWriteQueueBytes, {
+        coalesce: true,
+        onFlushError: () => abortAndTerminateSocket(socket, (s) => this.clearStallTimer(s)),
+      }),
       stallTimer: null,
       eventQueue: null,
       eventTypes: null,
@@ -102,16 +105,13 @@ export class TcpConnectionRegistry {
   }
 
   dropForWriteOverflow(socket: Socket<TcpConnectionData>): boolean {
-    const { writeQueue, state, abortController } = socket.data;
+    const { writeQueue, state } = socket.data;
     if (!writeQueue.isOverBudget) return false;
     tcpLog.warn('Closing connection: write queue exceeded budget', {
       clientId: state.clientId,
       queuedBytes: writeQueue.bytesQueued,
     });
-    abortController.abort();
-    this.clearStallTimer(socket);
-    writeQueue.clear();
-    safeTerminateSocket(socket);
+    abortAndTerminateSocket(socket, (s) => this.clearStallTimer(s));
     return true;
   }
 

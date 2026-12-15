@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Performance
+
+- **Typed wire decoding & zero-alloc read/codec hot paths (`connection_typed.go`, `wire_decode*.go`, `wire_job*.go`, `connection_wire.go`, `connection_codec.go`, `wire_safety.go`, `options.go`, `job.go`, `queue.go`, `queue_query.go`):** Reuse a per-connection `<= 64 KiB` `readBuf` (keeping incremental growth above 64 KiB and defensive copies on all decoded `[]byte` values), add a zero-dependency MessagePack cursor (`mpReader`) and typed `wireJob` with lazy `Job.RawMap()` caching for `PUSH`, `PUSHB`, `PULLB`, `ACK`, `ACKB`, and `GetJobs` while preserving full `validateMsgpackFrame` DoS checks and strict `reqId` correlation, eliminate `ext-0` `io.LimitedReader` and `normalizeIncoming` `convTslice` allocations, add a zero-alloc `[]string` fast path in `jsSafeFast`, and eliminate the `optionsToWire` `compact(out)` double-map allocation.
+- **Non-blocking async ACK decoupling (`worker.go`, `worker_poll.go`, `worker_process.go`, `worker_ack_batch.go`, `worker_ack_flush.go`):** Release processor concurrency slots before awaiting broker `ACK`/`ACKB` RTT while keeping deliveries tracked in `w.active` until broker settlement (preserving lease heartbeats, unrenewed `Close()` drain semantics, and `"drained"` ordering), add pending-ACK backpressure in `freeSlotsLocked()`, eliminate per-job ACK channels on the hot path, and double-buffer `ackPending`/`ackFlushBuf`.
+
 ### Fixed
 
 - **Graceful `Worker.Close()` / `Worker.Stop()` lease preservation during drain (`worker.go`, `worker_poll.go`, `worker_process.go`):** Keep the `PULLB` connection open while active leases (`hasActiveLeasesLocked()`) are draining instead of interrupting it before `inFlight.Wait()`, preventing the broker from immediately requeuing unrenewed (`renewalCount === 0`) deliveries on socket disconnect. Interrupt `PULLB` immediately when idle or once the final active lease finishes or transitions so blocked 30 s long-polls exit promptly after drain, and release any late post-stop `PULLB` batch back to waiting via best-effort `MoveToWait` without executing it (`worker_close_drain_regression_test.go`).

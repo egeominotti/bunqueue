@@ -192,6 +192,8 @@ export async function cleanupPostgresNamespace(url: string, namespace: string): 
         'bunqueue_flow_failures',
         'bunqueue_dependencies',
         'bunqueue_completions',
+        'bunqueue_completion_retention_deltas',
+        'bunqueue_completion_retention_state',
         'bunqueue_jobs',
         'bunqueue_queue_state',
         'bunqueue_event_prune_watermarks',

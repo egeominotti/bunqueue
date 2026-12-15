@@ -36,7 +36,7 @@ interface TrimResult {
   readonly skippedQueues: Set<string>;
 }
 
-function payloadForEvent(input: PostgresBatchJobEventInput): Uint8Array {
+export function buildPostgresBatchEventPayload(input: PostgresBatchJobEventInput): Uint8Array {
   return eventPayload({
     job: input.job,
     ...(input.state && { state: input.state }),
@@ -49,6 +49,17 @@ function payloadForEvent(input: PostgresBatchJobEventInput): Uint8Array {
     ...(input.leaseUntil !== undefined && { leaseUntil: input.leaseUntil }),
     ...(input.leaseDurationMs !== undefined && { leaseDurationMs: input.leaseDurationMs }),
   });
+}
+
+function summarizeEventRange(ids: number[]): EventRange {
+  let startId = ids[0] ?? 0;
+  let endId = startId;
+  for (let i = 1; i < ids.length; i++) {
+    const id = ids[i];
+    if (id < startId) startId = id;
+    if (id > endId) endId = id;
+  }
+  return { ids, startId, endId };
 }
 
 async function insertEvents(
@@ -77,22 +88,14 @@ async function insertEvents(
         'TEXT'
       )},
       ${tx.array(
-        inputs.map((input) => payloadForEvent(input)),
+        inputs.map((input) => buildPostgresBatchEventPayload(input)),
         'BYTEA'
       )}
     ) WITH ORDINALITY AS batch(queue, event_type, job_id, payload, position)
     ORDER BY batch.position
     RETURNING id
   `;
-  const ids = inserted.map((row) => Number(row.id));
-  let startId = ids[0] ?? 0;
-  let endId = startId;
-  for (let i = 1; i < ids.length; i++) {
-    const id = ids[i];
-    if (id < startId) startId = id;
-    if (id > endId) endId = id;
-  }
-  return { ids, startId, endId };
+  return summarizeEventRange(inserted.map((row) => Number(row.id)));
 }
 
 async function trimEvents(
@@ -124,17 +127,16 @@ async function trimEvents(
   };
 }
 
-/** Persist job events while amortizing retention and wakeups per affected queue. */
-export async function recordPostgresJobEvents(
+/** Finalize queue event retention, watermarks, and wakeups AFTER a fused `INSERT INTO bunqueue_events`. */
+export async function finalizePostgresJobEventsAfterInsert(
   tx: TransactionSQL,
   ctx: PostgresContext,
-  inputs: readonly PostgresBatchJobEventInput[],
-  now: number
+  queuesInput: readonly string[],
+  ids: number[]
 ): Promise<number[]> {
-  if (inputs.length === 0) return [];
-  const queues = [...new Set(inputs.map((input) => input.job.queue))];
-  const eventRange = await insertEvents(tx, ctx, inputs, now);
-
+  if (ids.length === 0) return [];
+  const queues = [...new Set(queuesInput)];
+  const eventRange = summarizeEventRange(ids);
   if (queues.length === 1) {
     const queue = queues[0];
     const basePayload = {
@@ -196,4 +198,17 @@ export async function recordPostgresJobEvents(
     FROM unnest(${tx.array(payloads, 'TEXT')}) AS batch(payload)
   `;
   return eventRange.ids;
+}
+
+/** Persist job events while amortizing retention and wakeups per affected queue. */
+export async function recordPostgresJobEvents(
+  tx: TransactionSQL,
+  ctx: PostgresContext,
+  inputs: readonly PostgresBatchJobEventInput[],
+  now: number
+): Promise<number[]> {
+  if (inputs.length === 0) return [];
+  const queues = [...new Set(inputs.map((input) => input.job.queue))];
+  const eventRange = await insertEvents(tx, ctx, inputs, now);
+  return await finalizePostgresJobEventsAfterInsert(tx, ctx, queues, eventRange.ids);
 }

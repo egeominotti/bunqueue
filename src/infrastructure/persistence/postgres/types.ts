@@ -59,6 +59,8 @@ export interface PostgresJobRow {
   created_at: number | string | bigint;
   started_at: number | string | bigint | null;
   completed_at: number | string | bigint | null;
+  last_heartbeat?: number | string | bigint | null;
+  state_meta?: Uint8Array | null;
   attempts: number;
   max_attempts: number;
   ttl: number | string | bigint | null;
@@ -150,8 +152,14 @@ export interface PostgresTransitionResult {
   readonly job: Job | null;
   readonly state: PostgresJobState | null;
   readonly removed?: boolean;
+  readonly completionOverflow?: boolean;
   readonly eventId?: number;
   readonly repeatSuccessorId?: JobId;
+}
+
+export interface PostgresMutationResult {
+  readonly row: PostgresStoredJob;
+  readonly eventId: number;
 }
 
 export interface PostgresCompletionInput {

@@ -30,7 +30,9 @@ interface PulledEvent extends JobEvent {
 }
 
 function createPulledEvent(job: Job, queue: string, ctx: PullContext): PulledEvent | null {
-  if (!ctx.processingShards[processingShardIndex(job.id)].has(job.id)) return null;
+  const loc = ctx.jobIndex.get(job.id);
+  const procIdx = loc?.type === 'processing' ? loc.shardIdx : processingShardIndex(job.id);
+  if (!ctx.processingShards[procIdx].has(job.id)) return null;
   return {
     eventType: 'pulled' as EventType,
     queue,

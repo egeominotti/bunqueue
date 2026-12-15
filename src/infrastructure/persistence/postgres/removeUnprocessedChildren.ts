@@ -170,8 +170,8 @@ async function detachJobs(
   if (jobs.length === 0) return;
   await tx`
     UPDATE bunqueue_jobs AS child
-    SET payload = decode(batch.payload_base64, 'base64'), parent_id = NULL,
-        version = child.version + 1
+    SET payload = decode(batch.payload_base64, 'base64'), last_heartbeat = NULL, state_meta = NULL,
+        parent_id = NULL, version = child.version + 1
     FROM unnest(
       ${tx.array(
         jobs.map((job) => String(job.id)),
@@ -266,7 +266,8 @@ export async function removePostgresUnprocessedChildren(
     }
     await tx`
       UPDATE bunqueue_jobs
-      SET payload = ${encodePostgresValue(parent)}, state = ${parentState}, version = version + 1
+      SET payload = ${encodePostgresValue(parent)}, last_heartbeat = NULL, state_meta = NULL,
+          state = ${parentState}, version = version + 1
       WHERE namespace = ${ctx.config.namespace} AND id = ${String(parentId)}
     `;
     await recordPostgresJobEvents(

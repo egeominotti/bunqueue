@@ -43,7 +43,7 @@ export abstract class SqliteFlows extends SqliteMutations {
         this.runAdmissionMetadata(admission);
         if (mode.type === 'update') {
           this.db
-            .prepare('UPDATE jobs SET parent_id = ?, data = ? WHERE id = ?')
+            .query('UPDATE jobs SET parent_id = ?, data = ? WHERE id = ?')
             .run(child.parentId, pack(child.data), child.id);
         } else {
           if (mode.type === 'replace') this.runDeleteJobRows(mode.previousJobId);
@@ -53,7 +53,7 @@ export abstract class SqliteFlows extends SqliteMutations {
           this.runInsertJobStmt(child);
         }
         const parentUpdate = this.db
-          .prepare(
+          .query(
             `UPDATE jobs
              SET children_ids = ?, depends_on = ?, data = ?, state = ?, timeline = ?,
                  extended_options = COALESCE(?, extended_options)
@@ -88,7 +88,7 @@ export abstract class SqliteFlows extends SqliteMutations {
       const transaction = this.db.transaction(() => {
         let persisted =
           this.db
-            .prepare('UPDATE jobs SET parent_id = ?, data = ? WHERE id = ?')
+            .query('UPDATE jobs SET parent_id = ?, data = ? WHERE id = ?')
             .run(child.parentId, pack(child.data), child.id).changes > 0;
 
         const dlqRows = this.db
@@ -107,7 +107,7 @@ export abstract class SqliteFlows extends SqliteMutations {
             ...entry,
             job: { ...entry.job, parentId: child.parentId, data: child.data },
           };
-          this.db.prepare('UPDATE dlq SET entry = ? WHERE id = ?').run(pack(updated), row.id);
+          this.db.query('UPDATE dlq SET entry = ? WHERE id = ?').run(pack(updated), row.id);
           persisted = true;
         }
 
@@ -128,7 +128,7 @@ export abstract class SqliteFlows extends SqliteMutations {
             .get(String(previousParentId), String(child.id));
           if (failure) {
             this.db
-              .prepare(
+              .query(
                 `INSERT INTO flow_failures
                  (parent_id, child_id, child_queue, mode, error, created_at)
                  VALUES (?, ?, ?, ?, ?, ?)
@@ -145,7 +145,7 @@ export abstract class SqliteFlows extends SqliteMutations {
                 failure.created_at
               );
             this.db
-              .prepare('DELETE FROM flow_failures WHERE parent_id = ? AND child_id = ?')
+              .query('DELETE FROM flow_failures WHERE parent_id = ? AND child_id = ?')
               .run(previousParentId, child.id);
           }
         }
@@ -165,10 +165,10 @@ export abstract class SqliteFlows extends SqliteMutations {
     this.safeWrite(() => {
       const transaction = this.db.transaction(() => {
         this.db
-          .prepare('UPDATE jobs SET parent_id = ?, data = ? WHERE id = ?')
+          .query('UPDATE jobs SET parent_id = ?, data = ? WHERE id = ?')
           .run(child.parentId, pack(child.data), child.id);
         this.db
-          .prepare(
+          .query(
             `UPDATE jobs
              SET children_ids = ?, depends_on = ?, data = ?, run_at = ?, state = ?
              WHERE id = ?`
@@ -182,7 +182,7 @@ export abstract class SqliteFlows extends SqliteMutations {
             parent.id
           );
         this.db
-          .prepare('DELETE FROM flow_failures WHERE parent_id = ? AND child_id = ?')
+          .query('DELETE FROM flow_failures WHERE parent_id = ? AND child_id = ?')
           .run(parent.id, child.id);
       });
       transaction();
@@ -192,7 +192,7 @@ export abstract class SqliteFlows extends SqliteMutations {
   saveFlowFailure(record: FlowFailureRecord): void {
     this.safeWrite(() => {
       this.db
-        .prepare(
+        .query(
           `INSERT INTO flow_failures
            (parent_id, child_id, child_queue, mode, error, created_at)
            VALUES (?, ?, ?, ?, ?, ?)
@@ -215,7 +215,7 @@ export abstract class SqliteFlows extends SqliteMutations {
   insertMissingFlowFailures(records: readonly FlowFailureRecord[]): void {
     if (records.length === 0) return;
     this.safeWrite(() => {
-      const insert = this.db.prepare(
+      const insert = this.db.query(
         `INSERT INTO flow_failures (parent_id, child_id, child_queue, mode, error, created_at)
          VALUES (?, ?, ?, ?, ?, ?)
          ON CONFLICT(parent_id, child_id) DO NOTHING`
@@ -282,7 +282,7 @@ export abstract class SqliteFlows extends SqliteMutations {
     this.flushIfBuffered(job.id);
     this.safeWrite(() => {
       this.db
-        .prepare('UPDATE jobs SET depends_on = ?, run_at = ?, state = ?, timeline = ? WHERE id = ?')
+        .query('UPDATE jobs SET depends_on = ?, run_at = ?, state = ?, timeline = ? WHERE id = ?')
         .run(
           job.dependsOn.length > 0 ? pack(job.dependsOn) : null,
           job.runAt,

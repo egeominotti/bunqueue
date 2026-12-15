@@ -30,8 +30,8 @@ import {
 
 function isProjectionLoadQuery(sqlText: string): boolean {
   return (
-    sqlText.includes('SELECT * FROM bunqueue_jobs') &&
-    sqlText.includes('id = ANY(') &&
+    sqlText.includes('AS req_id') &&
+    sqlText.includes('LEFT JOIN bunqueue_jobs AS job') &&
     !sqlText.includes('FOR UPDATE')
   );
 }

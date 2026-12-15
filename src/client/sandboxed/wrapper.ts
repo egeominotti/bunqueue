@@ -80,10 +80,20 @@ function serializeImportSpecifier(str: string): string {
     .replace(/\u2029/g, '\\u2029');
 }
 
+/** Read process UID safely (falls back to `null` on Windows or Deno without `--allow-sys`). */
+export function resolveProcessUid(getuid?: () => number): number | null {
+  try {
+    if (getuid !== undefined) return getuid();
+    return typeof process.getuid === 'function' ? process.getuid() : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Ensure an owner-only, non-symlink wrapper directory (multi-user safe). */
 async function ensureSafeWrapperDir(): Promise<string> {
   const baseTmp = Bun.env.TMPDIR || tmpdir();
-  const uid = typeof process.getuid === 'function' ? process.getuid() : null;
+  const uid = resolveProcessUid();
   const candidates = [join(baseTmp, 'bunqueue-workers')];
   if (uid !== null) candidates.push(join(baseTmp, `bunqueue-workers-${uid}`));
 

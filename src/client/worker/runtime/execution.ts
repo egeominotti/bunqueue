@@ -1,4 +1,4 @@
-import { hostname } from 'node:os';
+import { safeHostname } from '../../../shared/hostname';
 import { processingTimeoutDelay } from '../../../domain/job/timeoutRule';
 import { hasActiveKeepJobs } from '../../../domain/types/jobs/retention';
 import { resolveJobWeight } from '../../../domain/types/jobWeight';
@@ -195,7 +195,7 @@ export class WorkerExecution<
         queues: [this.queueKey],
         concurrency: this.opts.concurrency,
         workerId: this.workerId,
-        hostname: hostname(),
+        hostname: safeHostname(),
         pid: process.pid,
         startedAt: this.startedAt,
       })

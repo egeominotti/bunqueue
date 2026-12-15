@@ -77,15 +77,24 @@ impl WorkerStats {
         }
     }
 
-    pub(crate) fn enter_active(self: &Arc<Self>) -> ActiveJobGuard {
+    pub(crate) fn enter_active(&self) -> ActiveJobGuard<'_> {
         self.active_jobs.fetch_add(1, Ordering::AcqRel);
         ActiveJobGuard {
-            stats: self.clone(),
+            stats: self,
+            active: true,
         }
     }
 
-    pub(crate) fn record_processed(&self) {
-        self.processed.fetch_add(1, Ordering::AcqRel);
+    pub(crate) fn leave_active_batch(&self, count: usize) {
+        if count > 0 {
+            self.active_jobs.fetch_sub(count, Ordering::AcqRel);
+        }
+    }
+
+    pub(crate) fn record_processed_batch(&self, count: u64) {
+        if count > 0 {
+            self.processed.fetch_add(count, Ordering::AcqRel);
+        }
     }
 
     pub(crate) fn record_failed(&self) {
@@ -108,13 +117,22 @@ impl WorkerStats {
     }
 }
 
-pub(crate) struct ActiveJobGuard {
-    stats: Arc<WorkerStats>,
+pub(crate) struct ActiveJobGuard<'a> {
+    stats: &'a WorkerStats,
+    active: bool,
 }
 
-impl Drop for ActiveJobGuard {
+impl ActiveJobGuard<'_> {
+    pub(crate) fn defuse(mut self) {
+        self.active = false;
+    }
+}
+
+impl Drop for ActiveJobGuard<'_> {
     fn drop(&mut self) {
-        self.stats.active_jobs.fetch_sub(1, Ordering::AcqRel);
+        if self.active {
+            self.stats.active_jobs.fetch_sub(1, Ordering::AcqRel);
+        }
     }
 }
 
@@ -141,20 +159,26 @@ impl RunGuard {
 
     pub(crate) fn finish_and_take_deferred_close(mut self) -> bool {
         self.active = false;
-        let mut guard = self.sync.lock_state();
-        guard.running = false;
+        let deferred = {
+            let mut guard = self.sync.lock_state();
+            guard.running = false;
+            if guard.has_in_flight_work() {
+                false
+            } else {
+                std::mem::take(&mut guard.deferred_close)
+            }
+        };
         self.sync.notify_all();
-        if guard.has_in_flight_work() {
-            return false;
-        }
-        std::mem::take(&mut guard.deferred_close)
+        deferred
     }
 }
 
 impl Drop for RunGuard {
     fn drop(&mut self) {
         if self.active {
-            self.sync.lock_state().running = false;
+            {
+                self.sync.lock_state().running = false;
+            }
             self.sync.notify_all();
         }
     }
@@ -188,9 +212,12 @@ impl InFlightBatchGuard {
 
 impl Drop for InFlightBatchGuard {
     fn drop(&mut self) {
-        let mut guard = self.sync.lock_state();
-        guard.in_flight_batches = guard.in_flight_batches.saturating_sub(1);
-        if !guard.has_in_flight_work() {
+        let notify = {
+            let mut guard = self.sync.lock_state();
+            guard.in_flight_batches = guard.in_flight_batches.saturating_sub(1);
+            guard.should_notify_drained()
+        };
+        if notify {
             self.sync.notify_all();
         }
     }
@@ -248,31 +275,5 @@ impl ActiveLeaseHandle {
     pub(crate) fn mark_transitioned(&self) {
         self.transitioned.store(true, Ordering::Release);
         self.sync.remove_active_lease(self.delivery_id);
-    }
-}
-
-#[cfg(test)]
-pub(crate) struct ActiveLeaseGuard {
-    sync: Arc<WorkerSync>,
-    delivery_id: u64,
-    thread_id: ThreadId,
-}
-
-#[cfg(test)]
-impl ActiveLeaseGuard {
-    pub(crate) fn new(sync: Arc<WorkerSync>, delivery_id: u64, thread_id: ThreadId) -> Self {
-        Self {
-            sync,
-            delivery_id,
-            thread_id,
-        }
-    }
-}
-
-#[cfg(test)]
-impl Drop for ActiveLeaseGuard {
-    fn drop(&mut self) {
-        self.sync
-            .release_active_lease(self.delivery_id, self.thread_id);
     }
 }

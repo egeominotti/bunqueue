@@ -164,8 +164,12 @@ func customBackoffType(raw map[string]any) (string, bool) {
 	if raw == nil {
 		return "", false
 	}
+	return customBackoffTypeFromValue(raw["backoffConfig"])
+}
+
+func customBackoffTypeFromValue(value any) (string, bool) {
 	var cfg map[string]any
-	switch v := raw["backoffConfig"].(type) {
+	switch v := value.(type) {
 	case map[string]any:
 		cfg = v
 	case JobOptions:

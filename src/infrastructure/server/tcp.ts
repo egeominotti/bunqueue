@@ -2,7 +2,7 @@ import type { Socket, TCPSocketListener, TCPSocketListenOptions } from 'bun';
 import type { QueueManager } from '../../application/queueManager';
 import type { Command } from '../../domain/types/command';
 import { tcpLog } from '../../shared/logger';
-import { decodeTcpCommand } from '../../shared/msgpack';
+import { decodeTcpCommandSpan } from '../../shared/msgpack';
 import { withSemaphore } from '../../shared/semaphore';
 import { handleCommand } from './handler';
 import { sanitizeServerError } from './errors';
@@ -112,12 +112,12 @@ export function createTcpServer(queueManager: QueueManager, config: TcpServerCon
       let firstPromise: Promise<void> | undefined;
       let extraPromises: Promise<void>[] | undefined;
       try {
-        frameParser.forEachFrame(data, (frame) => {
+        frameParser.forEachFrameSpan(data, (buf, start, end) => {
           if (signal.aborted) return false;
 
           let command: Command | undefined;
           try {
-            command = decodeTcpCommand<Command>(frame);
+            command = decodeTcpCommandSpan<Command>(buf, start, end);
           } catch {
             // Invalid frames still consume protocol quota.
           }
@@ -167,6 +167,7 @@ export function createTcpServer(queueManager: QueueManager, config: TcpServerCon
               `Frame too large: ${error.requestedSize} bytes exceeds maximum ${error.maxSize}`
             )
           );
+          writeQueue.flush(socket);
           socket.end();
           return;
         }

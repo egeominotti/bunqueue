@@ -1,12 +1,18 @@
 import type { TransactionSQL } from 'bun';
 import { generateLockToken, MAX_TIMELINE_ENTRIES, type Job } from '../../../domain/types/job';
 import type { GroupPullOptions } from '../../../domain/types/group';
-import { recordPostgresJobEvents } from './batchEvents';
+import {
+  buildPostgresBatchEventPayload,
+  finalizePostgresJobEventsAfterInsert,
+} from './batchEvents';
 import { selectPostgresClaimCandidates } from './claimSelection';
-import { decodePostgresJob, encodePostgresValue } from './codec';
+import { decodePostgresJob, encodePostgresJobStateMeta } from './codec';
 import type { PostgresContext } from './context';
 import type { ClaimedPostgresJob, PostgresJobRow } from './types';
-import { commitPostgresGroupClaims } from './groupClaims';
+import {
+  preparePostgresGroupClaimTurns,
+  type PreparedPostgresGroupClaimTurns,
+} from './groupClaims';
 import {
   postgresClaimLeaseUntil,
   postgresRequestedLeaseMs,
@@ -44,64 +50,121 @@ function prepareClaims(
 async function persistClaims(
   tx: TransactionSQL,
   ctx: PostgresContext,
-  claimed: readonly ClaimedPostgresJob[],
-  now: number
+  input: {
+    queue: string;
+    claimed: readonly ClaimedPostgresJob[];
+    now: number;
+    groupTurns: PreparedPostgresGroupClaimTurns | null;
+    rateWeightDelta: number;
+  }
 ): Promise<number[]> {
+  const { queue, claimed, now, groupTurns, rateWeightDelta } = input;
+  const ns = ctx.config.namespace;
   const ids = tx.array(
     claimed.map(({ job }) => String(job.id)),
     'TEXT'
   );
-  await tx`
-    UPDATE bunqueue_jobs AS job
-    SET state = 'active',
-        payload = batch.payload,
-        started_at = ${now},
-        lease_owner = ${claimed[0].owner},
-        lease_broker_id = ${ctx.config.brokerId},
-        lease_broker_session_id = ${ctx.config.brokerSessionId},
-        lease_token = batch.token,
-        lease_until = batch.lease_until,
-        lease_duration_ms = batch.lease_duration_ms,
-        lease_renewals = 0,
-        version = job.version + 1
-    FROM unnest(
-      ${ids},
-      ${tx.array(
-        claimed.map(({ job }) => encodePostgresValue(job)),
-        'BYTEA'
-      )},
-      ${tx.array(
-        claimed.map(({ token }) => token),
-        'TEXT'
-      )},
-      ${tx.array(
-        claimed.map(({ leaseUntil }) => leaseUntil),
-        'BIGINT'
-      )},
-      ${tx.array(
-        claimed.map(({ leaseDurationMs }) => leaseDurationMs),
-        'BIGINT'
-      )}
-    ) AS batch(id, payload, token, lease_until, lease_duration_ms)
-    WHERE job.namespace = ${ctx.config.namespace}
-      AND job.id = batch.id
-      AND job.id = ANY(${ids})
-  `;
-  return await recordPostgresJobEvents(
-    tx,
-    ctx,
-    claimed.map(({ job, token, owner, brokerId, leaseUntil, leaseDurationMs }) => ({
-      job,
-      type: 'pulled',
-      state: 'active',
-      token,
-      leaseOwner: owner,
-      leaseBrokerId: brokerId,
-      leaseUntil,
-      leaseDurationMs: leaseDurationMs ?? null,
-    })),
-    now
+  const stateMetas = tx.array(
+    claimed.map(({ job }) => encodePostgresJobStateMeta(job)),
+    'BYTEA'
   );
+  const eventPayloads = tx.array(
+    claimed.map(({ job, token, owner, brokerId, leaseUntil, leaseDurationMs }) =>
+      buildPostgresBatchEventPayload({
+        job,
+        type: 'pulled',
+        state: 'active',
+        token,
+        leaseOwner: owner,
+        leaseBrokerId: brokerId,
+        leaseUntil,
+        leaseDurationMs: leaseDurationMs ?? null,
+      })
+    ),
+    'BYTEA'
+  );
+  const groupIds = tx.array(groupTurns ? groupTurns.entries.map(([g]) => g) : [], 'TEXT');
+  const groupLastServed = tx.array(
+    groupTurns ? groupTurns.entries.map(([, v]) => v.last) : [],
+    'BIGINT'
+  );
+  const groupWeights = tx.array(
+    groupTurns ? groupTurns.entries.map(([, v]) => v.weight) : [],
+    'BIGINT'
+  );
+  const groupHasRateLimit = groupTurns?.hasRateLimit ?? false;
+  const groupWorkerConcurrency = groupTurns?.workerConcurrency ?? null;
+  const updateQueueState = groupTurns !== null || rateWeightDelta > 0;
+  const nextGroupSequence = groupTurns?.nextSequence ?? null;
+
+  const inserted = await tx<Array<{ id: number | string | bigint }>>`
+    WITH updated_jobs AS (
+      UPDATE bunqueue_jobs AS job
+      SET state = 'active',
+          started_at = ${now},
+          last_heartbeat = ${now},
+          state_meta = batch.state_meta,
+          lease_owner = ${claimed[0].owner},
+          lease_broker_id = ${ctx.config.brokerId},
+          lease_broker_session_id = ${ctx.config.brokerSessionId},
+          lease_token = batch.token,
+          lease_until = batch.lease_until,
+          lease_duration_ms = batch.lease_duration_ms,
+          lease_renewals = 0,
+          version = job.version + 1
+      FROM unnest(
+        ${ids},
+        ${stateMetas},
+        ${tx.array(
+          claimed.map(({ token }) => token),
+          'TEXT'
+        )},
+        ${tx.array(
+          claimed.map(({ leaseUntil }) => leaseUntil),
+          'BIGINT'
+        )},
+        ${tx.array(
+          claimed.map(({ leaseDurationMs }) => leaseDurationMs),
+          'BIGINT'
+        )}
+      ) AS batch(id, state_meta, token, lease_until, lease_duration_ms)
+      WHERE job.namespace = ${ns}
+        AND job.id = batch.id
+        AND job.id = ANY(${ids})
+    ), updated_groups AS (
+      UPDATE bunqueue_group_state AS groups
+      SET last_served = batch.last_served,
+          rate_count = groups.rate_count + CASE WHEN ${groupHasRateLimit}
+            THEN batch.claimed_weight ELSE 0 END,
+          last_worker_concurrency = COALESCE(
+            CAST(${groupWorkerConcurrency} AS BIGINT),
+            groups.last_worker_concurrency
+          )
+      FROM unnest(${groupIds}, ${groupLastServed}, ${groupWeights})
+        AS batch(group_id, last_served, claimed_weight)
+      WHERE groups.namespace = ${ns}
+        AND groups.queue = ${queue}
+        AND groups.group_id = batch.group_id
+    ), updated_queue_state AS (
+      UPDATE bunqueue_queue_state
+      SET group_sequence = COALESCE(CAST(${nextGroupSequence} AS BIGINT), group_sequence),
+          rate_count = rate_count + ${rateWeightDelta}::bigint
+      WHERE ${updateQueueState}
+        AND namespace = ${ns}
+        AND queue = ${queue}
+    ), inserted_events AS (
+      INSERT INTO bunqueue_events
+        (namespace, queue, event_type, job_id, occurred_at, payload)
+      SELECT ${ns}, ${queue}, 'pulled', batch.job_id, ${now}, batch.payload
+      FROM unnest(${ids}, ${eventPayloads})
+        WITH ORDINALITY AS batch(job_id, payload, position)
+      ORDER BY batch.position
+      RETURNING id
+    )
+    SELECT id FROM inserted_events ORDER BY id
+  `;
+  const eventIds = inserted.map((row) => Number(row.id));
+  return await finalizePostgresJobEventsAfterInsert(tx, ctx, [queue], eventIds);
 }
 
 export interface QueueRateBudget {
@@ -159,6 +222,7 @@ export async function claimPostgresCandidates(
     groupOptions?: GroupPullOptions;
     groupSequence: number;
     includeGroups?: boolean;
+    hasLifo?: boolean;
     tags?: readonly string[];
     queueRateBudget?: QueueRateBudget;
   }
@@ -174,6 +238,7 @@ export async function claimPostgresCandidates(
     groupOptions,
     groupSequence,
     includeGroups,
+    hasLifo,
     tags,
     queueRateBudget,
   } = input;
@@ -184,6 +249,7 @@ export async function claimPostgresCandidates(
     capacity,
     options: groupOptions,
     includeGroups,
+    hasLifo,
     tags,
   });
   const { rows, totalWeight } = filterRowsByQueueRateBudget(rawRows, queueRateBudget);
@@ -195,13 +261,15 @@ export async function claimPostgresCandidates(
     brokerId: ctx.config.brokerId,
   });
   if (claimed.length > 0) {
-    await commitPostgresGroupClaims(tx, ctx, {
+    const groupTurns = preparePostgresGroupClaimTurns(rows, groupOptions, groupSequence);
+    const rateWeightDelta = queueRateBudget !== undefined && totalWeight > 0 ? totalWeight : 0;
+    const eventIds = await persistClaims(tx, ctx, {
       queue,
-      rows,
-      options: groupOptions,
-      sequence: groupSequence,
+      claimed,
+      now,
+      groupTurns,
+      rateWeightDelta,
     });
-    const eventIds = await persistClaims(tx, ctx, claimed, now);
     return {
       claimed: claimed.map((item, index) => ({ ...item, eventId: eventIds[index] })),
       claimedWeight: totalWeight,

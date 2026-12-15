@@ -38,6 +38,12 @@ function jobView(ctx: HandlerContext, job: Job, state?: string): JobView {
   return jobViewWithResult(job, ctx.queueManager.getResult(job.id), state);
 }
 
+type JobWithStateManager = HandlerContext['queueManager'] & {
+  getJobWithState?: (
+    id: ReturnType<typeof jobId>
+  ) => Promise<{ job: Job; state: string; result: unknown } | null>;
+};
+
 /** Handle GetJob command */
 export async function handleGetJob(
   cmd: Extract<Command, { cmd: 'GetJob' }>,
@@ -45,6 +51,16 @@ export async function handleGetJob(
   reqId?: string
 ): Promise<Response> {
   const jid = jobId(cmd.id);
+  const manager = ctx.queueManager as JobWithStateManager;
+  if (manager.getJobWithState) {
+    const found = await manager.getJobWithState(jid);
+    if (!found) return resp.error('Job not found', reqId);
+    return {
+      ok: true,
+      job: jobViewWithResult(found.job, found.result, found.state),
+      reqId,
+    } as Response;
+  }
   const job = await ctx.queueManager.getJob(jid);
   if (!job) return resp.error('Job not found', reqId);
   const state = await ctx.queueManager.getJobState(jid);
@@ -79,6 +95,10 @@ type DurableCountsManager = HandlerContext['queueManager'] & {
   getQueueJobCountsDurable?: (
     queue: string
   ) => Promise<ReturnType<HandlerContext['queueManager']['getQueueJobCounts']>>;
+  getQueueJobCountsAndPausedDurable?: (queue: string) => Promise<{
+    counts: ReturnType<HandlerContext['queueManager']['getQueueJobCounts']>;
+    isPaused: boolean;
+  }>;
   isPausedDurable?: (queue: string) => Promise<boolean>;
 };
 
@@ -123,6 +143,11 @@ export function handleGetJobCountsDurable(
   reqId?: string
 ): Response | Promise<Response> {
   const manager = ctx.queueManager as DurableCountsManager;
+  if (manager.getQueueJobCountsAndPausedDurable) {
+    return manager
+      .getQueueJobCountsAndPausedDurable(cmd.queue)
+      .then(({ counts, isPaused }) => buildJobCountsResponse(counts, isPaused, reqId));
+  }
   if (manager.getQueueJobCountsDurable) {
     return Promise.all([
       manager.getQueueJobCountsDurable(cmd.queue),

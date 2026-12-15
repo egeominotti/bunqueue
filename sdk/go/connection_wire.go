@@ -144,7 +144,7 @@ func (c *Connection) readerLocked() *bufio.Reader {
 	return c.reader
 }
 
-func (c *Connection) readFrameLocked(deadline time.Time) (map[string]any, error) {
+func (c *Connection) readRawFrameLocked(deadline time.Time) ([]byte, error) {
 	_ = c.conn.SetReadDeadline(deadline)
 	reader := c.readerLocked()
 	if _, err := io.ReadFull(reader, c.readHdr[:]); err != nil {
@@ -164,6 +164,23 @@ func (c *Connection) readFrameLocked(deadline time.Time) (map[string]any, error)
 		c.closeLocked()
 		return nil, &ConnectionError{Message: "malformed response frame: " + err.Error()}
 	}
+	first := body[0]
+	if first == 0xc0 {
+		c.closeLocked()
+		return nil, &ConnectionError{Message: "malformed response frame: nil response map"}
+	}
+	if !((first >= 0x80 && first <= 0x8f) || first == 0xde || first == 0xdf) {
+		c.closeLocked()
+		return nil, &ConnectionError{Message: "malformed response frame: expected response map"}
+	}
+	return body, nil
+}
+
+func (c *Connection) readFrameLocked(deadline time.Time) (map[string]any, error) {
+	body, err := c.readRawFrameLocked(deadline)
+	if err != nil {
+		return nil, err
+	}
 	var decoded map[string]any
 	if err := msgpack.Unmarshal(body, &decoded); err != nil {
 		c.closeLocked()
@@ -181,7 +198,11 @@ func (c *Connection) readExactlyLocked(reader io.Reader, length int) ([]byte, er
 		return []byte{}, nil
 	}
 	if length <= readChunkSize {
-		buf := make([]byte, length)
+		if cap(c.readBuf) < length {
+			nextCap := max(length, min(readChunkSize, max(cap(c.readBuf)*2, 4096)))
+			c.readBuf = make([]byte, nextCap)
+		}
+		buf := c.readBuf[:length]
 		if _, err := io.ReadFull(reader, buf); err != nil {
 			c.closeLocked()
 			return nil, c.classifyIOErrorLocked(err, "connection closed by server: ")

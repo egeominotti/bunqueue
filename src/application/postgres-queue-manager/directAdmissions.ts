@@ -21,12 +21,15 @@ export interface DirectAdmissionContext {
 interface DirectAdmissionGuard {
   readonly ticket: PostgresDirectProjectionTicket;
   readonly op: DirectOpHandle;
+  readonly hadPending: boolean;
 }
 
 function beginGuard(ctx: DirectAdmissionContext, id: JobId, queue: string): DirectAdmissionGuard {
+  const hadPending = ctx.projectionRefreshes.has(id);
   return {
     ticket: ctx.projectionRefreshes.beginDirect(id, queue),
     op: ctx.directEvents.beginDirectOp(id),
+    hadPending,
   };
 }
 
@@ -38,7 +41,7 @@ function abortGuard(
 ): void {
   const delivered = ctx.directEvents.endDirectOp(id, guard.op);
   ctx.projectionRefreshes.cancelDirect(guard.ticket);
-  if (delivered.length > 0) ctx.projectionRefreshes.request(id, queue);
+  if (guard.hadPending || delivered.length > 0) ctx.projectionRefreshes.request(id, queue);
 }
 
 function settleOne(
@@ -58,7 +61,9 @@ function settleOne(
     ctx.projectionRefreshes.consumeDirect(guard.ticket, queue);
   if (!canApply) {
     ctx.projectionRefreshes.cancelDirect(guard.ticket);
-    if (delivered.length > 0 && admitted.job.id !== id) ctx.projectionRefreshes.request(id, queue);
+    if ((guard.hadPending || delivered.length > 0) && admitted.job.id !== id) {
+      ctx.projectionRefreshes.request(id, queue);
+    }
     return false;
   }
   ctx.invalidateQueueRefreshes(queue, id);
@@ -153,11 +158,16 @@ export async function runDirectPushBatch(
   }
   if (outcome.directAdmissions && ctx.directEvents.epoch(queue) === startEpoch) {
     const fallbackIds: JobId[] = [];
+    const settledIds = new Set<JobId>();
     for (const admitted of outcome.directAdmissions) {
-      const guard = guards.get(admitted.job.id);
+      const guard = !settledIds.has(admitted.job.id) ? guards.get(admitted.job.id) : undefined;
+      if (guard) settledIds.add(admitted.job.id);
       if (!guard || !settleOne(ctx, admitted.job.id, queue, guard, startEpoch, admitted)) {
         fallbackIds.push(admitted.job.id);
       }
+    }
+    for (const [id, guard] of guards) {
+      if (!settledIds.has(id)) abortGuard(ctx, id, queue, guard);
     }
     if (fallbackIds.length > 0) await ctx.refreshJobs(fallbackIds, queue);
   } else {

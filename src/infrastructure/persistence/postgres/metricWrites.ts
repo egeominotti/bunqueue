@@ -138,16 +138,26 @@ function recordBucketsPruned(
   }
 }
 
-/** Stage exact durable metrics and deferred expired-bucket pruning for COMMIT application. */
-export async function recordPostgresMetricAdditions(
-  tx: TransactionSQL,
+export interface PreparedPostgresMetricAdditions {
+  readonly type: QueueMetricType;
+  readonly additions: readonly PostgresMetricAddition[];
+  readonly now: number;
+  readonly minute: number;
+  readonly limit: number;
+  readonly withBuckets: boolean;
+  readonly queuesToPrune: readonly string[];
+  readonly pruneBefore: ReadonlyMap<string, number | null>;
+}
+
+/** Prepare normalized metric additions and bucket prune cutoffs without executing SQL yet. */
+export function preparePostgresMetricAdditions(
   ctx: PostgresContext,
   type: QueueMetricType,
   inputs: readonly PostgresMetricAddition[],
   now: number
-): Promise<void> {
+): PreparedPostgresMetricAdditions | null {
   const additions = normalizeAdditions(inputs);
-  if (additions.length === 0) return;
+  if (additions.length === 0) return null;
   const minute = Math.floor(now / 60_000);
   const limit = ctx.config.maxMetricDataPoints;
   const queuesToPrune = queuesNeedingBucketPrune(
@@ -162,6 +172,53 @@ export async function recordPostgresMetricAdditions(
     const cutoff = minute - limit + 1;
     for (const queue of queuesToPrune) pruneBefore.set(queue, cutoff);
   }
-  await stageMetricAdditions(tx, ctx, type, additions, now, minute, limit > 0, pruneBefore);
-  recordBucketsPruned(tx, ctx, queuesToPrune, type, limit, minute);
+  return {
+    type,
+    additions,
+    now,
+    minute,
+    limit,
+    withBuckets: limit > 0,
+    queuesToPrune,
+    pruneBefore,
+  };
+}
+
+/** Record bucket-prune cache marks after staging metric additions in `tx`. */
+export function markPostgresMetricBucketsPruned(
+  tx: TransactionSQL,
+  ctx: PostgresContext,
+  prepared: PreparedPostgresMetricAdditions
+): void {
+  recordBucketsPruned(
+    tx,
+    ctx,
+    prepared.queuesToPrune,
+    prepared.type,
+    prepared.limit,
+    prepared.minute
+  );
+}
+
+/** Stage exact durable metrics and deferred expired-bucket pruning for COMMIT application. */
+export async function recordPostgresMetricAdditions(
+  tx: TransactionSQL,
+  ctx: PostgresContext,
+  type: QueueMetricType,
+  inputs: readonly PostgresMetricAddition[],
+  now: number
+): Promise<void> {
+  const prepared = preparePostgresMetricAdditions(ctx, type, inputs, now);
+  if (!prepared) return;
+  await stageMetricAdditions(
+    tx,
+    ctx,
+    prepared.type,
+    prepared.additions,
+    prepared.now,
+    prepared.minute,
+    prepared.withBuckets,
+    prepared.pruneBefore
+  );
+  markPostgresMetricBucketsPruned(tx, ctx, prepared);
 }

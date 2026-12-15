@@ -32,6 +32,7 @@ mod worker;
 mod worker_ack_batch;
 mod worker_ack_outcome;
 mod worker_backoff;
+mod worker_leases;
 mod worker_lifecycle;
 mod worker_limits;
 mod worker_name;
@@ -83,6 +84,10 @@ mod worker_keep_jobs_tests;
 mod worker_lock_renewal_tests;
 #[cfg(test)]
 mod worker_name_tests;
+#[cfg(test)]
+mod worker_perf_drain_tests;
+#[cfg(test)]
+mod worker_perf_pool_tests;
 #[cfg(test)]
 mod worker_pool_shutdown_tests;
 #[cfg(test)]

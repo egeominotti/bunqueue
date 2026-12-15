@@ -27,8 +27,8 @@ export function runCommitRemoveUnprocessedChildren(
   deleteJobRows: (id: JobId) => number,
   input: RemoveUnprocessedChildrenCommit
 ): void {
-  const detachStmt = db.prepare('UPDATE jobs SET parent_id = NULL, data = ? WHERE id = ?');
-  const deleteFailureStmt = db.prepare(
+  const detachStmt = db.query('UPDATE jobs SET parent_id = NULL, data = ? WHERE id = ?');
+  const deleteFailureStmt = db.query(
     'DELETE FROM flow_failures WHERE parent_id = ? AND child_id = ?'
   );
   db.transaction(() => {
@@ -37,7 +37,7 @@ export function runCommitRemoveUnprocessedChildren(
     for (const childId of input.removedChildIds) deleteFailureStmt.run(input.parentId, childId);
     const p = input.parentUpdate;
     if (p) {
-      db.prepare(
+      db.query(
         `UPDATE jobs
          SET children_ids = ?, depends_on = ?, data = ?,
              state = COALESCE(?, state), timeline = COALESCE(?, timeline)

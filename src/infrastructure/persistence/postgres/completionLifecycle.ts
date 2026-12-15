@@ -2,6 +2,11 @@ import type { TransactionSQL } from 'bun';
 import { jobId, type JobId } from '../../../domain/types/job';
 import { postgresAdvisoryLockName } from './advisoryLocks';
 import { eventPayload, postgresByteaBase64 } from './codec';
+import {
+  drainPostgresCompletionRetentionDeltas,
+  probePostgresCompletionRetention,
+  tryCompactPostgresCompletionRetentionDeltas,
+} from './completionRetention';
 import type { PostgresContext } from './context';
 import { lockPostgresDependencyCompletions } from './dependencyPromotion';
 import { POSTGRES_EVENT_CHANNEL } from './schema';
@@ -169,6 +174,7 @@ async function prunePostgresCompletionTombstoneBatch(
       `;
       if (!lock?.acquired) return { acquired: false, selected: 0, removed: 0 };
     }
+    await drainPostgresCompletionRetentionDeltas(tx, ctx);
     // A namespace the statistics do not cover yet (new, or grown since the last ANALYZE) is
     // estimated at about one row, and a nested-loop plan then rescans the namespace once per
     // completion and per dependency while the retention lock is held (cubic work). This scan
@@ -241,21 +247,14 @@ async function prunePostgresCompletionTombstoneBatch(
       if (list) list.push(jobId(row.job_id));
       else removedByQueue.set(row.queue, [jobId(row.job_id)]);
     }
+    await drainPostgresCompletionRetentionDeltas(tx, ctx);
     await recordCompletionPrunedEvents(tx, ctx, removedByQueue, now);
     return { acquired: true, selected: ids.length, removed: removed.length };
   });
 }
 
 async function hasCompletionRetentionOverflow(ctx: PostgresContext): Promise<boolean> {
-  const rows = await ctx.sql<{ present: number }[]>`
-    SELECT 1 AS present
-    FROM bunqueue_completions
-    WHERE namespace = ${ctx.config.namespace}
-    ORDER BY completed_at DESC, job_id DESC
-    OFFSET ${ctx.config.maxCompletedJobs}
-    LIMIT 1
-  `;
-  return rows.length > 0;
+  return (await probePostgresCompletionRetention(ctx)).overflow;
 }
 
 /** Bound unreferenced removeOnComplete tombstones without pruning live dependency evidence. */
@@ -271,9 +270,10 @@ export async function prunePostgresCompletionTombstones(ctx: PostgresContext): P
 
 /** Non-blocking completion prune for background/post-commit sweeps; returns null when contended. */
 export async function tryPrunePostgresCompletionTombstones(
-  ctx: PostgresContext
+  ctx: PostgresContext,
+  skipPrecheck = false
 ): Promise<number | null> {
-  if (!(await hasCompletionRetentionOverflow(ctx))) return 0;
+  if (!skipPrecheck && !(await hasCompletionRetentionOverflow(ctx))) return 0;
   let removed = 0;
   while (true) {
     const batch = await prunePostgresCompletionTombstoneBatch(ctx, false);
@@ -281,4 +281,16 @@ export async function tryPrunePostgresCompletionTombstones(
     removed += batch.removed;
     if (batch.selected < COMPLETION_PRUNE_BATCH_SIZE || batch.removed === 0) return removed;
   }
+}
+
+/** Periodic completion retention sweep: prune when over cap, otherwise compact pending deltas. */
+export async function sweepPostgresCompletionRetention(
+  ctx: PostgresContext
+): Promise<number | null> {
+  const probe = await probePostgresCompletionRetention(ctx);
+  if (probe.overflow) return await tryPrunePostgresCompletionTombstones(ctx, true);
+  if (probe.hasDeltas) {
+    return (await tryCompactPostgresCompletionRetentionDeltas(ctx)) ? 0 : null;
+  }
+  return 0;
 }

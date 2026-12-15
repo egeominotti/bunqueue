@@ -14,19 +14,24 @@ async function selectUngroupedCandidates(
   queue: string,
   now: number,
   eligibleBefore: number,
-  capacity: number
+  capacity: number,
+  knownHasLifo?: boolean
 ): Promise<PostgresJobRow[]> {
   // Fast index-ordered FIFO path when the queue has no ready LIFO jobs (avoids full-queue sort).
-  const [lifoProbe] = await tx<{ exists: boolean }[]>`
-    SELECT EXISTS (
-      SELECT 1 FROM bunqueue_jobs AS job
-      WHERE job.namespace = ${ctx.config.namespace} AND job.queue = ${queue}
-        AND job.group_id IS NULL AND job.lifo
-        AND job.state IN ('waiting', 'prioritized', 'delayed')
-        AND job.run_at <= ${eligibleBefore}
-    ) AS exists
-  `;
-  if (!lifoProbe.exists) {
+  let hasLifo = knownHasLifo;
+  if (hasLifo === undefined) {
+    const [lifoProbe] = await tx<{ exists: boolean }[]>`
+      SELECT EXISTS (
+        SELECT 1 FROM bunqueue_jobs AS job
+        WHERE job.namespace = ${ctx.config.namespace} AND job.queue = ${queue}
+          AND job.group_id IS NULL AND job.lifo
+          AND job.state IN ('waiting', 'prioritized', 'delayed')
+          AND job.run_at <= ${eligibleBefore}
+      ) AS exists
+    `;
+    hasLifo = lifoProbe.exists;
+  }
+  if (!hasLifo) {
     return await tx<PostgresJobRow[]>`
       SELECT job.*
       FROM bunqueue_jobs AS job
@@ -229,10 +234,20 @@ export async function selectPostgresClaimCandidates(
     capacity: number;
     options?: GroupPullOptions;
     includeGroups?: boolean;
+    hasLifo?: boolean;
     tags?: readonly string[];
   }
 ): Promise<PostgresJobRow[]> {
-  const { queue, now, eligibleBefore = now, capacity, options, includeGroups, tags } = input;
+  const {
+    queue,
+    now,
+    eligibleBefore = now,
+    capacity,
+    options,
+    includeGroups,
+    hasLifo,
+    tags,
+  } = input;
   const activeTags = tags && tags.length > 0 ? tags : undefined;
   const affinity = options && 'affinity' in options ? options.affinity : undefined;
   const batchMode = options?.batch !== undefined && affinity === undefined;
@@ -249,7 +264,7 @@ export async function selectPostgresClaimCandidates(
             capacity,
             activeTags
           )
-        : await selectUngroupedCandidates(tx, ctx, queue, now, eligibleBefore, capacity);
+        : await selectUngroupedCandidates(tx, ctx, queue, now, eligibleBefore, capacity, hasLifo);
   if (ungrouped.length >= capacity) return ungrouped;
   if (batchMode && ungrouped.length > 0) return ungrouped;
   if (includeGroups === false || affinity === null) return ungrouped;

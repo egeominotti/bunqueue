@@ -155,6 +155,19 @@ export async function tryPrunePostgresQueueEventsInline(
   return { acquired: true, pruned: removed, notified: false };
 }
 
+/** Delete excess queue events and resynchronize retained count under held retention lock. */
+export async function pruneExcessPostgresQueueEventsLocked(
+  tx: TransactionSQL,
+  ctx: PostgresContext,
+  queue: string,
+  excess: number
+): Promise<PostgresPrunedEventRow[]> {
+  if (excess <= 0) return [];
+  const removed = await deleteExcessQueueEvents(tx, ctx, queue, excess);
+  await synchronizedRetainedEventCount(tx, ctx, queue);
+  return removed;
+}
+
 async function deleteExcessQueueEvents(
   tx: TransactionSQL,
   ctx: PostgresContext,

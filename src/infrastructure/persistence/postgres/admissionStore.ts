@@ -2,30 +2,24 @@ import { validateAtomicFlowBatch } from '../../../application/operations/flowVal
 import type { AtomicFlowBatchInput } from '../../../domain/types/flow';
 import { cloneJob, createJob, type Job, type JobId } from '../../../domain/types/job';
 import { admitPostgresJob } from './admission';
+import { acquireCoalescedAdmissionLocks } from './admissionLocksSql';
 import type { PostgresAdmissionResult } from './admissionResult';
 import { recordPostgresJobEvents } from './batchEvents';
 import {
   admitPostgresJobsBatchWithAdmissions,
   canBatchAdmitPostgresJobs,
-  lockPostgresAdmissionKeys,
   PostgresBatchAdmissionConflict,
 } from './batchAdmission';
 import { retirePostgresCompletionGenerations } from './completionLifecycle';
-import { databaseNow } from './context';
 import { filterPostgresFlowRootDedup } from './deduplication';
-import {
-  assertPostgresDependenciesExist,
-  lockPostgresDependencyCompletions,
-} from './dependencyPromotion';
-import { lockPostgresFlowParents } from './flowFailures';
+import { assertPostgresDependenciesExist } from './dependencyPromotion';
 import { PostgresQueueStoreRuntime } from './runtime';
 import { reconcilePostgresSerialAdmissions } from './serialAdmission';
-import { lockPostgresAdmissionQueues, registerPostgresAdmissionQueues } from './queueLifecycle';
+import { registerPostgresAdmissionQueues } from './queueLifecycle';
 import {
   assertPostgresOperationNotAborted,
   runPostgresTransactionWithRetry,
 } from './transactionRetry';
-import { lockPostgresGroupCapacity } from './groups';
 
 function admissionDependencyIds(jobs: readonly Job[]): JobId[] {
   return jobs.flatMap((job) => [job.id, ...job.dependsOn]);
@@ -100,23 +94,17 @@ export class PostgresAdmissionStore extends PostgresQueueStoreRuntime {
       jobs: await runPostgresTransactionWithRetry(
         this.context,
         async (tx) => {
-          await lockPostgresAdmissionQueues(
-            tx,
-            this.context,
-            jobs.map((job) => job.queue)
-          );
-          await lockPostgresGroupCapacity(
-            tx,
-            this.context,
-            jobs.flatMap((job, index) =>
+          await acquireCoalescedAdmissionLocks(tx, this.context, {
+            queues: jobs.map((job) => job.queue),
+            groupCapacities: jobs.flatMap((job, index) =>
               job.groupId && groupMaxSizes[index] !== undefined
                 ? [{ queue: job.queue, groupId: job.groupId }]
                 : []
-            )
-          );
-          await lockPostgresDependencyCompletions(tx, this.context, admissionDependencyIds(jobs));
-          await lockPostgresFlowParents(tx, this.context, admissionParentIds(jobs));
-          await lockPostgresAdmissionKeys(tx, this.context, jobs);
+            ),
+            dependencyIds: admissionDependencyIds(jobs),
+            flowParentIds: admissionParentIds(jobs),
+            admissionJobs: jobs,
+          });
           assertPostgresOperationNotAborted(signal);
           const admissions: PostgresAdmissionResult[] = [];
           const insertedJobIds: JobId[] = [];
@@ -171,36 +159,32 @@ export class PostgresAdmissionStore extends PostgresQueueStoreRuntime {
     return await runPostgresTransactionWithRetry(
       this.context,
       async (tx) => {
-        const now = await databaseNow(tx);
-        assertPostgresOperationNotAborted(signal);
-        const created = batch.jobs.map((planned) =>
-          createJob(planned.id, planned.queue, planned.input, now)
+        const probeJobs = batch.jobs.map((planned) =>
+          createJob(planned.id, planned.queue, planned.input, 0)
         );
-        await lockPostgresAdmissionQueues(
-          tx,
-          this.context,
-          created.map((job) => job.queue)
-        );
-        await lockPostgresGroupCapacity(
-          tx,
-          this.context,
-          created.flatMap((job, index) =>
+        const { now } = await acquireCoalescedAdmissionLocks(tx, this.context, {
+          queues: probeJobs.map((job) => job.queue),
+          groupCapacities: probeJobs.flatMap((job, index) =>
             job.groupId && batch.jobs[index].input.groupMaxSize !== undefined
               ? [{ queue: job.queue, groupId: job.groupId }]
               : []
-          )
-        );
-        await lockPostgresDependencyCompletions(tx, this.context, admissionDependencyIds(created));
+          ),
+          dependencyIds: admissionDependencyIds(probeJobs),
+          flowParentIds: admissionParentIds(probeJobs),
+          admissionJobs: probeJobs,
+          sampleClock: true,
+        });
+        const admissionNow = now!;
         assertPostgresOperationNotAborted(signal);
         await retirePostgresCompletionGenerations(
           tx,
           this.context,
-          created.map((job) => job.id)
+          probeJobs.map((job) => job.id)
         );
-        await lockPostgresFlowParents(tx, this.context, admissionParentIds(created));
-        await lockPostgresAdmissionKeys(tx, this.context, created);
-        const admissionNow = await databaseNow(tx);
         assertPostgresOperationNotAborted(signal);
+        const created = batch.jobs.map((planned) =>
+          createJob(planned.id, planned.queue, planned.input, admissionNow)
+        );
         const { admittedIndices, deduplicated } = await filterPostgresFlowRootDedup(
           tx,
           this.context,

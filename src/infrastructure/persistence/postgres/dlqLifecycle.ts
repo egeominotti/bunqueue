@@ -167,7 +167,8 @@ async function retryEntry(
   const state = pendingState(job, await postgresDependenciesSatisfied(tx, ctx, dependencyIds), now);
   await tx`
     UPDATE bunqueue_jobs
-    SET payload = ${encodePostgresValue(job)}, state = ${state}, attempts = 0,
+    SET payload = ${encodePostgresValue(job)}, last_heartbeat = NULL, state_meta = NULL,
+        state = ${state}, attempts = 0,
         tags = ${tx.array(postgresJobTags(job), 'TEXT')},
         run_at = ${now}, started_at = NULL, completed_at = NULL, result = NULL,
         dlq_entry = NULL, dlq_retry_state = ${encodePostgresValue(getDlqRetryState(job))},

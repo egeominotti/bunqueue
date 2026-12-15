@@ -1,4 +1,4 @@
-import { hostname } from 'node:os';
+import { safeHostname } from '../../../shared/hostname';
 import type { EventEmitter } from 'node:events';
 import { EventType } from '../../../domain/types/queue';
 import { safeInterval, type SafeTimer } from '../../../shared/timers';
@@ -111,7 +111,7 @@ export class SandboxedRegistration {
       this.deps.getConcurrency(),
       {
         workerId: this.deps.workerId,
-        hostname: hostname(),
+        hostname: safeHostname(),
         pid: process.pid,
         startedAt: this.startedAt,
       }
@@ -130,7 +130,7 @@ export class SandboxedRegistration {
         queues: [this.deps.queueKey],
         concurrency: this.deps.getConcurrency(),
         workerId: this.deps.workerId,
-        hostname: hostname(),
+        hostname: safeHostname(),
         pid: process.pid,
         startedAt: this.startedAt,
       })

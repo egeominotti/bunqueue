@@ -76,7 +76,8 @@ async function saveWaitingChildren(
 ): Promise<void> {
   await tx`
     UPDATE bunqueue_jobs
-    SET payload = ${encodePostgresValue(job)}, state = 'waiting-children',
+    SET payload = ${encodePostgresValue(job)}, last_heartbeat = NULL, state_meta = NULL,
+        state = 'waiting-children',
         priority = ${postgresPriorityColumn(job.priority)},
         lifo = ${job.lifo}, run_at = ${job.runAt}, started_at = NULL,
         completed_at = ${job.completedAt}, attempts = ${job.attempts},

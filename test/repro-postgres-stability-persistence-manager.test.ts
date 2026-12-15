@@ -223,10 +223,12 @@ describe('Wave 3 Stability: PostgreSQL manager state and bounds', () => {
         try {
           store.context.sql = wrapRealPgWithFaultProxy(origSql, {
             onQuery: (sqlText) => {
-              if (armedCancelRead && sqlText.includes('FROM bunqueue_completions')) {
+              if (armedCancelRead && sqlText.includes('LEFT JOIN bunqueue_completions AS comp')) {
                 armedCancelRead = false;
-                cancelReadDone.resolve();
-                return { beforeWait: releaseCancelRead.promise };
+                return {
+                  afterWait: releaseCancelRead.promise,
+                  onAfter: () => cancelReadDone.resolve(),
+                };
               }
               return 'forward';
             },
@@ -260,10 +262,12 @@ describe('Wave 3 Stability: PostgreSQL manager state and bounds', () => {
         try {
           store.context.sql = wrapRealPgWithFaultProxy(origSql, {
             onQuery: (sqlText) => {
-              if (armedDlqRead && sqlText.includes('FROM bunqueue_completions')) {
+              if (armedDlqRead && sqlText.includes('LEFT JOIN bunqueue_completions AS comp')) {
                 armedDlqRead = false;
-                dlqReadDone.resolve();
-                return { beforeWait: releaseDlqRead.promise };
+                return {
+                  afterWait: releaseDlqRead.promise,
+                  onAfter: () => dlqReadDone.resolve(),
+                };
               }
               return 'forward';
             },

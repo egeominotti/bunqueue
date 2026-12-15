@@ -75,11 +75,14 @@ export class FrameParser {
   }
 
   /**
-   * Zero-copy frame iteration for callers that decode synchronously (e.g.
-   * `decodeMessagePack` / `decodeTcpCommand`, which copy binary and raw spans).
+   * Zero-copy, zero-subarray frame span iteration for callers that decode synchronously
+   * from `[start, end)` bounds (e.g. `decodeTcpCommandSpan`).
    * Returning `false` from `onFrame` stops iteration immediately.
    */
-  forEachFrame(chunk: Uint8Array, onFrame: (frame: Uint8Array) => void | boolean): void {
+  forEachFrameSpan(
+    chunk: Uint8Array,
+    onFrame: (buf: Uint8Array, start: number, end: number) => void | boolean
+  ): void {
     const direct = this.start === this.end;
     if (!direct) this.append(chunk);
     const source = direct ? chunk : this.buffer;
@@ -102,9 +105,10 @@ export class FrameParser {
           throw new FrameSizeError(length, this.maxFrameSize);
         }
         if (limit - offset < 4 + length) break;
-        const frame = source.subarray(offset + 4, offset + 4 + length);
-        offset += 4 + length;
-        if (onFrame(frame) === false) {
+        const payloadStart = offset + 4;
+        const payloadEnd = payloadStart + length;
+        offset = payloadEnd;
+        if (onFrame(source, payloadStart, payloadEnd) === false) {
           aborted = true;
           this.clear();
           return;
@@ -126,6 +130,15 @@ export class FrameParser {
         }
       }
     }
+  }
+
+  /**
+   * Zero-copy frame iteration for callers that decode synchronously (e.g.
+   * `decodeMessagePack` / `decodeTcpCommand`, which copy binary and raw spans).
+   * Returning `false` from `onFrame` stops iteration immediately.
+   */
+  forEachFrame(chunk: Uint8Array, onFrame: (frame: Uint8Array) => void | boolean): void {
+    this.forEachFrameSpan(chunk, (buf, start, end) => onFrame(buf.subarray(start, end)));
   }
 
   get bufferedBytes(): number {

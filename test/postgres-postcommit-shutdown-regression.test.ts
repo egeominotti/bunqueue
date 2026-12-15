@@ -115,6 +115,14 @@ describe('PostgreSQL post-commit shutdown regression', () => {
 
       try {
         await Promise.all([primary.initialize(), verifier.initialize()]);
+        const seed = createJob(jobId('shutdown-ack-seed'), 'shutdown', {
+          data: {},
+          removeOnComplete: true,
+        });
+        await primary.insert(seed);
+        const [seedClaim] = await primary.claim('shutdown', 1, 'worker', 60_000);
+        await primary.complete(seedClaim.job.id, seedClaim.token, 'seed', true);
+
         const job = createJob(jobId('shutdown-ack'), 'shutdown', {
           data: {},
           removeOnComplete: true,
@@ -178,6 +186,13 @@ describe('PostgreSQL post-commit shutdown regression', () => {
 
       try {
         await Promise.all([manager.waitUntilReady(), verifier.initialize()]);
+        const seed = await manager.push('manager-shutdown', {
+          data: {},
+          removeOnComplete: true,
+        });
+        const seedClaim = await manager.pullWithLock('manager-shutdown', 'worker');
+        await manager.ack(seed.id, 'seed', seedClaim.token!, { removeOnComplete: true });
+
         const job = await manager.push('manager-shutdown', {
           data: {},
           removeOnComplete: true,

@@ -161,13 +161,14 @@ export async function updatePostgresJobParentInTransaction(
       : readyState(linkedParent, now);
   await tx`
     UPDATE bunqueue_jobs
-    SET payload = ${encodePostgresValue(linkedChild)}, parent_id = ${String(parentId)},
-        version = version + 1
+    SET payload = ${encodePostgresValue(linkedChild)}, last_heartbeat = NULL, state_meta = NULL,
+        parent_id = ${String(parentId)}, version = version + 1
     WHERE namespace = ${ctx.config.namespace} AND id = ${String(childId)}
   `;
   await tx`
     UPDATE bunqueue_jobs
-    SET payload = ${encodePostgresValue(linkedParent)}, state = ${state}, version = version + 1
+    SET payload = ${encodePostgresValue(linkedParent)}, last_heartbeat = NULL, state_meta = NULL,
+        state = ${state}, version = version + 1
     WHERE namespace = ${ctx.config.namespace} AND id = ${String(parentId)}
   `;
   await recordPostgresEvent(tx, ctx, {
@@ -250,12 +251,14 @@ export async function removePostgresChildDependency(
     if (state !== 'waiting-children') delete detachedParent.manuallyParked;
     await tx`
       UPDATE bunqueue_jobs
-      SET payload = ${encodePostgresValue(detachedChild)}, parent_id = NULL, version = version + 1
+      SET payload = ${encodePostgresValue(detachedChild)}, last_heartbeat = NULL, state_meta = NULL,
+          parent_id = NULL, version = version + 1
       WHERE namespace = ${ctx.config.namespace} AND id = ${String(childId)}
     `;
     await tx`
       UPDATE bunqueue_jobs
-      SET payload = ${encodePostgresValue(detachedParent)}, state = ${state}, version = version + 1
+      SET payload = ${encodePostgresValue(detachedParent)}, last_heartbeat = NULL, state_meta = NULL,
+          state = ${state}, version = version + 1
       WHERE namespace = ${ctx.config.namespace} AND id = ${String(parentId)}
     `;
     await recordPostgresEvent(tx, ctx, {

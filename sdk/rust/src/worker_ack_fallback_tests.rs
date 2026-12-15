@@ -1,13 +1,13 @@
 use std::sync::{Arc, Barrier};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rmpv::Value;
 
 use crate::real_test_broker::{RealBroker, RealTcpProxy, frame_cmd, unique_queue};
 use crate::wire::get;
-use crate::worker_ack_batch::AckBatcher;
-use crate::worker_pool::PoolContext;
+use crate::worker_ack_batch::PendingAck;
+use crate::worker_pool::{BatchTracker, PoolContext, WorkerPoolHandle};
 use crate::worker_runtime::WorkerStats;
 use crate::worker_state::WorkerSync;
 use crate::{Connection, ConnectionOptions, Error, JobOptions, Queue, Worker, WorkerOptions};
@@ -152,30 +152,61 @@ fn resolve_batch_error_notifies_every_waiter_in_multi_item_batch() {
         heartbeat_interval: None,
         ..Default::default()
     };
-    let ctx = Arc::new(PoolContext {
+    let sync = Arc::new(WorkerSync::new());
+    let stats = Arc::new(WorkerStats::new());
+    let pool = WorkerPoolHandle::new(PoolContext {
         id: "w-err".into(),
         pull_connection: Connection::new(opts.connection.clone()),
         command_connection: Connection::new(opts.connection.clone()),
         processor: Arc::new(|_| Ok(Value::Nil)),
         options: opts,
-        sync: Arc::new(WorkerSync::new()),
-        stats: Arc::new(WorkerStats::new()),
+        sync: sync.clone(),
+        stats: stats.clone(),
     });
-    let batcher = Arc::new(AckBatcher::new());
-    batcher.add_producers(3);
-    let barrier = Arc::new(Barrier::new(3));
-    let handles: Vec<_> = (0..3)
+    pool.ensure_started().expect("start pool and flusher");
+    let raw_batch: Vec<_> = (0..3)
         .map(|i| {
-            let (b, c, bar) = (batcher.clone(), ctx.clone(), barrier.clone());
+            (
+                vec![(Value::from("id"), Value::from(format!("j-{i}")))],
+                format!("t-{i}"),
+            )
+        })
+        .collect();
+    let deliveries = sync.reserve_deliveries(raw_batch);
+    let trackers: Vec<_> = (0..3).map(|_| BatchTracker::new(1)).collect();
+    let core = pool.core();
+    core.ack_batcher.add_producers(3);
+    let barrier = Arc::new(Barrier::new(3));
+    let handles: Vec<_> = deliveries
+        .into_iter()
+        .enumerate()
+        .map(|(i, delivery)| {
+            let (c, bar, tracker) = (core.clone(), barrier.clone(), trackers[i].clone());
             thread::spawn(move || {
+                c.ctx.stats.enter_active().defuse();
                 bar.wait();
-                b.settle_ack(&c, i + 1, format!("j-{i}"), format!("t-{i}"), Value::Nil)
+                c.ack_batcher.submit_ack(
+                    &c.ctx,
+                    PendingAck {
+                        delivery_id: delivery.delivery_id,
+                        id: format!("j-{i}"),
+                        token: delivery.token,
+                        result: Value::Nil,
+                        remove_on_complete: None,
+                        queued_at: Instant::now(),
+                        tracker: Some(tracker),
+                    },
+                );
             })
         })
         .collect();
-    let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
-    ctx.command_connection.close();
-    ctx.pull_connection.close();
+    for h in handles {
+        h.join().unwrap();
+    }
+    let results: Vec<_> = trackers.iter().map(|t| t.wait()).collect();
+    pool.shutdown_and_join_timeout(Duration::from_secs(2));
+    core.ctx.command_connection.close();
+    core.ctx.pull_connection.close();
 
     for (idx, res) in results.iter().enumerate() {
         assert!(
@@ -183,4 +214,7 @@ fn resolve_batch_error_notifies_every_waiter_in_multi_item_batch() {
             "waiter {idx} must receive Err(Command), got {res:?}"
         );
     }
+    assert!(sync.snapshot_active_leases().is_empty());
+    assert!(!sync.has_in_flight_work());
+    assert_eq!(stats.snapshot().0, 0);
 }

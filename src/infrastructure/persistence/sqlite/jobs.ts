@@ -159,9 +159,7 @@ export abstract class SqliteJobs extends SqliteJobLifecycle {
   /** Remove persisted group overrides for one group (used by deleteGroup / deleteGroups). */
   deleteGroupStateForGroup(queue: string, groupId: string): void {
     this.safeWrite(() => {
-      this.db
-        .prepare('DELETE FROM group_state WHERE queue = ? AND group_id = ?')
-        .run(queue, groupId);
+      this.db.query('DELETE FROM group_state WHERE queue = ? AND group_id = ?').run(queue, groupId);
     });
   }
 

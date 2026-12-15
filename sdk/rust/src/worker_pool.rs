@@ -6,31 +6,37 @@ use std::time::{Duration, Instant};
 use crate::wire::Map;
 use crate::worker::CLOSE_DRAIN_CAP;
 use crate::worker_ack_batch::AckBatcher;
-use crate::worker_outcome::process_reserved_delivery;
 pub(crate) use crate::worker_pool_sync::{BatchTracker, PoolContext, ReservedDelivery};
+use crate::worker_pool_sync::{ack_flusher_loop, pool_worker_loop};
 use crate::worker_runtime::clamped_deadline;
 use crate::{Error, Result};
 
-struct QueuedTask {
-    delivery: ReservedDelivery,
-    tracker: Option<Arc<BatchTracker>>,
+pub(crate) struct QueuedTask {
+    pub(crate) delivery: ReservedDelivery,
+    pub(crate) tracker: Option<Arc<BatchTracker>>,
 }
 
-struct PoolQueue {
-    tasks: VecDeque<QueuedTask>,
-    shutdown: bool,
-    live_workers: usize,
+pub(crate) struct PoolQueue {
+    pub(crate) tasks: VecDeque<QueuedTask>,
+    pub(crate) shutdown: bool,
+    pub(crate) live_workers: usize,
+    pub(crate) idle_workers: usize,
+}
+
+struct PoolHandles {
+    workers: Vec<JoinHandle<()>>,
+    flusher: Option<JoinHandle<()>>,
 }
 
 pub(crate) struct PoolCore {
     pub(crate) ctx: PoolContext,
     pub(crate) ack_batcher: AckBatcher,
     queue: Mutex<PoolQueue>,
-    cv: Condvar,
+    pub(crate) cv: Condvar,
 }
 
 impl PoolCore {
-    fn lock_queue(&self) -> MutexGuard<'_, PoolQueue> {
+    pub(crate) fn lock_queue(&self) -> MutexGuard<'_, PoolQueue> {
         match self.queue.lock() {
             Ok(guard) => guard,
             Err(poisoned) => {
@@ -40,7 +46,10 @@ impl PoolCore {
         }
     }
 
-    fn wait_queue<'a>(&self, guard: MutexGuard<'a, PoolQueue>) -> MutexGuard<'a, PoolQueue> {
+    pub(crate) fn wait_queue<'a>(
+        &self,
+        guard: MutexGuard<'a, PoolQueue>,
+    ) -> MutexGuard<'a, PoolQueue> {
         match self.cv.wait(guard) {
             Ok(next) => next,
             Err(poisoned) => {
@@ -66,35 +75,45 @@ impl PoolCore {
 
     fn enqueue(&self, deliveries: Vec<ReservedDelivery>, tracker: Option<&Arc<BatchTracker>>) {
         let count = deliveries.len();
-        self.ack_batcher.add_producers(count);
-        let mut guard = self.lock_queue();
-        if guard.shutdown {
-            drop(guard);
-            for delivery in deliveries {
-                self.ack_batcher.release_non_ack_producer();
-                self.ctx
-                    .complete_task(delivery.delivery_id, tracker.cloned(), Err(Error::Closed));
-            }
+        if count == 0 {
             return;
         }
-        for delivery in deliveries {
-            guard.tasks.push_back(QueuedTask {
-                delivery,
-                tracker: tracker.cloned(),
-            });
+        self.ack_batcher.add_producers(count);
+        let should_wake = {
+            let mut guard = self.lock_queue();
+            if guard.shutdown {
+                drop(guard);
+                for delivery in deliveries {
+                    self.ack_batcher.release_non_ack_producer();
+                    self.ctx.complete_task(
+                        delivery.delivery_id,
+                        tracker.cloned(),
+                        Err(Error::Closed),
+                    );
+                }
+                return;
+            }
+            for delivery in deliveries {
+                guard.tasks.push_back(QueuedTask {
+                    delivery,
+                    tracker: tracker.cloned(),
+                });
+            }
+            guard.idle_workers > 0
+        };
+        if should_wake {
+            self.cv.notify_one();
         }
-        self.cv.notify_all();
     }
 
     fn signal_shutdown(&self) {
-        self.ack_batcher.signal_force_close();
+        self.ack_batcher.signal_force_close(&self.ctx);
         let cancelled: Vec<QueuedTask> = {
             let mut guard = self.lock_queue();
             guard.shutdown = true;
-            let drained = guard.tasks.drain(..).collect();
-            self.cv.notify_all();
-            drained
+            guard.tasks.drain(..).collect()
         };
+        self.cv.notify_all();
         for task in cancelled {
             self.ack_batcher.release_non_ack_producer();
             self.ctx
@@ -103,22 +122,10 @@ impl PoolCore {
     }
 }
 
-struct WorkerExitGuard<'a> {
-    core: &'a PoolCore,
-}
-
-impl Drop for WorkerExitGuard<'_> {
-    fn drop(&mut self) {
-        let mut guard = self.core.lock_queue();
-        guard.live_workers = guard.live_workers.saturating_sub(1);
-        self.core.cv.notify_all();
-    }
-}
-
-/// Fixed `concurrency`-thread pool shared across `Worker` clones; joins cleanly on `close()` or `Drop`.
+/// Fixed `concurrency`-thread pool + dedicated ACK flusher shared across `Worker` clones.
 pub(crate) struct WorkerPoolHandle {
     core: Arc<PoolCore>,
-    handles: Mutex<Vec<JoinHandle<()>>>,
+    handles: Mutex<PoolHandles>,
 }
 
 impl WorkerPoolHandle {
@@ -131,45 +138,74 @@ impl WorkerPoolHandle {
                     tasks: VecDeque::new(),
                     shutdown: false,
                     live_workers: 0,
+                    idle_workers: 0,
                 }),
                 cv: Condvar::new(),
             }),
-            handles: Mutex::new(Vec::new()),
+            handles: Mutex::new(PoolHandles {
+                workers: Vec::new(),
+                flusher: None,
+            }),
         })
     }
 
-    pub(crate) fn ensure_started(&self) -> Result<()> {
-        let mut handles = match self.handles.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        let target = self.core.ctx.options.concurrency.max(1);
-        while handles.len() < target {
-            let slot = handles.len();
-            let core = self.core.clone();
-            {
-                let mut q = core.lock_queue();
-                if q.shutdown {
-                    return Err(Error::Closed);
-                }
-                q.live_workers += 1;
+    #[cfg(test)]
+    pub(crate) fn core(&self) -> &Arc<PoolCore> {
+        &self.core
+    }
+
+    fn spawn_managed_thread<F>(&self, name: String, body: F) -> Result<JoinHandle<()>>
+    where
+        F: FnOnce(Arc<PoolCore>) + Send + 'static,
+    {
+        let core = self.core.clone();
+        {
+            let mut q = core.lock_queue();
+            if q.shutdown {
+                return Err(Error::Closed);
             }
-            match thread::Builder::new()
-                .name(format!("bunqueue-pool-{}-{slot}", self.core.ctx.id))
-                .spawn(move || pool_worker_loop(core))
-            {
-                Ok(handle) => handles.push(handle),
-                Err(error) => {
+            q.live_workers += 1;
+        }
+        match thread::Builder::new().name(name).spawn(move || body(core)) {
+            Ok(handle) => Ok(handle),
+            Err(error) => {
+                {
                     let mut q = self.core.lock_queue();
                     q.live_workers = q.live_workers.saturating_sub(1);
-                    self.core.cv.notify_all();
-                    if handles.is_empty() {
-                        return Err(Error::Connection(format!(
-                            "failed to spawn processor thread: {error}"
-                        )));
-                    }
-                    break;
                 }
+                self.core.cv.notify_all();
+                Err(Error::Connection(format!(
+                    "failed to spawn worker thread: {error}"
+                )))
+            }
+        }
+    }
+
+    fn lock_handles(&self) -> MutexGuard<'_, PoolHandles> {
+        match self.handles.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => {
+                self.handles.clear_poison();
+                poisoned.into_inner()
+            }
+        }
+    }
+
+    pub(crate) fn ensure_started(&self) -> Result<()> {
+        let mut handles = self.lock_handles();
+        if handles.flusher.is_none() {
+            let name = format!("bunqueue-ack-{}", self.core.ctx.id);
+            handles.flusher = Some(self.spawn_managed_thread(name, ack_flusher_loop)?);
+        }
+        let target = self.core.ctx.options.concurrency.max(1);
+        while handles.workers.len() < target {
+            let slot = handles.workers.len();
+            let name = format!("bunqueue-pool-{}-{slot}", self.core.ctx.id);
+            match self.spawn_managed_thread(name, pool_worker_loop) {
+                Ok(handle) => handles.workers.push(handle),
+                Err(Error::Closed) => return Err(Error::Closed),
+                Err(error) if handles.workers.is_empty() => return Err(error),
+                Err(_) => break,
             }
         }
         Ok(())
@@ -195,12 +231,13 @@ impl WorkerPoolHandle {
 
     pub(crate) fn shutdown_and_join_timeout(&self, timeout: Duration) {
         self.core.signal_shutdown();
-        let handles = {
-            let mut guard = match self.handles.lock() {
-                Ok(guard) => guard,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            std::mem::take(&mut *guard)
+        let mut handles = {
+            let mut guard = self.lock_handles();
+            let mut all = std::mem::take(&mut guard.workers);
+            if let Some(flusher) = guard.flusher.take() {
+                all.push(flusher);
+            }
+            all
         };
         if handles.is_empty() {
             return;
@@ -222,7 +259,7 @@ impl WorkerPoolHandle {
             }
             guard.live_workers <= self_count
         };
-        for handle in handles {
+        for handle in handles.drain(..) {
             if handle.thread().id() == current {
                 continue;
             }
@@ -235,11 +272,10 @@ impl WorkerPoolHandle {
 
 impl Drop for WorkerPoolHandle {
     fn drop(&mut self) {
-        let has_handles = !self
-            .handles
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .is_empty();
+        let has_handles = {
+            let guard = self.lock_handles();
+            !guard.workers.is_empty() || guard.flusher.is_some()
+        };
         if has_handles {
             self.core.ctx.sync.signal_force_close();
             self.core.ctx.command_connection.close();
@@ -253,30 +289,5 @@ impl Drop for WorkerPoolHandle {
             .command_timeout
             .min(CLOSE_DRAIN_CAP);
         self.shutdown_and_join_timeout(timeout);
-    }
-}
-
-fn pool_worker_loop(core: Arc<PoolCore>) {
-    let _exit = WorkerExitGuard { core: &core };
-    loop {
-        let task = {
-            let mut guard = core.lock_queue();
-            loop {
-                if guard.shutdown {
-                    break None;
-                }
-                if let Some(task) = guard.tasks.pop_front() {
-                    break Some(task);
-                }
-                guard = core.wait_queue(guard);
-            }
-        };
-        let Some(task) = task else {
-            break;
-        };
-        let delivery_id = task.delivery.delivery_id;
-        let tracker = task.tracker;
-        let outcome = process_reserved_delivery(&core, task.delivery);
-        core.ctx.complete_task(delivery_id, tracker, outcome);
     }
 }

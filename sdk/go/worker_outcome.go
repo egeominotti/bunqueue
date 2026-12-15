@@ -89,23 +89,6 @@ func terminalOutcomeApplied(response map[string]any) (bool, error) {
 	return false, fmt.Errorf("invalid terminal outcome response data")
 }
 
-func (w *Worker) callAckBatchWithRetry(command map[string]any) (map[string]any, error) {
-	var lastErr error
-	for attempt := 0; attempt <= terminalMaxRetries; attempt++ {
-		response, err := w.commandConnection.Call(command)
-		if err == nil {
-			return response, nil
-		}
-		lastErr = err
-		if attempt == terminalMaxRetries || isBatchEncodeError(err) || !isTransientTerminalError(err) {
-			return nil, err
-		}
-		delay := jitteredDuration(terminalRetryBackoff[min(attempt, len(terminalRetryBackoff)-1)])
-		time.Sleep(delay)
-	}
-	return nil, lastErr
-}
-
 func isBatchEncodeError(err error) bool {
 	var connErr *ConnectionError
 	if errors.As(err, &connErr) && strings.HasPrefix(connErr.Message, "encode failed:") {

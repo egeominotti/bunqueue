@@ -19,6 +19,22 @@ func init() {
 		if extLen < 0 {
 			return fmt.Errorf("invalid ext length: %d", extLen)
 		}
+		if extLen == 0 {
+			return nil
+		}
+		if extLen <= 64 {
+			if br, ok := d.Buffered().(io.ByteReader); ok {
+				for range extLen {
+					if _, err := br.ReadByte(); err != nil {
+						return err
+					}
+				}
+				return nil
+			}
+			var discard [64]byte
+			_, err := io.ReadFull(d.Buffered(), discard[:extLen])
+			return err
+		}
 		_, err := io.CopyN(io.Discard, d.Buffered(), int64(extLen))
 		return err
 	})
@@ -79,20 +95,29 @@ func encodeFrame(value any) ([]byte, error) {
 }
 
 func normalizeIncoming(value any) any {
+	out, _ := normalizeIncomingInner(value)
+	return out
+}
+
+func normalizeIncomingInner(value any) (any, bool) {
 	switch item := value.(type) {
 	case jsUndefined:
-		return nil
+		return nil, true
 	case map[string]any:
 		for key, nested := range item {
-			item[key] = normalizeIncoming(nested)
+			if norm, changed := normalizeIncomingInner(nested); changed {
+				item[key] = norm
+			}
 		}
-		return item
+		return value, false
 	case []any:
 		for index, nested := range item {
-			item[index] = normalizeIncoming(nested)
+			if norm, changed := normalizeIncomingInner(nested); changed {
+				item[index] = norm
+			}
 		}
-		return item
+		return value, false
 	default:
-		return value
+		return value, false
 	}
 }

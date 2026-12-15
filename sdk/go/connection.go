@@ -63,6 +63,7 @@ type Connection struct {
 	reader        *bufio.Reader
 	readerConn    net.Conn
 	readHdr       [4]byte
+	readBuf       []byte
 	writeHdr      [4]byte
 	connected     atomic.Bool
 	generation    atomic.Int64
@@ -221,6 +222,7 @@ func (c *Connection) closeLocked() {
 		c.reader.Reset(nil)
 	}
 	c.readerConn = nil
+	c.readBuf = nil
 	if c.conn != nil {
 		c.ioMu.Lock()
 		c.activeConn = nil

@@ -20,8 +20,8 @@ const (
 	emptyLongPollDelay = 10 * time.Millisecond
 )
 
-func (w *Worker) runJob(deliveryID uint64, raw map[string]any, token string) {
-	job := newJob(raw, w.commandConnection, token)
+func (w *Worker) runJob(deliveryID uint64, wire *wireJob, token string) {
+	job := newWireJob(wire, w.commandConnection, token)
 	job.onTransition = func() {
 		w.markDeliveryTransitioned(deliveryID)
 	}
@@ -43,22 +43,14 @@ func (w *Worker) runJob(deliveryID uint64, raw map[string]any, token string) {
 		return
 	}
 	if procErr != nil {
-		w.failJob(deliveryID, job, token, procErr, raw, release)
+		w.failJob(deliveryID, job, token, procErr, nil, release)
 		return
 	}
-	applied, err := w.ackJob(deliveryID, job.ID(), result, token)
-	release()
-	if err != nil {
-		w.emit("error", err)
-		return
-	}
-	if !applied {
-		return
-	}
-	w.mu.Lock()
-	w.processed++
-	w.mu.Unlock()
-	w.emit("completed", job, result)
+	// Decouple ACK RTT from processor concurrency: release the semaphore slot
+	// BEFORE acquiring w.mu to mark slotReleased and enqueue the async ACK.
+	released = true
+	<-w.slots
+	w.enqueueAck(deliveryID, job, result, token)
 }
 
 func (w *Worker) invokeProcessor(job *Job) (result any, err error) {
@@ -92,7 +84,10 @@ func (e *panicError) Unwrap() error { return e.cause }
 
 func (w *Worker) failJob(deliveryID uint64, job *Job, token string, procErr error, raw map[string]any, release func()) {
 	w.retireAckAndCheckFlush(deliveryID)
-	cap := asInt(raw["stackTraceLimit"])
+	cap := job.stackTraceLimit()
+	if cap <= 0 && raw != nil {
+		cap = asInt(raw["stackTraceLimit"])
+	}
 	if cap <= 0 {
 		cap = workerMaxStackLines
 	}
@@ -115,9 +110,9 @@ func (w *Worker) failJob(deliveryID uint64, job *Job, token string, procErr erro
 	var retryDelay any
 	if unrecoverable == nil && w.backoffStrategy != nil {
 		attemptsMade := job.AttemptsMade() + 1
-		maxAttempts := asIntDefault(job.Raw["maxAttempts"], 3)
+		maxAttempts := job.maxAttemptsOrDefault(3)
 		if attemptsMade < maxAttempts {
-			if backoffType, ok := customBackoffType(job.Raw); ok {
+			if backoffType, ok := job.customBackoffType(); ok {
 				delay, strategyErr := evalBackoffStrategy(w.backoffStrategy, attemptsMade, backoffType, procErr, job)
 				if strategyErr != nil {
 					w.emit("error", strategyErr)
@@ -180,7 +175,12 @@ func (w *Worker) markDeliveryTransitioned(deliveryID uint64) {
 func (w *Worker) finishJob(deliveryID uint64, _ string, _ string) {
 	w.mu.Lock()
 	w.retireAckEligibilityLocked(deliveryID)
-	delete(w.active, deliveryID)
+	if entry, ok := w.active[deliveryID]; ok {
+		if entry.slotReleased && w.slotReleasedCount > 0 {
+			w.slotReleasedCount--
+		}
+		delete(w.active, deliveryID)
+	}
 	w.notifyActiveChanged()
 	shouldFlush := w.maybeTriggerAckFlushLocked()
 	shouldInterruptPull := w.stopped && !w.hasActiveLeasesLocked()

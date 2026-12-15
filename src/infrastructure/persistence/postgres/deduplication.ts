@@ -28,8 +28,8 @@ export async function clearPostgresDeduplication(
   delete updatedJob.deduplicationNextJob;
   await tx`
     UPDATE bunqueue_jobs
-    SET payload = ${encodePostgresValue(updatedJob)}, unique_key = NULL,
-        unique_expires_at = NULL, version = version + 1
+    SET payload = ${encodePostgresValue(updatedJob)}, last_heartbeat = NULL, state_meta = NULL,
+        unique_key = NULL, unique_expires_at = NULL, version = version + 1
     WHERE namespace = ${ctx.config.namespace} AND id = ${row.id}
   `;
   await recordPostgresEvent(tx, ctx, {
@@ -96,8 +96,8 @@ export async function storePostgresDedupNextJob(
   };
   await tx`
     UPDATE bunqueue_jobs
-    SET payload = ${encodePostgresValue(updatedJob)}, unique_expires_at = NULL,
-        version = version + 1
+    SET payload = ${encodePostgresValue(updatedJob)}, last_heartbeat = NULL, state_meta = NULL,
+        unique_expires_at = NULL, version = version + 1
     WHERE namespace = ${ctx.config.namespace} AND id = ${row.id}
   `;
   await recordPostgresEvent(tx, ctx, {
@@ -150,8 +150,8 @@ export async function extendPostgresDeduplication(
   const updatedJob = { ...stored.job, deduplicationTtl: ttl };
   await tx`
     UPDATE bunqueue_jobs
-    SET payload = ${encodePostgresValue(updatedJob)}, unique_expires_at = ${now + ttl},
-        version = version + 1
+    SET payload = ${encodePostgresValue(updatedJob)}, last_heartbeat = NULL, state_meta = NULL,
+        unique_expires_at = ${now + ttl}, version = version + 1
     WHERE namespace = ${ctx.config.namespace} AND id = ${row.id}
   `;
   return { ...stored, job: updatedJob, version: stored.version + 1 };

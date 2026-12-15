@@ -70,6 +70,14 @@ func jsSafeFast(value any, visiting []jsSafeVisit, depth int) (any, bool, error)
 			return nil, true, nil
 		}
 		return value, false, nil
+	case []string:
+		if v == nil {
+			return nil, true, nil
+		}
+		if depth+1 > maxMsgpackDepth {
+			return nil, false, fmt.Errorf("value nesting depth exceeds limit (%d)", maxMsgpackDepth)
+		}
+		return value, false, nil
 	case time.Time:
 		return float64(v.UnixMilli()), true, nil
 	case KeepJobsPolicy:

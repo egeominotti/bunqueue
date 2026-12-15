@@ -38,6 +38,17 @@ export function safeTerminateSocket(socket: Socket<TcpConnectionData>): void {
   }
 }
 
+/** Abort in-flight work, clear timers/write queue, and terminate a socket. */
+export function abortAndTerminateSocket(
+  socket: Socket<TcpConnectionData>,
+  clearStallTimer: (socket: Socket<TcpConnectionData>) => void
+): void {
+  socket.data.abortController.abort();
+  clearStallTimer(socket);
+  socket.data.writeQueue.clear();
+  safeTerminateSocket(socket);
+}
+
 /** True when a PostgreSQL-backed broker currently reports degraded storage. */
 export function isPostgresDegraded(queueManager: QueueManager): boolean {
   return (
@@ -82,6 +93,10 @@ export function rejectDegradedCommand(
   registry.clearStallTimer(socket);
   safeWrite(() => tcpErrorResponse('Storage unavailable', requestId));
   if (registry.connections.get(socket.data.state.clientId) !== socket) return;
+  if (!socket.data.writeQueue.flush(socket)) {
+    safeTerminateSocket(socket);
+    return;
+  }
   // Arm before socket.end() so a synchronous close(socket) clears stallTimer immediately.
   socket.data.stallTimer = safeTimeout(() => {
     socket.data.stallTimer = null;

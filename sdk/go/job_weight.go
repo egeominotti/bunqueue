@@ -3,6 +3,7 @@ package bunqueue
 import (
 	"fmt"
 	"math"
+	"strconv"
 )
 
 func normalizeWeightOption(value any) (int64, error) {
@@ -84,4 +85,70 @@ func parseJobWeight(value any) int64 {
 		return 1
 	}
 	return w
+}
+
+func normalizeGroupIDOption(value any) (string, error) {
+	switch v := value.(type) {
+	case string:
+		return v, nil
+	case int:
+		return normalizeSafeInt64GroupID(int64(v))
+	case int8:
+		return strconv.FormatInt(int64(v), 10), nil
+	case int16:
+		return strconv.FormatInt(int64(v), 10), nil
+	case int32:
+		return strconv.FormatInt(int64(v), 10), nil
+	case int64:
+		return normalizeSafeInt64GroupID(v)
+	case uint:
+		return normalizeSafeUint64GroupID(uint64(v))
+	case uint8:
+		return strconv.FormatUint(uint64(v), 10), nil
+	case uint16:
+		return strconv.FormatUint(uint64(v), 10), nil
+	case uint32:
+		return strconv.FormatUint(uint64(v), 10), nil
+	case uint64:
+		return normalizeSafeUint64GroupID(v)
+	case float32:
+		return normalizeFloatGroupID(float64(v))
+	case float64:
+		return normalizeFloatGroupID(v)
+	default:
+		return "", fmt.Errorf("groupId must be a string or safe integer")
+	}
+}
+
+func normalizeSafeInt64GroupID(v int64) (string, error) {
+	if v < -maxSafeInt || v > maxSafeInt {
+		return "", fmt.Errorf("numeric groupId must be a safe integer")
+	}
+	return strconv.FormatInt(v, 10), nil
+}
+
+func normalizeSafeUint64GroupID(v uint64) (string, error) {
+	if v > uint64(maxSafeInt) {
+		return "", fmt.Errorf("numeric groupId must be a safe integer")
+	}
+	return strconv.FormatUint(v, 10), nil
+}
+
+func normalizeFloatGroupID(v float64) (string, error) {
+	if math.IsNaN(v) || math.IsInf(v, 0) || v != math.Trunc(v) || v < -float64(maxSafeInt) || v > float64(maxSafeInt) {
+		return "", fmt.Errorf("numeric groupId must be a safe integer")
+	}
+	return strconv.FormatInt(int64(v), 10), nil
+}
+
+func validateAllowedKeys(m map[string]any, optionName string, allowed map[string]bool) error {
+	for key, val := range m {
+		if val == nil {
+			continue
+		}
+		if !allowed[key] {
+			return fmt.Errorf("unknown %s option: %s", optionName, key)
+		}
+	}
+	return nil
 }

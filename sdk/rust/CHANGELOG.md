@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Eliminate Rust `Worker` pool and `AckBatcher` futex/condvar thrashing:
+  replace blocking per-job `AckWaiter` settlement with a non-blocking
+  dynamic-frontier `AckBatcher` drained by a dedicated lazily-spawned
+  `bunqueue-ack-{worker_id}` flusher thread (with zero-allocation panic-safe
+  `FlushGuard` unwind recovery and atomic batched lease/`in_flight_jobs`/`stats`
+  settlement via `finish_deliveries_batch` and `BatchTracker::record_batch`);
+  split `WorkerSync`'s `slot_cv` from the heartbeat/drain `wake` condvar to
+  eliminate spurious heartbeat wakeups and micro-batch `PULLB` fragmentation;
+  replace `PoolCore` `notify_all()` broadcasts with `idle_workers`-gated
+  chain-wakeup (`notify_one()`); hoist `ProcessorThreadGuard` once per pool
+  thread; and borrow `&WorkerStats` in `ActiveJobGuard` without per-job `Arc`
+  clones.
 - **Zero-mock Rust SDK test suite (`sdk/rust/src/real_test_broker.rs`, `sdk/rust/tests/support/proxy.rs`):** Removed all `spawn_mock_server` / `spawn_ack_server` / inline MsgPack fake brokers and the test-only `AckBatcher::settle_ack_with_flusher` seam across `20` Rust SDK test files, migrating every unit and integration test to real spawned `bunqueue` brokers (`RealBroker` / `support::Server`) with transparent `RealTcpProxy` wire fault injection.
 - Add BullMQ-compatible custom backoff strategy and `jitter` support:
   add non-breaking `Backoff::Custom { kind, delay, max_delay, jitter }` alongside

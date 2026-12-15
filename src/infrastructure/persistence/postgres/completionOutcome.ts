@@ -1,4 +1,3 @@
-import type { TransactionSQL } from 'bun';
 import { buildRepeatSuccessor } from '../../../application/repeatJobs';
 import {
   createJob,
@@ -9,27 +8,15 @@ import {
   type KeepJobsPolicy,
 } from '../../../domain/types/job';
 import { admitPostgresJob } from './admission';
-import { decodePostgresJob, encodePostgresValue } from './codec';
-import { databaseNow, recordPostgresEvent, type PostgresContext } from './context';
+import { decodePostgresJob, encodePostgresJobStateMeta, encodePostgresValue } from './codec';
+import { finalizePostgresCompletionEventsAndMetrics } from './completionEvents';
+import { executeCompletionWriteCte, lockCompletionPreamble } from './completionSql';
+import type { PostgresContext } from './context';
 import { admitPostgresDedupNextJobPostCommit } from './deduplication';
-import { planPostgresDependencyCompletion } from './dependencyPromotion';
-import { clearPostgresParentFlowFailures } from './flowFailures';
+import { promotePostgresCompletionConsumers } from './dependencyPromotion';
 import type { PostgresJobRow, PostgresTransitionResult } from './types';
 import { runPostgresTransactionWithRetry } from './transactionRetry';
 import { tryLockPostgresRepeatQueues } from './queueLifecycle';
-
-async function lockActiveJob(
-  tx: TransactionSQL,
-  ctx: PostgresContext,
-  id: JobId
-): Promise<PostgresJobRow | null> {
-  const rows = await tx<PostgresJobRow[]>`
-    SELECT * FROM bunqueue_jobs
-    WHERE namespace = ${ctx.config.namespace} AND id = ${String(id)}
-    FOR UPDATE
-  `;
-  return rows[0] ?? null;
-}
 
 function notApplied(row: PostgresJobRow | null): PostgresTransitionResult {
   return {
@@ -40,21 +27,6 @@ function notApplied(row: PostgresJobRow | null): PostgresTransitionResult {
   };
 }
 
-async function deleteLiveJob(tx: TransactionSQL, ctx: PostgresContext, id: JobId): Promise<void> {
-  await tx`
-    DELETE FROM bunqueue_job_logs
-    WHERE namespace = ${ctx.config.namespace} AND job_id = ${String(id)}
-  `;
-  await tx`
-    DELETE FROM bunqueue_dependencies
-    WHERE namespace = ${ctx.config.namespace} AND job_id = ${String(id)}
-  `;
-  await tx`
-    DELETE FROM bunqueue_jobs
-    WHERE namespace = ${ctx.config.namespace} AND id = ${String(id)}
-  `;
-}
-
 export async function completePostgresJob(
   ctx: PostgresContext,
   id: JobId,
@@ -63,9 +35,8 @@ export async function completePostgresJob(
   removeOnComplete: KeepJobsPolicy = false
 ): Promise<PostgresTransitionResult> {
   const outcome = await runPostgresTransactionWithRetry(ctx, async (tx) => {
-    const dependencyCompletion = await planPostgresDependencyCompletion(tx, ctx, [id]);
-    const row = await lockActiveJob(tx, ctx, id);
-    const now = await databaseNow(tx);
+    const { now, parentIds, rows } = await lockCompletionPreamble(tx, ctx, [id]);
+    const row = rows[0] ?? null;
     if (
       row?.state !== 'active' ||
       row.lease_token !== token ||
@@ -78,54 +49,42 @@ export async function completePostgresJob(
     const dedupNextInput = row.unique_key ? job.deduplicationNextJob : undefined;
     delete job.deduplicationNextJob;
     job.completedAt = now;
+    job.lastHeartbeat = now;
     job.progress = 100;
     if (job.timeline.length < MAX_TIMELINE_ENTRIES) {
       job.timeline.push({ state: 'completed', timestamp: now });
     }
-    const resultPayload = encodePostgresValue(result);
-    await clearPostgresParentFlowFailures(tx, ctx, id);
-    await tx`
-      INSERT INTO bunqueue_completions (namespace, job_id, queue, completed_at, result)
-      VALUES (${ctx.config.namespace}, ${String(id)}, ${job.queue}, ${now}, ${resultPayload})
-      ON CONFLICT (namespace, job_id) DO UPDATE SET
-        queue = excluded.queue, completed_at = excluded.completed_at, result = excluded.result
-    `;
-    const removed = isImmediateKeepJobs(job.removeOnComplete, removeOnComplete);
-    if (removed) {
-      await deleteLiveJob(tx, ctx, id);
-    } else {
-      await tx`
-        UPDATE bunqueue_jobs
-        SET payload = ${encodePostgresValue(job)}, state = 'completed', completed_at = ${now},
-            result = ${resultPayload}, lease_owner = NULL, lease_token = NULL,
-            lease_broker_id = NULL, lease_broker_session_id = NULL,
-            lease_until = NULL, lease_duration_ms = NULL, dlq_retry_state = NULL,
-            version = version + 1
-        WHERE namespace = ${ctx.config.namespace} AND id = ${String(id)}
-      `;
-    }
-    const eventId = await recordPostgresEvent(tx, ctx, {
-      queue: job.queue,
-      type: 'completed',
-      jobId: id,
-      occurredAt: now,
-      job,
-      state: 'completed',
-      result,
-      removed,
-      dlqEntry: null,
-      dlqRetryState: null,
-    });
-    await dependencyCompletion.promote(now);
     const shouldRepeat =
       job.repeat !== null &&
       (job.repeat.limit === undefined || job.repeat.count < job.repeat.limit);
     const successorInput = shouldRepeat ? buildRepeatSuccessor(job, now) : null;
+    if (successorInput && !(await tryLockPostgresRepeatQueues(tx, ctx, [job.queue]))) {
+      throw new Error(`Queue ${job.queue} is being obliterated; retry completion`);
+    }
+    const removed = isImmediateKeepJobs(job.removeOnComplete, removeOnComplete);
+    const resultPayload = encodePostgresValue(result);
+    const stateMeta = removed ? null : encodePostgresJobStateMeta(job, { clearedDedupNext: true });
+    const { eventIds, completionOverflow } = await executeCompletionWriteCte(
+      tx,
+      ctx,
+      [{ job, result, resultPayload, stateMeta, removed }],
+      now
+    );
+    const eventId = eventIds[0];
+    // Statement 3 (strictly after INSERT INTO bunqueue_events): prune/notify + stage metrics.
+    await finalizePostgresCompletionEventsAndMetrics(
+      tx,
+      ctx,
+      [{ job, result, removed }],
+      eventIds,
+      now,
+      true
+    );
+    if (parentIds.length > 0) {
+      await promotePostgresCompletionConsumers(tx, ctx, parentIds, now);
+    }
     let repeatSuccessorId: JobId | undefined;
     if (successorInput) {
-      if (!(await tryLockPostgresRepeatQueues(tx, ctx, [job.queue]))) {
-        throw new Error(`Queue ${job.queue} is being obliterated; retry completion`);
-      }
       const successor = createJob(generateJobId(), job.queue, successorInput, now);
       const admitted = await admitPostgresJob(tx, ctx, successor, {
         linkParent: false,
@@ -145,6 +104,7 @@ export async function completePostgresJob(
         job,
         state: 'completed' as const,
         removed,
+        completionOverflow,
         eventId,
         ...(repeatSuccessorId && { repeatSuccessorId }),
       },

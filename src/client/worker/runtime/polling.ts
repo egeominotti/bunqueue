@@ -8,12 +8,8 @@ import { WorkerBuffer } from './buffer';
 import type { WorkerDelivery } from './state';
 
 /**
- * What `doPullBatch` returns for a transient refusal (`isQuietPullFailure`: the broker's
- * rate limit, a lock timeout, a redacted internal error): no job, as 2.9.10 read it. The
- * pull loop then re-polls on its empty-pull cadence (`pollTimeout > 0 ? 10 :
- * drainDelay`) and a native-batch refill on its 10 ms refill timer, with no failure
- * streak, instead of the 100 ms..30 s backoff of a permanent refusal; only `drained` is
- * not emitted, since the queue was not seen empty.
+ * Transient pull refusal (`isQuietPullFailure`: rate limit, lock timeout, redacted internal error)
+ * retries on empty-pull cadence without failure backoff and skips emitting `drained`.
  */
 type PullResult =
   'pulled' | 'empty' | 'refused' | 'refresh' | 'pool-wait' | 'rate-limited' | 'deferred';
@@ -162,8 +158,10 @@ export abstract class WorkerPolling<
     const leasePlan = acquirePullLeasePlan(
       this.poolLease,
       this.opts.batch !== undefined,
-      batchSize
+      batchSize,
+      this.opts.concurrency
     );
+    if (leasePlan === 'deferred') return 'deferred';
     if (!leasePlan) {
       this.registerPoolWaiter();
       return 'pool-wait';
@@ -173,11 +171,13 @@ export abstract class WorkerPolling<
     const groupVersion = this.groupConcurrencyVersion;
     const config = this.getPullConfig();
     this.pendingPull += pullCount;
+    let idleAfterPull = false;
     try {
       const items = this.embedded
         ? await pullEmbedded(config, pullCount)
         : await pullTcp(config, this.tcp as NonNullable<typeof this.tcp>, pullCount, this._closing);
       if (items.length === 0) {
+        idleAfterPull = true;
         return this.groupConcurrencyVersion !== groupVersion ? 'refresh' : 'empty';
       }
       // Record broker ownership before releasing the pull reservation.
@@ -193,6 +193,7 @@ export abstract class WorkerPolling<
         : { bound: tracked, excess: [] };
       if (excess.length > 0) await this.releaseUnstartedJobs(excess);
       if (this._closing || this.closed || (this.poolLease !== null && !this.running)) {
+        idleAfterPull = true;
         await this.releaseUnstartedJobs(deliveries);
         return 'empty';
       }
@@ -203,13 +204,23 @@ export abstract class WorkerPolling<
       this.bufferPulledJobs(deliveries);
       return 'pulled';
     } catch (error) {
+      idleAfterPull = true;
       if (isQuietPullFailure(error)) return 'refused';
       throw error;
     } finally {
       if (scalarLeases) releasePoolLeases(scalarLeases);
       if (leasePlan.freshBatchLease) leasePlan.freshBatchLease();
       this.pendingPull -= pullCount;
+      if (idleAfterPull) this.poolLease?.markIdle();
     }
+  }
+
+  protected override onPoolPeerIdle(): void {
+    if (!this.running || this._closing || this.closed || this.activeJobs >= this.opts.concurrency) {
+      return;
+    }
+    this.clearPollTimer();
+    this.scheduleProcessing();
   }
 
   protected registerPoolWaiter(): void {
@@ -233,17 +244,13 @@ export abstract class WorkerPolling<
   }
 
   private scheduleRateLimitPoll(): void {
+    this.poolLease?.markIdle();
     const waitTime = this.rateLimiter.getTimeUntilNextSlot(this.rateLimitWaitSlots);
     this.rateLimitWaitSlots = 1;
     this.schedulePoll(Math.max(waitTime, 10));
   }
 
-  /**
-   * Arm the single pull-loop wake-up. `delay` is a constant, the validated `drainDelay`,
-   * a pull-error backoff (<= 30 s) or a rate-limit wait that can exceed the native timer
-   * limit (`limiter.duration`, `rateLimit(ms)`): `safeTimeout` honours it exactly
-   * instead of re-polling every millisecond.
-   */
+  /** Arm the single pull-loop wake-up via `safeTimeout` (honours delays above 2^31 ms). */
   private schedulePoll(delay: number): void {
     if (!this.running || this._closing || this.closed) return;
     const deadline = performance.now() + delay;

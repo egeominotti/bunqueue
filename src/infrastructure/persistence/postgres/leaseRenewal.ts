@@ -1,8 +1,8 @@
 import { jobId, type JobId } from '../../../domain/types/job';
-import { decodePostgresJob, encodePostgresValue } from './codec';
-import { databaseNow, type PostgresContext } from './context';
+import { decodePostgresJob } from './codec';
+import type { PostgresContext } from './context';
 import type { PostgresJobRow, PostgresStoredJob } from './types';
-import { lockPostgresBrokerSession } from './brokerSessions';
+import { PostgresBrokerSessionFencedError } from './brokerSessions';
 import {
   postgresLeaseUntil,
   postgresRequestedLeaseMs,
@@ -24,9 +24,13 @@ export interface PostgresLeaseRenewalResult {
 interface PreparedLeaseRenewal {
   readonly id: JobId;
   readonly token: string;
-  readonly payload: Uint8Array;
   readonly leaseUntil: number;
   readonly row: PostgresStoredJob;
+}
+
+interface LeasePreambleRow extends PostgresJobRow {
+  readonly __broker_ok: boolean;
+  readonly __now_ms: number | string | bigint;
 }
 
 function renewalKey(id: JobId, token: string): string {
@@ -114,7 +118,6 @@ function prepareRenewal(
   return {
     id: stored.job.id,
     token: input.token,
-    payload: encodePostgresValue(stored.job),
     leaseUntil,
     row: {
       ...stored,
@@ -147,27 +150,52 @@ export async function renewPostgresLeases(
   const requested = uniqueRenewals(inputs);
   if (requested.length === 0) return [];
   return await runPostgresTransactionWithRetry(ctx, async (tx) => {
-    await lockPostgresBrokerSession(tx, ctx);
-    const now = await databaseNow(tx);
-    const rows = await tx<PostgresJobRow[]>`
-      SELECT job.*
-      FROM bunqueue_jobs AS job
-      JOIN unnest(
-        ${tx.array(
-          requested.map(({ id }) => String(id)),
-          'TEXT'
-        )},
-        ${tx.array(
-          requested.map(({ token }) => token),
-          'TEXT'
-        )}
-      ) AS request(id, token)
-        ON request.id = job.id AND request.token = job.lease_token
-      WHERE job.namespace = ${ctx.config.namespace}
-        AND job.state = 'active' AND job.lease_until > ${now}
-      ORDER BY job.id
-      FOR UPDATE OF job
+    const preamble = await tx<LeasePreambleRow[]>`
+      WITH broker_session AS MATERIALIZED (
+        SELECT broker_id
+        FROM bunqueue_brokers
+        WHERE namespace = ${ctx.config.namespace}
+          AND broker_id = ${ctx.config.brokerId}
+          AND session_id = ${ctx.config.brokerSessionId}
+        FOR KEY SHARE
+      ), clock_before AS MATERIALIZED (
+        SELECT floor(extract(epoch from clock_timestamp()) * 1000)::bigint AS now
+        WHERE (SELECT COUNT(*) FROM broker_session) > 0
+      ), locked_jobs AS MATERIALIZED (
+        SELECT job.*
+        FROM bunqueue_jobs AS job
+        JOIN unnest(
+          ${tx.array(
+            requested.map(({ id }) => String(id)),
+            'TEXT'
+          )},
+          ${tx.array(
+            requested.map(({ token }) => token),
+            'TEXT'
+          )}
+        ) AS request(id, token)
+          ON request.id = job.id AND request.token = job.lease_token
+        CROSS JOIN clock_before
+        WHERE job.namespace = ${ctx.config.namespace}
+          AND job.state = 'active' AND job.lease_until > clock_before.now
+        ORDER BY job.id
+        FOR UPDATE OF job
+      ), stamp AS MATERIALIZED (
+        SELECT
+          EXISTS (SELECT 1 FROM broker_session) AS __broker_ok,
+          floor(extract(epoch from clock_timestamp()) * 1000)::bigint AS __now_ms
+        WHERE (SELECT COUNT(*) FROM locked_jobs) >= 0
+      )
+      SELECT locked_jobs.*, stamp.__broker_ok, stamp.__now_ms
+      FROM stamp
+      LEFT JOIN locked_jobs ON TRUE
+      ORDER BY locked_jobs.id
     `;
+    if (!preamble[0]?.__broker_ok) {
+      throw new PostgresBrokerSessionFencedError(ctx.config.brokerId);
+    }
+    const now = Number(preamble[0].__now_ms);
+    const rows = preamble.filter((row) => row.id !== null && Number(row.lease_until ?? 0) > now);
     const draining = ctx.isDraining?.() ?? false;
     const byKey = new Map(requested.map((input) => [renewalKey(input.id, input.token), input]));
     const prepared = rows.map((row) =>
@@ -180,7 +208,7 @@ export async function renewPostgresLeases(
     );
     const updated = await tx<{ id: string }[]>`
       UPDATE bunqueue_jobs AS job
-      SET payload = batch.payload,
+      SET last_heartbeat = ${now},
           lease_until = batch.lease_until,
           lease_broker_id = CASE
             WHEN ${draining} THEN job.lease_broker_id ELSE ${ctx.config.brokerId}
@@ -197,14 +225,10 @@ export async function renewPostgresLeases(
           'TEXT'
         )},
         ${tx.array(
-          prepared.map(({ payload }) => payload),
-          'BYTEA'
-        )},
-        ${tx.array(
           prepared.map(({ leaseUntil }) => leaseUntil),
           'BIGINT'
         )}
-      ) AS batch(id, token, payload, lease_until)
+      ) AS batch(id, token, lease_until)
       WHERE job.namespace = ${ctx.config.namespace}
         AND job.id = batch.id
         AND job.id = ANY(${ids})
