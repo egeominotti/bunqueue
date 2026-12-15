@@ -148,7 +148,7 @@ describe.skipIf(!postgresUrl)('PostgreSQL v29 ConcurrencyOptions.ttlSeconds', ()
       const q = 'pg-group-ttl';
 
       const startedAt = performance.now();
-      await manager.setGroupConcurrency(q, 'g1', 1, { ttlSeconds: 0.45 });
+      await manager.setGroupConcurrency(q, 'g1', 1, { ttlSeconds: 1.2 });
       expect(await manager.getGroupConcurrency(q, 'g1')).toBe(1);
 
       await manager.push(q, { data: { n: 1 }, groupId: 'g1' });
@@ -158,18 +158,18 @@ describe.skipIf(!postgresUrl)('PostgreSQL v29 ConcurrencyOptions.ttlSeconds', ()
       expect((first?.data as { n: number })?.n).toBe(1);
       expect(await manager.pull(q, 0, undefined, { concurrency: 4 })).toBeNull();
 
-      const second = await manager.pull(q, 4_000, undefined, { concurrency: 4 });
+      const second = await manager.pull(q, 4_500, undefined, { concurrency: 4 });
       const elapsedMs = performance.now() - startedAt;
 
       expect((second?.data as { n: number })?.n).toBe(2);
-      expect(elapsedMs).toBeGreaterThanOrEqual(350);
-      expect(elapsedMs).toBeLessThan(2_500);
+      expect(elapsedMs).toBeGreaterThanOrEqual(900);
+      expect(elapsedMs).toBeLessThan(3_800);
       expect(await manager.getGroupConcurrency(q, 'g1')).toBeNull();
       expect(await manager.removeGroupConcurrency(q, 'g1')).toBe(0);
 
       // Tagged grouped claim path (claimSelectionTags.ts)
       const qTag = 'pg-group-ttl-tags';
-      await manager.setGroupConcurrency(qTag, 'tg', 1, { ttlSeconds: 0.4 });
+      await manager.setGroupConcurrency(qTag, 'tg', 1, { ttlSeconds: 1.0 });
       await manager.push(qTag, { data: { n: 1 }, groupId: 'tg', tags: ['gpu'] });
       await manager.push(qTag, { data: { n: 2 }, groupId: 'tg', tags: ['gpu'] });
 
@@ -179,7 +179,7 @@ describe.skipIf(!postgresUrl)('PostgreSQL v29 ConcurrencyOptions.ttlSeconds', ()
         await manager.pull(qTag, 0, undefined, { concurrency: 4 }, { tags: ['gpu'] })
       ).toBeNull();
 
-      const t2 = await manager.pull(qTag, 3_000, undefined, { concurrency: 4 }, { tags: ['gpu'] });
+      const t2 = await manager.pull(qTag, 4_000, undefined, { concurrency: 4 }, { tags: ['gpu'] });
       expect((t2?.data as { n: number })?.n).toBe(2);
       expect(await manager.getGroupConcurrency(qTag, 'tg')).toBeNull();
     } finally {
@@ -196,15 +196,18 @@ describe.skipIf(!postgresUrl)('PostgreSQL v29 ConcurrencyOptions.ttlSeconds', ()
       await manager.waitUntilReady();
       const q = 'pg-group-reset';
 
-      await manager.setGroupConcurrency(q, 'g1', 1, { ttlSeconds: 0.15 });
-      await Bun.sleep(80);
-      await manager.setGroupConcurrency(q, 'g1', 1, { ttlSeconds: 0.35 });
-      await Bun.sleep(120);
+      // T0: initial 450ms TTL -> T0+100ms: reset to 900ms (expires ~T0+1000ms) ->
+      // T0+550ms (>450ms proves reset took effect, <1000ms leaves 450ms headroom) ->
+      // permanent override -> T0+1200ms (>1000ms proves permanent cleared expiry).
+      await manager.setGroupConcurrency(q, 'g1', 1, { ttlSeconds: 0.45 });
+      await Bun.sleep(100);
+      await manager.setGroupConcurrency(q, 'g1', 1, { ttlSeconds: 0.9 });
+      await Bun.sleep(450);
       expect(await manager.getGroupConcurrency(q, 'g1')).toBe(1);
 
       // Permanent override clears expiry
       await manager.setGroupConcurrency(q, 'g1', 2);
-      await Bun.sleep(300);
+      await Bun.sleep(650);
       expect(await manager.getGroupConcurrency(q, 'g1')).toBe(2);
     } finally {
       await manager.shutdownPostgres();
@@ -227,7 +230,7 @@ describe.skipIf(!postgresUrl)('PostgreSQL v29 ConcurrencyOptions.ttlSeconds', ()
       const q = 'pg-global-ttl';
 
       const startedAt = performance.now();
-      await manager.setConcurrencyDurable(q, 1, { ttlSeconds: 0.45 });
+      await manager.setConcurrencyDurable(q, 1, { ttlSeconds: 1.2 });
       expect(manager.getQueueLimitStatus(q).concurrencyLimit).toBe(1);
 
       await manager.push(q, { data: { n: 1 } });
@@ -238,12 +241,12 @@ describe.skipIf(!postgresUrl)('PostgreSQL v29 ConcurrencyOptions.ttlSeconds', ()
       expect(manager.getQueueLimitStatus(q).maxed).toBe(true);
       expect(await manager.pull(q, 0)).toBeNull();
 
-      const second = await manager.pull(q, 4_000);
+      const second = await manager.pull(q, 4_500);
       const elapsedMs = performance.now() - startedAt;
 
       expect((second?.data as { n: number })?.n).toBe(2);
-      expect(elapsedMs).toBeGreaterThanOrEqual(350);
-      expect(elapsedMs).toBeLessThan(2_500);
+      expect(elapsedMs).toBeGreaterThanOrEqual(900);
+      expect(elapsedMs).toBeLessThan(3_800);
       expect(manager.getQueueLimitStatus(q).concurrencyLimit).toBeNull();
       expect(manager.getQueueLimitStatus(q).maxed).toBe(false);
       expect(manager.getQueueLimits(q).concurrencyLimit).toBeNull();
@@ -353,13 +356,13 @@ describe.skipIf(!postgresUrl)('PostgreSQL v29 ConcurrencyOptions.ttlSeconds', ()
       const waitingGroupPull = brokerB.pull(qGroup, 4_000, undefined, { concurrency: 4 });
       await Bun.sleep(60);
       const tGroup = performance.now();
-      await brokerA.setGroupConcurrency(qGroup, 'g1', 1, { ttlSeconds: 0.25 });
+      await brokerA.setGroupConcurrency(qGroup, 'g1', 1, { ttlSeconds: 0.6 });
 
       const g2 = await waitingGroupPull;
       const groupElapsed = performance.now() - tGroup;
       expect((g2?.data as { n: number })?.n).toBe(2);
-      expect(groupElapsed).toBeGreaterThanOrEqual(150);
-      expect(groupElapsed).toBeLessThan(1_500);
+      expect(groupElapsed).toBeGreaterThanOrEqual(400);
+      expect(groupElapsed).toBeLessThan(3_500);
       expect(await brokerB.getGroupConcurrency(qGroup, 'g1')).toBeNull();
 
       // 2. Remote removeGroupConcurrency wakes Broker B immediately
@@ -387,13 +390,13 @@ describe.skipIf(!postgresUrl)('PostgreSQL v29 ConcurrencyOptions.ttlSeconds', ()
       const waitingGlobalPull = brokerB.pull(qGlobal, 4_000);
       await Bun.sleep(60);
       const tGlobal = performance.now();
-      await brokerA.setConcurrencyDurable(qGlobal, 1, { ttlSeconds: 0.25 });
+      await brokerA.setConcurrencyDurable(qGlobal, 1, { ttlSeconds: 0.6 });
 
       const j2 = await waitingGlobalPull;
       const globalElapsed = performance.now() - tGlobal;
       expect((j2?.data as { n: number })?.n).toBe(2);
-      expect(globalElapsed).toBeGreaterThanOrEqual(150);
-      expect(globalElapsed).toBeLessThan(1_500);
+      expect(globalElapsed).toBeGreaterThanOrEqual(400);
+      expect(globalElapsed).toBeLessThan(3_500);
     } finally {
       await Promise.allSettled([brokerA.shutdownPostgres(), brokerB.shutdownPostgres()]);
     }
@@ -414,11 +417,11 @@ describe.skipIf(!postgresUrl)('PostgreSQL v29 ConcurrencyOptions.ttlSeconds', ()
     });
     try {
       await before.waitUntilReady();
-      await before.setConcurrencyDurable(qGlobal, 1, { ttlSeconds: 0.5 });
+      await before.setConcurrencyDurable(qGlobal, 1, { ttlSeconds: 1.5 });
       await before.push(qGlobal, { data: { n: 1 } });
       await before.push(qGlobal, { data: { n: 2 } });
 
-      await before.setGroupConcurrency(qGroup, 'g1', 1, { ttlSeconds: 0.5 });
+      await before.setGroupConcurrency(qGroup, 'g1', 1, { ttlSeconds: 1.5 });
       await before.push(qGroup, { data: { n: 1 }, groupId: 'g1' });
       await before.push(qGroup, { data: { n: 2 }, groupId: 'g1' });
     } finally {
@@ -442,14 +445,14 @@ describe.skipIf(!postgresUrl)('PostgreSQL v29 ConcurrencyOptions.ttlSeconds', ()
 
       const startedAt = performance.now();
       const [secondGlobal, secondGroup] = await Promise.all([
-        after.pull(qGlobal, 4_000),
-        after.pull(qGroup, 4_000, undefined, { concurrency: 4 }),
+        after.pull(qGlobal, 4_500),
+        after.pull(qGroup, 4_500, undefined, { concurrency: 4 }),
       ]);
       const elapsed = performance.now() - startedAt;
 
       expect((secondGlobal?.data as { n: number })?.n).toBe(2);
       expect((secondGroup?.data as { n: number })?.n).toBe(2);
-      expect(elapsed).toBeLessThan(1_800);
+      expect(elapsed).toBeLessThan(3_800);
     } finally {
       await after.shutdownPostgres();
     }

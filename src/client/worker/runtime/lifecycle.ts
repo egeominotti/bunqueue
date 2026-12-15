@@ -1,5 +1,6 @@
 import { jobId } from '../../../domain/types/job';
 import { getSharedManager } from '../../manager';
+import { sendOnPrimaryConnection } from '../../tcp/poolControl';
 import { releaseHeldPoolLease } from '../poolLease';
 import { safeEmitWorkerEvent } from '../safeEmit';
 import { WorkerManual } from './manual';
@@ -61,13 +62,17 @@ export abstract class WorkerLifecycle<
         getSharedManager().unregisterWorker(this.workerId);
       } else if (this.tcp) {
         try {
-          await this.tcp.send({ cmd: 'UnregisterWorker', workerId: this.workerId });
+          await sendOnPrimaryConnection(this.tcp, {
+            cmd: 'UnregisterWorker',
+            workerId: this.workerId,
+          });
         } catch {
           // Best-effort unregister — server will cleanup via stale timeout.
         }
       }
       this.registered = false;
     }
+    this.onPrimaryConnectionState(false);
 
     if (!this.embedded) await Bun.sleep(100);
     // An unanswered TCP long poll is cancelled by closing its connection. Finish
@@ -79,6 +84,10 @@ export abstract class WorkerLifecycle<
     if (this.stalledUnsubscribe) {
       this.stalledUnsubscribe();
       this.stalledUnsubscribe = null;
+    }
+    if (this.primaryLifecycleUnsubscribe) {
+      this.primaryLifecycleUnsubscribe();
+      this.primaryLifecycleUnsubscribe = null;
     }
 
     this.clearDeliveries();

@@ -8,6 +8,7 @@ import { TcpClient, type ConnectionOptions } from './tcpClient';
 import { LongPollRouter, type LongPollLease } from './tcp/longPollRouter';
 import { assertPoolOptions, resolveConnectionOptions, resolvePoolSize } from './tcp/options';
 import { getPoolKey, registerPoolEndpoint } from './tcp/poolKey';
+import { registerPrimaryControl } from './tcp/poolControl';
 import {
   defineRedactedSummary,
   protectConnectionOptions,
@@ -56,6 +57,11 @@ export class TcpConnectionPool {
       client.on('error', () => {});
       this.clients.push(client);
     }
+    registerPrimaryControl(
+      this,
+      () => this.clients[0] ?? null,
+      () => this.closed
+    );
   }
 
   /** Connect all clients in pool */

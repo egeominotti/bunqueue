@@ -691,7 +691,7 @@ describe('P1-3: Deno --allow-sys guards on hostname() and process.getuid()', () 
     expect(existsSync(resolve(ROOT, 'src/shared/hostname.ts'))).toBe(true);
 
     for (const rel of [
-      'src/client/worker/runtime/execution.ts',
+      'src/client/worker/runtime/registration.ts',
       'src/client/worker/runtime/control.ts',
       'src/client/sandboxed/runtime/registration.ts',
       'sdk/typescript/src/worker-retry.ts',
@@ -700,6 +700,9 @@ describe('P1-3: Deno --allow-sys guards on hostname() and process.getuid()', () 
       expect(content).not.toMatch(/import\s*\{[^}]*\bhostname\b[^}]*\}\s*from\s*['"]node:os['"]/);
       expect(content).toContain('safeHostname()');
     }
+    expect(
+      readFileSync(resolve(ROOT, 'src/client/worker/runtime/execution.ts'), 'utf8')
+    ).not.toMatch(/import\s*\{[^}]*\bhostname\b[^}]*\}\s*from\s*['"]node:os['"]/);
 
     const sdkWorkerTypes = readFileSync(
       resolve(ROOT, 'sdk/typescript/src/worker-types.ts'),

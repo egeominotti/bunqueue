@@ -5,6 +5,7 @@ import { safeInterval, type SafeTimer } from '../../../shared/timers';
 import { getSharedManager, type SharedManager } from '../../manager';
 import { TcpEventSubscription } from '../../queue-events/tcpSubscription';
 import { isClientClosedError } from '../../tcp/errors';
+import { sendOnPrimaryConnection, subscribePrimaryLifecycle } from '../../tcp/poolControl';
 import type { TcpConnectionPool } from '../../tcpPool';
 import type { ConnectionOptions } from '../../types';
 import { safeEmitWorkerEvent } from '../../worker/safeEmit';
@@ -33,7 +34,8 @@ export interface SandboxedRegistrationDeps {
 export class SandboxedRegistration {
   private epoch = 0;
   private registered = false;
-  private registeringEpoch = 0;
+  private registerGeneration = 0;
+  private registeringGeneration = -1;
   private wantsRegistration = false;
   private heartbeatTimer: SafeTimer | null = null;
   private heartbeatInFlight = false;
@@ -53,12 +55,22 @@ export class SandboxedRegistration {
       this.registerEmbedded();
     } else {
       this.reconnectUnsubscribe?.();
-      this.reconnectUnsubscribe =
-        tcp.onReconnect?.(() => {
+      this.registerGeneration++;
+      this.registeringGeneration = -1;
+      this.reconnectUnsubscribe = subscribePrimaryLifecycle(tcp, {
+        onConnected: () => {
           if (epoch !== this.epoch || !this.wantsRegistration || this.deps.isStopping()) return;
+          if (!this.registered && this.registeringGeneration === this.registerGeneration) return;
+          this.registerGeneration++;
           this.registered = false;
           this.registerTcp(epoch);
-        }) ?? null;
+        },
+        onDisconnected: () => {
+          if (epoch !== this.epoch) return;
+          this.registerGeneration++;
+          this.registered = false;
+        },
+      });
       this.registerTcp(epoch);
     }
     this.startHeartbeat(epoch);
@@ -95,7 +107,7 @@ export class SandboxedRegistration {
 
   private async sendUnregisterTcp(tcp: TcpConnectionPool): Promise<void> {
     try {
-      await tcp.send({ cmd: 'UnregisterWorker', workerId: this.deps.workerId });
+      await sendOnPrimaryConnection(tcp, { cmd: 'UnregisterWorker', workerId: this.deps.workerId });
     } catch {
       // Best-effort unregister; broker cleans up via stale worker timeout.
     }
@@ -121,19 +133,19 @@ export class SandboxedRegistration {
 
   private registerTcp(epoch: number): void {
     const tcp = this.deps.getTcp();
-    if (!tcp || this.registered || this.registeringEpoch === epoch) return;
-    this.registeringEpoch = epoch;
-    void tcp
-      .send({
-        cmd: 'RegisterWorker',
-        name: this.deps.getWorkerName(),
-        queues: [this.deps.queueKey],
-        concurrency: this.deps.getConcurrency(),
-        workerId: this.deps.workerId,
-        hostname: safeHostname(),
-        pid: process.pid,
-        startedAt: this.startedAt,
-      })
+    const gen = this.registerGeneration;
+    if (!tcp || this.registered || this.registeringGeneration === gen) return;
+    this.registeringGeneration = gen;
+    void sendOnPrimaryConnection(tcp, {
+      cmd: 'RegisterWorker',
+      name: this.deps.getWorkerName(),
+      queues: [this.deps.queueKey],
+      concurrency: this.deps.getConcurrency(),
+      workerId: this.deps.workerId,
+      hostname: safeHostname(),
+      pid: process.pid,
+      startedAt: this.startedAt,
+    })
       .then((res) => {
         if (res.ok !== true) {
           throw new Error(typeof res.error === 'string' ? res.error : 'RegisterWorker failed');
@@ -145,15 +157,21 @@ export class SandboxedRegistration {
           }
           return;
         }
-        this.registered = true;
+        if (gen === this.registerGeneration) this.registered = true;
       })
       .catch((cause: unknown) => {
-        if (epoch !== this.epoch || (this.deps.isStopping() && isClientClosedError(cause))) return;
+        if (
+          epoch !== this.epoch ||
+          gen !== this.registerGeneration ||
+          (this.deps.isStopping() && isClientClosedError(cause))
+        ) {
+          return;
+        }
         const err = cause instanceof Error ? cause : new Error(String(cause));
         this.deps.onError(Object.assign(err, { context: 'worker-register' as const }));
       })
       .finally(() => {
-        if (this.registeringEpoch === epoch) this.registeringEpoch = 0;
+        if (this.registeringGeneration === gen) this.registeringGeneration = -1;
       });
   }
 
@@ -171,17 +189,29 @@ export class SandboxedRegistration {
       }
       if (this.heartbeatInFlight) return;
       this.heartbeatInFlight = true;
-      void tcp
-        .send({ cmd: 'Heartbeat', id: this.deps.workerId, ...counts })
+      const gen = this.registerGeneration;
+      void sendOnPrimaryConnection(tcp, { cmd: 'Heartbeat', id: this.deps.workerId, ...counts })
         .then((res) => {
-          if (epoch !== this.epoch || !this.wantsRegistration) return;
+          if (
+            epoch !== this.epoch ||
+            gen !== this.registerGeneration ||
+            !this.wantsRegistration ||
+            this.deps.isStopping()
+          ) {
+            return;
+          }
           if (res.ok !== true) {
+            this.registerGeneration++;
             this.registered = false;
             this.registerTcp(epoch);
           }
         })
         .catch((cause: unknown) => {
-          if (epoch !== this.epoch || (this.deps.isStopping() && isClientClosedError(cause))) {
+          if (
+            epoch !== this.epoch ||
+            gen !== this.registerGeneration ||
+            (this.deps.isStopping() && isClientClosedError(cause))
+          ) {
             return;
           }
           const err = cause instanceof Error ? cause : new Error(String(cause));

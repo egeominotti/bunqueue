@@ -49,6 +49,7 @@ export const POSTGRES_SERIAL_FILES = [
   'test/repro-postgres-issue-199-journal-cursor-index.test.ts',
   'test/repro-postgres-k8s-query-plans.test.ts',
   'test/repro-postgres-profiling-hotpaths.test.ts',
+  'test/repro-postgres-relay-bulk-fanout.test.ts',
   'test/repro-postgres-round2-profiling-optimizations.test.ts',
   'test/repro-postgres-schema-init-lock-timeout.test.ts',
   'test/repro-postgres-skeptic-pg-workflow.test.ts',

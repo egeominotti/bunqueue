@@ -6,7 +6,7 @@
 
 Wire-level TCP client layer beneath the [Queue](./client-queue-sdk.md), [Worker](./client-worker-sdk.md), `FlowProducer`, and `QueueEvents` SDKs. Provides load-aware connection pooling (`TcpConnectionPool`), pipelined MessagePack request/response multiplexing (`TcpClient`), per-socket short-write buffering (`SocketWriteQueue`), overflow-safe exponential reconnect backoff (`ReconnectManager`), ping + command-timeout half-open recovery (`HealthTracker`), TLS/mTLS/SNI & Unix socket support, dedicated queue-event subscriptions (`TcpEventSubscription`), and transparent `add()` coalescing (`AddBatcher`).
 
-Delegated: wire framing & native MessagePack codec ([TCP Protocol](./tcp-protocol.md)), server command semantics ([TCP Server Handlers](./tcp-server-handlers.md)), embedded mode (`embedded: true` bypasses this layer completely), and worker re-registration (`Worker` listens to `onReconnect`).
+Delegated: wire framing & native MessagePack codec ([TCP Protocol](./tcp-protocol.md)), server command semantics ([TCP Server Handlers](./tcp-server-handlers.md)), embedded mode (`embedded: true` bypasses this layer completely), and worker re-registration (`Worker` and `SandboxedRegistration` pin control RPCs and lifecycle listeners to the primary socket `clients[0]` via `src/client/tcp/poolControl.ts`).
 
 ## Public Interface
 

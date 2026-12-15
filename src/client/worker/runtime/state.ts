@@ -5,6 +5,7 @@ import { resolvePrefixKey } from '../../jobPrefix';
 import type { Processor, WorkerOptions } from '../../types';
 import { getSharedManager } from '../../manager';
 import type { TcpConnectionPool } from '../../tcpPool';
+import { subscribePrimaryLifecycle } from '../../tcp/poolControl';
 import { AckBatcher } from '../ackBatcher';
 import { countImmediatelyStartableAckDeliveries } from '../ackFrontier';
 import { FORCE_EMBEDDED, WORKER_CONSTANTS } from '../constants';
@@ -86,6 +87,7 @@ export abstract class WorkerState<
   protected lastDrainedEmit = Number.NEGATIVE_INFINITY;
   protected stalledUnsubscribe: (() => void) | null = null;
   protected stalledSubscription: TcpEventSubscription | null = null;
+  protected primaryLifecycleUnsubscribe: (() => void) | null = null;
   get id(): string {
     return this.workerId;
   }
@@ -163,10 +165,9 @@ export abstract class WorkerState<
       this.tcpPool = createTcpPool(options, this.opts.concurrency);
       this.tcp = this.tcpPool;
       this.ackBatcher.setTcp(this.tcp);
-      this.tcpPool.onReconnect(() => {
-        if (this.closed || this._closing || !this.wantsRegistration) return;
-        this.registered = false;
-        this.registerWithServer();
+      this.primaryLifecycleUnsubscribe = subscribePrimaryLifecycle(this.tcpPool, {
+        onConnected: () => this.onPrimaryConnectionState(true),
+        onDisconnected: () => this.onPrimaryConnectionState(false),
       });
     }
 
@@ -292,6 +293,7 @@ export abstract class WorkerState<
   protected onPoolPeerIdle(): void {}
   abstract run(): void;
   protected abstract registerWithServer(): void;
+  protected abstract onPrimaryConnectionState(connected: boolean): void;
   protected abstract getHeartbeatDeps(): HeartbeatDeps;
   protected abstract startWorkerHeartbeat(): void;
   protected abstract poll(): void;

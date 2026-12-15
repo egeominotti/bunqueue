@@ -144,16 +144,25 @@ describe.skipIf(!postgresUrl)('PostgreSQL HA SandboxedWorker Phase 2', () => {
 
       // 1. Bidirectional IPC RPC
       const jRpc = await queue.add('rpc', { mode: 'rpc' });
-      await waitUntil(async () => (await queue.getJobState(jRpc.id)) === 'completed', 'pg rpc');
+      await waitUntil(
+        async () => results.has(jRpc.id) && (await queue.getJobState(jRpc.id)) === 'completed',
+        'pg rpc'
+      );
       expect(results.get(jRpc.id)).toEqual({ seq: 1, extended: 12_000, queueName: 'pg-sw-p2' });
       expect(progressSeen).toEqual([80]);
       expect(((await queue.getJob(jRpc.id))?.data as { updated?: boolean })?.updated).toBe(true);
 
       // 2. Control-flow errors (DelayedError + WaitingError) do not call FAIL
       const jDelay = await queue.add('d', { mode: 'delayed' }, { attempts: 1 });
-      await waitUntil(async () => (await queue.getJobState(jDelay.id)) === 'completed', 'pg delay');
+      await waitUntil(
+        async () => results.has(jDelay.id) && (await queue.getJobState(jDelay.id)) === 'completed',
+        'pg delay'
+      );
       const jWait = await queue.add('w', { mode: 'waiting' }, { attempts: 1 });
-      await waitUntil(async () => (await queue.getJobState(jWait.id)) === 'completed', 'pg wait');
+      await waitUntil(
+        async () => results.has(jWait.id) && (await queue.getJobState(jWait.id)) === 'completed',
+        'pg wait'
+      );
       expect(failedIds).toEqual([]);
 
       // 3. Cooperative cancelJob -> AbortSignal
@@ -165,7 +174,8 @@ describe.skipIf(!postgresUrl)('PostgreSQL HA SandboxedWorker Phase 2', () => {
       await waitUntil(() => activeCancelId === jCancel.id, 'pg cancel active');
       expect(worker.cancelJob(jCancel.id, 'pg-cancel')).toBe(true);
       await waitUntil(
-        async () => (await queue.getJobState(jCancel.id)) === 'failed',
+        async () =>
+          failedIds.includes(jCancel.id) && (await queue.getJobState(jCancel.id)) === 'failed',
         'pg cancel fail'
       );
 

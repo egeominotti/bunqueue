@@ -1,14 +1,11 @@
-import { safeHostname } from '../../../shared/hostname';
 import { processingTimeoutDelay } from '../../../domain/job/timeoutRule';
 import { hasActiveKeepJobs } from '../../../domain/types/jobs/retention';
 import { resolveJobWeight } from '../../../domain/types/jobWeight';
 import { safeInterval, safeTimeout } from '../../../shared/timers';
-import { assertTcpOk } from '../../flowJobTypes';
 import { getSharedManager } from '../../manager';
 import { BatchExecution } from '../batchExecution';
 import type { AbortHandleLike } from '../lazyAbort';
 import { processJob } from '../processor';
-import { safeEmitWorkerError } from '../safeEmit';
 import type { Processor } from '../../types';
 import { settleHeartbeatOutcome, snapshotRenewableDeliveries } from '../heartbeatFence';
 import type { HeartbeatDeps } from '../workerHeartbeat';
@@ -16,6 +13,13 @@ import type { PullConfig } from '../workerPull';
 import { armDeliveryTimers } from '../workerTtl';
 import { WorkerPolling } from './polling';
 import { planBatchStart, resolvePullGroupOptions, resolvePullPollTimeout } from './batchAssembly';
+import {
+  getWorkerRegistrationState,
+  registerWorkerOnPrimary,
+  sendWorkerHeartbeatOnPrimary,
+  type WorkerRegistrationHost,
+  type WorkerRegistrationState,
+} from './registration';
 import type { WorkerDelivery } from './state';
 
 export class WorkerExecution<
@@ -24,8 +28,9 @@ export class WorkerExecution<
   N extends string = string,
 > extends WorkerPolling<T, R, N> {
   private batchFillPending = false;
-  private registering = false;
-  private workerHeartbeatInFlight = false;
+  private get regState(): WorkerRegistrationState {
+    return getWorkerRegistrationState(this);
+  }
 
   protected startJob(delivery: WorkerDelivery): boolean {
     if (!this.processor) return false;
@@ -184,32 +189,48 @@ export class WorkerExecution<
     });
   }
 
+  private registrationHost(): WorkerRegistrationHost | null {
+    if (!this.tcp) return null;
+    return {
+      emitter: this,
+      tcp: this.tcp,
+      workerId: this.workerId,
+      workerName: this.workerName,
+      queueKey: this.queueKey,
+      concurrency: this.opts.concurrency,
+      startedAt: this.startedAt,
+      isClosedOrClosing: () => this.closed || this._closing,
+      isOwnCloseRejection: (error) => this.isOwnCloseRejection(error),
+      isRegistered: () => this.registered,
+      setRegistered: (value) => {
+        this.registered = value;
+      },
+      getStats: () => ({
+        activeJobs: this.activeJobs,
+        processed: this.processedCount,
+        failed: this.failedCount,
+      }),
+    };
+  }
+
+  protected onPrimaryConnectionState(connected: boolean): void {
+    if (!connected) {
+      this.regState.generation++;
+      this.registered = false;
+      return;
+    }
+    if (this.closed || this._closing || !this.wantsRegistration) return;
+    if (!this.registered && this.regState.registeringGeneration === this.regState.generation) {
+      return;
+    }
+    this.regState.generation++;
+    this.registered = false;
+    this.registerWithServer();
+  }
+
   protected registerWithServer(): void {
-    if (!this.tcp || this.registered || this.registering) return;
-    this.registering = true;
-    void this.tcp
-      .send({
-        cmd: 'RegisterWorker',
-        name: this.workerName,
-        queues: [this.queueKey],
-        concurrency: this.opts.concurrency,
-        workerId: this.workerId,
-        hostname: safeHostname(),
-        pid: process.pid,
-        startedAt: this.startedAt,
-      })
-      .then((response) => {
-        assertTcpOk(response, 'RegisterWorker');
-        if (!this.closed && !this._closing) this.registered = true;
-      })
-      .catch((errorValue: unknown) => {
-        if (this.isOwnCloseRejection(errorValue)) return;
-        const error = errorValue instanceof Error ? errorValue : new Error(String(errorValue));
-        safeEmitWorkerError(this, Object.assign(error, { context: 'worker-register' }));
-      })
-      .finally(() => {
-        this.registering = false;
-      });
+    const host = this.registrationHost();
+    if (host) registerWorkerOnPrimary(this.regState, host);
   }
 
   protected startWorkerHeartbeat(): void {
@@ -224,25 +245,8 @@ export class WorkerExecution<
         });
         return;
       }
-      if (!this.tcp || this.workerHeartbeatInFlight) return;
-      this.workerHeartbeatInFlight = true;
-      void this.tcp
-        .send({
-          cmd: 'Heartbeat',
-          id: this.workerId,
-          activeJobs: this.activeJobs,
-          processed: this.processedCount,
-          failed: this.failedCount,
-        })
-        .then((response) => assertTcpOk(response, 'Heartbeat'))
-        .catch((errorValue: unknown) => {
-          if (this.isOwnCloseRejection(errorValue)) return;
-          const error = errorValue instanceof Error ? errorValue : new Error(String(errorValue));
-          safeEmitWorkerError(this, Object.assign(error, { context: 'worker-heartbeat' }));
-        })
-        .finally(() => {
-          this.workerHeartbeatInFlight = false;
-        });
+      const host = this.registrationHost();
+      if (host) sendWorkerHeartbeatOnPrimary(this.regState, host);
     }, this.opts.heartbeatInterval);
   }
 

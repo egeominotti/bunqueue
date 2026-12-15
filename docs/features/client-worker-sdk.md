@@ -24,8 +24,10 @@ Owns:
   `.signal` access or duplicate-ID overlap, with first-call-wins abort semantics).
 - ACK batching (`ackBatcher.ts`) with dynamic reachable-outcome frontier (`ackFrontier.ts`),
   retry/per-item fallback, and `ACKB` fast path.
-- Single-flight job-lease and worker-registration heartbeats (`workerHeartbeat.ts`),
-  `RegisterWorker`/`UnregisterWorker` (with reconnect re-registration), and dedicated
+- Single-flight job-lease and worker-registration heartbeats (`workerHeartbeat.ts`,
+  `worker/runtime/registration.ts`), `RegisterWorker`/`UnregisterWorker` (pinned to the
+  `TcpConnectionPool` primary control socket via `tcp/poolControl.ts` with
+  generation-fenced primary connect/disconnect re-registration), and dedicated
   queue-scoped `stalled` subscriptions.
 - Client-side weighted rate limiting (`workerRateLimiter.ts`) and per-group concurrency
   (`groupConcurrency.ts`), graceful/forced shutdown, and sandboxed thread pools.
@@ -201,10 +203,14 @@ when `useLocks: false`, `batchSize` under native `batch`) are skipped. All timer
 
 - **`run()`:** sets running, defers `ready` via `queueMicrotask`, subscribes to queue-scoped
   `stalled` events (TCP: dedicated socket with `eventTypes: ['stalled']`), calls
-  `RegisterWorker` (retrying on initial failure and reconnect, resolving hostname via
-  cached `safeHostname()` in `src/shared/hostname.ts` so Deno runs safely without
-  `--allow-sys` by falling back to `'unknown'`), and starts lease +
-  registration heartbeats. The TCP job-lease loop (`workerHeartbeat.ts`) uses a
+  `RegisterWorker` (pinned to the `TcpConnectionPool` primary control socket `clients[0]`
+  via `src/client/tcp/poolControl.ts` and `src/client/worker/runtime/registration.ts` so
+  PostgreSQL `bunqueue_workers.client_id` ownership stays invariant across `poolSize > 1`,
+  re-registering only on primary socket transitions with generation fencing, resolving
+  hostname via cached `safeHostname()` in `src/shared/hostname.ts` so Deno runs safely
+  without `--allow-sys` by falling back to `'unknown'`), and starts lease +
+  registration heartbeats (also pinned to `clients[0]`, suppressing late closing replies
+  after `UnregisterWorker`). The TCP job-lease loop (`workerHeartbeat.ts`) uses a
   single-flight chained `safeTimeout` timed with monotonic `performance.now()`
   (`Math.max(0, intervalMs - elapsed)` on success, full `intervalMs` on error/`ok: false`)
   so slow RTTs trigger immediate catch-up instead of skipping ticks.
@@ -377,8 +383,9 @@ when `useLocks: false`, `batchSize` under native `batch`) are skipped. All timer
   `asJSON`, `asJSONSandbox`, `toFlowEntry`), cooperative `{ signal: AbortSignal }` as the 2nd processor
   argument, and `ObservableLike` return resolution with incremental checkpointing and
   abort auto-unsubscribe. `SandboxedRegistration` sends `RegisterWorker`/`UnregisterWorker`/
-  periodic `Heartbeat` and subscribes to queue-scoped `stalled` events (unless
-  `skipStalledCheck: true`). `SandboxedControl` adds `pause`/`resume`/`isPaused`/
+  periodic `Heartbeat` pinned to the `TcpConnectionPool` primary control socket (`clients[0]`)
+  via `tcp/poolControl.ts` with epoch + generation fencing, and subscribes to queue-scoped
+  `stalled` events (unless `skipStalledCheck: true`). `SandboxedControl` adds `pause`/`resume`/`isPaused`/
   `isClosed`/`closing`/`getHealth`/`cancelJob`/`cancelAllJobs`/`isJobCancelled`, dynamic
   `concurrency` and `groupConcurrency`, `concurrencyPool`, `ttl`, `telemetry`,
   `limiter`/`rateLimit`/`isRateLimited`/`group`/`rateLimitGroup`, and

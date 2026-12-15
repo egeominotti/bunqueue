@@ -5,7 +5,10 @@ import type * as Relay from '../../../domain/types/relay';
 import * as m from '../../../domain/relay/topicMatcher';
 import type { PostgresContext } from './context';
 import { buildRelayNotifyPayload } from './relayMaintenance';
-import { POSTGRES_RELAY_CHANNEL } from './relaySchema';
+import {
+  executePostgresRelayBulkPublish,
+  type PostgresRelayDeliveryTarget,
+} from './relayPublishSql';
 import { runPostgresTransactionWithRetry } from './transactionRetry';
 
 export {
@@ -250,38 +253,32 @@ export async function publishPostgresRelay(
       FOR UPDATE
     `;
     const deliveredNodes: string[] = [];
+    const targets: PostgresRelayDeliveryTarget[] = [];
     let endpoints = 0;
     for (const node of locked) {
       const eps = [...(matchedByNode.get(node.node_id) ?? [])].sort(m.compareAscii);
       if (eps.length === 0) continue;
-      const seq = Number(node.next_seq);
-      const maxLen = Math.max(1, Number(node.inbox_max_length));
-      await tx`
-        INSERT INTO bunqueue_relay_inbox (namespace, relay_namespace, node_id, seq, mid, topic, data, ts, endpoint_ids)
-        VALUES (${ns}, ${relayNs}, ${node.node_id}, ${seq}, ${mid}, ${topic}, ${data}, ${nowMs}, ${tx.array(eps, 'TEXT')})
-      `;
-      await tx`
-        WITH overflow AS (
-          SELECT seq FROM bunqueue_relay_inbox
-          WHERE namespace = ${ns} AND relay_namespace = ${relayNs} AND node_id = ${node.node_id}
-          ORDER BY seq DESC OFFSET ${maxLen}
-        ),
-        deleted AS (
-          DELETE FROM bunqueue_relay_inbox
-          WHERE namespace = ${ns} AND relay_namespace = ${relayNs}
-            AND node_id = ${node.node_id} AND seq IN (SELECT seq FROM overflow)
-          RETURNING seq
-        )
-        UPDATE bunqueue_relay_nodes
-        SET next_seq = ${seq + 1}, dropped = dropped + (SELECT COUNT(*) FROM deleted)
-        WHERE namespace = ${ns} AND relay_namespace = ${relayNs} AND node_id = ${node.node_id}
-      `;
+      targets.push({
+        nodeId: node.node_id,
+        seq: Number(node.next_seq),
+        maxLen: Math.max(1, Number(node.inbox_max_length)),
+        endpointIds: eps,
+      });
       deliveredNodes.push(node.node_id);
       endpoints += eps.length;
     }
-    if (deliveredNodes.length > 0) {
-      const payload = buildRelayNotifyPayload(ns, relayNs, deliveredNodes, mid);
-      await tx`SELECT pg_notify(${POSTGRES_RELAY_CHANNEL}, ${payload})`;
+    if (targets.length > 0) {
+      const notifyPayload = buildRelayNotifyPayload(ns, relayNs, deliveredNodes, mid);
+      await executePostgresRelayBulkPublish(tx, {
+        ns,
+        relayNs,
+        mid,
+        topic,
+        data,
+        nowMs,
+        targets,
+        notifyPayload,
+      });
     }
     return { mid, nodes: deliveredNodes.length, endpoints };
   });

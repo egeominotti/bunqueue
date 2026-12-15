@@ -78,7 +78,7 @@ memory/PostgreSQL. Listeners bind only after schema and event-stream startup suc
   `metricWrites.ts`/`metricSchema.ts`, `mutationCore.ts`, `mutations.ts`,
   `delayMutations.ts`, `retryTerminalBatch.ts`,
   `jobStreams.ts`/`jobStreamHub.ts`,
-  `relaySchema.ts`/`relaySchemaFingerprint.ts`/`relay.ts`/`relayAdmin.ts`/`relayHub.ts`,
+  `relaySchema.ts`/`relaySchemaFingerprint.ts`/`relay.ts`/`relayPublishSql.ts`/`relayAdmin.ts`/`relayMaintenance.ts`/`relayHub.ts`,
   `crons.ts`/`cronBatch.ts`, `logs.ts`/`jobLogSchema.ts`, `rateLimit.ts`,
   `readModels.ts`/`snapshotBudget.ts`.
 - **`PostgresQueueManager` (`application/postgres-queue-manager/`):** adapts the async
@@ -363,11 +363,13 @@ full-namespace scans under stale statistics.
   batched `completions-pruned` outbox event with the pruned IDs (receiving brokers call
   targeted `evictPrunedCompletions` without full-queue reloads), and defers cleanly on
   `POSTGRES_MAINTENANCE_CONTENDED` without degrading `/ready`.
-- **HA Relay pub/sub (`relay.ts`, `relayAdmin.ts`, `relayHub.ts`, `relaySchema.ts`):**
+- **HA Relay pub/sub (`relay.ts`, `relayPublishSql.ts`, `relayAdmin.ts`, `relayMaintenance.ts`, `relayHub.ts`, `relaySchema.ts`):**
   transactional `publishPostgresRelay` locks matched nodes in `ORDER BY node_id COLLATE "C" ASC FOR UPDATE`
-  order, appends bounded inbox rows, trims overflow oldest-first while incrementing `dropped`,
-  and emits `pg_notify('bunqueue_relay_events', payload)` (`POSTGRES_RELAY_CHANNEL`; switches to
-  `{ broadcast: true }` above `200` nodes). `PostgresRelayHub` arms `LISTEN` strictly before
+  order, then executes an O(1) set-based CTE (`executePostgresRelayBulkPublish`) that bulk-inserts
+  inbox rows, skips overflow scans while `seq <= max_len`, runs a materialized backward `LATERAL`
+  `OFFSET (max_len - 1)` trim with `ctid` `Tid Scan` deletion when `seq > max_len`, updates `next_seq`
+  and `dropped`, and emits `pg_notify('bunqueue_relay_events', payload)` (`POSTGRES_RELAY_CHANNEL`; switches to
+  `{ broadcast: true }` above `200` nodes or `7,500` UTF-8 bytes) in a single round-trip. `PostgresRelayHub` arms `LISTEN` strictly before
   draining initial inbox entries (`500`-row batches) and runs a `250 ms` fallback poll to
   recover from missed notifications across brokers ([Native Relay](./relay.md)).
 - **Queue event `lastEventId` replay (`eventJournal.ts`):** `loadPostgresQueueEventsSince()`
