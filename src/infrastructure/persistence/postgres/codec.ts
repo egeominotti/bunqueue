@@ -47,6 +47,7 @@ export interface PostgresJobStateMeta {
   readonly timeline?: Job['timeline'];
   readonly priority?: number;
   readonly lifo?: boolean;
+  readonly attemptsStarted?: number;
   readonly clearedDedupNext?: boolean;
 }
 
@@ -61,6 +62,7 @@ export function encodePostgresJobStateMeta(
     timeline: job.timeline,
     priority: job.priority,
     lifo: job.lifo,
+    ...(job.attemptsStarted !== undefined && { attemptsStarted: job.attemptsStarted }),
     ...(options?.clearedDedupNext && { clearedDedupNext: true }),
   };
   return encodePostgresValue(meta);
@@ -95,6 +97,7 @@ function applyStateMetaOverlay(job: Job, row: PostgresJobRow): Job {
     normalized.progressMessage = meta.progressMessage ?? null;
   }
   if (meta.timeline !== undefined) normalized.timeline = meta.timeline;
+  if (meta.attemptsStarted !== undefined) normalized.attemptsStarted = meta.attemptsStarted;
   if (meta.clearedDedupNext) delete normalized.deduplicationNextJob;
   return normalized;
 }
@@ -168,8 +171,10 @@ export function decodePostgresEvent(row: {
   job_id: string;
   occurred_at: number | string | bigint;
   payload: Uint8Array | null;
-}): PostgresStoreEvent {
+}): PostgresStoreEvent & { readonly eventId: string } {
   const payload = decodePostgresValue<EventPayload>(row.payload, {}, `postgresEvent:${row.id}`);
+  const id = numeric(row.id) ?? 0;
+  const occurredAt = numeric(row.occurred_at) ?? 0;
   const decodedJob = payload.job ? { ...payload.job, id: jobId(String(payload.job.id)) } : null;
   const dlqEntry = payload.dlqEntry
     ? {
@@ -181,11 +186,12 @@ export function decodePostgresEvent(row: {
       }
     : payload.dlqEntry;
   return {
-    id: numeric(row.id) ?? 0,
+    id,
+    eventId: `${occurredAt}-${id}`,
     queue: payload.invalidationQueue ?? row.queue,
     type: row.event_type,
     jobId: jobId(row.job_id),
-    occurredAt: numeric(row.occurred_at) ?? 0,
+    occurredAt,
     job: decodedJob,
     state: payload.state ?? null,
     ...(Object.hasOwn(payload, 'result') && { result: payload.result }),

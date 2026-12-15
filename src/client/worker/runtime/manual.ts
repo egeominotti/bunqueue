@@ -2,6 +2,7 @@ import { processingTimeoutDelay } from '../../../domain/job/timeoutRule';
 import { materializeJob, type Job as InternalJob } from '../../../domain/types/job';
 import { assertDuration } from '../../../shared/durations';
 import { resolvePublicJobPayload } from '../../jobHelpers';
+import { isClientClosedError } from '../../tcp/errors';
 import { coerceNumericString } from '../../tcp/numeric';
 import { assertTcpOk } from '../../flowJobTypes';
 import { getSharedManager } from '../../manager';
@@ -14,6 +15,8 @@ import type { ManualJob } from '../types';
 import { WorkerControl } from './control';
 import type { WorkerDelivery } from './state';
 
+const DEFAULT_MANUAL_BLOCK_TIMEOUT = 5_000;
+
 export abstract class WorkerManual<
   T = unknown,
   R = unknown,
@@ -21,6 +24,16 @@ export abstract class WorkerManual<
 > extends WorkerControl<T, R, N> {
   /** Rate limit of the console line for pull failures nobody listens to. */
   private readonly pullFailureLog = new PullFailureLog();
+  private manualPullAbort: AbortController | null = null;
+
+  protected abortManualPulls(): void {
+    this.manualPullAbort?.abort('Worker closed');
+    this.manualPullAbort = null;
+  }
+
+  protected isOwnCloseRejection(error: unknown): boolean {
+    return (this._closing || this.closed) && isClientClosedError(error);
+  }
 
   /**
    * Report a failed pull, decorated with `queue` and `context: 'pull'` (`PullFailureLog`):
@@ -70,16 +83,23 @@ export abstract class WorkerManual<
   }
 
   private async pullManualJob(token?: string, block = false): Promise<ManualJob<T, N> | undefined> {
-    const pullTimeout = block ? this.opts.pollTimeout : 0;
+    const pullTimeout = block
+      ? this.opts.pollTimeout > 0
+        ? this.opts.pollTimeout
+        : DEFAULT_MANUAL_BLOCK_TIMEOUT
+      : 0;
     if (this.embedded) {
+      if (this._closing || this.closed) return undefined;
       const manager = getSharedManager();
+      const signal =
+        pullTimeout > 0 ? (this.manualPullAbort ??= new AbortController()).signal : undefined;
       if (this.opts.useLocks) {
         const { job, token: lockToken } = await manager.pullWithLock(
           this.queueKey,
           this.workerId,
           pullTimeout,
           this.opts.lockDuration,
-          undefined,
+          signal,
           this.opts.group,
           this.opts.pullFilter,
           this.workerName
@@ -89,7 +109,7 @@ export abstract class WorkerManual<
       const job = await manager.pull(
         this.queueKey,
         pullTimeout,
-        undefined,
+        signal,
         this.opts.group,
         this.opts.pullFilter,
         this.workerName
@@ -115,7 +135,13 @@ export abstract class WorkerManual<
     }
 
     const sendOpts = pullTimeout > 0 ? { minTimeout: pullTimeout + 10_000 } : undefined;
-    const response = await this.tcp.send(command, sendOpts);
+    let response: Record<string, unknown>;
+    try {
+      response = await this.tcp.send(command, sendOpts);
+    } catch (error) {
+      if (this.isOwnCloseRejection(error)) return undefined;
+      throw error;
+    }
     if (response.ok !== true) {
       // A refusal is "no job" to the caller, as on 2.9.10, so a loop written for it never
       // breaks. A permanent one (a validation or auth error) is reported: to an `error`
@@ -185,6 +211,8 @@ export abstract class WorkerManual<
       try {
         await processJob(processingJob, {
           name: this.queueKey,
+          prefix: this.opts.prefix,
+          maxStartedAttempts: this.opts.maxStartedAttempts,
           processor: this.processor,
           embedded: this.embedded,
           tcp: this.tcp,

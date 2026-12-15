@@ -4,7 +4,11 @@
 
 import type { TcpConnectionPool } from '../tcpPool';
 import type { Job, JobDependencies, JobDependenciesCount, GetDependenciesOpts } from '../types';
-import { getFlowDependencies } from '../flowJobDependencies';
+import {
+  countFlowDependencies,
+  getFlowDependencies,
+  paginateFlowDependencies,
+} from '../flowJobDependencies';
 
 interface CompatibilityContext<T = unknown> {
   name: string;
@@ -75,25 +79,47 @@ export async function getWaitingChildrenCount<T>(ctx: CompatibilityContext<T>): 
 export function getDependencies(
   ctx: CompatibilityContext,
   parentId: string,
-  type?: 'processed' | 'unprocessed',
+  type?: 'processed' | 'unprocessed' | 'failed' | 'ignored',
   start = 0,
   end = -1
 ): Promise<{
   processed?: Record<string, unknown>;
   unprocessed?: string[];
+  failed?: Record<string, string>;
+  ignored?: Record<string, string>;
   nextProcessedCursor?: number;
   nextUnprocessedCursor?: number;
+  nextFailedCursor?: number;
+  nextIgnoredCursor?: number;
 }> {
   return getFlowDependencies(parentId, ctx.name, ctx.embedded, ctx.tcp).then((dependencies) => {
     const unprocessed = [...dependencies.unprocessed].sort();
     const processedEntries = Object.entries(dependencies.processed).sort(([a], [b]) =>
       a.localeCompare(b)
     );
+    const failedEntries = Object.entries(dependencies.failed ?? {}).sort(([a], [b]) =>
+      a.localeCompare(b)
+    );
+    const ignoredEntries = Object.entries(dependencies.ignored ?? {}).sort(([a], [b]) =>
+      a.localeCompare(b)
+    );
     const stop = end < 0 ? undefined : end + 1;
+    if (type === 'failed') {
+      return { failed: Object.fromEntries(failedEntries.slice(start, stop)) };
+    }
+    if (type === 'ignored') {
+      return { ignored: Object.fromEntries(ignoredEntries.slice(start, stop)) };
+    }
     return {
       processed:
         type === 'unprocessed' ? {} : Object.fromEntries(processedEntries.slice(start, stop)),
       unprocessed: type === 'processed' ? [] : unprocessed.slice(start, stop),
+      ...(failedEntries.length > 0 && type === undefined
+        ? { failed: Object.fromEntries(failedEntries.slice(start, stop)) }
+        : {}),
+      ...(ignoredEntries.length > 0 && type === undefined
+        ? { ignored: Object.fromEntries(ignoredEntries.slice(start, stop)) }
+        : {}),
     };
   });
 }
@@ -102,36 +128,18 @@ export function getDependencies(
 export async function getJobDependencies(
   ctx: CompatibilityContext,
   id: string,
-  _opts?: GetDependenciesOpts
+  opts?: GetDependenciesOpts
 ): Promise<JobDependencies> {
   const dependencies = await getFlowDependencies(id, ctx.name, ctx.embedded, ctx.tcp);
-  const processedEntries = Object.entries(dependencies.processed).sort(([a], [b]) =>
-    a.localeCompare(b)
-  );
-  const unprocessed = [...dependencies.unprocessed].sort();
-  const processedCursor = _opts?.processed?.cursor ?? 0;
-  const processedCount = _opts?.processed?.count ?? processedEntries.length;
-  const unprocessedCursor = _opts?.unprocessed?.cursor ?? 0;
-  const unprocessedCount = _opts?.unprocessed?.count ?? unprocessed.length;
-  const processedEnd = Math.min(processedEntries.length, processedCursor + processedCount);
-  const unprocessedEnd = Math.min(unprocessed.length, unprocessedCursor + unprocessedCount);
-  return {
-    processed: Object.fromEntries(processedEntries.slice(processedCursor, processedEnd)),
-    unprocessed: unprocessed.slice(unprocessedCursor, unprocessedEnd),
-    nextProcessedCursor: processedEnd < processedEntries.length ? processedEnd : 0,
-    nextUnprocessedCursor: unprocessedEnd < unprocessed.length ? unprocessedEnd : 0,
-  };
+  return paginateFlowDependencies(dependencies, opts, true);
 }
 
 /** Get job dependencies count */
 export async function getJobDependenciesCount(
   ctx: CompatibilityContext,
   id: string,
-  _opts?: GetDependenciesOpts
+  opts?: GetDependenciesOpts
 ): Promise<JobDependenciesCount> {
   const deps = await getFlowDependencies(id, ctx.name, ctx.embedded, ctx.tcp);
-  return {
-    processed: Object.keys(deps.processed).length,
-    unprocessed: deps.unprocessed.length,
-  };
+  return countFlowDependencies(deps, opts);
 }

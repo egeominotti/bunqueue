@@ -19,6 +19,9 @@ import { runQueueLimitsWorkerContract } from '../../test/core-e2e/contracts/queu
 import { runQueueQueryContract } from '../../test/core-e2e/contracts/queue-query-contract';
 import { runSandboxedWorkerContract } from '../../test/core-e2e/contracts/sandboxed-worker-contract';
 import { runTcpConnectionPoolContract } from '../../test/core-e2e/contracts/tcp-connection-pool-contract';
+import { runV6QueueSchedulerContract } from '../../test/core-e2e/contracts/v6-queue-scheduler-contract';
+import { runV6RelayContract } from '../../test/core-e2e/contracts/v6-relay-contract';
+import { runV6UtilitiesContract } from '../../test/core-e2e/contracts/v6-utilities-contract';
 import { runWorkerContract } from '../../test/core-e2e/contracts/worker-contract';
 import type { CoreE2eMode } from '../../test/core-e2e/support/harness';
 import {
@@ -32,6 +35,7 @@ import { runBrokerAdminContract } from './contracts/broker-admin-contract';
 import { runConnectionPoolContract } from './contracts/connection-pool-contract';
 import { runExportsAndErrorsContract } from './contracts/exports-and-errors-contract';
 import { runResilienceChaosContract } from './contracts/resilience-chaos-contract';
+import { runV6ExportsContract } from './contracts/v6-exports-contract';
 import type { SdkClientModule } from './contracts/types';
 import {
   createExternalBrokerProvider,
@@ -60,6 +64,9 @@ const CANONICAL_CONTRACTS: ReadonlyArray<
   ['queue-events', runQueueEventsContract],
   ['queue-group', runQueueGroupContract],
   ['bunqueue', runBunqueueContract],
+  ['v6-queue-scheduler', runV6QueueSchedulerContract],
+  ['v6-relay', runV6RelayContract],
+  ['v6-utilities', runV6UtilitiesContract],
 ];
 
 function verifyNonBunEmbeddedGuard(sdkModule: SdkClientModule): void {
@@ -132,6 +139,13 @@ async function main(): Promise<void> {
         aggregate,
         errors
       );
+      await runContract(
+        args.cell,
+        'v6-exports',
+        () => runV6ExportsContract(sdkModule, null, 'embedded'),
+        aggregate,
+        errors
+      );
     } else {
       if (!args.host || !args.port || !Number.isInteger(args.port) || args.port <= 0) {
         throw new Error(`TCP cell ${args.cell} requires --host and valid --port`);
@@ -180,6 +194,13 @@ async function main(): Promise<void> {
         args.cell,
         'exports-and-errors',
         () => runExportsAndErrorsContract(sdkModule, conn, 'tcp'),
+        aggregate,
+        errors
+      );
+      await runContract(
+        args.cell,
+        'v6-exports',
+        () => runV6ExportsContract(sdkModule, conn, 'tcp'),
         aggregate,
         errors
       );

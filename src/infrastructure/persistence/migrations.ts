@@ -1,6 +1,6 @@
 import { DEPENDENCY_COMPLETION_SCHEMA } from './dependencyCompletionSchema';
 import { COMPLETED_JOB_MAINTENANCE_MIGRATION } from './completedJobCountSchema';
-import { SCHEMA } from './schema';
+import { RELAY_SCHEMA, SCHEMA } from './schema';
 
 export type MigrationSql = string | readonly string[];
 
@@ -160,4 +160,6 @@ DROP INDEX IF EXISTS idx_queue_metric_buckets_window;
     'ALTER TABLE group_state ADD COLUMN concurrency_expires_at INTEGER;',
     'ALTER TABLE jobs ADD COLUMN checkpoint_result BLOB;',
   ],
+  // Add namespace-partitioned Relay tables for BullMQ v6.7.14 native Relay persistence.
+  41: RELAY_SCHEMA,
 };

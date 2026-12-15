@@ -1,18 +1,27 @@
 import { join } from 'node:path';
 import {
+  AsyncFifoQueue,
   Bunqueue,
   ConcurrencyPool,
   FlowProducer,
   Forwarder,
   GroupStatus,
+  Job,
+  JobScheduler,
+  LockManager,
   Queue,
   QueueEvents,
   QueueEventsProducer,
   QueueGroup,
+  Relay,
+  RelayError,
+  RelayErrorCode,
   SandboxedWorker,
+  SpanKind,
   TcpConnectionPool,
   Worker,
   closeAllSharedPools,
+  isJobScheduler,
   shutdownManager,
 } from '../../../src/client';
 import { QueueManager } from '../../../src/application/queueManager';
@@ -29,19 +38,28 @@ import {
 import { sleep } from './tracker';
 
 const IN_PROCESS_CLIENT: ClientModule = {
+  AsyncFifoQueue,
   Queue,
   Worker,
   ConcurrencyPool,
   GroupStatus,
+  Job,
+  JobScheduler,
+  LockManager,
   FlowProducer,
   Bunqueue,
   QueueEvents,
   QueueEventsProducer,
   QueueGroup,
+  Relay,
+  RelayError,
+  RelayErrorCode,
   SandboxedWorker,
+  SpanKind,
   Forwarder,
   TcpConnectionPool,
   closeAllSharedPools,
+  isJobScheduler,
   shutdownManager,
 };
 

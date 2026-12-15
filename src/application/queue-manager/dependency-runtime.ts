@@ -1,9 +1,9 @@
 import type { JobId } from '../../domain/types/job';
 import { processPendingDependencies } from '../dependencyProcessor';
 import { handleTaskError, handleTaskSuccess } from '../taskErrorTracking';
-import { QueueManagerServices } from './services';
+import { QueueManagerRelay } from './relay';
 
-export class QueueManagerDependencyRuntime extends QueueManagerServices {
+export class QueueManagerDependencyRuntime extends QueueManagerRelay {
   protected onJobsCompleted(completedIds: JobId[]): void {
     this.clearFlowFailuresBatch(completedIds);
     for (const id of completedIds) this.pendingDepChecks.add(id);

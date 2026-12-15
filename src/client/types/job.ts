@@ -30,6 +30,7 @@ export interface JobJson<T = unknown, R = unknown, N extends string = string> {
   queueQualifiedName: string;
   parentKey?: string;
   gid?: string;
+  deferredFailure?: string;
 }
 
 export interface JobJsonRaw {
@@ -48,6 +49,7 @@ export interface JobJsonRaw {
   processedOn?: string;
   parentKey?: string;
   gid?: string;
+  deferredFailure?: string;
 }
 
 export interface JobJsonSandbox<
@@ -67,6 +69,20 @@ export interface JobJsonSandbox<
   repeatJobKey?: string;
 }
 
+export interface FlowEntry {
+  jobData: JobJsonRaw;
+  jobId: string;
+  prefix: string;
+  queueName: string;
+  parentKeyOpts?: Record<string, unknown>;
+}
+
+export interface MoveToDelayedOpts {
+  fetchNext?: boolean;
+  fieldsToUpdate?: Record<string, unknown>;
+  skipAttempt?: boolean;
+}
+
 export interface ChangePriorityOpts {
   priority?: number;
   lifo?: boolean;
@@ -77,33 +93,50 @@ export interface RemoveJobOpts {
 }
 
 export interface RetryJobOpts {
+  fieldsToUpdate?: Record<string, unknown>;
   resetAttemptsMade?: boolean;
   resetAttemptsStarted?: boolean;
 }
 
+export interface DependenciesOpts {
+  cursor?: number;
+  count?: number;
+}
+
 export interface GetDependenciesOpts {
-  processed?: { cursor?: number; count?: number };
-  unprocessed?: { cursor?: number; count?: number };
+  processed?: DependenciesOpts;
+  unprocessed?: DependenciesOpts;
+  failed?: DependenciesOpts;
+  ignored?: DependenciesOpts;
 }
 
 export interface JobDependencies {
   processed: Record<string, unknown>;
   unprocessed: string[];
+  failed?: Record<string, string>;
+  ignored?: Record<string, string>;
   nextProcessedCursor?: number;
   nextUnprocessedCursor?: number;
+  nextFailedCursor?: number;
+  nextIgnoredCursor?: number;
 }
 
 export interface JobDependenciesCount {
   processed: number;
   unprocessed: number;
+  failed?: number;
+  ignored?: number;
 }
 
 /** Non-generic queue operations bound to `Job` instances (e.g. `Job.fromJSON`, `Job.addJobLog`). */
 export interface JobQueueMethods {
   readonly name: string;
+  readonly prefix?: string;
+  readonly opts?: { readonly prefix?: string; readonly prefixKey?: string };
+  add?(name: string, data: unknown, opts?: JobOptions): Promise<Job<any, any, any>>;
   getJobState?(id: string): Promise<JobStateType>;
   removeAsync?(id: string): Promise<void>;
-  retryJob?(id: string): Promise<void>;
+  retryJob?(id: string, state?: 'completed' | 'failed', opts?: RetryJobOpts): Promise<void>;
   getChildrenValues?(id: string): Promise<Record<string, unknown>>;
   updateJobProgress?(id: string, progress: number | object): Promise<void>;
   addJobLog?(id: string, logRow: string, keepLogs?: number): Promise<number>;
@@ -118,7 +151,12 @@ export interface JobQueueMethods {
   moveJobToCompleted?(id: string, returnValue: unknown, token?: string): Promise<unknown>;
   moveJobToFailed?(id: string, error: Error, token?: string): Promise<void>;
   moveJobToWait?(id: string, token?: string): Promise<boolean>;
-  moveJobToDelayed?(id: string, timestamp: number, token?: string): Promise<void>;
+  moveJobToDelayed?(
+    id: string,
+    timestamp: number,
+    token?: string,
+    opts?: MoveToDelayedOpts
+  ): Promise<void>;
   moveJobToWaitingChildren?(
     id: string,
     token?: string,

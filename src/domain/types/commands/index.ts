@@ -9,5 +9,6 @@ export * from './management';
 export * from './monitoring';
 export * from './protocol';
 export * from './query';
+export * from './relay';
 export * from './union';
 export * from './workers';

@@ -3,7 +3,6 @@ import { processingTimeoutDelay } from '../../../domain/job/timeoutRule';
 import { hasActiveKeepJobs } from '../../../domain/types/jobs/retention';
 import { resolveJobWeight } from '../../../domain/types/jobWeight';
 import { safeInterval, safeTimeout } from '../../../shared/timers';
-import { isClientClosedError } from '../../tcp/errors';
 import { assertTcpOk } from '../../flowJobTypes';
 import { getSharedManager } from '../../manager';
 import { BatchExecution } from '../batchExecution';
@@ -121,6 +120,8 @@ export class WorkerExecution<
     });
     const done = processJob(delivery.job, {
       name: this.queueKey,
+      prefix: this.opts.prefix,
+      maxStartedAttempts: this.opts.maxStartedAttempts,
       processor,
       embedded: this.embedded,
       tcp: this.tcp,
@@ -176,9 +177,7 @@ export class WorkerExecution<
       this.runDelivery(delivery, isBatch ? processor.handler(index) : processor, isBatch)
     );
     void Promise.allSettled(runs.map((r) => r.done)).then(() => {
-      for (const r of runs) {
-        this.releaseAbortController(r.jobId, r.controller);
-      }
+      for (const r of runs) this.releaseAbortController(r.jobId, r.controller);
       this.activeJobs--;
       for (const delivery of deliveries) this.finishDelivery(delivery);
       if (this.running && !this._closing) this.scheduleProcessing();
@@ -245,17 +244,6 @@ export class WorkerExecution<
           this.workerHeartbeatInFlight = false;
         });
     }, this.opts.heartbeatInterval);
-  }
-
-  /**
-   * A heartbeat or RegisterWorker still in flight when close() ends the Worker's own
-   * pool rejects with ClientClosedError. Once close() has started, such a rejection is
-   * not an `error`:
-   * the caller asked for that shutdown (without a listener it was an unhandled
-   * error). Any other failure, or a ClientClosedError while running, still is.
-   */
-  protected isOwnCloseRejection(error: unknown): boolean {
-    return (this._closing || this.closed) && isClientClosedError(error);
   }
 
   protected getHeartbeatDeps(): HeartbeatDeps {

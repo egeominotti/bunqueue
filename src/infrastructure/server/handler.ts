@@ -22,6 +22,7 @@ import {
   routeCronCommand,
   routeMonitoringCommand,
   routeDashboardCommand,
+  routeRelayCommand,
 } from './handlerRoutes';
 
 // Re-export types
@@ -118,6 +119,9 @@ export async function handleCommand(cmd: Command, ctx: HandlerContext): Promise<
     if (result) return result;
 
     result = await routeDashboardCommand(cmd, ctx, reqId);
+    if (result) return result;
+
+    result = await routeRelayCommand(cmd, ctx, reqId);
     if (result) return result;
 
     return resp.error(`Unknown command: ${cmd.cmd}`, reqId);

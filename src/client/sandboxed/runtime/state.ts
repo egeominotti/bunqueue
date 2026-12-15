@@ -10,6 +10,7 @@ import {
 import type { ConnectionOptions, Job } from '../../types';
 import type { Telemetry } from '../../telemetry';
 import { assertConcurrencyPool } from '../../concurrencyPool';
+import { normalizeJobPrefix, resolvePrefixKey } from '../../jobPrefix';
 import { rejectLegacyConnectionOptions } from '../../legacyConnectionOptions';
 import { getSharedManager, type SharedManager } from '../../manager';
 import { resolveToken } from '../../resolveToken';
@@ -30,9 +31,11 @@ import {
   resolveMaxMemory,
   resolveMaxRestarts,
   resolveMemoryCheckInterval,
+  resolvePlainRecordOption,
   resolveProcessorPath,
   resolveSandboxedDurations,
   resolveTtl,
+  resolveUseWorkerThreads,
 } from './options';
 import { SandboxedRegistration } from './registration';
 
@@ -91,6 +94,8 @@ export abstract class SandboxedState<T = unknown> extends EventEmitter {
 
   protected readonly queueName: string;
   protected readonly queueKey: string;
+  protected readonly jobPrefix: string;
+  protected readonly rawPrefixKey: string | undefined;
   readonly workerName: string | undefined;
   protected readonly options: RequiredSandboxedWorkerOptions;
   protected readonly workers: WorkerProcess[] = [];
@@ -140,7 +145,18 @@ export abstract class SandboxedState<T = unknown> extends EventEmitter {
       useEmbedded || options.manager !== undefined
     );
     const processor = resolveProcessorPath(options.processor);
-    const isolation = resolveIsolation(options.isolation);
+    const useWorkerThreads = resolveUseWorkerThreads(options.useWorkerThreads);
+    const isolation = resolveIsolation(
+      options.isolation ?? (useWorkerThreads === false ? 'process' : undefined)
+    );
+    const workerForkOptions = resolvePlainRecordOption(
+      options.workerForkOptions,
+      'workerForkOptions'
+    );
+    const workerThreadsOptions = resolvePlainRecordOption(
+      options.workerThreadsOptions,
+      'workerThreadsOptions'
+    );
     const durations = resolveSandboxedDurations(options, !useEmbedded);
     const ttl = resolveTtl(options.ttl);
     const concurrency = resolveConcurrency(options.concurrency);
@@ -160,7 +176,10 @@ export abstract class SandboxedState<T = unknown> extends EventEmitter {
     this.poolLease = concurrencyPool ? new SandboxedPoolLease(concurrencyPool) : null;
     this.queueName = queueName;
     this.telemetry = options.telemetry;
-    this.queueKey = (options.prefixKey ?? '') + queueName;
+    const rawPrefix = resolvePrefixKey(options);
+    this.jobPrefix = normalizeJobPrefix(rawPrefix);
+    this.rawPrefixKey = rawPrefix || undefined;
+    this.queueKey = rawPrefix + queueName;
     this.workerId = `sandboxed-worker-${this.queueKey}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
     this.connection = !useEmbedded
       ? {
@@ -202,6 +221,8 @@ export abstract class SandboxedState<T = unknown> extends EventEmitter {
       skipStalledCheck: options.skipStalledCheck ?? false,
       removeOnComplete: options.removeOnComplete,
       removeOnFail: options.removeOnFail,
+      workerForkOptions,
+      workerThreadsOptions,
     };
 
     this.registration = new SandboxedRegistration({

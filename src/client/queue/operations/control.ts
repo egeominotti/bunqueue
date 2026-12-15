@@ -10,7 +10,15 @@ import type { TcpConnectionPool } from '../../tcpPool';
 import { assertFlowTcpOk } from '../../flowJobTypes';
 import { sendInBackground, type BackgroundReporting } from '../backgroundCommand';
 import { clearCachedDlqConfig } from '../dlq';
+import { getGlobalConcurrency } from '../rateLimit';
 import { clearCachedStallConfig } from '../stall';
+
+export interface QueueMeta {
+  paused: boolean;
+  maxLenEvents?: number;
+  version?: string;
+  concurrency?: number | null;
+}
 
 /** The sync controls send without awaiting; see backgroundCommand.ts for failures. */
 interface ControlContext extends BackgroundReporting {
@@ -128,7 +136,7 @@ export async function getVersion(ctx: ControlContext): Promise<string> {
 /** Check if queue is paused (sync, embedded only) */
 export function isPaused(ctx: ControlContext): boolean {
   if (!ctx.embedded) return false;
-  return getSharedManager().isPaused(ctx.name);
+  return getSharedManager(ctx.dataPath).isPaused(ctx.name);
 }
 
 /** Check if queue is paused (async, works with TCP) */
@@ -138,6 +146,21 @@ export async function isPausedAsync(ctx: ControlContext): Promise<boolean> {
   const response = await ctx.tcp.send({ cmd: 'IsPaused', queue: ctx.name });
   assertFlowTcpOk(response, 'IsPaused');
   return response.paused === true;
+}
+
+/** Return queue metadata (BullMQ v6 `Queue.getMeta`). */
+export async function getMeta(ctx: ControlContext, maxLenEvents?: number): Promise<QueueMeta> {
+  const [paused, version, concurrency] = await Promise.all([
+    isPausedAsync(ctx),
+    getVersion(ctx),
+    getGlobalConcurrency(ctx),
+  ]);
+  return {
+    paused,
+    ...(maxLenEvents !== undefined && { maxLenEvents }),
+    version,
+    concurrency,
+  };
 }
 
 /** Wait until queue is ready */

@@ -33,6 +33,40 @@ function isJobStreamEnd(value: Record<string, unknown>): boolean {
   return typeof value.jobId === 'string' && typeof value.state === 'string';
 }
 
+function isRelayMessageFrame(value: Record<string, unknown>): boolean {
+  const msg = value.message;
+  if (!msg || typeof msg !== 'object') return false;
+  const m = msg as Record<string, unknown>;
+  return (
+    typeof value.namespace === 'string' &&
+    typeof value.nodeId === 'string' &&
+    typeof value.seq === 'number' &&
+    Number.isSafeInteger(value.seq) &&
+    value.seq >= 1 &&
+    Array.isArray(value.endpointIds) &&
+    value.endpointIds.every((id) => typeof id === 'string') &&
+    typeof m.topic === 'string' &&
+    typeof m.data === 'string' &&
+    typeof m.mid === 'string' &&
+    typeof m.ts === 'number' &&
+    Number.isFinite(m.ts) &&
+    typeof m.retained === 'boolean'
+  );
+}
+
+function isRelayLagFrame(value: Record<string, unknown>): boolean {
+  return (
+    typeof value.namespace === 'string' &&
+    typeof value.nodeId === 'string' &&
+    typeof value.backlog === 'number' &&
+    Number.isFinite(value.backlog) &&
+    typeof value.dropped === 'number' &&
+    Number.isFinite(value.dropped) &&
+    typeof value.threshold === 'number' &&
+    Number.isFinite(value.threshold)
+  );
+}
+
 /** Response dispatch, health tracking, and reconnect decisions. */
 export abstract class TcpClientHealth extends TcpClientConnectivity {
   protected handleData(frame: Uint8Array): void {
@@ -50,6 +84,12 @@ export abstract class TcpClientHealth extends TcpClientConnectivity {
       }
       if (response.type === 'streamEnd' && !isJobStreamEnd(response)) {
         throw new Error('Invalid job stream end frame');
+      }
+      if (response.type === 'relayMessage' && !isRelayMessageFrame(response)) {
+        throw new Error('Invalid relay message frame');
+      }
+      if (response.type === 'relayLag' && !isRelayLagFrame(response)) {
+        throw new Error('Invalid relay lag frame');
       }
     } catch {
       const error = new Error('Invalid response from server');
@@ -80,6 +120,29 @@ export abstract class TcpClientHealth extends TcpClientConnectivity {
         ...(response.truncated === true && { truncated: true }),
       };
       this.safeEmit('jobStreamEnd', endEvent);
+      return;
+    }
+    if (response.type === 'relayMessage') {
+      this.safeEmit('relayMessage', {
+        namespace: response.namespace,
+        nodeId: response.nodeId,
+        seq: response.seq,
+        endpointIds: response.endpointIds,
+        message: response.message,
+        backlog: typeof response.backlog === 'number' ? response.backlog : 0,
+        dropped: typeof response.dropped === 'number' ? response.dropped : 0,
+        lagging: response.lagging === true,
+      });
+      return;
+    }
+    if (response.type === 'relayLag') {
+      this.safeEmit('relayLag', {
+        namespace: response.namespace,
+        nodeId: response.nodeId,
+        backlog: response.backlog,
+        dropped: response.dropped,
+        threshold: response.threshold,
+      });
       return;
     }
     const reqId = response.reqId as string | undefined;

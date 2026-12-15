@@ -5,8 +5,8 @@ Authoritative reference for bunqueue's data representations across its four boun
 | Boundary | Representation | Source of truth |
 | --- | --- | --- |
 | **In-memory** | `CompactJob` (internal queue storage) / plain TS `Job` + collections | `src/domain/types/*`, `src/domain/job/compactJob.ts`, `src/application/types/*` |
-| **Local persistence** | SQLite rows, `BLOB` = MessagePack (`SCHEMA_VERSION = 40`) | `src/infrastructure/persistence/schema.ts` |
-| **Multi-broker persistence** | PostgreSQL 17-19 rows, `BYTEA` = MessagePack (`POSTGRES_SCHEMA_VERSION = 30`) | `src/infrastructure/persistence/postgres/schema.ts` |
+| **Local persistence** | SQLite rows, `BLOB` = MessagePack (`SCHEMA_VERSION = 41`) | `src/infrastructure/persistence/schema.ts` |
+| **Multi-broker persistence** | PostgreSQL 17-19 rows, `BYTEA` = MessagePack (`POSTGRES_SCHEMA_VERSION = 31`) | `src/infrastructure/persistence/postgres/schema.ts`, `relaySchema.ts` |
 | **On-wire** | MessagePack-encoded `Command` / `Response` frames | `src/domain/types/commands/*`, `responses/*`, [Wire Protocol](./protocol.md) |
 
 In memory/SQLite mode, jobs live in sharded `PriorityQueue`s and flush through
@@ -67,6 +67,7 @@ export interface Job {
 
   // Retry & timeout
   attempts: number;
+  attemptsStarted?: number; // number of times claimed/started by a worker
   readonly maxAttempts: number;
   readonly backoff: number; // base ms
   readonly backoffConfig: BackoffConfig | null; // persisted in extended_options
@@ -111,12 +112,16 @@ export interface Job {
   readonly deduplicationTtl: number | null;
   readonly deduplicationExtend: boolean;
   readonly deduplicationReplace: boolean;
+  readonly deduplicationKeepLastIfActive?: boolean;
+  deduplicationNextJob?: JobInput; // stored while active under keepLastIfActive
+  readonly deduplicationReschedule?: boolean; // duplicate push reschedules queued owner's runAt
   readonly debounceId: string | null;
   readonly debounceTtl: number | null;
   readonly weight?: number; // > 1 only; omitted when 1, persisted in extended_options
   readonly durable?: boolean; // persisted in extended_options
   processedBy?: string; // claiming worker name/id, persisted in extended_options
   checkpointResult?: unknown; // incremental Observable returnvalue (SQLite jobs.checkpoint_result / PG bunqueue_jobs.result)
+  deferredFailure?: string; // when set, job fails as unrecoverable immediately on claim
   readonly telemetry?: JobTelemetryOptions; // { metadata?, omitContext? }, persisted in extended_options / PG payload
 
   timeline: JobTimelineEntry[]; // capped at MAX_TIMELINE_ENTRIES = 20
@@ -199,7 +204,8 @@ normalizes `id` (non-empty `<= 256` chars, no `\0`) to `groupId`.
 | `groupId` / `groupMaxSize` | `string \| null` / `number?` | Group lane ID / positive safe integer cap |
 | `lifo`, `removeOnComplete`, `removeOnFail`, `durable` | `boolean` (`false`) | `durable` bypasses SQLite `WriteBuffer` |
 | `repeat` | `RepeatConfig \| null` (`null`) | `repeat.every` positive finite, clamped |
-| `dedup` | `{ ttl?, extend?, replace? }` | `ttl` finite, clamped; precedence `replace > extend > reject` |
+| `dedup` | `{ ttl?, extend?, replace?, keepLastIfActive?, reschedule? }` | `ttl` finite, clamped; precedence `keepLastIfActive` (active) > `replace` > `reschedule` > `extend` > `reject` |
+| `deferredFailure` | `string?` (`undefined`) | Non-empty failure message; when set, the broker fails the job as unrecoverable immediately upon claim |
 | `debounceId` / `debounceTtl` | `string \| null` / `number \| null` | `debounceTtl` finite, clamped |
 | `weight` | `number?` (`1`) | Positive safe integer (`> 1` stored in `extended_options` / PG `weight`) |
 | `telemetry` | `JobTelemetryOptions?` (`undefined`) | `{ metadata?: string (<= 16384 chars), omitContext?: boolean }` (stored in `extended_options` / PG `payload`) |
@@ -219,7 +225,11 @@ normalizes `id` (non-empty `<= 256` chars, no `\0`) to `groupId`.
   `activeGroupHolders: Map<queue, Map<JobId, groupId>>`; `GroupStatus` defines
   `'waiting' | 'limited' | 'maxed' | 'paused'` (`GroupMetaOptions`, `GroupStatusEntry`,
   `GroupStatusCountEntry`, `GroupsCountByStatus`, `ObliterateOptions`,
-  `GroupBatchPullOptions { minSize, timeoutMs }`, `GroupMaxSizeExceededError`).
+  `GroupBatchPullOptions { minSize, timeoutMs }`, `GroupMaxSizeExceededError`, and numeric
+  `ErrorCode` (`-1..-11`: `JobNotExist`, `JobLockNotExist`, `JobNotInState`, `JobPendingChildren`,
+  `ParentJobNotExist`, `JobLockMismatch`, `ParentJobCannotBeReplaced`, `JobBelongsToJobScheduler`,
+  `JobHasFailedChildren`, `SchedulerJobIdCollision`, `SchedulerJobSlotsBusy`, attached via
+  `BunqueueError.code`).
   `JobLocation` uses frozen flyweights for `queue`/`dlq` and unique per-delivery objects
   for `processing` (referenced by `ClientJobOwner { clientId, delivery }`).
   `EventType` defines 18 events (`pushed`, `pulled`, `completed`, `failed`, `progress`,
@@ -227,10 +237,32 @@ normalizes `id` (non-empty `<= 256` chars, no `\0`) to `groupId`.
   `paused`, `resumed`, `groups:paused`, `groups:resumed`, `cleaned`, `custom`).
   `GroupWorkerOptions { concurrency?, limit?: { max, duration } }` and `GroupPullOptions`
   (adding internal `affinity?` and `batch?: GroupBatchPullOptions`) travel with `PULL`/`PULLB`.
-  Client runtime types also include `ConcurrencyPool` / `ConcurrencyPoolOptions`,
-  `JobTtlMap`, `JobJsonSandbox`, and zero-dependency OpenTelemetry interfaces
-  (`SpanKind`, `Telemetry`, `Tracer`, `Span`, `ContextManager`, `Meter`, `Counter`,
-  `Histogram`, `TelemetryJobOptions`).
+  Client runtime types also include `QueueOptions` (`prefix?`, `streams?: QueueStreamOptions`,
+  `skipMetasUpdate?`, `settings?: QueueSettings { repeatStrategy? }`), `QueueMeta`, `JobRangeType`,
+  `WorkerOptions` (`prefix?`, `maxStartedAttempts?`, `maximumRateLimitDelay?`, `stalledInterval?`,
+  `metrics?: MetricsOptions`, `useWorkerThreads?`, `workerForkOptions?`, `workerThreadsOptions?`),
+  `MoveToDelayedOpts { fetchNext?, fieldsToUpdate?, skipAttempt? }`,
+  `RetryJobOpts { fieldsToUpdate?, resetAttemptsMade?, resetAttemptsStarted? }`,
+  `GetDependenciesOpts { processed?, unprocessed?, failed?, ignored? }` (`DependenciesOpts { cursor?, count? }`),
+  `FlowEntry`, `JobScheduler` / `isJobScheduler`, `ConcurrencyPool` / `ConcurrencyPoolOptions`,
+  `AsyncFifoQueue<T>`, `LockManager` / `LockManagerOptions` / `LockManagerWorkerContext`,
+  `JobTtlMap`, `JobJsonSandbox`, and zero-dependency OpenTelemetry interfaces & constants
+  (`SpanKind`, `MetricNames` (8 `bunqueue.*` keys), `TelemetryAttributes` (37 `bunqueue.*` keys),
+  `Telemetry`, `Tracer`, `Span`, `ContextManager` with optional `root?()`, `Meter` with optional
+  `createGauge?()`, `Counter`, `Histogram`, `Gauge`, `TelemetryJobOptions`, `withDetachedContext`,
+  `trace`).
+- **Relay (`src/domain/types/relay.ts`):** `RelayErrorCode` (`InvalidTopic = -1`, `InvalidPattern = -2`,
+  `NodeNotRegistered = -3`, `DataTooLarge = -4`, `InvalidId = -5`, `IncompatibleLayout = -6`),
+  `RelayError`, `RelayMessage<T> { topic, data, mid, ts, retained }`, `RelayListener<T>`,
+  `RelayPublishOpts { retain? }`, `RelayPublishResult { mid, nodes, endpoints }`,
+  `RelaySubscription { pattern, unsubscribe() }`, `RelayOptions` (defaults: `namespace = 'default'`,
+  `leaseDuration = 30_000`, `heartbeatInterval = Math.max(1, floor(leaseDuration / 3))`,
+  `sweepInterval = leaseDuration`, `maxMessageSize = 524_288`, `inboxMaxLength = 10_000`,
+  `lagThreshold = floor(inboxMaxLength / 2)`, `blockTimeout = 5_000`), `RelayNodeInfo`,
+  `RelayNodeState`, `RelaySubscriptionState`, `RelaySubscriptionFilter`, `RelayPatternState`,
+  `RelayRetainedMessage`, `RelayRetainedState`, `RelayNodeConnection`, `RelayCounts`,
+  `RelayInboxEntry`, `RelayHeartbeatResult`, `RelayLagInfo`, `RelayLocalMessageEvent`, and
+  `RelayPersistenceAdapter` / `RelayPersistenceSnapshot`. See [Native Relay](./features/relay.md).
 - **DLQ (`src/domain/types/dlq.ts`):** `FailureReason` (`explicit_fail`,
   `max_attempts_exceeded`, `timeout`, `stalled`, `ttl_expired`, `worker_lost`, `unknown`),
   `AttemptRecord { attempt, startedAt, failedAt, reason, error, duration }`,
@@ -239,10 +271,14 @@ normalizes `id` (non-empty `<= 256` chars, no `\0`) to `groupId`.
   `maxAutoRetries: 3`, `maxAge: 604_800_000`, `maxEntries: 10000`. Auto-retry backoff:
   `autoRetryInterval * 2^(retryCount - 1)`. Active auto-retries retain original metadata
   in `jobs.dlq_retry_state` (cleared on completion or manual retry).
-- **Cron (`src/domain/types/cron.ts`):** `CronJob { name, jobName, queue, data, schedule, repeatEvery, priority, timezone, nextRun, executions, maxLimit, uniqueKey, dedup, skipMissedOnRestart, skipIfNoWorker, preventOverlap, jobOptions }`.
+- **Cron (`src/domain/types/cron.ts`):** `CronJob { name, jobName, queue, data, schedule, repeatEvery, priority, timezone, nextRun, executions, maxLimit, uniqueKey, dedup, skipMissedOnRestart, skipIfNoWorker, preventOverlap, jobOptions, startDate?, endDate?, schedulerKey? }`.
   Defaults: `priority: 0`, `skipMissedOnRestart: true`, `skipIfNoWorker: false`,
   `preventOverlap: true`; `maxLimit <= 0` normalizes to `null`; `schedule` takes
-  precedence over `repeatEvery`. Validated by `assertValidCronInput`.
+  precedence over `repeatEvery`. Optional `startDate`/`endDate`/`schedulerKey` window fields
+  wrap inside SQLite `cron_jobs.job_options` BLOB under internal `__bqCronMeta`
+  (`encodeCronJobOptionsBlob` / `decodeCronJobOptionsBlob`) and persist inside PostgreSQL
+  `bunqueue_crons.payload` with zero DDL change. Validated by `assertValidCronInput` and
+  `assertValidCronWindow`.
 - **Worker (`src/domain/types/worker.ts`):** `Worker { id, name, queues, concurrency, hostname, pid, registeredAt, lastSeen, activeJobs, processedJobs, failedJobs, currentJob, clientId }`
   (in-memory in SQLite mode; `bunqueue_workers` in PG). Live while
   `now - lastSeen < WORKER_TIMEOUT_MS` (30 s); cleaned after `3x` every
@@ -253,8 +289,8 @@ normalizes `id` (non-empty `<= 256` chars, no `\0`) to `groupId`.
   `WebhookPayload`.
 - **Stall & Dedup (`stall.ts`, `deduplication.ts`):** `DEFAULT_STALL_CONFIG`
   (`enabled: true`, `stallInterval: 30_000`, `maxStalls: 3`, `gracePeriod: 5_000`),
-  `StallAction` (`Retry | MoveToDlq | Keep`). `DeduplicationOptions { id, ttl?, extend?, replace? }`
-  (`replace > extend > reject`), `UniqueKeyEntry { jobId, expiresAt, registeredAt }`.
+  `StallAction` (`Retry | MoveToDlq | Keep`). `DeduplicationOptions { id, ttl?, extend?, replace?, keepLastIfActive?, reschedule? }`
+  (`keepLastIfActive` (active) > `replace` > `reschedule` > `extend` > `reject`), `UniqueKeyEntry { jobId, expiresAt, registeredAt }`.
 - **Server config (`src/config/settings.ts`, `resolve.ts`, `componentEnv.ts`):**
   precedence `CLI flags > config file > env vars > defaults` -> `ResolvedConfig`.
   `parseIntegerEnv` validates whole-number env vars (rejecting misread forms like `1e12`
@@ -282,9 +318,9 @@ Discriminated union `Command` (`src/domain/types/commands/union.ts`):
   `GetJobCounts`, `GetCountsPerPriority`, `GetJobByCustomId`, `Count`, `GetProgress`,
   `GetQueueLimits`, `GetDeduplicationJobId`
 - **Management:** `Cancel`, `Progress`, `UpdateResult` (lease-fenced incremental checkpoint),
-  `Update`, `ChangePriority`, `Promote`, `PromoteJobs`, `WaitJob`, `MoveToDelayed`,
-  `MoveToWaitingChildren`, `MoveToWait`, `ChangeDelay`, `Discard`,
-  `RemoveDeduplicationKey`, `RemoveJobDeduplicationKey`
+  `Update`, `ChangePriority`, `Promote`, `PromoteJobs`, `WaitJob`, `MoveToDelayed` (`fieldsToUpdate?`, `skipAttempt?`),
+  `MoveToWaitingChildren`, `MoveToWait` (`state?`, `fieldsToUpdate?`, `resetAttemptsMade?`, `resetAttemptsStarted?`),
+  `ChangeDelay`, `Discard`, `RemoveDeduplicationKey`, `RemoveJobDeduplicationKey`
 - **Queue control & DLQ:** `Pause`, `Resume`, `IsPaused`, `Drain`, `Obliterate` (`force?`, `count?`),
   `ListQueues`, `Clean`, `Dlq`, `GetDlqStats`, `RetryDlq`, `PurgeDlq`, `RemoveDlqJob`,
   `RetryCompleted`
@@ -304,10 +340,16 @@ Discriminated union `Command` (`src/domain/types/commands/union.ts`):
 - **Flows, monitoring, auth, streams:** `GetChildrenValues`, `UpdateParent` (legacy
   back-patch), `GetFailedChildrenValues`, `GetIgnoredChildrenFailures`,
   `RemoveChildDependency`, `RemoveUnprocessedChildren`, `Stats`, `Metrics`, `TrimEvents`,
-  `Prometheus`, `StorageStatus` (non-disk errors redacted to `Internal server error`),
+  `PublishEvent`, `Prometheus`, `StorageStatus` (non-disk errors redacted to `Internal server error`),
   `CompactMemory`, `DashboardOverview`/`Queues`/`Queue`, `Auth`, `Hello`,
-  `SubscribeEvents`/`UnsubscribeEvents`, `StreamChunk`, `GetJobStream`,
-  `SubscribeJobStream`/`UnsubscribeJobStream`.
+  `SubscribeEvents` (`lastEventId?` replay cursor) / `UnsubscribeEvents`, `StreamChunk`,
+  `GetJobStream`, `SubscribeJobStream`/`UnsubscribeJobStream`.
+- **Relay (19 commands: 17 RPC + 2 streaming):** `RelayRegisterNode`, `RelayHeartbeat`,
+  `RelayUnregisterNode`, `RelaySweepNodes`, `RelayAddSubscription`, `RelayRemoveSubscription`,
+  `RelayPublish`, `RelayReadInbox`, `RelayAck`, `RelayDeleteRetained`, `RelayGetCounts`,
+  `RelayGetNodes`, `RelayGetSubscriptions`, `RelayGetPatterns`, `RelayGetRetained`,
+  `RelayGetNamespaces`, `RelayGetNodeConnections`, plus `RelaySubscribe` and `RelayUnsubscribe`
+  (total: **146** TCP commands).
 
 ### Responses, Server Envelopes, Prometheus & S3 Schemas
 
@@ -321,8 +363,11 @@ Discriminated union `Command` (`src/domain/types/commands/union.ts`):
   envelopes and `PUSHF` jobs), and `ErrorResponse ({ ok: false, error })`.
 - **Unsolicited server envelopes (no `reqId`):**
   `EventEnvelope { type: 'event', event: JobEvent }`,
-  `JobStreamFrame { type: 'stream', jobId, chunk: { seq, event, data, timestamp } }`, and
-  `JobStreamEndFrame { type: 'streamEnd', jobId, state, result?, error?, truncated? }`.
+  `JobStreamFrame { type: 'stream', jobId, chunk: { seq, event, data, timestamp } }`,
+  `JobStreamEndFrame { type: 'streamEnd', jobId, state, result?, error?, truncated? }`,
+  `RelayMessageFrame { type: 'relayMessage', namespace, nodeId, seq, endpointIds, message, backlog, dropped, lagging }`, and
+  `RelayLagFrame { type: 'relayLag', namespace, nodeId, backlog, dropped, threshold }`.
+  Relay RPC/subscription error replies carry optional `relayErrorCode: RelayErrorCode` (`-1..-6`).
 - **Prometheus metrics:** registration gauges end in `_registered`, lifetime counters in
   `_total`, worker gauges `bunqueue_worker_active_jobs` / `_concurrency_slots`, latency
   histograms in `_duration_seconds`, and storage/process gauges in `_bytes` or `0/1`.
@@ -334,7 +379,7 @@ Discriminated union `Command` (`src/domain/types/commands/union.ts`):
 
 ## SQLite Schema
 
-Source: `src/infrastructure/persistence/schema.ts` (`SCHEMA_VERSION = 40`). PRAGMAs:
+Source: `src/infrastructure/persistence/schema.ts` (`SCHEMA_VERSION = 41`). PRAGMAs:
 `journal_mode=WAL`, `synchronous=NORMAL`, `cache_size=-64000`, `temp_store=MEMORY`,
 `mmap_size=268435456`, `page_size=4096`, `busy_timeout=5000`. All `BLOB` columns store
 MessagePack (`src/shared/msgpack.ts`).
@@ -386,8 +431,10 @@ CREATE TABLE IF NOT EXISTS jobs (
 ```
 
 `extended_options` (`jobOptionsBlob.ts`) stores `backoffConfig`, `repeat`, `stackTraceLimit`,
-`keepLogs`, `sizeLimit`, dedup/debounce policy, `weight` (> 1), `processedBy`, `telemetry`,
-`durable`, `cronName`, `manuallyParked`, and hidden `groupFifoOrder` (grouped jobs only).
+`keepLogs`, `sizeLimit`, dedup/debounce policy (including `deduplicationKeepLastIfActive`,
+`deduplicationNextJob`, `deduplicationReschedule`), `attemptsStarted`, `deferredFailure`,
+`weight` (> 1), `processedBy`, `telemetry`, `durable`, `cronName`, `manuallyParked`, and
+hidden `groupFifoOrder` (grouped jobs only).
 `checkpoint_result` (v40) stores the latest incremental Observable checkpoint BLOB while the
 job is active or retrying and is cleared on completion.
 
@@ -470,6 +517,34 @@ CREATE TABLE IF NOT EXISTS queue_metric_buckets (
     PRIMARY KEY (queue, type, minute)
 );
 
+CREATE TABLE IF NOT EXISTS relay_nodes (
+    namespace TEXT NOT NULL, id TEXT NOT NULL, info TEXT NOT NULL,
+    registered_at INTEGER NOT NULL, lease_until INTEGER NOT NULL, last_heartbeat INTEGER,
+    inbox_max_length INTEGER NOT NULL, dropped INTEGER NOT NULL DEFAULT 0,
+    next_seq INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (namespace, id)
+);
+CREATE INDEX idx_relay_nodes_lease ON relay_nodes(namespace, lease_until);
+CREATE INDEX idx_relay_nodes_registered ON relay_nodes(namespace, registered_at, id);
+
+CREATE TABLE IF NOT EXISTS relay_subscriptions (
+    namespace TEXT NOT NULL, node_id TEXT NOT NULL, endpoint_id TEXT NOT NULL, pattern TEXT NOT NULL,
+    PRIMARY KEY (namespace, node_id, endpoint_id, pattern)
+);
+CREATE INDEX idx_relay_subscriptions_pattern ON relay_subscriptions(namespace, pattern, node_id, endpoint_id);
+
+CREATE TABLE IF NOT EXISTS relay_retained (
+    namespace TEXT NOT NULL, topic TEXT NOT NULL, mid TEXT NOT NULL,
+    ts INTEGER NOT NULL, expires_at INTEGER NOT NULL, data TEXT NOT NULL,
+    PRIMARY KEY (namespace, topic)
+);
+CREATE INDEX idx_relay_retained_expires ON relay_retained(namespace, expires_at, topic);
+
+CREATE TABLE IF NOT EXISTS relay_inbox (
+    namespace TEXT NOT NULL, node_id TEXT NOT NULL, seq INTEGER NOT NULL, mid TEXT NOT NULL,
+    topic TEXT NOT NULL, data TEXT NOT NULL, ts INTEGER NOT NULL, endpoint_ids TEXT NOT NULL,
+    PRIMARY KEY (namespace, node_id, seq)
+);
+
 CREATE TABLE IF NOT EXISTS migrations (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS migration_progress (
     version INTEGER NOT NULL, phase TEXT NOT NULL, last_key TEXT,
@@ -487,7 +562,7 @@ CREATE TABLE IF NOT EXISTS migration_progress (
   while live `waitingDeps` edges exist.
 - **`completed_job_counts`:** maintained by four `jobs` triggers (zero rows deleted).
 - **SQLite migrations (`migrations.ts`, `sqliteMigration.ts`):** rejects databases newer
-  than `SCHEMA_VERSION = 40`, ensures base schema idempotently, commits each version
+  than `SCHEMA_VERSION = 41`, ensures base schema idempotently, commits each version
   sequentially (ignoring only exact duplicate object errors), and checkpoints data
   backfills in `migration_progress` (500 rows / 8 MiB per tx). Major schema milestones:
   v1-16 base/cron/stacktrace/queue_state, v17-22 stall/dlq policies, v23-29 flow flags/
@@ -496,13 +571,15 @@ CREATE TABLE IF NOT EXISTS migration_progress (
   v38 `queue_event_counts` (replacing `queue_events`) and dropping 9 redundant indexes,
   v39 `idx_flow_failures_child` on `flow_failures(child_id)`,
   v40 `queue_state.concurrency_expires_at`, `group_state.concurrency_expires_at`, and
-  `jobs.checkpoint_result`.
+  `jobs.checkpoint_result`,
+  v41 `relay_nodes`, `relay_subscriptions`, `relay_retained`, and `relay_inbox` plus 4 indexes.
 
 ---
 
 ## PostgreSQL 17-19 Schema
 
-Source: `src/infrastructure/persistence/postgres/schema.ts` (`POSTGRES_SCHEMA_VERSION = 30`).
+Source: `src/infrastructure/persistence/postgres/schema.ts` and `relaySchema.ts`
+(`POSTGRES_SCHEMA_VERSION = 31`, `POSTGRES_MIN_COMPATIBLE_SCHEMA_VERSION = 31`).
 Server-only multi-broker backend validated on PostgreSQL 17, 18.6, and 19.0 (minimum 17;
 19.0 pinned and recommended). Every tenant table partitions by `namespace` (default
 `'default'`).
@@ -514,7 +591,7 @@ Primary key: `(namespace, id)`.
 | Column family | Columns / meaning |
 | --- | --- |
 | Identity | `namespace`, `id`, `queue` |
-| Encoded model | `payload BYTEA` (complete MessagePack `Job`, including `processedBy` and `telemetry`), plus unindexed nullable `state_meta BYTEA` (v30 MessagePack overlay for `processedBy`, `progress`, `progressMessage`, `timeline`, lossless float/`>int32` `priority`, `lifo`, and `clearedDedupNext`, avoiding full `payload` rewrites on claim, renew, ack, progress, and priority mutations; cleared to `NULL` on full-`payload` writes) |
+| Encoded model | `payload BYTEA` (complete MessagePack `Job`, including `processedBy` and `telemetry`), plus unindexed nullable `state_meta BYTEA` (v30 MessagePack overlay for `processedBy`, `progress`, `progressMessage`, `timeline`, lossless float/`>int32` `priority`, `lifo`, `attemptsStarted` persisted on claim, and `clearedDedupNext`, avoiding full `payload` rewrites on claim, renew, ack, progress, and priority mutations and preserving HOT updates; cleared to `NULL` on full-`payload` writes) |
 | Lifecycle | `state` (`waiting`/`prioritized`/`delayed`/`waiting-children`/`active`/`completed`/`failed`), `run_at`, `created_at`, `started_at`, `completed_at`, unindexed nullable `last_heartbeat BIGINT` (v30, enabling `payload`-free lease renewals and PostgreSQL HOT updates in `updatePostgresProgress`; cleared on full-`payload` writes), `attempts`, `max_attempts`, `ttl`, `timeout`, `version` |
 | Ordering & routing | `priority`, `lifo`, `group_id`, `group_order BIGINT` (from `bunqueue_group_order_seq CACHE 1`), `weight BIGINT NOT NULL DEFAULT 1`, `tags TEXT[] NOT NULL DEFAULT '{}'` |
 | Idempotency & parent | `unique_key`, `unique_expires_at`, `custom_id`, `parent_id` |
@@ -546,7 +623,7 @@ Active v30 indexes on `bunqueue_jobs` (`last_heartbeat` and `state_meta` are int
 | `bunqueue_repeat_links` | `(namespace, original_id)` | Exactly one successor per completed repeat job. |
 | `bunqueue_queue_state` | `(namespace, queue)` | `paused`, `BIGINT` `rate_limit`/`rate_count`, `rate_duration_ms`, `rate_window_started_at`, `rate_expires_at`, `concurrency_limit`, `concurrency_expires_at` (v29), `group_sequence`, MessagePack `stall_config`/`dlq_config`. Default-policy claims take `FOR SHARE`; configured limits take `FOR UPDATE`. |
 | `bunqueue_group_state` | `(namespace, queue, group_id)` | `BIGINT` rate/concurrency overrides, `concurrency_expires_at` (v29), `last_worker_concurrency` (v29), fixed-window counters, `paused`, `manual_rate_limit_until`, `last_served` (HOT-friendly; no secondary rotation index). Bounded retention sweeps <= 1,000 inactive rows/tx. |
-| `bunqueue_crons` | `(namespace, name)` | MessagePack cron payload, `next_run`, `executions`, `max_limit`; due index `(namespace, next_run, name)`. |
+| `bunqueue_crons` | `(namespace, name)` | MessagePack `CronJob` `payload` (including window fields `startDate`, `endDate`, and `schedulerKey`), `next_run`, `executions`, `max_limit`; due index `(namespace, next_run, name)`. |
 | `bunqueue_workers` | `(namespace, id)` | Owning `broker_id` + `broker_session_id`, `client_id`, queues, MessagePack worker, `last_seen`; session cleanup index. |
 | `bunqueue_brokers` | `(namespace, broker_id)` | `session_id`, `started_at`, `heartbeat_at` for duplicate detection, stale takeover, and oldest-live-session reconciliation. |
 | `bunqueue_events` / `_commits` / `_commit_seq` | `BIGSERIAL id` / `(namespace, transaction_id)` | Commit-ordered outbox: deferred constraint trigger takes namespace advisory lock, allocates `CACHE 1` `commit_seq`, stamps compact commit envelope; replay joins on `(commit_seq, id)` while `pg_notify` is a hint only. |
@@ -554,6 +631,7 @@ Active v30 indexes on `bunqueue_jobs` (`last_heartbeat` and `state_meta` are int
 | `bunqueue_job_logs` | `BIGSERIAL id` | `(namespace, job_id, id)` logs (`info`/`warn`/`error`), serialized under owning `bunqueue_jobs` row lock via 1-RTT linearizable PL/pgSQL helpers `bunqueue_add_job_log` and `bunqueue_clear_job_logs` (v30). |
 | `bunqueue_job_streams` | `(namespace, job_id, seq)` | Bounded incremental job stream chunks (`event`, MessagePack `payload BYTEA`, `created_at`) with `NOTIFY bunqueue_job_streams` hints. |
 | `bunqueue_metric_buckets` / `_totals` / `_pending` | `(namespace, queue, metric_type, minute)` | Commit-deferred `bunqueue_apply_metric_pending` trigger drains transaction-private `_pending` rows and prunes expired buckets via `FOR UPDATE SKIP LOCKED` inside `COMMIT` (lock order: `event-commit(ns)` -> `buckets` -> `totals`). |
+| `bunqueue_relay_nodes` / `_subscriptions` / `_retained` / `_inbox` + `bunqueue_relay_mid_seq` | `(namespace, relay_namespace, ...)` | v31 HA Relay pub/sub tables + 4 secondary indexes (`_lease_idx`, `_registered_idx`, `_pattern_idx`, `_expires_idx`) + `BIGINT CACHE 1` message-ID sequence; cross-broker inbox wakeups publish on `POSTGRES_RELAY_CHANNEL = 'bunqueue_relay_events'` (`PostgresRelayHub` LISTEN + 250 ms fallback poll); catalog-verified by `hasCurrentPostgresRelaySchema`. |
 | `bunqueue_schema_migrations` | `version` | Database-global version + `applied_at` + `min_compatible_version`. |
 
 ### PostgreSQL migration & catalog compatibility policy

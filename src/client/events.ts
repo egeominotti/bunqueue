@@ -3,6 +3,7 @@
  */
 
 import { EventEmitter } from 'node:events';
+import { resolvePrefixKey } from './jobPrefix';
 import { rejectLegacyConnectionOptions } from './legacyConnectionOptions';
 import { getSharedManager } from './manager';
 import type { JobEvent } from '../domain/types/queue';
@@ -49,6 +50,7 @@ export class QueueEvents<R = unknown, P = unknown> extends EventEmitter {
   private closed = false;
   private unsubscribe: (() => void) | null = null;
   private subscription: TcpEventSubscription | null = null;
+  private replayPromise: Promise<void> | null = null;
   private ready = false;
   private readonly queueKey: string;
   private readonly options: QueueEventsOptions;
@@ -60,8 +62,13 @@ export class QueueEvents<R = unknown, P = unknown> extends EventEmitter {
     rejectLegacyConnectionOptions('QueueEvents', options, options.embedded === true);
     this.name = name;
     this.options = options;
-    this.queueKey = (options.prefixKey ?? options.prefix ?? '') + name;
+    this.queueKey = resolvePrefixKey(options) + name;
     if (options.autorun !== false) this.start();
+  }
+
+  /** Whether this QueueEvents instance has been closed. */
+  get isClosed(): boolean {
+    return this.closed;
   }
 
   /** Start listening when constructed with `{ autorun: false }` (BullMQ v5). */
@@ -119,7 +126,47 @@ export class QueueEvents<R = unknown, P = unknown> extends EventEmitter {
 
     const embedded = this.options.embedded ?? this.options.connection === undefined;
     if (embedded) {
-      this.unsubscribe = getSharedManager(this.options.dataPath).subscribe(handler);
+      const manager = getSharedManager(this.options.dataPath);
+      const lastEventId = this.options.lastEventId;
+      if (lastEventId !== undefined && lastEventId !== '$') {
+        let replaying = true;
+        const pendingLive: JobEvent[] = [];
+        this.unsubscribe = manager.subscribe((event) => {
+          if (replaying) {
+            if (event.queue === this.queueKey) pendingLive.push(event);
+            return;
+          }
+          handler(event);
+        });
+        const buffered = manager.getEventsSince(this.queueKey, lastEventId);
+        this.ready = true;
+        this.replayPromise = new Promise<void>((resolve) => {
+          queueMicrotask(() => {
+            try {
+              if (this.closed) return;
+              const seenIds = new Set<string>();
+              for (const entry of buffered) {
+                if (this.closed) return;
+                seenIds.add(entry.id);
+                if (entry.event.eventId) seenIds.add(entry.event.eventId);
+                handler(entry.event);
+              }
+              for (const liveEvent of pendingLive) {
+                if (this.closed) return;
+                if (liveEvent.eventId && seenIds.has(liveEvent.eventId)) continue;
+                if (liveEvent.eventId) seenIds.add(liveEvent.eventId);
+                handler(liveEvent);
+              }
+            } finally {
+              pendingLive.length = 0;
+              replaying = false;
+              resolve();
+            }
+          });
+        });
+        return;
+      }
+      this.unsubscribe = manager.subscribe(handler);
       this.ready = true;
       return;
     }
@@ -128,6 +175,7 @@ export class QueueEvents<R = unknown, P = unknown> extends EventEmitter {
       connection: this.options.connection,
       queue: this.queueKey,
       eventTypes: brokerEventTypes,
+      lastEventId: this.options.lastEventId,
       onEvent: handler,
       onError: (error) => this.emitTransportError(error),
       onResubscribed: () => signalEventStream(this, 'resubscribed'),
@@ -152,6 +200,11 @@ export class QueueEvents<R = unknown, P = unknown> extends EventEmitter {
       this.ready = true;
       return;
     }
+    if (this.replayPromise) {
+      await this.replayPromise;
+      if (this.closed) throw new Error('QueueEvents is closed');
+      return;
+    }
     if (!this.running) return;
     if (!this.ready) throw new Error('QueueEvents is closed');
   }
@@ -167,6 +220,7 @@ export class QueueEvents<R = unknown, P = unknown> extends EventEmitter {
     this.closed = true;
     this.running = false;
     this.ready = false;
+    this.replayPromise = null;
     if (this.unsubscribe) {
       this.unsubscribe();
       this.unsubscribe = null;

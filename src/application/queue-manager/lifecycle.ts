@@ -7,6 +7,7 @@ export class QueueManagerLifecycle extends QueueManagerDependencies {
     this.cronScheduler.stop();
     this.workerManager.stop();
     this.eventsManager.clear();
+    this.relayManager.close();
     this.telemetryJournal.clearMemory();
     if (this.backgroundTaskHandles) bgTasks.stopBackgroundTasks(this.backgroundTaskHandles);
     this.storage?.close();

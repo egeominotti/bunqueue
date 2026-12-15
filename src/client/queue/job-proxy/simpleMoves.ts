@@ -1,8 +1,10 @@
 import { jobId } from '../../../domain/types/job';
+import type { MoveToDelayedOpts } from '../../types/job';
 import { assertFlowTcpOk } from '../../flowJobTypes';
 import { getSharedManager } from '../../manager';
 import * as args from '../commandArgs';
 import { buildFailCommand, failEmbeddedArgs } from '../failWire';
+import { buildMoveToDelayedWireOpts } from '../jobMetadata';
 import type { SimpleJobContext } from '../types/job';
 
 export async function simpleMoveToCompleted(
@@ -72,11 +74,13 @@ export async function simpleMoveToDelayed(
   ctx: SimpleJobContext,
   id: string,
   targetTimestamp: number,
-  token?: string
+  token?: string,
+  opts?: MoveToDelayedOpts
 ): Promise<void> {
   const delay = args.delayUntil(targetTimestamp);
+  const wireOpts = buildMoveToDelayedWireOpts(opts);
   if (ctx.embedded) {
-    await getSharedManager().moveToDelayed(jobId(id), delay, token);
+    await getSharedManager().moveToDelayed(jobId(id), delay, token, wireOpts);
     return;
   }
   if (!ctx.tcp) return;
@@ -85,6 +89,7 @@ export async function simpleMoveToDelayed(
     id,
     delay,
     ...(token === undefined ? {} : { token }),
+    ...wireOpts,
   });
   if (res.ok !== true) {
     throw new Error(typeof res.error === 'string' ? res.error : 'MoveToDelayed failed');

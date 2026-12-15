@@ -1,6 +1,7 @@
 import type { DlqEntry as InternalDlqEntry } from '../domain/types/dlq';
 import type { Job as InternalJob } from '../domain/types/job';
 import { Job } from './job';
+import { bindJobRawPrefix } from './jobClone';
 import type {
   JobStateType,
   JobOptions,
@@ -11,6 +12,7 @@ import type {
   GetDependenciesOpts,
   DlqEntry,
 } from './types';
+import type { MoveToDelayedOpts, RetryJobOpts } from './types/job';
 import {
   buildBackoffOpts,
   buildJobJson,
@@ -120,7 +122,12 @@ class PublicJob<T, R = unknown, N extends string = string> extends Job<T, R, N> 
     this.deduplicationId = job.customId ?? job.uniqueKey ?? undefined;
     this.repeatJobKey = buildRepeatJobKey(job);
     this.gid = job.groupId ?? undefined;
-    this.attemptsStarted = job.attempts;
+    this.deferredFailure = job.deferredFailure;
+    this.attemptsStarted = job.attemptsStarted ?? job.attempts;
+    if (ctx.prefix !== undefined) {
+      this.prefix = ctx.prefix;
+      bindJobRawPrefix(this, ctx.prefix);
+    }
     this.#ctx = ctx;
   }
 
@@ -141,11 +148,8 @@ class PublicJob<T, R = unknown, N extends string = string> extends Job<T, R, N> 
   remove(_opts?: { removeChildren?: boolean }): Promise<void> {
     return this.#ctx.remove?.(this.id) ?? Promise.resolve();
   }
-  retry(
-    _state?: 'completed' | 'failed',
-    _opts?: { resetAttemptsMade?: boolean; resetAttemptsStarted?: boolean }
-  ): Promise<void> {
-    return this.#ctx.retry?.(this.id) ?? Promise.resolve();
+  retry(state?: 'completed' | 'failed', opts?: RetryJobOpts): Promise<void> {
+    return this.#ctx.retry?.(this.id, state, opts) ?? Promise.resolve();
   }
   override getChildrenValues<ChildR = unknown>(): Promise<Record<string, ChildR>> {
     const fn = this.#ctx.getChildrenValues;
@@ -210,8 +214,8 @@ class PublicJob<T, R = unknown, N extends string = string> extends Job<T, R, N> 
   moveToWait(lockToken?: string) {
     return this.#ctx.moveToWait?.(this.id, lockToken) ?? Promise.resolve(false);
   }
-  moveToDelayed(timestamp: number, lockToken?: string) {
-    return this.#ctx.moveToDelayed?.(this.id, timestamp, lockToken) ?? Promise.resolve();
+  moveToDelayed(timestamp: number, lockToken?: string, opts?: MoveToDelayedOpts) {
+    return this.#ctx.moveToDelayed?.(this.id, timestamp, lockToken, opts) ?? Promise.resolve();
   }
   moveToWaitingChildren(lockToken?: string, moveOpts?: { child?: { id: string; queue: string } }) {
     return (

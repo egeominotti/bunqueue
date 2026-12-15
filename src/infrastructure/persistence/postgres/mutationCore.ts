@@ -64,6 +64,7 @@ export async function savePostgresJobWithEvent(
           state = ${state}, priority = ${postgresPriorityColumn(job.priority)},
           lifo = ${job.lifo}, run_at = ${job.runAt}, started_at = ${job.startedAt},
           completed_at = ${job.completedAt}, attempts = ${job.attempts},
+          max_attempts = ${job.maxAttempts},
           lease_owner = CASE WHEN ${state} = 'active' THEN lease_owner ELSE NULL END,
           lease_broker_id = CASE WHEN ${state} = 'active' THEN lease_broker_id ELSE NULL END,
           lease_broker_session_id = CASE

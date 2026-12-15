@@ -1,19 +1,20 @@
 import { safeHostname } from '../../../shared/hostname';
 import { jobId } from '../../../domain/types/job';
-import { EventType } from '../../../domain/types/queue';
 import { assertDuration } from '../../../shared/durations';
 import { safeInterval } from '../../../shared/timers';
 import { getSharedManager } from '../../manager';
 import { assertTcpOk } from '../../flowJobTypes';
 import { coerceNumericString } from '../../tcp/numeric';
-import { TcpEventSubscription } from '../../queue-events/tcpSubscription';
 import type { PoolHealth } from '../../tcpPool';
 import type { Job } from '../../types';
 import { settleHeartbeatOutcome, snapshotRenewableDeliveries } from '../heartbeatFence';
 import { safeEmitWorkerEvent } from '../safeEmit';
 import { runEmbeddedHeartbeatTick, startHeartbeat } from '../workerHeartbeat';
+import type { Span, SpanKind } from '../../telemetry';
+import { trace as telemetryTrace } from '../../telemetryTrace';
 import { resolveWorkerConcurrency, updateGroupConcurrency } from './options';
 import { WorkerState } from './state';
+import { executeWorkerRateLimitGroup, subscribeWorkerStalledEvents } from './v6Options';
 import { workerDelay } from './workerDelay';
 
 export abstract class WorkerControl<
@@ -98,32 +99,20 @@ export abstract class WorkerControl<
   }
 
   protected subscribeToStalledEvents(): void {
-    const handleEvent = (event: { queue: string; eventType: EventType; jobId: string }) => {
-      if (event.queue !== this.queueKey) return;
-      if (event.eventType === EventType.Stalled) {
-        this.emit('stalled', event.jobId, 'active');
-      }
-    };
-    if (this.embedded) {
-      this.stalledUnsubscribe = getSharedManager().subscribe(handleEvent);
-      return;
-    }
-
-    const subscription = new TcpEventSubscription({
+    const { subscription, unsubscribe } = subscribeWorkerStalledEvents({
+      embedded: this.embedded,
+      queueKey: this.queueKey,
       connection: this.opts.connection,
-      queue: this.queueKey,
-      // Only `stalled` is handled: the broker skips the pulled/completed frames per job.
-      eventTypes: [EventType.Stalled],
-      onEvent: handleEvent,
+      onStalled: (id) => this.emit('stalled', id, 'active'),
       onError: (error) => {
         if (this.listenerCount('error') > 0) this.emit('error', error);
       },
+      clearSubscription: (sub) => {
+        if (this.stalledSubscription === sub) this.stalledSubscription = null;
+      },
     });
     this.stalledSubscription = subscription;
-    this.stalledUnsubscribe = () => {
-      subscription.close();
-      if (this.stalledSubscription === subscription) this.stalledSubscription = null;
-    };
+    this.stalledUnsubscribe = unsubscribe;
   }
 
   pause(): void {
@@ -259,25 +248,32 @@ export abstract class WorkerControl<
     return this.rateLimiter.isRateLimited();
   }
 
-  async rateLimitGroup(job: Job<T, unknown, N>, duration: number): Promise<void> {
-    const groupId = job.opts.group?.id;
-    if (groupId === undefined) throw new Error('Cannot rate limit a job without a group');
-    if (!Number.isSafeInteger(duration) || duration <= 0) {
-      throw new Error('duration must be a positive safe integer');
-    }
-    if (this.embedded) {
-      await getSharedManager().rateLimitGroup(this.queueKey, String(groupId), duration);
-    } else {
-      if (!this.tcp) throw new Error('TCP connection is unavailable for group rate limiting');
-      const response = await this.tcp.send({
-        cmd: 'RateLimitGroup',
-        queue: this.queueKey,
-        groupId: String(groupId),
-        duration,
-      });
-      if (!response.ok) throw new Error(String(response.error ?? 'Group rate limiting failed'));
-    }
-    await job.moveToWait(job.token);
+  rateLimitGroup(job: Job<T, unknown, N>, duration: number): Promise<void> {
+    return executeWorkerRateLimitGroup({
+      embedded: this.embedded,
+      tcp: this.tcp,
+      queueKey: this.queueKey,
+      job,
+      duration,
+    });
+  }
+
+  trace<TReturn>(
+    spanKind: SpanKind,
+    operation: string,
+    destination: string,
+    callback: (span?: Span, dstPropagationMetadata?: string) => TReturn | Promise<TReturn>,
+    srcPropagationMetadata?: string
+  ): Promise<TReturn> {
+    return telemetryTrace(
+      this.opts.telemetry,
+      spanKind,
+      this.name,
+      operation,
+      destination,
+      callback,
+      srcPropagationMetadata
+    );
   }
 
   async startStalledCheckTimer(): Promise<void> {

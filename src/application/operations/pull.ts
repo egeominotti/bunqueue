@@ -1,8 +1,4 @@
-/**
- * Pull Operations
- * Job pull logic with timeout support
- */
-
+/** Job pull operations with timeout and deferred-failure auto-fail support. */
 import type { Job } from '../../domain/types/job';
 import { assertGroupPullOptions, type GroupPullOptions } from '../../domain/types/group';
 import {
@@ -13,8 +9,16 @@ import {
 import { withWriteLock } from '../../shared/lock';
 import { shardIndex } from '../../shared/hash';
 import { latencyTracker } from '../latencyTracker';
-import { checkReadyThreshold, lockBatchGroupAffinity, waitForNextCandidate } from './pullFilter';
+import { lockBatchGroupAffinity, waitForNextCandidate } from './pullFilter';
 import { finalizeProcessing, finalizeProcessingBatch } from './pullFinalization';
+import {
+  checkPullShardGate,
+  clearPreviousAttemptsStarted,
+  hasDeferredFailure,
+  isMissingProcessingJobError,
+  MAX_DEFERRED_FAILURE_SKIPS,
+  processClaimedBatch,
+} from './pullClaimHelpers';
 import {
   createDequeueScan,
   requeueJob,
@@ -30,18 +34,27 @@ interface PullAttempt {
   nextRunAt: number | null;
   notifyEpoch: number;
 }
-
 interface BatchPullAttempt {
   jobs: Job[];
   nextRunAt: number | null;
   notifyEpoch: number;
 }
-
 interface PullRequestOptions {
   signal?: AbortSignal;
   group?: GroupPullOptions;
   pullFilter?: PullFilterOptions;
   processedBy?: string;
+}
+
+function finishBatchDelivery(
+  queue: string,
+  collected: Job[],
+  startNs: number,
+  ctx: PullContext
+): Job[] {
+  if (collected.length > 1) ctx.dashboardEmit?.('batch:pulled', { queue, count: collected.length });
+  if (collected.length > 0) latencyTracker.pull.observe((Bun.nanoseconds() - startNs) / 1e6);
+  return collected;
 }
 
 /**
@@ -62,6 +75,7 @@ export async function pullJob(
   const startNs = Bun.nanoseconds();
   const deadline = timeoutMs > 0 ? Date.now() + timeoutMs : 0;
   const idx = shardIndex(queue);
+  let deferredSkips = 0;
 
   while (true) {
     if (signal?.aborted || ctx.isShutdown?.()) return null;
@@ -90,8 +104,18 @@ export async function pullJob(
         await requeueJob(job, queue, idx, ctx);
         return null;
       }
+      clearPreviousAttemptsStarted(job);
       // Claimed by a management op during the handoff: try the next job
       if (!delivered) continue;
+      if (hasDeferredFailure(job) && ctx.failDeferredJob) {
+        try {
+          await ctx.failDeferredJob(job, job.deferredFailure);
+        } catch (err) {
+          if (!isMissingProcessingJobError(err)) throw err;
+        }
+        if (++deferredSkips >= MAX_DEFERRED_FAILURE_SKIPS) return null;
+        continue;
+      }
       latencyTracker.pull.observe((Bun.nanoseconds() - startNs) / 1e6);
       return job;
     }
@@ -116,9 +140,6 @@ export async function pullJob(
   }
 }
 
-/**
- * Try to pull a job from a specific shard
- */
 async function tryPullFromShard(
   queue: string,
   idx: number,
@@ -131,28 +152,9 @@ async function tryPullFromShard(
   return await withWriteLock(ctx.shardLocks[idx], () => {
     const shard = ctx.shards[idx];
     const notifyEpoch = shard.getNotifyEpoch();
-    if (signal?.aborted || ctx.isShutdown?.()) {
-      return { job: null, nextRunAt: null, notifyEpoch };
-    }
-
-    if (shard.isPaused(queue)) {
-      return { job: null, nextRunAt: null, notifyEpoch };
-    }
-
     const now = Date.now();
-    const minWaiting = pullFilter?.minWaiting ?? 0;
-    if (minWaiting > 0) {
-      const threshold = checkReadyThreshold(
-        shard.queues.get(queue),
-        now,
-        minWaiting,
-        pullFilter?.tags
-      );
-      if (!threshold.satisfied) {
-        return { job: null, nextRunAt: threshold.nextRunAt, notifyEpoch };
-      }
-    }
-
+    const gate = checkPullShardGate(shard, queue, now, ctx, signal, pullFilter);
+    if (gate.blocked) return { job: null, nextRunAt: gate.nextRunAt, notifyEpoch };
     const scan = createDequeueScan(groupOptions, pullFilter, processedBy);
     try {
       const result = tryDequeueNextJob(shard, queue, now, ctx, scan);
@@ -183,47 +185,64 @@ export async function pullJobBatch(
   const startNs = Bun.nanoseconds();
   const deadline = timeoutMs > 0 ? Date.now() + timeoutMs : 0;
   const idx = shardIndex(queue);
+  const collected: Job[] = [];
+  let deferredSkips = 0;
 
   while (true) {
-    if (signal?.aborted || ctx.isShutdown?.()) return [];
-    const attempt = await tryPullBatchFromShard(queue, idx, count, ctx, normalizedOptions);
+    if (signal?.aborted || ctx.isShutdown?.()) return collected;
+    const remaining = count - collected.length;
+    if (remaining <= 0) return collected;
+    const attempt = await tryPullBatchFromShard(queue, idx, remaining, ctx, normalizedOptions);
     const jobs = attempt.jobs;
 
     if (jobs.length > 0) {
-      if (ctx.isShutdown?.()) return [];
+      if (ctx.isShutdown?.()) return collected;
       if (signal?.aborted) {
-        for (const job of jobs) {
-          await requeueJob(job, queue, idx, ctx);
-        }
-        return [];
+        for (const job of jobs) await requeueJob(job, queue, idx, ctx);
+        return collected;
       }
       let delivered: Job[];
       try {
         delivered = finalizeProcessingBatch(jobs, queue, ctx);
       } catch {
-        // Safety net: push all jobs back to prevent loss (requeueJob skips
-        // jobs a management op already claimed)
-        for (const job of jobs) {
-          await requeueJob(job, queue, idx, ctx);
-        }
-        return [];
+        for (const job of jobs) await requeueJob(job, queue, idx, ctx);
+        return collected;
       }
-      if (delivered.length > 0) {
-        if (delivered.length > 1) {
-          ctx.dashboardEmit?.('batch:pulled', { queue, count: delivered.length });
+      for (const job of jobs) clearPreviousAttemptsStarted(job);
+      let hasDeferred = false;
+      if (ctx.failDeferredJob) {
+        for (let i = 0; i < delivered.length; i++) {
+          if (hasDeferredFailure(delivered[i])) {
+            hasDeferred = true;
+            break;
+          }
         }
-        latencyTracker.pull.observe((Bun.nanoseconds() - startNs) / 1e6);
-        return delivered;
       }
-      // Every dequeued job was claimed by a management op: fall through to
-      // the timeout/wait logic below (nothing to deliver this round)
+      if (!hasDeferred) {
+        if (collected.length === 0) {
+          if (delivered.length > 0) return finishBatchDelivery(queue, delivered, startNs, ctx);
+        } else {
+          for (let i = 0; i < delivered.length; i++) collected.push(delivered[i]);
+          return finishBatchDelivery(queue, collected, startNs, ctx);
+        }
+      } else {
+        const skipped = await processClaimedBatch(delivered, ctx, collected);
+        deferredSkips += skipped;
+        if (
+          collected.length >= count ||
+          (skipped === 0 && collected.length > 0) ||
+          deferredSkips >= MAX_DEFERRED_FAILURE_SKIPS
+        ) {
+          return finishBatchDelivery(queue, collected, startNs, ctx);
+        }
+        if (skipped > 0) continue;
+      }
+    } else if (collected.length > 0) {
+      return finishBatchDelivery(queue, collected, startNs, ctx);
     }
 
-    // No jobs available, check timeout (cache Date.now() once per iteration)
     const now = Date.now();
-    if (deadline === 0 || now >= deadline || ctx.isShutdown?.()) {
-      return [];
-    }
+    if (deadline === 0 || now >= deadline || ctx.isShutdown?.()) return collected;
 
     await waitForNextCandidate({
       shard: ctx.shards[idx],
@@ -239,9 +258,6 @@ export async function pullJobBatch(
   }
 }
 
-/**
- * Try to pull multiple jobs from a shard
- */
 async function tryPullBatchFromShard(
   queue: string,
   idx: number,
@@ -254,30 +270,10 @@ async function tryPullBatchFromShard(
     const shard = ctx.shards[idx];
     const notifyEpoch = shard.getNotifyEpoch();
     const jobs: Job[] = [];
-    if (signal?.aborted || ctx.isShutdown?.()) {
-      return { jobs, nextRunAt: null, notifyEpoch };
-    }
-
-    if (shard.isPaused(queue)) {
-      return { jobs, nextRunAt: null, notifyEpoch };
-    }
-
     const now = Date.now();
-    const minWaiting = pullFilter?.minWaiting ?? 0;
-    if (minWaiting > 0) {
-      const threshold = checkReadyThreshold(
-        shard.queues.get(queue),
-        now,
-        minWaiting,
-        pullFilter?.tags
-      );
-      if (!threshold.satisfied) {
-        return { jobs, nextRunAt: threshold.nextRunAt, notifyEpoch };
-      }
-    }
-
+    const gate = checkPullShardGate(shard, queue, now, ctx, signal, pullFilter);
+    if (gate.blocked) return { jobs, nextRunAt: gate.nextRunAt, notifyEpoch };
     const scan = createDequeueScan(groupOptions, pullFilter, processedBy);
-
     try {
       while (jobs.length < count) {
         const result = tryDequeueNextJob(shard, queue, now, ctx, scan);
@@ -285,7 +281,6 @@ async function tryPullBatchFromShard(
         jobs.push(result.job);
         if (jobs.length === 1) scan.groupOptions = lockBatchGroupAffinity(groupOptions, result.job);
       }
-
       return { jobs, nextRunAt: scan.nextRunAt, notifyEpoch };
     } finally {
       restoreParkedJobs(shard, queue, scan);

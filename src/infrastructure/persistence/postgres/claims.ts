@@ -1,5 +1,9 @@
 import type { GroupPullOptions } from '../../../domain/types/group';
 import type { PullFilterOptions } from '../../../domain/types/pullFilter';
+import {
+  hasDeferredFailure,
+  MAX_DEFERRED_FAILURE_SKIPS,
+} from '../../../application/operations/pullClaimHelpers';
 import { LRUMap } from '../../../shared/lruMap';
 import { claimPostgresCandidates } from './claimBatch';
 import { executeClaimPreamble } from './claimPreamble';
@@ -18,6 +22,7 @@ import {
   recordPostgresWorkerGroupConcurrency,
   refreshPostgresGroupRateWindows,
 } from './groupClaims';
+import { failPostgresJob } from './outcomes';
 import { runPostgresTransactionWithRetry } from './transactionRetry';
 import type { ClaimedPostgresJob } from './types';
 
@@ -70,7 +75,8 @@ export async function claimPostgresJobs(
 
   const claimWithLock = async (
     exclusive: boolean,
-    checkExpiry: boolean
+    checkExpiry: boolean,
+    requestedCount: number
   ): Promise<ClaimAttemptResult> =>
     await runPostgresTransactionWithRetry(ctx, async (tx) => {
       const preamble = await executeClaimPreamble(tx, ctx, {
@@ -100,7 +106,9 @@ export async function claimPostgresJobs(
       }
       const active = state.concurrencyLimit === null ? 0 : preamble.activeCount;
       const concurrencyCapacity =
-        state.concurrencyLimit === null ? count : Math.max(0, state.concurrencyLimit - active);
+        state.concurrencyLimit === null
+          ? requestedCount
+          : Math.max(0, state.concurrencyLimit - active);
       const rateBudget =
         state.rateLimit === null ? null : Math.max(0, state.rateLimit - state.rateCount);
       if (rateBudget !== null && rateBudget <= 0) {
@@ -108,8 +116,8 @@ export async function claimPostgresJobs(
       }
       const capacity =
         rateBudget === null
-          ? Math.min(count, concurrencyCapacity)
-          : Math.min(count, concurrencyCapacity, rateBudget);
+          ? Math.min(requestedCount, concurrencyCapacity)
+          : Math.min(requestedCount, concurrencyCapacity, rateBudget);
       if (capacity <= 0) {
         const wakeDelayMs =
           onWakeDelay &&
@@ -209,22 +217,51 @@ export async function claimPostgresJobs(
 
   const hints = getExclusiveQueueHints(ctx);
   let exclusive = minWaiting > 0 || typeof groupOptions?.affinity === 'string' || hints.has(queue);
-  let expiryChecked = false;
-  let finalAttempt: ClaimAttemptResult;
-  while (true) {
-    finalAttempt = await claimWithLock(exclusive, !expiryChecked);
-    if (finalAttempt.expiredTtl && !expiryChecked) {
-      expiryChecked = true;
-      await expirePendingPostgresJobs(ctx, queue);
-      continue;
+  const collected: ClaimedPostgresJob[] = [];
+  let remaining = count;
+  let deferredSkips = 0;
+
+  while (remaining > 0 && deferredSkips < MAX_DEFERRED_FAILURE_SKIPS) {
+    let expiryChecked = false;
+    let finalAttempt: ClaimAttemptResult;
+    while (true) {
+      finalAttempt = await claimWithLock(exclusive, !expiryChecked, remaining);
+      if (finalAttempt.expiredTtl && !expiryChecked) {
+        expiryChecked = true;
+        await expirePendingPostgresJobs(ctx, queue);
+        continue;
+      }
+      if (finalAttempt.retryExclusive && !exclusive) {
+        hints.set(queue, true);
+        exclusive = true;
+        continue;
+      }
+      break;
     }
-    if (finalAttempt.retryExclusive && !exclusive) {
-      hints.set(queue, true);
-      exclusive = true;
-      continue;
+    if (finalAttempt.claimed.length === 0) {
+      if (collected.length === 0 && finalAttempt.wakeDelayMs !== null) {
+        onWakeDelay?.(finalAttempt.wakeDelayMs);
+      }
+      break;
     }
-    break;
+    let skipped = 0;
+    for (const item of finalAttempt.claimed) {
+      if (hasDeferredFailure(item.job)) {
+        await failPostgresJob(ctx, {
+          id: item.job.id,
+          token: item.token,
+          error: item.job.deferredFailure,
+          unrecoverable: true,
+          clearDeferredFailure: true,
+        });
+        skipped++;
+        deferredSkips++;
+      } else {
+        collected.push(item);
+        remaining--;
+      }
+    }
+    if (skipped === 0) break;
   }
-  if (finalAttempt.wakeDelayMs !== null) onWakeDelay?.(finalAttempt.wakeDelayMs);
-  return finalAttempt.claimed;
+  return collected;
 }

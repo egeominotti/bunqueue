@@ -5,8 +5,10 @@
 import { assertTcpOk } from '../flowJobTypes';
 import { getSharedManager } from '../manager';
 import type { TcpConnectionPool } from '../tcpPool';
+import type { MoveToDelayedOpts, RetryJobOpts } from '../types/job';
 import { jobId } from '../../domain/types/job';
 import { buildFailCommand, failEmbeddedArgs } from './failWire';
+import { buildMoveToDelayedWireOpts, buildRetryWireOpts } from './jobMetadata';
 import { delayUntil, moveToWaitResult, moveToWaitingChildrenResult } from './commandArgs';
 
 interface JobMoveContext {
@@ -120,13 +122,15 @@ export async function moveJobToWait(
 
 /** Move job to delayed state */
 export async function moveJobToDelayed(
-  ctx: JobMoveContext,
+  ctx: Pick<JobMoveContext, 'name' | 'embedded' | 'tcp' | 'getJobState'>,
   id: string,
   timestamp: number,
-  token?: string
+  token?: string,
+  opts?: MoveToDelayedOpts
 ): Promise<void> {
   // A NaN timestamp used to become a NaN delay: a job that never came due.
   const delay = delayUntil(timestamp);
+  const wireOpts = buildMoveToDelayedWireOpts(opts);
   if (ctx.embedded) {
     const manager = getSharedManager();
     const state = await ctx.getJobState(id);
@@ -136,15 +140,15 @@ export async function moveJobToDelayed(
       const job = await manager.getJob(jobId(id));
       if (!job) return;
       const count = manager.retryDlq(job.queue, jobId(id));
-      if (count > 0 && delay > 0) {
-        await manager.changeDelay(jobId(id), delay, token);
+      if (count > 0 && (delay > 0 || wireOpts !== undefined)) {
+        await manager.changeDelay(jobId(id), delay, token, wireOpts);
       }
     } else if (state === 'waiting' || state === 'prioritized' || state === 'delayed') {
       // Job is in queue - update its runAt directly
-      await manager.changeDelay(jobId(id), delay, token);
+      await manager.changeDelay(jobId(id), delay, token, wireOpts);
     } else {
       // Active or other state - use existing changeDelay (handles processing)
-      await manager.changeDelay(jobId(id), delay, token);
+      await manager.changeDelay(jobId(id), delay, token, wireOpts);
     }
   } else {
     // The public API takes an ABSOLUTE timestamp, but the server works in relative
@@ -158,6 +162,7 @@ export async function moveJobToDelayed(
       id,
       delay,
       ...(token === undefined ? {} : { token }),
+      ...wireOpts,
     });
     // Surface server-side failures instead of silently ignoring the response
     // (e.g. the job was completed/removed before the command arrived).
@@ -184,4 +189,45 @@ export async function moveJobToWaitingChildren(
     ...(opts?.child ? { child: opts.child } : {}),
   });
   return moveToWaitingChildrenResult(response);
+}
+
+/** Retry a specific job (failed or completed) with optional BullMQ v6 `RetryJobOpts`. */
+export async function executeRetryJob(
+  ctx: { name: string; embedded: boolean; tcp: TcpConnectionPool | null },
+  id: string,
+  state?: 'completed' | 'failed',
+  opts?: RetryJobOpts
+): Promise<void> {
+  const wireOpts = buildRetryWireOpts(opts);
+  if (ctx.embedded) {
+    const mgr = getSharedManager();
+    const current = await mgr.getJobState(jobId(id));
+    if (current === 'failed') {
+      if (state === 'completed') throw new Error(`Cannot retry job ${id} from state 'failed'`);
+      const count = mgr.retryDlq(ctx.name, jobId(id), undefined, wireOpts);
+      if (count === 0) throw new Error(`Job ${id} is failed but not present in DLQ`);
+      return;
+    }
+    if (current === 'completed' && state === 'completed') {
+      const count = mgr.retryCompleted(ctx.name, jobId(id), wireOpts);
+      if (count === 0) throw new Error(`Completed job ${id} cannot be retried`);
+      return;
+    }
+    if (current === 'active') {
+      const ok = await mgr.moveActiveToWait(jobId(id));
+      if (!ok) throw new Error(`Failed to retry active job ${id}`);
+      return;
+    }
+    if (current === 'waiting' || current === 'prioritized' || current === 'delayed') return;
+    throw new Error(`Cannot retry job ${id} from state '${current}'`);
+  }
+  const res = await ctx.tcp!.send({
+    cmd: 'MoveToWait',
+    id,
+    ...(state !== undefined ? { state } : {}),
+    ...wireOpts,
+  });
+  if (res.ok !== true) {
+    throw new Error(typeof res.error === 'string' ? res.error : 'retry failed');
+  }
 }

@@ -1,9 +1,15 @@
 import { jobId } from '../domain/types/job';
-import type { ChangePriorityOpts } from './types';
+import type { ChangePriorityOpts, GetDependenciesOpts } from './types';
+import type { RetryJobOpts } from './types/job';
 import { getSharedManager } from './manager';
-import { getFlowDependencies } from './flowJobDependencies';
+import {
+  countFlowDependencies,
+  getFlowDependencies,
+  paginateFlowDependencies,
+} from './flowJobDependencies';
 import { assertFlowTcpOk, type FlowJobRuntime } from './flowJobTypes';
 import { removeJob } from './jobRemoval';
+import { retryJob } from './queue/operations/management';
 import {
   assertDelayChanged,
   assertJobDelay,
@@ -46,28 +52,10 @@ export function buildFlowJobCoreMethods(runtime: FlowJobRuntime) {
       if (callbacks?.remove) return callbacks.remove(id);
       await removeJob(embedded, tcp, id);
     },
-    retry: async () => {
-      if (callbacks?.retry) return callbacks.retry(id);
-      if (embedded) {
-        const manager = getSharedManager();
-        const state = await manager.getJobState(jobId(id));
-        if (state === 'failed') {
-          if (manager.retryDlq(queueName, jobId(id)) === 0) {
-            throw new Error(`Job ${id} is failed but not present in DLQ`);
-          }
-          return;
-        }
-        if (state === 'active') {
-          if (!(await manager.moveActiveToWait(jobId(id)))) {
-            throw new Error(`Failed to retry active job ${id}`);
-          }
-          return;
-        }
-        if (state === 'waiting' || state === 'prioritized' || state === 'delayed') return;
-        throw new Error(`Cannot retry job ${id} from state '${state}'`);
-      }
-      if (!tcp) return;
-      assertFlowTcpOk(await tcp.send({ cmd: 'MoveToWait', id }), 'MoveToWait');
+    retry: async (state?: 'completed' | 'failed', opts?: RetryJobOpts) => {
+      if (callbacks?.retry && state === undefined && opts === undefined) return callbacks.retry(id);
+      if (!embedded && !tcp) return;
+      await retryJob({ name: queueName, embedded, tcp }, id, state, opts);
     },
     getChildrenValues: async <R = unknown>() => {
       if (embedded) {
@@ -140,13 +128,9 @@ export function buildFlowJobCoreMethods(runtime: FlowJobRuntime) {
       if (!tcp) return;
       assertFlowTcpOk(await tcp.send({ cmd: 'ClearLogs', id, keepLogs }), 'ClearLogs');
     },
-    getDependencies: () => getFlowDependencies(id, queueName, embedded, tcp),
-    getDependenciesCount: async () => {
-      const dependencies = await getFlowDependencies(id, queueName, embedded, tcp);
-      return {
-        processed: Object.keys(dependencies.processed).length,
-        unprocessed: dependencies.unprocessed.length,
-      };
-    },
+    getDependencies: async (opts?: GetDependenciesOpts) =>
+      paginateFlowDependencies(await getFlowDependencies(id, queueName, embedded, tcp), opts),
+    getDependenciesCount: async (opts?: GetDependenciesOpts) =>
+      countFlowDependencies(await getFlowDependencies(id, queueName, embedded, tcp), opts),
   };
 }

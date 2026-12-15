@@ -12,7 +12,8 @@ export function buildPlannedFlowNode<T, R = unknown, N extends string = string>(
   node: PlannedFlowNode<T>,
   snapshots: ReadonlyMap<string, DomainJob>,
   allSnapshots: readonly DomainJob[],
-  buildCallbacks: (queueName: string) => FlowJobCallbacks
+  buildCallbacks: (queueName: string) => FlowJobCallbacks,
+  prefix?: string
 ): JobNode<T, R, N> {
   const snapshot = snapshots.get(String(node.id));
   if (!snapshot) {
@@ -30,7 +31,7 @@ export function buildPlannedFlowNode<T, R = unknown, N extends string = string>(
             payload.name as N,
             payload.data as T,
             existing.queue,
-            { callbacks: buildCallbacks(existing.queue), snapshot: existing }
+            { callbacks: buildCallbacks(existing.queue), snapshot: existing, prefix }
           ),
         };
       }
@@ -38,7 +39,7 @@ export function buildPlannedFlowNode<T, R = unknown, N extends string = string>(
     throw new Error(`Committed flow snapshot missing for ${String(node.id)}`);
   }
   const children = node.children?.map((child) =>
-    buildPlannedFlowNode<T, R, N>(child, snapshots, allSnapshots, buildCallbacks)
+    buildPlannedFlowNode<T, R, N>(child, snapshots, allSnapshots, buildCallbacks, prefix)
   );
   return {
     job: createFlowJobObject<T, R, N>(
@@ -46,7 +47,7 @@ export function buildPlannedFlowNode<T, R = unknown, N extends string = string>(
       node.name as N,
       node.data as T,
       node.queueName,
-      { callbacks: buildCallbacks(node.queueName), snapshot }
+      { callbacks: buildCallbacks(node.queueName), snapshot, prefix }
     ),
     children: children && children.length > 0 ? children : undefined,
   };

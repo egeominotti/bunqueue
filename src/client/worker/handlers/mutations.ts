@@ -1,9 +1,11 @@
 import { jobId, type Job as InternalJob } from '../../../domain/types/job';
 import { getSharedManager } from '../../manager';
 import type { ChangePriorityOpts } from '../../types';
+import type { MoveToDelayedOpts, RetryJobOpts } from '../../types/job';
 import type { TcpConnection } from '../types';
 import { assertFlowTcpOk } from '../../flowJobTypes';
 import { removeJob } from '../../jobRemoval';
+import { buildMoveToDelayedWireOpts, buildRetryWireOpts } from '../../queue/jobMetadata';
 import {
   assertJobDelay,
   assertLockExtension,
@@ -30,15 +32,25 @@ export function createRetryHandler(
   embedded: boolean,
   tcp: TcpConnection | null,
   options: { internalJob: InternalJob; token?: string; onTransitionApplied?: () => void }
-): (id: string) => Promise<void> {
+): (id: string, state?: 'completed' | 'failed', opts?: RetryJobOpts) => Promise<void> {
   const { internalJob, token, onTransitionApplied } = options;
-  return async (id: string) => {
+  return async (id: string, targetState?: 'completed' | 'failed', opts?: RetryJobOpts) => {
+    const wireOpts = buildRetryWireOpts(opts);
     if (embedded) {
       const manager = getSharedManager();
       const state = await manager.getJobState(jobId(id));
       if (state === 'failed') {
-        const count = manager.retryDlq(internalJob.queue, jobId(id));
+        if (targetState === 'completed') {
+          throw new Error(`Cannot retry job ${id} from state 'failed'`);
+        }
+        const count = manager.retryDlq(internalJob.queue, jobId(id), undefined, wireOpts);
         if (count === 0) throw new Error(`Job ${id} is failed but not present in DLQ`);
+        onTransitionApplied?.();
+        return;
+      }
+      if (state === 'completed' && targetState === 'completed') {
+        const count = manager.retryCompleted(internalJob.queue, jobId(id), wireOpts);
+        if (count === 0) throw new Error(`Completed job ${id} cannot be retried`);
         onTransitionApplied?.();
         return;
       }
@@ -56,6 +68,8 @@ export function createRetryHandler(
       cmd: 'MoveToWait',
       id,
       ...(token === undefined ? {} : { token }),
+      ...(targetState !== undefined ? { state: targetState } : {}),
+      ...wireOpts,
     });
     if (response.ok !== true) {
       const error = typeof response.error === 'string' ? response.error : 'retry failed';
@@ -202,11 +216,12 @@ export function createMoveToDelayedHandler(
   embedded: boolean,
   tcp: TcpConnection | null,
   onTransitionApplied?: () => void
-): (id: string, timestamp: number, token?: string) => Promise<void> {
-  return async (id: string, timestamp: number, token?: string) => {
+): (id: string, timestamp: number, token?: string, opts?: MoveToDelayedOpts) => Promise<void> {
+  return async (id: string, timestamp: number, token?: string, opts?: MoveToDelayedOpts) => {
     const delay = delayUntil(timestamp);
+    const wireOpts = buildMoveToDelayedWireOpts(opts);
     if (embedded) {
-      const moved = await getSharedManager().moveToDelayed(jobId(id), delay, token);
+      const moved = await getSharedManager().moveToDelayed(jobId(id), delay, token, wireOpts);
       if (!moved) throw new Error(`Failed to move job ${id} to delayed`);
       onTransitionApplied?.();
       return;
@@ -217,6 +232,7 @@ export function createMoveToDelayedHandler(
       id,
       delay,
       ...(token === undefined ? {} : { token }),
+      ...wireOpts,
     });
     if (response.ok !== true) {
       throw new Error(

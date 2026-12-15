@@ -1,4 +1,8 @@
-import type { CronJob } from '../../../domain/types/cron';
+import {
+  decodeCronJobOptionsBlob,
+  encodeCronJobOptionsBlob,
+  type CronJob,
+} from '../../../domain/types/cron';
 import type { DlqConfig } from '../../../domain/types/dlq';
 import type { StallConfig } from '../../../domain/types/stall';
 import { decodeStoredNamedPayload, pack, unpack } from '../sqliteSerializer';
@@ -31,6 +35,7 @@ export interface PersistedGroupState {
 export abstract class SqliteControl extends SqliteQueries {
   saveCron(cron: CronJob): void {
     this.safeWrite(() => {
+      const encodedJobOpts = encodeCronJobOptionsBlob(cron);
       this.statements
         .get('insertCron')!
         .run(
@@ -50,7 +55,7 @@ export abstract class SqliteControl extends SqliteQueries {
           cron.skipMissedOnRestart ? 1 : 0,
           cron.skipIfNoWorker ? 1 : 0,
           cron.preventOverlap ? 1 : 0,
-          cron.jobOptions ? pack(cron.jobOptions) : null
+          encodedJobOpts ? pack(encodedJobOpts) : null
         );
     });
   }
@@ -59,6 +64,9 @@ export abstract class SqliteControl extends SqliteQueries {
     const rows = this.db.query<DbCron, []>('SELECT * FROM cron_jobs').all();
     return rows.map((row) => {
       const payload = decodeStoredNamedPayload(row.job_name, row.data, `loadCronJobs:${row.name}`);
+      const decodedOpts = row.job_options
+        ? decodeCronJobOptionsBlob(unpack(row.job_options, null, `loadCronJobOptions:${row.name}`))
+        : { jobOptions: null };
       return {
         name: row.name,
         queue: row.queue,
@@ -78,13 +86,10 @@ export abstract class SqliteControl extends SqliteQueries {
         skipMissedOnRestart: row.skip_missed_on_restart === 1,
         skipIfNoWorker: row.skip_if_no_worker === 1,
         preventOverlap: row.prevent_overlap === 1,
-        jobOptions: row.job_options
-          ? (unpack(
-              row.job_options,
-              null,
-              `loadCronJobOptions:${row.name}`
-            ) as CronJob['jobOptions'])
-          : null,
+        jobOptions: decodedOpts.jobOptions,
+        ...(decodedOpts.startDate !== undefined && { startDate: decodedOpts.startDate }),
+        ...(decodedOpts.endDate !== undefined && { endDate: decodedOpts.endDate }),
+        ...(decodedOpts.schedulerKey !== undefined && { schedulerKey: decodedOpts.schedulerKey }),
       };
     });
   }

@@ -77,6 +77,7 @@ export function getStatelessHandlers(
 export class WorkerJobContext<T, R> implements CreatePublicJobOptions {
   readonly job: InternalJob;
   readonly name: string;
+  readonly prefix?: string;
   readonly token?: string;
   readonly jobHolder: { current: Job<T & FlowJobData> | null } = { current: null };
   private readonly stateless: StatelessHandlers;
@@ -104,6 +105,7 @@ export class WorkerJobContext<T, R> implements CreatePublicJobOptions {
   ) {
     this.job = internalJob;
     this.name = internalJob.name;
+    this.prefix = config.prefix;
     this.token = config.token ?? undefined;
     this.stateless = stateless;
     this.config = config;

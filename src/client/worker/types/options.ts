@@ -8,6 +8,7 @@ import type {
   JobTtlMap,
   KeepJobs,
 } from '../../types';
+import type { MetricsOptions } from '../../types/worker';
 import type { PullFilterOptions } from '../../../domain/types/pullFilter';
 
 export interface ExtendedWorkerOptions {
@@ -34,4 +35,12 @@ export interface ExtendedWorkerOptions {
   concurrencyPool?: ConcurrencyPool;
   ttl?: number | JobTtlMap;
   telemetry?: Telemetry;
+  prefix?: string;
+  maxStartedAttempts?: number;
+  maximumRateLimitDelay?: number;
+  stalledInterval?: number;
+  metrics?: MetricsOptions;
+  useWorkerThreads?: boolean;
+  workerForkOptions?: Record<string, unknown>;
+  workerThreadsOptions?: Record<string, unknown>;
 }

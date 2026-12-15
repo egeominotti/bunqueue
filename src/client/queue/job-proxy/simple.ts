@@ -1,5 +1,7 @@
 import { Job } from '../../job';
-import type { ChangePriorityOpts, JobJsonRaw } from '../../types';
+import { bindJobRawPrefix } from '../../jobClone';
+import type { ChangePriorityOpts, GetDependenciesOpts, JobJsonRaw } from '../../types';
+import type { MoveToDelayedOpts, RetryJobOpts } from '../../types/job';
 import { removeJobDeduplicationKey } from '../../jobDeduplication';
 import { waitJobUntilFinished } from '../../jobWait';
 import { getSharedManager } from '../../manager';
@@ -8,7 +10,8 @@ import { jobId } from '../../../domain/types/job';
 import * as args from '../commandArgs';
 import type { JobReflectionMeta, SimpleJobContext } from '../types/job';
 import { runInBackground, sendInBackground } from '../backgroundCommand';
-import { computeSimpleDependencies } from './dependencies';
+import { executeRetryJob } from '../jobMove';
+import { computeSimpleDependencies, computeSimpleDependenciesCount } from './dependencies';
 import { buildJobJsonRaw, reflectFields } from './reflection';
 import {
   simpleChildrenValues,
@@ -41,6 +44,11 @@ class SimpleJob<T, R = unknown, N extends string = string> extends Job<T, R, N> 
     this.timestamp = timestamp;
     this.token = undefined;
     this.#ctx = ctx;
+    const resolvedPrefix = meta?.prefix ?? ctx.prefix;
+    if (resolvedPrefix !== undefined) {
+      this.prefix = resolvedPrefix;
+      bindJobRawPrefix(this, resolvedPrefix);
+    }
     if (meta === undefined) {
       this.attemptsMade = 0;
       this.attemptsStarted = 0;
@@ -72,6 +80,7 @@ class SimpleJob<T, R = unknown, N extends string = string> extends Job<T, R, N> 
     this.deduplicationId = reflected.deduplicationId;
     this.repeatJobKey = reflected.repeatJobKey;
     this.gid = reflected.gid;
+    this.deferredFailure = reflected.deferredFailure;
   }
 
   override async updateProgress(progress: number | object, message?: string): Promise<void> {
@@ -109,11 +118,15 @@ class SimpleJob<T, R = unknown, N extends string = string> extends Job<T, R, N> 
   override remove(_opts?: { removeChildren?: boolean }) {
     return this.#ctx.removeAsync(this.id);
   }
-  override retry(
-    _state?: 'completed' | 'failed',
-    _opts?: { resetAttemptsMade?: boolean; resetAttemptsStarted?: boolean }
-  ) {
-    return this.#ctx.retryJob(this.id);
+  override retry(state?: 'completed' | 'failed', opts?: RetryJobOpts) {
+    if (state === undefined && opts === undefined) return this.#ctx.retryJob(this.id);
+    if (!this.#ctx.embedded && !this.#ctx.tcp) return this.#ctx.retryJob(this.id, state, opts);
+    return executeRetryJob(
+      { name: this.queueName, embedded: this.#ctx.embedded === true, tcp: this.#ctx.tcp ?? null },
+      this.id,
+      state,
+      opts
+    );
   }
   override getChildrenValues<ChildR = unknown>() {
     return this.#ctx.getChildrenValues(this.id) as Promise<Record<string, ChildR>>;
@@ -177,17 +190,23 @@ class SimpleJob<T, R = unknown, N extends string = string> extends Job<T, R, N> 
       args.assertLogsCleared(await this.#ctx.tcp.send({ cmd: 'ClearLogs', id: this.id, keepLogs }));
     }
   }
-  override getDependencies() {
-    return computeSimpleDependencies(this.id, this.queueName, this.#ctx.embedded, this.#ctx.tcp);
-  }
-  override async getDependenciesCount() {
-    const deps = await computeSimpleDependencies(
+  override getDependencies(opts?: GetDependenciesOpts) {
+    return computeSimpleDependencies(
       this.id,
       this.queueName,
       this.#ctx.embedded,
-      this.#ctx.tcp
+      this.#ctx.tcp,
+      opts
     );
-    return { processed: Object.keys(deps.processed).length, unprocessed: deps.unprocessed.length };
+  }
+  override getDependenciesCount(opts?: GetDependenciesOpts) {
+    return computeSimpleDependenciesCount(
+      this.id,
+      this.queueName,
+      this.#ctx.embedded,
+      this.#ctx.tcp,
+      opts
+    );
   }
   override asJSON(): JobJsonRaw {
     return buildJobJsonRaw(this);
@@ -201,8 +220,12 @@ class SimpleJob<T, R = unknown, N extends string = string> extends Job<T, R, N> 
   override moveToWait(token?: string): Promise<boolean> {
     return simpleMoveToWait(this.#ctx, this.id, token);
   }
-  override moveToDelayed(targetTimestamp: number, token?: string): Promise<void> {
-    return simpleMoveToDelayed(this.#ctx, this.id, targetTimestamp, token);
+  override moveToDelayed(
+    targetTimestamp: number,
+    token?: string,
+    opts?: MoveToDelayedOpts
+  ): Promise<void> {
+    return simpleMoveToDelayed(this.#ctx, this.id, targetTimestamp, token, opts);
   }
   override moveToWaitingChildren(
     token?: string,

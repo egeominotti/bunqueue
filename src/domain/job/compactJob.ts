@@ -34,12 +34,7 @@ const TIMELINE_CODE: Record<string, number> = {
 const writeScratchEntry = { state: '', timestamp: 0 };
 const writeScratchTimeline: JobTimelineEntry[] = [writeScratchEntry];
 
-/**
- * Compact Job record: hot scheduling fields live in inline JSC slots, while ~36 rare/default
- * fields inherit from the prototype until assigned non-default values, and the initial
- * timeline entry is stored inline without allocating an array or entry object.
- * `toJSON()` materializes the complete 47-field plain Job for JSON and MessagePack.
- */
+/** Compact Job record with inline JSC slots and prototype defaults (`toJSON` materializes plain Job). */
 export class CompactJob {
   readonly id: JobId;
   readonly queue: string;
@@ -57,6 +52,7 @@ export class CompactJob {
   _tlTs = 0;
   _tl: JobTimelineEntry[] | undefined = undefined;
 
+  declare attemptsStarted?: number;
   declare readonly maxAttempts: number;
   declare readonly backoff: number;
   declare readonly backoffConfig: BackoffConfig | null;
@@ -92,6 +88,7 @@ export class CompactJob {
   declare readonly deduplicationReplace: boolean;
   declare readonly deduplicationKeepLastIfActive?: boolean;
   declare deduplicationNextJob?: JobInput;
+  declare readonly deduplicationReschedule?: boolean;
   declare readonly debounceId: string | null;
   declare readonly debounceTtl: number | null;
   declare readonly weight?: number;
@@ -100,6 +97,7 @@ export class CompactJob {
   declare dynamicChildStartedAt?: number;
   declare processedBy?: string;
   declare checkpointResult?: unknown;
+  declare deferredFailure?: string;
   declare readonly telemetry?: JobTelemetryOptions;
 
   constructor(
@@ -194,10 +192,7 @@ export function latestTimelineState(job: Job): string | undefined {
   return tl.length > 0 ? tl[tl.length - 1].state : undefined;
 }
 
-/**
- * Synchronous read-only view of timeline entries for immediate serialization (e.g. `pack()`).
- * Avoids materializing a persistent array on queued CompactJob instances; caller must not retain.
- */
+/** Read-only view of timeline entries for immediate serialization without materializing `_tl`. */
 export function timelineForImmediatePack(job: Job): JobTimelineEntry[] | null {
   if (job instanceof CompactJob && job._tl === undefined) {
     if (job._tlState === 0) return null;
@@ -221,6 +216,7 @@ function materializeJobInternal(job: Job, mutableEmptyArrays: boolean): Job {
     startedAt: job.startedAt,
     completedAt: job.completedAt,
     attempts: job.attempts,
+    ...(job.attemptsStarted !== undefined && { attemptsStarted: job.attemptsStarted }),
     maxAttempts: job.maxAttempts,
     backoff: job.backoff,
     backoffConfig: job.backoffConfig,
@@ -258,6 +254,7 @@ function materializeJobInternal(job: Job, mutableEmptyArrays: boolean): Job {
     ...(job.deduplicationNextJob !== undefined && {
       deduplicationNextJob: job.deduplicationNextJob,
     }),
+    ...(job.deduplicationReschedule && { deduplicationReschedule: true }),
     debounceId: job.debounceId,
     debounceTtl: job.debounceTtl,
     ...(job.weight !== undefined && job.weight > 1 && { weight: job.weight }),
@@ -265,6 +262,7 @@ function materializeJobInternal(job: Job, mutableEmptyArrays: boolean): Job {
     ...(job.manuallyParked !== undefined && { manuallyParked: job.manuallyParked }),
     ...(job.processedBy !== undefined && { processedBy: job.processedBy }),
     ...(job.checkpointResult !== undefined && { checkpointResult: job.checkpointResult }),
+    ...(job.deferredFailure !== undefined && { deferredFailure: job.deferredFailure }),
     ...(job.telemetry !== undefined && { telemetry: job.telemetry }),
     timeline: job.timeline,
   };

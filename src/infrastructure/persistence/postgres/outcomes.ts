@@ -187,6 +187,7 @@ export async function failPostgresJob(
       return { transition: notApplied(row), dlqLimits: new Map<string, number>() };
     }
     const job = decodePostgresJob(row).job;
+    if (input.clearDeferredFailure) delete job.deferredFailure;
     job.attempts++;
     job.stacktrace = normalizeStacktrace(input.stack, job.stackTraceLimit);
     const willRetry = !input.unrecoverable && canRetry(job);

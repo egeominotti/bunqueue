@@ -1,4 +1,5 @@
 import type { Shard } from '../../domain/queue/shard';
+import { jobRunDelay } from '../../domain/job/options';
 import type { Job, JobId, JobInput } from '../../domain/types/job';
 import { EventType } from '../../domain/types/queue';
 import type { DurableAdmissionMetadata } from '../../infrastructure/persistence/sqlite';
@@ -56,6 +57,24 @@ function buildDedupNextJobInput(job: Job, input: JobInput, uniqueKey: string): J
   };
 }
 
+function emitDuplicated(
+  queue: string,
+  ownerId: JobId,
+  job: Job,
+  strategy: 'default' | 'extend' | 'keepLastIfActive' | 'reschedule',
+  ctx: PushContext
+): void {
+  ctx.broadcast({
+    eventType: EventType.Duplicated,
+    queue,
+    jobId: ownerId,
+    timestamp: Date.now(),
+    deduplicationId: job.uniqueKey!,
+    deduplicatedJobId: String(job.id),
+  });
+  ctx.dashboardEmit?.('job:deduplicated', { queue, jobId: String(ownerId), strategy });
+}
+
 function storeKeepLastIfActiveNextJob(
   ownerId: JobId,
   job: Job,
@@ -74,19 +93,7 @@ function storeKeepLastIfActiveNextJob(
     activeJob.deduplicationNextJob = nextInput;
     ctx.storage?.updateJobOptions(activeJob);
   }
-  ctx.broadcast({
-    eventType: EventType.Duplicated,
-    queue,
-    jobId: ownerId,
-    timestamp: Date.now(),
-    deduplicationId: uniqueKey,
-    deduplicatedJobId: String(job.id),
-  });
-  ctx.dashboardEmit?.('job:deduplicated', {
-    queue,
-    jobId: String(ownerId),
-    strategy: 'keepLastIfActive',
-  });
+  emitDuplicated(queue, ownerId, job, 'keepLastIfActive', ctx);
 }
 
 /** Inspect dedup state while deferring destructive replacement mutations. */
@@ -130,41 +137,38 @@ export function handleDeduplication(
   }
 
   const queued = shard.getQueue(queue).find(existingEntry.jobId);
+  if (input.dedup?.reschedule) {
+    if (!existingIsActive && queued) {
+      const now = Date.now();
+      const prevRunAt = queued.runAt;
+      const newRunAt = now + jobRunDelay(input.delay);
+      shard.getQueue(queue).updateRunAt(queued.id, newRunAt);
+      shard.updateDelayed(queued.id, newRunAt, newRunAt > now);
+      if (newRunAt <= now || newRunAt < prevRunAt) shard.notify(queue);
+      ctx.storage?.updateRunAt(queued.id, newRunAt);
+      if (input.dedup.extend && input.dedup.ttl && !input.dedup.keepLastIfActive) {
+        shard.extendUniqueKeyTtl(queue, job.uniqueKey, input.dedup.ttl);
+      }
+      emitDuplicated(queue, existingEntry.jobId, job, 'reschedule', ctx);
+      return { skip: true, existingId: existingEntry.jobId };
+    }
+    if (existingIsActive || ctx.jobIndex.has(existingEntry.jobId)) {
+      emitDuplicated(queue, existingEntry.jobId, job, 'reschedule', ctx);
+      return { skip: true, existingId: existingEntry.jobId };
+    }
+  }
+
   if (input.dedup?.extend && input.dedup.ttl && !input.dedup.keepLastIfActive) {
     shard.extendUniqueKeyTtl(queue, job.uniqueKey, input.dedup.ttl);
     if (queued) {
-      ctx.broadcast({
-        eventType: EventType.Duplicated,
-        queue,
-        jobId: existingEntry.jobId,
-        timestamp: Date.now(),
-        deduplicationId: job.uniqueKey,
-        deduplicatedJobId: String(job.id),
-      });
-      ctx.dashboardEmit?.('job:deduplicated', {
-        queue,
-        jobId: String(existingEntry.jobId),
-        strategy: 'extend',
-      });
+      emitDuplicated(queue, existingEntry.jobId, job, 'extend', ctx);
       return { skip: true, existingId: existingEntry.jobId };
     }
     throw new Error('Duplicate unique_key (extended TTL)');
   }
 
   if (queued || ctx.jobIndex.has(existingEntry.jobId)) {
-    ctx.broadcast({
-      eventType: EventType.Duplicated,
-      queue,
-      jobId: existingEntry.jobId,
-      timestamp: Date.now(),
-      deduplicationId: job.uniqueKey,
-      deduplicatedJobId: String(job.id),
-    });
-    ctx.dashboardEmit?.('job:deduplicated', {
-      queue,
-      jobId: String(existingEntry.jobId),
-      strategy: 'default',
-    });
+    emitDuplicated(queue, existingEntry.jobId, job, 'default', ctx);
     return { skip: true, existingId: existingEntry.jobId };
   }
 

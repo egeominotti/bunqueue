@@ -3,8 +3,11 @@ import type {
   ChangePriorityOpts,
   ConnectionOptions,
   GetDependenciesOpts,
+  JobOptions,
   QueueOptions,
 } from '../../types';
+import type { QueueEvents } from '../../events';
+import { resolvePrefixKey } from '../../jobPrefix';
 import { rejectLegacyConnectionOptions } from '../../legacyConnectionOptions';
 import { getSharedManager } from '../../manager';
 import { resolveToken } from '../../resolveToken';
@@ -25,11 +28,14 @@ export class QueueState<T = unknown, R = unknown, N extends string = string> ext
   readonly name: string;
   protected readonly queueKey: string;
   protected readonly prefixKey: string;
-  protected readonly opts: QueueOptions;
+  readonly opts: QueueOptions;
   protected readonly embedded: boolean;
   protected readonly tcpPool: TcpConnectionPool | null;
   protected readonly useSharedPool: boolean;
   protected readonly addBatcher: AddBatcher<unknown> | null;
+  protected queueEventsInstance: QueueEvents | null = null;
+  protected _closing: Promise<void> | undefined;
+  protected queueClosed = false;
   private connectionReleased = false;
   /** Hears the failures of the fire-and-forget commands (see backgroundCommand.ts). */
   private readonly onBackgroundError: (error: BackgroundCommandError) => boolean;
@@ -71,7 +77,7 @@ export class QueueState<T = unknown, R = unknown, N extends string = string> ext
     const emitter = errorEventListener(this);
     this.onBackgroundError = (error) => router(error) || emitter(error);
     this.name = name;
-    this.prefixKey = opts.prefixKey ?? '';
+    this.prefixKey = resolvePrefixKey(opts);
     this.queueKey = this.prefixKey + name;
     this.opts = opts;
     this.embedded = opts.embedded ?? FORCE_EMBEDDED;
@@ -86,46 +92,34 @@ export class QueueState<T = unknown, R = unknown, N extends string = string> ext
       const connOpts: ConnectionOptions = opts.connection ?? {};
       const poolSize = connOpts.poolSize ?? 4;
       const token = resolveToken(connOpts.token);
+      const sharedConfig = {
+        host: connOpts.host,
+        port: connOpts.port,
+        socketPath: connOpts.socketPath,
+        tls: connOpts.tls,
+        poolSize,
+        connectTimeout: connOpts.connectTimeout,
+        autoReconnect: connOpts.autoReconnect,
+        maxReconnectAttempts: connOpts.maxReconnectAttempts,
+        reconnectDelay: connOpts.reconnectDelay,
+        maxReconnectDelay: connOpts.maxReconnectDelay,
+        pingInterval: connOpts.pingInterval,
+        maxPingFailures: connOpts.maxPingFailures,
+        commandTimeout: connOpts.commandTimeout,
+        maxCommandTimeouts: connOpts.maxCommandTimeouts,
+        pipelining: connOpts.pipelining,
+        maxInFlight: connOpts.maxInFlight,
+      };
 
       if (poolSize === 4 && !token) {
-        this.tcpPool = getSharedPool({
-          host: connOpts.host,
-          port: connOpts.port,
-          socketPath: connOpts.socketPath,
-          tls: connOpts.tls,
-          poolSize,
-          connectTimeout: connOpts.connectTimeout,
-          autoReconnect: connOpts.autoReconnect,
-          maxReconnectAttempts: connOpts.maxReconnectAttempts,
-          reconnectDelay: connOpts.reconnectDelay,
-          maxReconnectDelay: connOpts.maxReconnectDelay,
-          pingInterval: connOpts.pingInterval,
-          maxPingFailures: connOpts.maxPingFailures,
-          commandTimeout: connOpts.commandTimeout,
-          maxCommandTimeouts: connOpts.maxCommandTimeouts,
-          pipelining: connOpts.pipelining,
-          maxInFlight: connOpts.maxInFlight,
-        });
+        this.tcpPool = getSharedPool(sharedConfig);
         this.useSharedPool = true;
       } else {
         this.tcpPool = new TcpConnectionPool({
+          ...sharedConfig,
           host: connOpts.host ?? 'localhost',
           port: connOpts.port ?? 6789,
-          socketPath: connOpts.socketPath,
           token,
-          tls: connOpts.tls,
-          poolSize,
-          connectTimeout: connOpts.connectTimeout,
-          autoReconnect: connOpts.autoReconnect,
-          maxReconnectAttempts: connOpts.maxReconnectAttempts,
-          reconnectDelay: connOpts.reconnectDelay,
-          maxReconnectDelay: connOpts.maxReconnectDelay,
-          pingInterval: connOpts.pingInterval,
-          maxPingFailures: connOpts.maxPingFailures,
-          commandTimeout: connOpts.commandTimeout,
-          maxCommandTimeouts: connOpts.maxCommandTimeouts,
-          pipelining: connOpts.pipelining,
-          maxInFlight: connOpts.maxInFlight,
         });
         this.useSharedPool = false;
       }
@@ -135,6 +129,15 @@ export class QueueState<T = unknown, R = unknown, N extends string = string> ext
         ? new AddBatcher(batcherConfig, (jobs) => addOps.addBulk(this.addCtx, jobs, true))
         : null;
     }
+  }
+
+  get defaultJobOptions(): JobOptions {
+    return this.opts.defaultJobOptions ?? {};
+  }
+
+  get qualifiedName(): string {
+    const prefix = this.prefixKey.replace(/:+$/, '');
+    return `${prefix || 'bull'}:${this.name}`;
   }
 
   private buildCtx() {

@@ -38,6 +38,11 @@ export interface BatchWorkerOptions {
 /** Per-job-name execution TTL overrides in milliseconds (positive finite numbers). */
 export type JobTtlMap = Record<string, number>;
 
+/** BullMQ v6 worker metrics configuration. */
+export interface MetricsOptions {
+  maxDataPoints: number;
+}
+
 export interface WorkerOptions {
   /** Optional worker display name (trimmed, 1..256 chars; defaults to the queue key). */
   name?: string;
@@ -64,6 +69,28 @@ export interface WorkerOptions {
   removeOnComplete?: boolean | number | KeepJobs;
   removeOnFail?: boolean | number | KeepJobs;
   prefixKey?: string;
+  /** BullMQ-compatible alias for `prefixKey`. */
+  prefix?: string;
+  /** Maximum number of times a job may be started before failing unrecoverably. */
+  maxStartedAttempts?: number;
+  /** Maximum rate-limit delay in milliseconds before the worker wakes to re-check. */
+  maximumRateLimitDelay?: number;
+  /**
+   * Validated BullMQ v6 compatibility option (positive finite ms).
+   * Broker-side stall detection cadence is configured via `Queue.setStallConfig({ stallInterval })`.
+   */
+  stalledInterval?: number;
+  /**
+   * Validated BullMQ v6 compatibility option (`maxDataPoints` > 0).
+   * Metrics retention is managed broker-side and queried via `Queue.getMetrics()`.
+   */
+  metrics?: MetricsOptions;
+  /** BullMQ sandbox alias: when `false`, file-path processors run in isolated child processes. */
+  useWorkerThreads?: boolean;
+  /** BullMQ sandbox alias: options forwarded when running child-process processors. */
+  workerForkOptions?: Record<string, unknown>;
+  /** BullMQ sandbox alias: options forwarded when running worker-thread processors. */
+  workerThreadsOptions?: Record<string, unknown>;
   /** Only claim ready jobs whose `runAt <= now - minWaitMs` (ms, non-negative safe integer). */
   minWaitMs?: number;
   /** Only claim when ready non-expired queue depth is at least `minWaiting` (non-negative safe integer). */

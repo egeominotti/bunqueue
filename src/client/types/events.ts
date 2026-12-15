@@ -40,6 +40,8 @@ export interface QueueEventsOptions {
   autorun?: boolean;
   /** Optional server-side event filter (protocol v3 `SubscribeEvents.eventTypes`). */
   eventTypes?: readonly QueueEventType[];
+  /** Optional stream cursor (`'0-0'`, `<ts>-<seq>`, or `'$'`) to replay buffered events from. */
+  lastEventId?: string;
 }
 
 export interface AddedEvent {

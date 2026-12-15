@@ -148,6 +148,11 @@ export class QueueConfiguration<
     return rateLimitOps.removeGlobalRateLimitAsync(this.ctx);
   }
 
+  /** BullMQ v6 alias for clearing the queue's global rate limit. */
+  removeRateLimitKey(): Promise<void> {
+    return rateLimitOps.removeGlobalRateLimitAsync(this.ctx);
+  }
+
   getGlobalRateLimit() {
     return rateLimitOps.getGlobalRateLimit(this.ctx);
   }

@@ -4,6 +4,7 @@
  */
 
 import type { EventEmitter } from 'node:events';
+import { UnrecoverableError } from '../errors';
 import type { FlowJobData, Job } from '../types';
 import { createPublicJob } from '../types';
 import type { Job as InternalJob } from '../../domain/types/job';
@@ -108,6 +109,16 @@ export async function processJob<T, R, N extends string = string>(
 
   if (emitter.listenerCount('active') > 0) {
     safeEmitWorkerEvent(emitter, 'active', 'active-listener', jobIdStr, job);
+  }
+
+  const startedAttempts = internalJob.attemptsStarted ?? internalJob.attempts;
+  if (config.maxStartedAttempts !== undefined && startedAttempts > config.maxStartedAttempts) {
+    config.onAckUnavailable?.();
+    const maxErr = new UnrecoverableError(
+      `Job has been started more than the maximum allowed attempts (${config.maxStartedAttempts})`
+    );
+    await handleJobFailure(internalJob, maxErr, config, { job, jobIdStr, token });
+    return;
   }
 
   let result: R;

@@ -141,6 +141,8 @@ export abstract class SqliteJobLifecycle extends SqliteAdmission {
       if (job) {
         if (job.processedBy !== undefined) buffered.processedBy = job.processedBy;
         else delete buffered.processedBy;
+        if (job.attemptsStarted !== undefined) buffered.attemptsStarted = job.attemptsStarted;
+        else delete buffered.attemptsStarted;
       }
     });
   }

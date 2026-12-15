@@ -47,7 +47,7 @@ Add a single job to a queue. Numeric fields must be finite (numeric strings coer
 | `lifo`, `removeOnComplete`, `removeOnFail`, `durable` | `boolean` | Default `false`; `durable` bypasses SQLite's 10ms write buffer (PostgreSQL is always transactional) |
 | `telemetry` | `object` | Optional `{ metadata?: string, omitContext?: boolean }` for W3C trace context propagation (`metadata` max `16,384` chars; `omitContext: true` skips context injection). Also accepted on `PUSHB` entries and `PUSHF` `input` |
 | `repeat` | `object` | `{ every?, pattern?, limit?, count?, startDate?, endDate?, tz?, immediately?, prevMillis?, offset?, jobId? }` |
-| Flow & advanced fields | various | `parentId`, `childrenIds`, `failParentOnFailure`, `removeDependencyOnFailure`, `ignoreDependencyOnFailure`, `continueParentOnFailure`, `stallTimeout`, `stackTraceLimit`, `keepLogs`, `sizeLimit`, `dedup` (`{ ttl?, extend?, replace? }`), `debounceId`, `debounceTtl`, `timestamp` (`+/-4.32e15`) |
+| Flow & advanced fields | various | `parentId`, `childrenIds`, `failParentOnFailure`, `removeDependencyOnFailure`, `ignoreDependencyOnFailure`, `continueParentOnFailure`, `stallTimeout`, `stackTraceLimit`, `keepLogs`, `sizeLimit`, `dedup` (`{ ttl?, extend?, replace?, keepLastIfActive?, reschedule? }`), `deferredFailure`, `debounceId`, `debounceTtl`, `timestamp` (`+/-4.32e15`) |
 
 ```jsonc
 { "cmd": "PUSH", "queue": "emails", "name": "welcome", "data": { "to": "a@b.com" }, "priority": 10 }
@@ -165,7 +165,7 @@ Bounded incremental worker-to-client streaming (`64 KiB` max chunk, `1,024` chun
 | `ExtendLock` | `id`, `duration`, `token?` | `{ "ok": true }` | Reset active lease TTL from now (`duration` finite; `<= 0` expires immediately; omitted keeps TTL) |
 | `ExtendLocks` | `ids[]`, `tokens[]`, `durations[]` | `{ "ok": true, "count": N }` | Positional batch extension; invalid duration rejects the entire batch before mutating |
 | `ChangeDelay` | `id`, `delay`, `token?` | `{ "ok": true }` | Recompute `runAt = now + delay` on queued or active (`token` required if leased) job; negative makes ready immediately |
-| `MoveToWait` | `id`, `token?` | `{ "ok": true }` | Release `active` (`token` if locked), promote `delayed`, retry `failed` from DLQ, or no-op if already waiting |
+| `MoveToWait` | `id`, `token?`, `state?`, `fieldsToUpdate?`, `resetAttemptsMade?`, `resetAttemptsStarted?` | `{ "ok": true }` | Release `active` (`token` if locked), promote `delayed`, retry `failed` or `completed` (`state: "completed"`) with optional `fieldsToUpdate` and attempt resets, or no-op if already waiting |
 | `PromoteJobs` | `queue`, `count?` | `{ "ok": true, "count": N }` | Promote up to `count` (or all) delayed jobs in `queue` to `waiting` |
 
 ```jsonc

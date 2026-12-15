@@ -543,8 +543,8 @@ describe('SQLite v40 persistence & v39 -> v40 migration', () => {
     expect(await after.getGroupConcurrency(qLong, 'g-long')).toBeNull();
   });
 
-  test('upgrades a v39 SQLite database cleanly to v40 with all 3 additive columns', () => {
-    expect(SCHEMA_VERSION).toBe(40);
+  test('upgrades a v39 SQLite database cleanly through v40 with all 3 additive columns', () => {
+    expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(40);
 
     const dir = tempDir('bunqueue-v39-to-v40-');
     const dataPath = join(dir, 'legacy-v39.db');
@@ -593,7 +593,7 @@ describe('SQLite v40 persistence & v39 -> v40 migration', () => {
       const version = inspect
         .query<{ version: number }, []>('SELECT MAX(version) AS version FROM migrations')
         .get()?.version;
-      expect(version).toBe(40);
+      expect(version).toBe(SCHEMA_VERSION);
 
       const cols = (table: string) =>
         inspect

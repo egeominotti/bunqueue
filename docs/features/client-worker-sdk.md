@@ -1,6 +1,6 @@
 # Client SDK: Worker (& sandboxed)
 
-> **Category:** Client SDK · **Source:** `src/client/concurrencyPool.ts`, `src/client/telemetry.ts`, `src/client/telemetryCore.ts`, `src/client/telemetryHelpers.ts`, `src/client/telemetryConsumer.ts`, `src/client/worker/worker.ts`, `src/client/worker/runtime/`, `src/client/worker/types/`, `src/client/worker/handlers/`, `src/client/worker/lazyAbort.ts`, `src/client/worker/poolLease.ts`, `src/client/worker/poolFairShare.ts`, `src/client/worker/sandboxedPoolLease.ts`, `src/client/worker/checkpointHook.ts`, `src/client/worker/workerTtl.ts`, `src/client/worker/processor.ts`, `src/client/worker/processorOutcome.ts`, `src/client/worker/outcomeRetry.ts`, `src/client/worker/processorResult.ts`, `src/client/worker/sandboxProcessor.ts`, `src/client/worker/batchExecution.ts`, `src/client/worker/ackBatcher.ts`, `src/client/worker/ackFrontier.ts`, `src/client/worker/workerPull.ts`, `src/client/worker/pullFailureLog.ts`, `src/client/worker/workerHeartbeat.ts`, `src/shared/hostname.ts`, `src/domain/job/timeoutRule.ts`, `src/client/queue-events/tcpSubscription.ts`, `src/client/sandboxed/worker.ts`, `src/client/sandboxed/runtime/`, `src/client/sandboxed/types/`, `src/client/sandboxed/wrapper.ts`, `src/client/sandboxed/queueOps.ts`
+> **Category:** Client SDK · **Source:** `src/client/concurrencyPool.ts`, `src/client/asyncFifoQueue.ts`, `src/client/lockManager.ts`, `src/client/telemetry.ts`, `src/client/telemetryConstants.ts`, `src/client/telemetryTrace.ts`, `src/client/telemetryCore.ts`, `src/client/telemetryHelpers.ts`, `src/client/telemetryConsumer.ts`, `src/client/worker/worker.ts`, `src/client/worker/runtime/` (including `v6Options.ts`), `src/client/worker/types/`, `src/client/worker/handlers/`, `src/client/worker/lazyAbort.ts`, `src/client/worker/poolLease.ts`, `src/client/worker/poolFairShare.ts`, `src/client/worker/sandboxedPoolLease.ts`, `src/client/worker/checkpointHook.ts`, `src/client/worker/workerTtl.ts`, `src/client/worker/processor.ts`, `src/client/worker/processorOutcome.ts`, `src/client/worker/outcomeRetry.ts`, `src/client/worker/processorResult.ts`, `src/client/worker/sandboxProcessor.ts`, `src/client/worker/batchExecution.ts`, `src/client/worker/ackBatcher.ts`, `src/client/worker/ackFrontier.ts`, `src/client/worker/workerPull.ts`, `src/client/worker/pullFailureLog.ts`, `src/client/worker/workerHeartbeat.ts`, `src/shared/hostname.ts`, `src/domain/job/timeoutRule.ts`, `src/client/queue-events/tcpSubscription.ts`, `src/client/sandboxed/worker.ts`, `src/client/sandboxed/runtime/`, `src/client/sandboxed/types/`, `src/client/sandboxed/wrapper.ts`, `src/client/sandboxed/queueOps.ts`
 
 ## Purpose
 
@@ -77,6 +77,13 @@ class Worker<T = unknown, R = unknown, N extends string = string> extends EventE
   rateLimit(expireTimeMs: number): void; // non-positive / NaN / Infinity / null = no-op; non-number throws
   isRateLimited(): boolean;
   rateLimitGroup(job: Job<T, unknown, N>, duration: number): Promise<void>;
+  trace<TReturn>(
+    spanKind: SpanKind,
+    operation: string,
+    destination: string,
+    callback: (span?: Span, dstPropagationMetadata?: string) => TReturn | Promise<TReturn>,
+    srcPropagationMetadata?: string
+  ): Promise<TReturn>;
 
   startStalledCheckTimer(): Promise<void>; // no-op (server-side)
   delay(ms?: number, abortController?: AbortController): Promise<void>;
@@ -84,7 +91,7 @@ class Worker<T = unknown, R = unknown, N extends string = string> extends EventE
 }
 ```
 
-When constructed with a `string` file path or `file:` `URL`, `resolveWorkerProcessor()` (`src/client/worker/sandboxProcessor.ts`) wraps a pooled sandbox thread via `spawnSandboxThread()` (`src/client/sandboxed/runtime/spawn.ts`), chaining `progress`/`log`/`stream` side effects in order, retiring threads on explicit `job.fail()` or `AbortSignal`, and cleaning up threads and temp wrappers on `close()`. Passing `null` or `undefined` enters manual mode (`autorun` skipped, `getNextJob()` enabled, `run()`/`processJobManually()` throw `'No process function is defined.'`).
+When constructed with a `string` file path or `file:` `URL`, `resolveWorkerProcessor()` (`src/client/worker/sandboxProcessor.ts`) wraps a pooled sandbox worker via `spawnSandboxWorker()` (`src/client/sandboxed/runtime/spawn.ts`), using `'thread'` by default (forwarding `workerThreadsOptions` to `new Worker(...)`) or `'process'` when `useWorkerThreads: false` (forwarding `workerForkOptions` to `child_process.fork()` while preserving `serialization: 'advanced'` and stripped inspector flags), chaining `progress`/`log`/`stream` side effects in order, retiring slots on explicit `job.fail()` or `AbortSignal`, and cleaning up workers and temp wrappers on `close()`. Passing `null` or `undefined` enters manual mode (`autorun` skipped, `getNextJob()` enabled, `run()`/`processJobManually()` throw `'No process function is defined.'`).
 
 ### `SandboxedWorker<T>`
 
@@ -176,7 +183,17 @@ when `useLocks: false`, `batchSize` under native `batch`) are skipped. All timer
 | `concurrencyPool` | `undefined` | Optional `ConcurrencyPool` instance shared across `Worker`, `SandboxedWorker`, and `Bunqueue` instances for pre-pull FIFO slot leasing (`TypeError` if not `instanceof ConcurrencyPool`). |
 | `ttl` | `undefined` | Optional worker-side execution TTL in ms: positive finite number (`<= MAX_JOB_DURATION_MS`) or `JobTtlMap` (`Record<string, number>`, defensively cloned into a frozen null-prototype map). Supported on `Worker` and `SandboxedWorker`. |
 | `telemetry` | `undefined` | Optional pluggable zero-dependency OpenTelemetry `Telemetry` adapter (`{ tracer, contextManager, meter? }`). Supported on `Worker`, `SandboxedWorker`, and `Bunqueue`. |
-| `SandboxedWorker` extras | `maxMemory=256` (`<=64` -> `smol`), `timeout=30000`, `autoRestart=true`, `maxRestarts=10`, `pollInterval=10`, `idleTimeout=0`, `idleRecycleMs=30000`, `autoStart=false`, `autoStartPollMs=5000`, `useLocks=true`, `skipLockRenewal=false`, `removeOnComplete`/`removeOnFail` | `processor` must be a non-empty string; `maxMemory` finite `> 0`; `maxRestarts` non-negative integer; `timeout`/`idleTimeout`/`idleRecycleMs` finite `> 0` or `0`/non-positive/`NaN`/`Infinity` to disable; `pollInterval`/`autoStartPollMs` finite `>= 1`. |
+| `prefix` / `prefixKey` | `undefined` | Queue namespace prefix (`prefix` is an alias for `prefixKey` on `Worker` and `SandboxedWorker`). |
+| `maxStartedAttempts` | `undefined` | Positive safe integer; jobs exceeding this start count fail unrecoverably. |
+| `maximumRateLimitDelay` | `undefined` | Caps rate-limit poll wake delay (`>= 1` ms). |
+| `stalledInterval` / `metrics` | `undefined` | Validated BullMQ v6 compatibility options on `WorkerOptions` (`stalledInterval >= 1` ms, `MetricsOptions { maxDataPoints }` `> 0`) with no client-side timer; broker-side stall detection interval is configured via `Queue.setStallConfig({ stallInterval })` and queue metrics retention via broker queue metrics. |
+| `useWorkerThreads` / `workerForkOptions` / `workerThreadsOptions` | `undefined` | Sandbox processor runtime controls for file-path `Worker` processors and `SandboxedWorker`: `useWorkerThreads: false` selects isolated child-process execution (`'process'`); `workerForkOptions` is forwarded to `child_process.fork()` (preserving `serialization: 'advanced'` and stripped inspector flags) and `workerThreadsOptions` is forwarded to `new Worker(...)`. |
+| `SandboxedWorker` extras | `maxMemory=256` (`<=64` -> `smol`), `timeout=30000`, `autoRestart=true`, `maxRestarts=10`, `pollInterval=10`, `idleTimeout=0`, `idleRecycleMs=30000`, `autoStart=false`, `autoStartPollMs=5000`, `useLocks=true`, `skipLockRenewal=false`, `removeOnComplete`/`removeOnFail` | `processor` must be a non-empty string or `file:` URL; `maxMemory` finite `> 0`; `maxRestarts` non-negative integer; `timeout`/`idleTimeout`/`idleRecycleMs` finite `> 0` or `0`/non-positive/`NaN`/`Infinity` to disable; `pollInterval`/`autoStartPollMs` finite `>= 1`. |
+
+### Exported Concurrency & Lock Primitives (`asyncFifoQueue.ts`, `lockManager.ts`)
+
+- **`AsyncFifoQueue<T>(ignoreErrors = false)`:** FIFO completion queue for concurrent in-flight promises (`add`, `fetch`, `numPending`, `numQueued`, `numTotal`, `waitAll`) delivering settlements strictly in completion order without unhandled rejections.
+- **`LockManager(worker, opts)`:** periodic job lock renewal loop and per-job `AbortController` tracker (`start`, `close`, `isRunning`, `trackJob`, `untrackJob`, `getActiveJobCount`, `getTrackedJobIds`, `cancelJob`, `cancelAllJobs`), emitting `locksRenewed`/`lockRenewalFailed`/`error` and wrapping renewals in `worker.trace(SpanKind.INTERNAL, 'extendLocks', ...)` with `TelemetryAttributes.WorkerId`, `WorkerName`, and `WorkerJobsToExtendLocks`.
 
 ## Control Flow
 
@@ -265,17 +282,20 @@ when `useLocks: false`, `batchSize` under native `batch`) are skipped. All timer
   `job.returnvalue`); `SandboxedWorker` first posts a cooperative `{ type: 'abort' }` IPC
   message and arms a bounded grace window (`Math.min(Math.max(killGraceMs, 250), 2_000)`
   ms) before hard termination (`onTimeout`) for non-cooperative CPU loops.
-- **Pluggable OpenTelemetry `Telemetry` (`telemetry.ts`, `telemetryCore.ts`, `telemetryHelpers.ts`, `telemetryConsumer.ts`):**
-  zero-dependency structural interfaces (`SpanKind`, `Telemetry`, `Tracer`, `Span`,
-  `ContextManager` supporting `getMetadataFromContext` / `getMetadata` and `fromMetadata`,
-  `Meter`, `Counter`, `Histogram`) compatible with `@opentelemetry/api` adapters.
+- **Pluggable OpenTelemetry `Telemetry` (`telemetry.ts`, `telemetryConstants.ts`, `telemetryTrace.ts`, `telemetryCore.ts`, `telemetryHelpers.ts`, `telemetryConsumer.ts`):**
+  zero-dependency structural interfaces (`SpanKind`, `MetricNames` (8 `bunqueue.*` keys),
+  `TelemetryAttributes` (37 `bunqueue.*` keys), `Telemetry`, `Tracer`, `Span`,
+  `ContextManager` supporting `root?()`, `getMetadataFromContext` / `getMetadata`, and
+  `fromMetadata`, `Meter` with optional `createGauge?()`, `Counter`, `Histogram`, `Gauge`,
+  plus `withDetachedContext` and `trace`) compatible with `@opentelemetry/api` adapters.
   Consumer spans (`process <queue>`, `SpanKind.CONSUMER`) extract parent trace context
   from `job.opts.telemetry.metadata`, record `bunqueue.queue.name`, `bunqueue.job.id`,
   `bunqueue.job.name`, `bunqueue.job.attempts_made` (and `bunqueue.worker.sandboxed` on
   `SandboxedWorker`), record exceptions on real failures (ignoring control-flow errors
   `DelayedError`/`RateLimitError`/`WaitingError`/`WaitingChildrenError`), and record
-  optional `meter` instruments (`bunqueue.jobs.completed`, `bunqueue.jobs.failed`,
-  `bunqueue.job.duration`). Every user hook is fault-isolated (`telemetryCore.ts`) so a
+  optional `meter` instruments (`MetricNames.JobsCompleted`, `MetricNames.JobsFailed`,
+  `MetricNames.JobDuration`, and `MetricNames.QueueJobsCount` gauge via `Queue.recordJobCountsMetric()`).
+  Every user hook is fault-isolated (`telemetryCore.ts` / `telemetryTrace.ts`) so a
   throwing telemetry adapter never fails job processing or masks processor errors.
 - **Auto-ACK & error isolation:** automatic ACK and `completed` emission run outside the
   processor `try/catch`, so ACK errors (`context: 'ack' | 'ack-stale'`) or throwing
@@ -307,12 +327,14 @@ when `useLocks: false`, `batchSize` under native `batch`) are skipped. All timer
 ### SandboxedWorker threads & child processes (`sandboxed/runtime/`)
 
 - **Isolation backends (`spawn.ts`, `processAdapter.ts`, `processUtils.ts`):** supports
-  `isolation: 'thread'` (default lightweight Bun `Worker` / Node `worker_threads`) and
-  `isolation: 'process'` (true OS child processes via lazy-loaded `node:child_process`
-  `fork()` with `serialization: 'advanced'`, `--smol` / `--max-old-space-size`, `SIGTERM`
-  -> `SIGKILL` escalation on `killGraceMs`, instant `SIGKILL` on job timeouts or force
-  stop, hard OS RSS `maxMemory` watchdog via Linux `/proc/<pid>/status` (`VmRSS:`) and
-  async macOS IPC + `ps` fallback, and `process.once('exit')` zero-orphan cleanup).
+  `isolation: 'thread'` (default lightweight Bun `Worker` / Node `worker_threads`, forwarding
+  `workerThreadsOptions` to `new Worker(...)`) and `isolation: 'process'` (true OS child
+  processes via lazy-loaded `node:child_process` `fork()`, forwarding `workerForkOptions`
+  while preserving `serialization: 'advanced'` and stripped inspector flags alongside
+  `--smol` / `--max-old-space-size`, `SIGTERM` -> `SIGKILL` escalation on `killGraceMs`,
+  instant `SIGKILL` on job timeouts or force stop, hard OS RSS `maxMemory` watchdog via
+  Linux `/proc/<pid>/status` (`VmRSS:`) and async macOS IPC + `ps` fallback, and
+  `process.once('exit')` zero-orphan cleanup).
 - **Lifecycle & hardened wrappers (`wrapper.ts`, `lifecycle.ts`, `poolHelpers.ts`):**
   accepts `string | URL` (`file:`) processor specifiers, resolves process UID safely via
   `resolveProcessUid()` (falling back to `null` on Windows or Deno without `--allow-sys`),
@@ -342,14 +364,17 @@ when `useLocks: false`, `batchSize` under native `batch`) are skipped. All timer
   processingTimeoutDelay(job))` and respawn via `handleTimeoutRespawn` without consuming
   `maxRestarts`.
 - **Bidirectional IPC RPC, cancellation, registration & controls (`wrapperTemplate.ts`, `rpcHandler.ts`, `registration.ts`, `control.ts`):**
-  processors receive full BullMQ `Job` properties (`queueName`, `attemptsMade`, `opts`,
-  `token`, `timestamp`, `delay`, `priority`, `parent`, `parentKey`, `stalledCounter`,
-  `processedOn`, `deduplicationId`, `repeatJobKey`, `gid`, `stacktrace`, `returnvalue`)
-  plus async RPC methods (`updateProgress`, `checkpointResult`, `stream` returning
-  `JobStreamReceipt`, `updateData`, `extendLock`, `getState`/`is*`,
-  `getChildrenValues`/`getDependencies*`, `moveTo*`, `discard`,
-  `changeDelay`/`changePriority`, `promote`, `remove`, `retry`, `clearLogs`, `toJSON`,
-  `asJSON`, `asJSONSandbox`), cooperative `{ signal: AbortSignal }` as the 2nd processor
+  processors receive full BullMQ `Job` properties (`queueName`, `prefix`, `queueQualifiedName`,
+  `attemptsMade`, `attemptsStarted`, `opts`, `token`, `timestamp`, `delay`, `priority`, `parent`,
+  `parentKey`, `stalledCounter`, `processedOn`, `deduplicationId`, `repeatJobKey`, `gid`,
+  `deferredFailure`, `stacktrace`, `returnvalue`) plus async RPC methods (`updateProgress`,
+  `checkpointResult`, `stream` returning `JobStreamReceipt`, `updateData`, `extendLock`,
+  `getState`/`is*`, `getChildrenValues`/`getFailedChildrenValues`/`getIgnoredChildrenFailures`,
+  `getDependencies(opts?)`/`getDependenciesCount(opts?)`, `moveToDelayed(ts, token?, opts?)`,
+  `moveToWait`/`moveToWaitingChildren`/`moveToCompleted`/`moveToFailed`, `discard`,
+  `changeDelay`/`changePriority`, `promote`, `remove`, `retry(state?, opts?)`, `clearLogs`,
+  `removeChildDependency`, `removeDeduplicationKey`, `removeUnprocessedChildren`, `toJSON`,
+  `asJSON`, `asJSONSandbox`, `toFlowEntry`), cooperative `{ signal: AbortSignal }` as the 2nd processor
   argument, and `ObservableLike` return resolution with incremental checkpointing and
   abort auto-unsubscribe. `SandboxedRegistration` sends `RegisterWorker`/`UnregisterWorker`/
   periodic `Heartbeat` and subscribes to queue-scoped `stalled` events (unless

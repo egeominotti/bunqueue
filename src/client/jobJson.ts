@@ -1,14 +1,43 @@
 import type { JobJson, JobJsonRaw, JobOptions } from './types';
+import { formatQueueQualifiedName, normalizeJobPrefix, resolvePrefixKey } from './jobPrefix';
+
+export { formatQueueQualifiedName, normalizeJobPrefix, resolvePrefixKey };
+
+const SHORT_OPT_ALIASES: ReadonlyArray<readonly [string, keyof JobOptions]> = [
+  ['fpof', 'failParentOnFailure'],
+  ['rdof', 'removeDependencyOnFailure'],
+  ['idof', 'ignoreDependencyOnFailure'],
+  ['cpof', 'continueParentOnFailure'],
+  ['kl', 'keepLogs'],
+  ['sl', 'sizeLimit'],
+  ['de', 'deduplication'],
+  ['tm', 'telemetry'],
+];
+
+/** Safely parse BullMQ raw serialized job options JSON (or plain object) into `JobOptions`. */
+export function parseJobOptsFromJson(rawOpts: unknown): JobOptions {
+  const parsed = typeof rawOpts === 'string' ? tryParseJson<unknown>(rawOpts, {}) : rawOpts;
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+  const src = parsed as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const key of Object.keys(src)) {
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+    out[key] = src[key];
+  }
+  for (const [shortKey, fullKey] of SHORT_OPT_ALIASES) {
+    if (Object.hasOwn(src, shortKey)) {
+      if (!Object.hasOwn(out, fullKey)) out[fullKey] = src[shortKey];
+      delete out[shortKey];
+    }
+  }
+  return out as JobOptions;
+}
 
 function stripProtoReviver(key: string, value: unknown): unknown {
   return key === '__proto__' ? undefined : value;
 }
 
-/**
- * Only JSON containing a literal `__proto__` or a `\uXXXX` escape can produce a
- * `__proto__` key under RFC 8259. Skipping the reviver on all other strings lets
- * V8/JSC stay on their native C++ JSON parser fast path.
- */
+/** Skip JSON reviver unless literal `__proto__` or `\uXXXX` escape is present (fast path). */
 function mayContainProtoKey(value: string): boolean {
   return value.includes('__proto__') || value.includes('\\u');
 }
@@ -94,10 +123,11 @@ export interface ParsedJobFields<T, R, N extends string> {
   deduplicationId?: string;
   repeatJobKey?: string;
   gid?: string;
+  deferredFailure?: string;
 }
 
 export function hydrateJobFromJson<T, R, N extends string>(
-  target: ParsedJobFields<T, R, N> & { queueName: string },
+  target: ParsedJobFields<T, R, N> & { queueName: string; prefix?: string },
   queueName: string,
   raw: JobJsonRaw | JobJson<T, R, N> | Record<string, unknown>,
   overrideId?: string
@@ -106,11 +136,7 @@ export function hydrateJobFromJson<T, R, N extends string>(
     throw new TypeError('Job.fromJSON requires a non-null plain object');
   }
   const rec = raw as Record<string, unknown>;
-  const rawOpts = tryParseJson<unknown>(rec.opts, {});
-  const opts: JobOptions =
-    rawOpts && typeof rawOpts === 'object' && !Array.isArray(rawOpts)
-      ? (rawOpts as JobOptions)
-      : {};
+  const opts = parseJobOptsFromJson(rec.opts);
   const attemptsMade = parseNumber(rec.attemptsMade ?? rec.atm, 0);
   const progressRaw = tryParseJson<unknown>(rec.progress, 0);
   const parentKey = typeof rec.parentKey === 'string' ? rec.parentKey : undefined;
@@ -119,12 +145,16 @@ export function hydrateJobFromJson<T, R, N extends string>(
   const rawRepeatJobKey = rec.repeatJobKey ?? rec.rjk;
   const rawGid =
     rec.gid ?? (typeof rec.groupId === 'string' ? rec.groupId : undefined) ?? opts.group?.id;
+  const rawDeferred = rec.deferredFailure ?? rec.df ?? opts.deferredFailure;
 
   target.id =
     overrideId !== undefined ? String(overrideId) : rec.id !== undefined ? String(rec.id) : '';
   target.name = (typeof rec.name === 'string' ? rec.name : '') as N;
   target.data = tryParseJson<T>(rec.data, {} as T);
   target.queueName = queueName;
+  if (typeof rec.prefix === 'string' && rec.prefix.length > 0) {
+    target.prefix = normalizeJobPrefix(rec.prefix);
+  }
   target.attemptsMade = attemptsMade;
   target.attemptsStarted = parseNumber(rec.attemptsStarted ?? rec.ats, attemptsMade);
   target.timestamp = parseOptionalNumber(rec.timestamp) ?? Date.now();
@@ -152,6 +182,8 @@ export function hydrateJobFromJson<T, R, N extends string>(
       : typeof rawGid === 'number' && Number.isSafeInteger(rawGid)
         ? String(rawGid)
         : undefined;
+  target.deferredFailure =
+    typeof rawDeferred === 'string' && rawDeferred.length > 0 ? rawDeferred : undefined;
 }
 
 export function parseJobJsonFields<T, R, N extends string>(
@@ -178,8 +210,11 @@ export function buildBaseJobJson<T, R, N extends string>(job: {
   finishedOn?: number;
   processedOn?: number;
   queueName: string;
+  prefix?: string;
+  queueQualifiedName?: string;
   parentKey?: string;
   gid?: string;
+  deferredFailure?: string;
 }): JobJson<T, R, N> {
   return {
     id: job.id,
@@ -195,9 +230,11 @@ export function buildBaseJobJson<T, R, N extends string>(job: {
     failedReason: job.failedReason,
     finishedOn: job.finishedOn,
     processedOn: job.processedOn,
-    queueQualifiedName: `bull:${job.queueName}`,
+    queueQualifiedName:
+      job.queueQualifiedName ?? formatQueueQualifiedName(job.prefix, job.queueName),
     parentKey: job.parentKey,
     ...(job.gid !== undefined ? { gid: job.gid } : {}),
+    ...(job.deferredFailure !== undefined ? { deferredFailure: job.deferredFailure } : {}),
   };
 }
 
@@ -217,6 +254,7 @@ export function buildBaseJobJsonRaw(job: {
   processedOn?: number;
   parentKey?: string;
   gid?: string;
+  deferredFailure?: string;
 }): JobJsonRaw {
   return {
     id: job.id,
@@ -234,5 +272,6 @@ export function buildBaseJobJsonRaw(job: {
     processedOn: job.processedOn === undefined ? undefined : String(job.processedOn),
     parentKey: job.parentKey,
     ...(job.gid !== undefined ? { gid: job.gid } : {}),
+    ...(job.deferredFailure !== undefined ? { deferredFailure: job.deferredFailure } : {}),
   };
 }

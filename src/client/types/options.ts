@@ -27,6 +27,8 @@ export interface DeduplicationOptions {
   replace?: boolean;
   /** When true, keep the latest incoming job payload while an owner is active and enqueue it once the active owner finishes. */
   keepLastIfActive?: boolean;
+  /** When true, reschedule an existing waiting/prioritized/delayed owner's runAt on duplicate. */
+  reschedule?: boolean;
 }
 
 export interface DebounceOptions {
@@ -95,4 +97,6 @@ export interface JobOptions {
   tags?: string[];
   /** Optional OpenTelemetry trace context propagation options. */
   telemetry?: TelemetryJobOptions;
+  /** Deferred failure message: when set, the job fails as unrecoverable upon claim. */
+  deferredFailure?: string;
 }

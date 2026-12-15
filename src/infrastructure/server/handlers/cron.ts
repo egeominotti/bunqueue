@@ -24,6 +24,7 @@ function cronData(cron: CronJob) {
     name: cron.name,
     jobName: cron.jobName,
     queue: cron.queue,
+    data: cron.data,
     schedule: cron.schedule,
     repeatEvery: cron.repeatEvery,
     nextRun: cron.nextRun,
@@ -31,6 +32,11 @@ function cronData(cron: CronJob) {
     maxLimit: cron.maxLimit,
     timezone: cron.timezone,
     priority: cron.priority,
+    jobOptions: cron.jobOptions,
+    ...(cron.startDate !== undefined && cron.startDate !== null && { startDate: cron.startDate }),
+    ...(cron.endDate !== undefined && cron.endDate !== null && { endDate: cron.endDate }),
+    ...(cron.schedulerKey !== undefined &&
+      cron.schedulerKey !== null && { schedulerKey: cron.schedulerKey }),
   };
 }
 
@@ -47,6 +53,21 @@ export function handleCron(
   if (queueError) return resp.error(queueError, reqId);
   const dataError = validateJobData(cmd.data);
   if (dataError) return resp.error(dataError, reqId);
+  if (
+    cmd.startDate !== undefined &&
+    (typeof cmd.startDate !== 'number' || !Number.isFinite(cmd.startDate))
+  ) {
+    return resp.error('Cron startDate must be a finite timestamp', reqId);
+  }
+  if (
+    cmd.endDate !== undefined &&
+    (typeof cmd.endDate !== 'number' || !Number.isFinite(cmd.endDate))
+  ) {
+    return resp.error('Cron endDate must be a finite timestamp', reqId);
+  }
+  if (cmd.schedulerKey !== undefined && typeof cmd.schedulerKey !== 'string') {
+    return resp.error('Cron schedulerKey must be a string', reqId);
+  }
   try {
     const payload = normalizeLegacyJobPayload({ name: cmd.jobName, data: cmd.data });
     const input: CronJobInput = {
@@ -66,6 +87,9 @@ export function handleCron(
       skipIfNoWorker: cmd.skipIfNoWorker,
       preventOverlap: cmd.preventOverlap,
       jobOptions: cmd.jobOptions,
+      startDate: cmd.startDate,
+      endDate: cmd.endDate,
+      schedulerKey: cmd.schedulerKey,
     };
     const manager = ctx.queueManager as DurableCronManager;
     const complete = (cron: CronJob, existed: boolean): Response => {

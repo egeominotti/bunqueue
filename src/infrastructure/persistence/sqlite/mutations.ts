@@ -2,6 +2,7 @@ import { getDlqRetryState, setDlqRetryState } from '../../../domain/types/dlq';
 import type { Job, JobId } from '../../../domain/types/job';
 import type { DependencyCompletionRecord } from '../dependencyCompletionStore';
 import type { DurableAdmissionMetadata } from '../types/admission';
+import { encodeJobOptions } from '../jobOptionsBlob';
 import { pack, persistedStallCount } from '../sqliteSerializer';
 import { SqliteJobs } from './jobs';
 import {
@@ -53,19 +54,16 @@ export abstract class SqliteMutations extends SqliteJobs {
   requeueCompletedJob(job: Job): void {
     this.flushIfBuffered(job.id);
     const dlqRetryState = getDlqRetryState(job);
+    const sql =
+      "UPDATE jobs SET attempts = ?, max_attempts = ?, backoff = ?, stall_count = ?, run_at = ?, state = 'waiting', started_at = NULL, completed_at = NULL, progress = ?, progress_msg = ?, last_heartbeat = ?, timeline = ?, dlq_retry_state = ?, extended_options = ? WHERE id = ? AND state = 'completed'";
     this.safeWrite(() => {
-      const transaction = this.db.transaction(() => {
+      this.db.transaction(() => {
         const result = this.db
-          .query(
-            `UPDATE jobs SET
-               attempts = ?, stall_count = ?, run_at = ?, state = 'waiting',
-               started_at = NULL, completed_at = NULL, progress = ?,
-               progress_msg = ?, last_heartbeat = ?, timeline = ?,
-               dlq_retry_state = ?
-             WHERE id = ? AND state = 'completed'`
-          )
+          .query(sql)
           .run(
             job.attempts,
+            job.maxAttempts,
+            job.backoff,
             persistedStallCount(job),
             job.runAt,
             job.progress,
@@ -73,15 +71,14 @@ export abstract class SqliteMutations extends SqliteJobs {
             job.lastHeartbeat,
             job.timeline.length > 0 ? pack(job.timeline) : null,
             dlqRetryState ? pack(dlqRetryState) : null,
+            encodeJobOptions(job),
             job.id
           );
-        if (result.changes === 0) {
+        if (result.changes === 0)
           throw new Error(`Completed job is not persisted: ${String(job.id)}`);
-        }
         this.statements.get('deleteJobResult')!.run(job.id);
         this.db.query('DELETE FROM flow_failures WHERE parent_id = ?').run(job.id);
-      });
-      transaction();
+      })();
     });
   }
 

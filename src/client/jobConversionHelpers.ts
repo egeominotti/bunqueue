@@ -18,6 +18,7 @@ import {
   buildRepeatJobKey,
   resolvePublicJobPayload,
 } from './jobHelpers';
+import { formatQueueQualifiedName } from './jobJson';
 import { serializeReturnvalue } from './queue/jobMetadata';
 
 interface JobPropertyOptions {
@@ -58,6 +59,7 @@ export function buildJobProperties<T>(
   | 'deduplicationId'
   | 'repeatJobKey'
   | 'gid'
+  | 'deferredFailure'
   | 'attemptsStarted'
 > {
   const { stacktrace, token, processedBy, returnvalue, failedReason } = options;
@@ -95,7 +97,8 @@ export function buildJobProperties<T>(
     deduplicationId: job.customId ?? job.uniqueKey ?? undefined,
     repeatJobKey: buildRepeatJobKey(job),
     gid: job.groupId ?? undefined,
-    attemptsStarted: job.attempts,
+    deferredFailure: job.deferredFailure,
+    attemptsStarted: job.attemptsStarted ?? job.attempts,
   };
 }
 
@@ -140,6 +143,8 @@ interface JobSerializationOptions {
   id: string;
   name: string;
   jobOpts: JobOptions;
+  prefix?: string;
+  rawPrefixKey?: string;
   stacktrace?: string[] | null;
   returnvalue?: unknown;
   failedReason?: string;
@@ -150,11 +155,13 @@ export function buildSerializationMethods<T>(
   job: InternalJob,
   options: JobSerializationOptions
 ): Pick<Job<T>, 'toJSON' | 'asJSON'> {
-  const { id, name, jobOpts, stacktrace, returnvalue, failedReason } = options;
+  const { id, name, jobOpts, prefix, rawPrefixKey, stacktrace, returnvalue, failedReason } =
+    options;
   // Fall back to the stack persisted on the internal job at FAIL time (#74)
   const stack = stacktrace ?? job.stacktrace ?? null;
   const payload = resolvePublicJobPayload(job);
   const gid = job.groupId ?? undefined;
+  const deferredFailure = job.deferredFailure;
   return {
     toJSON: () => ({
       id,
@@ -170,9 +177,10 @@ export function buildSerializationMethods<T>(
       failedReason,
       finishedOn: job.completedAt ?? undefined,
       processedOn: job.startedAt ?? undefined,
-      queueQualifiedName: `bull:${job.queue}`,
+      queueQualifiedName: formatQueueQualifiedName(prefix, job.queue, rawPrefixKey),
       parentKey: buildParentKey(job),
       ...(gid !== undefined ? { gid } : {}),
+      ...(deferredFailure !== undefined ? { deferredFailure } : {}),
     }),
     asJSON: () => ({
       id,
@@ -190,6 +198,7 @@ export function buildSerializationMethods<T>(
       processedOn: job.startedAt ? String(job.startedAt) : undefined,
       parentKey: buildParentKey(job),
       ...(gid !== undefined ? { gid } : {}),
+      ...(deferredFailure !== undefined ? { deferredFailure } : {}),
     }),
   };
 }

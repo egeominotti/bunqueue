@@ -53,6 +53,8 @@ export interface Tracer<Context = unknown> {
 export interface ContextManager<Context = unknown> {
   with<T>(context: Context, fn: () => T): T;
   active(): Context;
+  /** Return the root (empty/detached) context when supported by the adapter. */
+  root?(): Context;
   /** Serialize context into trace propagation metadata (bunqueue/OTel naming). */
   getMetadataFromContext?(context: Context): string;
   /** BullMQ-compatible alias for `getMetadataFromContext`. */
@@ -68,9 +70,14 @@ export interface Histogram {
   record(value: number, attributes?: Attributes): void;
 }
 
+export interface Gauge {
+  record(value: number, attributes?: Attributes): void;
+}
+
 export interface Meter {
   createCounter(name: string, options?: { description?: string; unit?: string }): Counter;
   createHistogram(name: string, options?: { description?: string; unit?: string }): Histogram;
+  createGauge?(name: string, options?: { description?: string; unit?: string }): Gauge;
 }
 
 export interface Telemetry<Context = unknown> {

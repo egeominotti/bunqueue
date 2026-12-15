@@ -16,6 +16,59 @@ PRAGMA mmap_size = 268435456;
 PRAGMA page_size = 4096;
 PRAGMA busy_timeout = 5000;
 `;
+/** Relay namespace-partitioned tables (schema v41). */
+export const RELAY_SCHEMA = `
+CREATE TABLE IF NOT EXISTS relay_nodes (
+    namespace TEXT NOT NULL,
+    id TEXT NOT NULL,
+    info TEXT NOT NULL,
+    registered_at INTEGER NOT NULL,
+    lease_until INTEGER NOT NULL,
+    last_heartbeat INTEGER,
+    inbox_max_length INTEGER NOT NULL,
+    dropped INTEGER NOT NULL DEFAULT 0,
+    next_seq INTEGER NOT NULL DEFAULT 1,
+    PRIMARY KEY (namespace, id)
+);
+CREATE INDEX IF NOT EXISTS idx_relay_nodes_lease
+    ON relay_nodes(namespace, lease_until);
+CREATE INDEX IF NOT EXISTS idx_relay_nodes_registered
+    ON relay_nodes(namespace, registered_at, id);
+
+CREATE TABLE IF NOT EXISTS relay_subscriptions (
+    namespace TEXT NOT NULL,
+    node_id TEXT NOT NULL,
+    endpoint_id TEXT NOT NULL,
+    pattern TEXT NOT NULL,
+    PRIMARY KEY (namespace, node_id, endpoint_id, pattern)
+);
+CREATE INDEX IF NOT EXISTS idx_relay_subscriptions_pattern
+    ON relay_subscriptions(namespace, pattern, node_id, endpoint_id);
+
+CREATE TABLE IF NOT EXISTS relay_retained (
+    namespace TEXT NOT NULL,
+    topic TEXT NOT NULL,
+    mid TEXT NOT NULL,
+    ts INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    data TEXT NOT NULL,
+    PRIMARY KEY (namespace, topic)
+);
+CREATE INDEX IF NOT EXISTS idx_relay_retained_expires
+    ON relay_retained(namespace, expires_at, topic);
+
+CREATE TABLE IF NOT EXISTS relay_inbox (
+    namespace TEXT NOT NULL,
+    node_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    mid TEXT NOT NULL,
+    topic TEXT NOT NULL,
+    data TEXT NOT NULL,
+    ts INTEGER NOT NULL,
+    endpoint_ids TEXT NOT NULL,
+    PRIMARY KEY (namespace, node_id, seq)
+);
+`;
 /** Main schema creation. */
 export const SCHEMA = `
 -- Jobs table (using UUIDv7 for job IDs)
@@ -189,6 +242,7 @@ CREATE TABLE IF NOT EXISTS queue_metric_buckets (
     count INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (queue, type, minute)
 );
+${RELAY_SCHEMA}
 `;
 /** Migration version table */
 export const MIGRATION_TABLE = `
@@ -198,4 +252,4 @@ CREATE TABLE IF NOT EXISTS migrations (
 );
 `;
 /** Current schema version */
-export const SCHEMA_VERSION = 40;
+export const SCHEMA_VERSION = 41;

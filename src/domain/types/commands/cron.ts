@@ -18,12 +18,16 @@ export interface CronCommand extends BaseCommand {
     extend?: boolean;
     replace?: boolean;
     keepLastIfActive?: boolean;
+    reschedule?: boolean;
   };
   readonly skipMissedOnRestart?: boolean;
   readonly immediately?: boolean;
   readonly skipIfNoWorker?: boolean;
   readonly preventOverlap?: boolean;
   readonly jobOptions?: CronJobOptions;
+  readonly startDate?: number;
+  readonly endDate?: number;
+  readonly schedulerKey?: string;
 }
 export interface CronDeleteCommand extends BaseCommand {
   readonly cmd: 'CronDelete';

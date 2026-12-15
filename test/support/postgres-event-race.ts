@@ -201,6 +201,10 @@ export async function cleanupPostgresNamespace(url: string, namespace: string): 
         'bunqueue_event_retention_deltas',
         'bunqueue_event_retention_state',
         'bunqueue_event_commits',
+        'bunqueue_relay_inbox',
+        'bunqueue_relay_subscriptions',
+        'bunqueue_relay_retained',
+        'bunqueue_relay_nodes',
         'bunqueue_brokers',
       ]) {
         await tx.unsafe(`DELETE FROM ${table} WHERE namespace = $1`, [namespace]);

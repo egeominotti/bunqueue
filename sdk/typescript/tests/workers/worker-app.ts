@@ -31,6 +31,8 @@ import { certQueueGroupsLimits } from './routes-cert-queue-groups-limits.ts';
 import { certQueueGroupsV7 } from './routes-cert-queue-groups-v7.ts';
 import { certQueueMoves } from './routes-cert-queue-moves.ts';
 import { certQueueQuery } from './routes-cert-queue-query.ts';
+import { certV6 } from './routes-cert-v6.ts';
+import { certV6Relay } from './routes-cert-v6-relay.ts';
 import { simpleMode } from './routes-simple.ts';
 
 type Route = (env: Env) => Promise<Record<string, unknown>>;
@@ -69,6 +71,8 @@ const ROUTES: Record<string, Route> = {
   '/cert-conn': certConn,
   '/cert-bunqueue': certBunqueue,
   '/cert-exports': certExports,
+  '/cert-v6': certV6,
+  '/cert-v6-relay': certV6Relay,
 };
 
 export default {

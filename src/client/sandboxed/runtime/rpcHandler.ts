@@ -111,10 +111,11 @@ async function invokeRpcMethod(
     case 'moveToDelayed': {
       const timestamp = args[0] as number;
       const token = (args[1] as string | undefined) ?? activeToken;
+      const opts = args[2] as Parameters<Job['moveToDelayed']>[2];
       await withManualTransition(
         worker,
         domainJob,
-        () => eventJob.moveToDelayed(timestamp, token),
+        () => eventJob.moveToDelayed(timestamp, token, opts),
         () => asTransitioned()
       );
       return undefined;

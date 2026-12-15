@@ -156,6 +156,12 @@ function applyNonDefaultOptions(job: CompactJob, input: JobInput): void {
     if (input.dedup.replace === true) {
       (job as { deduplicationReplace: boolean }).deduplicationReplace = true;
     }
+    if (input.dedup.reschedule === true) {
+      (job as { deduplicationReschedule?: boolean }).deduplicationReschedule = true;
+    }
+  }
+  if (typeof input.deferredFailure === 'string' && input.deferredFailure.length > 0) {
+    job.deferredFailure = input.deferredFailure;
   }
   if (input.debounceId !== undefined && input.debounceId !== null) {
     (job as { debounceId: string | null }).debounceId = input.debounceId;

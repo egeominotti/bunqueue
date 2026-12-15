@@ -51,6 +51,7 @@ export const JOB_KEYS = {
   startedAt: encKey('startedAt'),
   completedAt: encKey('completedAt'),
   attempts: encKey('attempts'),
+  attemptsStarted: encKey('attemptsStarted'),
   maxAttempts: encKey('maxAttempts'),
   backoff: encKey('backoff'),
   backoffConfig: encKey('backoffConfig'),
@@ -86,6 +87,7 @@ export const JOB_KEYS = {
   deduplicationReplace: encKey('deduplicationReplace'),
   deduplicationKeepLastIfActive: encKey('deduplicationKeepLastIfActive'),
   deduplicationNextJob: encKey('deduplicationNextJob'),
+  deduplicationReschedule: encKey('deduplicationReschedule'),
   debounceId: encKey('debounceId'),
   debounceTtl: encKey('debounceTtl'),
   weight: encKey('weight'),
@@ -93,6 +95,7 @@ export const JOB_KEYS = {
   manuallyParked: encKey('manuallyParked'),
   processedBy: encKey('processedBy'),
   checkpointResult: encKey('checkpointResult'),
+  deferredFailure: encKey('deferredFailure'),
   telemetry: encKey('telemetry'),
   timeline: encKey('timeline'),
 };

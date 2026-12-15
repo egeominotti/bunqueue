@@ -16,7 +16,10 @@ export class WorkerRateLimiter {
   private activeWeight = 0;
   private rateLimitExpiration = 0;
 
-  constructor(private readonly limiter: RateLimiterOptions | null) {
+  constructor(
+    private readonly limiter: RateLimiterOptions | null,
+    private readonly maximumRateLimitDelay?: number
+  ) {
     if (
       limiter &&
       (!Number.isInteger(limiter.max) ||
@@ -87,6 +90,12 @@ export class WorkerRateLimiter {
     return this.limiter ? this.limiter.max : Number.POSITIVE_INFINITY;
   }
 
+  private clampDelay(wait: number): number {
+    return this.maximumRateLimitDelay !== undefined
+      ? Math.min(wait, this.maximumRateLimitDelay)
+      : wait;
+  }
+
   /**
    * Get time until rate limiter allows `required` budget units (ms).
    * Returns 0 if not rate limited.
@@ -94,18 +103,20 @@ export class WorkerRateLimiter {
   getTimeUntilNextSlot(required = 1): number {
     const now = performance.now();
     const overrideWait = Math.max(0, this.rateLimitExpiration - now);
-    if (!this.limiter) return overrideWait;
+    if (!this.limiter) return this.clampDelay(overrideWait);
 
     this.evictExpired(now - this.limiter.duration);
     const needed = this.normalizeCost(required);
     if (needed > this.limiter.max) {
-      if (this.activeWeight === 0) return overrideWait;
+      if (this.activeWeight === 0) return this.clampDelay(overrideWait);
       const lastTs = this.timestamps[this.timestamps.length - 1];
-      return Math.max(overrideWait, Math.max(0, lastTs + this.limiter.duration - now));
+      return this.clampDelay(
+        Math.max(overrideWait, Math.max(0, lastTs + this.limiter.duration - now))
+      );
     }
 
     const excess = this.activeWeight + needed - this.limiter.max;
-    if (excess <= 0) return overrideWait;
+    if (excess <= 0) return this.clampDelay(overrideWait);
 
     let freed = 0;
     let releaseTs = this.timestamps[this.head];
@@ -115,7 +126,7 @@ export class WorkerRateLimiter {
       if (freed >= excess) break;
     }
     const windowWait = Math.max(0, releaseTs + this.limiter.duration - now);
-    return Math.max(overrideWait, windowWait);
+    return this.clampDelay(Math.max(overrideWait, windowWait));
   }
 
   /** Get rate limiter info (for debugging/monitoring). */
@@ -138,8 +149,8 @@ export class WorkerRateLimiter {
    */
   rateLimit(expireTimeMs: number): void {
     if (!Number.isFinite(expireTimeMs) || expireTimeMs <= 0) return;
-
-    this.rateLimitExpiration = Math.max(this.rateLimitExpiration, performance.now() + expireTimeMs);
+    const effectiveMs = this.clampDelay(expireTimeMs);
+    this.rateLimitExpiration = Math.max(this.rateLimitExpiration, performance.now() + effectiveMs);
   }
 
   /** Check if worker is currently rate limited. */

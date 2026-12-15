@@ -32,6 +32,9 @@ export const SETTLEMENT_COMMANDS = new Set<string>([
   'MoveToWait',
   'UpdateResult',
   'UnregisterWorker',
+  'RelayHeartbeat',
+  'RelayAck',
+  'RelayUnregisterNode',
 ]);
 
 /**

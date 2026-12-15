@@ -1,41 +1,56 @@
-import type { IPCResponse, WorkerProcess } from '../sandboxed/types';
-import { spawnSandboxThread } from '../sandboxed/runtime/spawn';
-import { READY_TIMEOUT_MS, type ThreadEvents } from '../sandboxed/runtime/thread';
+import type { WorkerProcess } from '../sandboxed/types';
+import { buildFailureError } from '../sandboxed/runtime/sandboxError';
+import { spawnSandboxWorker } from '../sandboxed/runtime/spawn';
 import { cleanupWrapperScript, createWrapperScript } from '../sandboxed/wrapper';
 import type { FlowJobData, Job, Processor, ProcessorContext } from '../types';
-import { executeWorkerSandboxRpc, resolveProcessorPath } from './sandboxProcessorRpc';
+import {
+  executeWorkerSandboxRpc,
+  resolveProcessorPath,
+  serializeWorkerSandboxJob,
+  waitSandboxSlotReady,
+  type PooledSlot,
+} from './sandboxProcessorRpc';
 
 const ORDERED_WORKER_RPC = new Set(['stream', 'updateProgress', 'checkpointResult']);
+
+export interface WorkerSandboxOptions {
+  readonly useWorkerThreads?: boolean;
+  readonly workerForkOptions?: Record<string, unknown>;
+  readonly workerThreadsOptions?: Record<string, unknown>;
+}
 
 export interface ResolvedWorkerProcessor<T, R, N extends string> {
   processor: Processor<T, R, N> | null;
   cleanup?: () => Promise<void>;
 }
 
-interface PooledSlot {
-  process: WorkerProcess;
-  onMessage: ((msg: IPCResponse) => void) | null;
-  onDeath: ((reason: string) => void) | null;
-  cancelReady?: (reason: Error) => void;
-}
-
 class SandboxProcessorPool {
   private readonly queueKey: string;
   private readonly processorPath: string;
+  private readonly isolation: 'thread' | 'process';
+  private readonly workerForkOptions?: Record<string, unknown>;
+  private readonly workerThreadsOptions?: Record<string, unknown>;
   private wrapperPromise: Promise<string> | null = null;
   private wrapperPath: string | null = null;
   private readonly idle: PooledSlot[] = [];
   private readonly all = new Set<PooledSlot>();
   private closed = false;
 
-  constructor(queueKey: string, processorPath: string) {
+  constructor(queueKey: string, processorPath: string, sandboxOpts?: WorkerSandboxOptions) {
     this.queueKey = queueKey;
     this.processorPath = processorPath;
+    this.isolation = sandboxOpts?.useWorkerThreads === false ? 'process' : 'thread';
+    this.workerForkOptions = sandboxOpts?.workerForkOptions;
+    this.workerThreadsOptions = sandboxOpts?.workerThreadsOptions;
   }
 
   private ensureWrapper(): Promise<string> {
     if (this.wrapperPromise) return this.wrapperPromise;
-    this.wrapperPromise = createWrapperScript(this.queueKey, this.processorPath).then(
+    this.wrapperPromise = createWrapperScript(
+      this.queueKey,
+      this.processorPath,
+      this.isolation
+    ).then(
       (path) => {
         if (this.closed) {
           void cleanupWrapperScript(path);
@@ -53,43 +68,10 @@ class SandboxProcessorPool {
   }
 
   private waitThreadReady(slot: PooledSlot): Promise<void> {
-    const thread = slot.process.worker as unknown as ThreadEvents;
-    return new Promise((resolve, reject) => {
-      let settled = false;
-      const timer = setTimeout(() => {
-        settle(new Error('Sandboxed processor did not become ready in time'));
-      }, READY_TIMEOUT_MS);
-      const settle = (err?: Error): void => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        slot.cancelReady = undefined;
-        if (err) reject(err);
-        else resolve();
-      };
-      slot.cancelReady = (err) => settle(err);
-      const handleDeath = (reason: string): void => {
-        settle(new Error(reason));
-        if (!slot.process.terminated) {
-          slot.process.terminated = true;
-          this.all.delete(slot);
-          const idx = this.idle.indexOf(slot);
-          if (idx >= 0) this.idle.splice(idx, 1);
-          slot.onDeath?.(reason);
-        }
-      };
-      thread.onmessage = (event) => {
-        if (event.data.type === 'ready') {
-          slot.process.loading = false;
-          settle();
-          return;
-        }
-        slot.onMessage?.(event.data);
-      };
-      thread.onerror = (error) => handleDeath(error.message || 'uncaught error in the processor');
-      thread.addEventListener?.('close', (event) => {
-        handleDeath(`thread exited with code ${event.code ?? 'unknown'}`);
-      });
+    return waitSandboxSlotReady(slot, (dead) => {
+      this.all.delete(dead);
+      const idx = this.idle.indexOf(dead);
+      if (idx >= 0) this.idle.splice(idx, 1);
     });
   }
 
@@ -102,7 +84,15 @@ class SandboxProcessorPool {
     const wrapperPath = await this.ensureWrapper();
     if (this.closed) throw new Error('Worker closed');
 
-    const thread = spawnSandboxThread(wrapperPath, { smol: false, maxMemory: 256 });
+    const thread = spawnSandboxWorker(wrapperPath, {
+      isolation: this.isolation,
+      smol: false,
+      maxMemory: 256,
+      memoryCheckInterval: 250,
+      killGraceMs: 250,
+      workerForkOptions: this.workerForkOptions,
+      workerThreadsOptions: this.workerThreadsOptions,
+    });
     const workerProcess: WorkerProcess = {
       worker: thread,
       busy: false,
@@ -225,28 +215,22 @@ class SandboxProcessorPool {
           else void runRpc();
         } else if (msg.type === 'result') {
           finish(true, msg.result, true);
-        } else if (msg.type === 'error') {
-          finish(false, new Error(msg.error ?? 'Sandboxed processor failed'), true);
-        } else if (msg.type === 'fail') {
+        } else if (msg.type === 'error' || msg.type === 'fail') {
+          const err = buildFailureError(msg.error ?? 'Sandboxed processor failed', {
+            errorName: msg.errorName,
+            stack: msg.stack,
+            unrecoverable: msg.unrecoverable,
+            controlFlow: msg.controlFlow,
+          });
           // Processor async body may still be executing after explicit job.fail(); retire thread.
-          finish(false, new Error(msg.error ?? 'Sandboxed processor failed'), false);
+          finish(false, err, msg.type === 'error');
         }
       };
 
       try {
         slot.process.worker.postMessage({
           type: 'job',
-          job: {
-            id: job.id,
-            name: job.name,
-            data: job.data,
-            queue: job.queueName,
-            attempts: job.attemptsMade,
-            parentId: job.parent?.id ?? null,
-            processedBy: job.processedBy,
-            returnvalue: job.returnvalue,
-            ...(job.gid !== undefined ? { gid: job.gid } : {}),
-          },
+          job: serializeWorkerSandboxJob(job),
         });
       } catch (postErr) {
         finish(false, postErr, false);
@@ -268,13 +252,14 @@ class SandboxProcessorPool {
 
 export function resolveWorkerProcessor<T, R, N extends string>(
   queueKey: string,
-  processor: string | URL | null | undefined | Processor<T, R, N>
+  processor: string | URL | null | undefined | Processor<T, R, N>,
+  sandboxOpts?: WorkerSandboxOptions
 ): ResolvedWorkerProcessor<T, R, N> {
   if (processor === null || processor === undefined) return { processor: null };
   if (typeof processor === 'function') return { processor };
   if (typeof processor === 'string' || processor instanceof URL) {
     const resolvedPath = resolveProcessorPath(processor);
-    const pool = new SandboxProcessorPool(queueKey, resolvedPath);
+    const pool = new SandboxProcessorPool(queueKey, resolvedPath, sandboxOpts);
     return {
       processor: (job, context) => pool.run(job, context),
       cleanup: () => pool.cleanup(),

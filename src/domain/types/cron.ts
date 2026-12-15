@@ -54,6 +54,12 @@ export interface CronJob {
   readonly preventOverlap: boolean;
   /** Job options applied to each spawned job (retry/cleanup policy, etc.) */
   readonly jobOptions: CronJobOptions | null;
+  /** Optional earliest epoch ms before which the cron will not fire */
+  readonly startDate?: number | null;
+  /** Optional latest epoch ms after which the cron is exhausted (`nextRun = 0`) */
+  readonly endDate?: number | null;
+  /** Optional BullMQ v6 job scheduler key */
+  readonly schedulerKey?: string | null;
 }
 
 /** Input for creating a cron job */
@@ -82,6 +88,29 @@ export interface CronJobInput {
   preventOverlap?: boolean;
   /** Job options applied to each spawned job (retry/cleanup policy, etc.) */
   jobOptions?: CronJobOptions;
+  /** Optional earliest epoch ms before which the cron will not fire */
+  startDate?: number | null;
+  /** Optional latest epoch ms after which the cron is exhausted (`nextRun = 0`) */
+  endDate?: number | null;
+  /** Optional BullMQ v6 job scheduler key */
+  schedulerKey?: string | null;
+}
+
+/** Validate optional cron startDate/endDate bounds. */
+export function assertValidCronWindow(input: {
+  readonly startDate?: number | null;
+  readonly endDate?: number | null;
+}): void {
+  if (input.startDate !== undefined && input.startDate !== null) {
+    if (typeof input.startDate !== 'number' || !Number.isFinite(input.startDate)) {
+      throw new Error('Cron startDate must be a finite timestamp');
+    }
+  }
+  if (input.endDate !== undefined && input.endDate !== null) {
+    if (typeof input.endDate !== 'number' || !Number.isFinite(input.endDate)) {
+      throw new Error('Cron endDate must be a finite timestamp');
+    }
+  }
 }
 
 /** Validate the calendar/interval timing fields before scheduler mutation. */
@@ -106,8 +135,11 @@ export function assertValidCronTiming(input: {
 /** Create a new cron job */
 export function createCronJob(input: CronJobInput, nextRun: number): CronJob {
   assertValidCronTiming(input);
+  assertValidCronWindow(input);
 
   const payload = normalizeJobPayload({ name: input.jobName, data: input.data });
+  const boundedNextRun =
+    input.endDate !== undefined && input.endDate !== null && nextRun > input.endDate ? 0 : nextRun;
 
   return {
     name: input.name,
@@ -118,7 +150,7 @@ export function createCronJob(input: CronJobInput, nextRun: number): CronJob {
     repeatEvery: input.repeatEvery ?? null,
     priority: input.priority ?? 0,
     timezone: input.timezone ?? null,
-    nextRun,
+    nextRun: boundedNextRun,
     executions: 0,
     // 0/negative mean "no limit" on every surface (CLI/HTTP/TCP/MCP): storing
     // 0 would make isAtLimit treat the cron as already exhausted (0 >= 0).
@@ -129,6 +161,11 @@ export function createCronJob(input: CronJobInput, nextRun: number): CronJob {
     skipIfNoWorker: input.skipIfNoWorker ?? false,
     preventOverlap: input.preventOverlap ?? true,
     jobOptions: input.jobOptions ?? null,
+    ...(input.startDate !== undefined &&
+      input.startDate !== null && { startDate: input.startDate }),
+    ...(input.endDate !== undefined && input.endDate !== null && { endDate: input.endDate }),
+    ...(input.schedulerKey !== undefined &&
+      input.schedulerKey !== null && { schedulerKey: input.schedulerKey }),
   };
 }
 
@@ -165,5 +202,72 @@ export function isAtLimit(cron: CronJob): boolean {
 
 /** Check if cron job is due to run */
 export function isDue(cron: CronJob, now: number = Date.now()): boolean {
+  if (cron.nextRun <= 0) return false;
+  if (cron.startDate != null && now < cron.startDate) return false;
+  if (cron.endDate != null && (now > cron.endDate || cron.nextRun > cron.endDate)) return false;
   return cron.nextRun <= now && !isAtLimit(cron);
+}
+
+const CRON_META_KEY = '__bqCronMeta';
+
+interface StoredCronMeta {
+  readonly startDate?: number;
+  readonly endDate?: number;
+  readonly schedulerKey?: string;
+}
+
+/** Wrap optional v6 cron metadata inside `cron_jobs.job_options` BLOB without DDL changes. */
+export function encodeCronJobOptionsBlob(
+  cron: Pick<CronJob, 'jobOptions' | 'startDate' | 'endDate' | 'schedulerKey'>
+): Record<string, unknown> | null {
+  const hasStart = cron.startDate !== undefined && cron.startDate !== null;
+  const hasEnd = cron.endDate !== undefined && cron.endDate !== null;
+  const hasKey = cron.schedulerKey !== undefined && cron.schedulerKey !== null;
+  if (!hasStart && !hasEnd && !hasKey) {
+    return cron.jobOptions ? { ...cron.jobOptions } : null;
+  }
+  const meta: StoredCronMeta = {
+    ...(hasStart && { startDate: cron.startDate! }),
+    ...(hasEnd && { endDate: cron.endDate! }),
+    ...(hasKey && { schedulerKey: cron.schedulerKey! }),
+  };
+  return { ...(cron.jobOptions ?? {}), [CRON_META_KEY]: meta };
+}
+
+/** Unwrap v6 cron metadata from `cron_jobs.job_options` BLOB and strip internal keys cleanly. */
+export function decodeCronJobOptionsBlob(raw: unknown): {
+  readonly jobOptions: CronJobOptions | null;
+  readonly startDate?: number;
+  readonly endDate?: number;
+  readonly schedulerKey?: string;
+} {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return { jobOptions: null };
+  }
+  const obj = raw as Record<string, unknown>;
+  if (!Object.hasOwn(obj, CRON_META_KEY)) {
+    return { jobOptions: obj as CronJobOptions };
+  }
+  const rawMeta = obj[CRON_META_KEY];
+  const meta =
+    typeof rawMeta === 'object' && rawMeta !== null && !Array.isArray(rawMeta)
+      ? (rawMeta as Record<string, unknown>)
+      : null;
+  const rest: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(obj)) {
+    if (key !== CRON_META_KEY) rest[key] = value;
+  }
+  const startDate =
+    typeof meta?.startDate === 'number' && Number.isFinite(meta.startDate)
+      ? meta.startDate
+      : undefined;
+  const endDate =
+    typeof meta?.endDate === 'number' && Number.isFinite(meta.endDate) ? meta.endDate : undefined;
+  const schedulerKey = typeof meta?.schedulerKey === 'string' ? meta.schedulerKey : undefined;
+  return {
+    jobOptions: Object.keys(rest).length > 0 ? (rest as CronJobOptions) : null,
+    ...(startDate !== undefined && { startDate }),
+    ...(endDate !== undefined && { endDate }),
+    ...(schedulerKey !== undefined && { schedulerKey }),
+  };
 }

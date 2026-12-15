@@ -16,6 +16,7 @@ import {
   clearPostgresDeduplication,
   extendPostgresDeduplication,
   recordPostgresDeduplicationRemoval,
+  reschedulePostgresDeduplication,
   storePostgresDedupNextJob,
 } from './deduplication';
 import {
@@ -159,8 +160,32 @@ export async function admitPostgresJob(
         await deleteTerminalPostgresGeneration(tx, ctx, existingByKeyRow.id);
         await recordPostgresDeduplicationRemoval(tx, ctx, existingByKeyRow, now);
       }
+    } else if (
+      job.deduplicationReschedule &&
+      ['waiting', 'prioritized', 'delayed'].includes(existingByKeyRow.state)
+    ) {
+      const delayMs = Math.max(0, job.runAt - job.createdAt);
+      const extendTtl =
+        job.deduplicationExtend &&
+        job.deduplicationTtl !== null &&
+        !job.deduplicationKeepLastIfActive
+          ? job.deduplicationTtl
+          : null;
+      existingByKey = await reschedulePostgresDeduplication(
+        tx,
+        ctx,
+        existingByKeyRow,
+        now + delayMs,
+        extendTtl,
+        now
+      );
+      return { job: existingByKey.job, inserted: false, state: existingByKey.state };
     } else {
-      if (job.deduplicationExtend && job.deduplicationTtl !== null) {
+      if (
+        job.deduplicationExtend &&
+        job.deduplicationTtl !== null &&
+        !job.deduplicationReschedule
+      ) {
         existingByKey = await extendPostgresDeduplication(
           tx,
           ctx,

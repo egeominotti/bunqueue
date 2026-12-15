@@ -1,7 +1,7 @@
 import type { JobId } from '../../domain/types/job';
 import type { PostgresJobState } from '../../infrastructure/persistence/postgres';
 import type { PostgresCloudReadModel } from '../../infrastructure/persistence/postgres/cloudReadModel';
-import { PostgresQueueManagerServices } from './services';
+import { PostgresQueueManagerRelay } from './relay';
 
 const POSTGRES_STATES = new Set<PostgresJobState>([
   'waiting',
@@ -30,7 +30,7 @@ function durableStates(value?: string | string[]): PostgresJobState[] | undefine
 }
 
 /** PostgreSQL-specific Cloud read port with no eventually-consistent fallback. */
-export class PostgresQueueManagerCloud extends PostgresQueueManagerServices {
+export class PostgresQueueManagerCloud extends PostgresQueueManagerRelay {
   getBrokerId(): string {
     return this.postgresStore.config.brokerId;
   }

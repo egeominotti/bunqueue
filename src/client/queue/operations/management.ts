@@ -16,7 +16,9 @@ import {
   requireDataUpdated,
 } from '../commandArgs';
 import { runInBackground, sendInBackground, type BackgroundReporting } from '../backgroundCommand';
+import type { RetryJobOpts } from '../../types/job';
 import { assertCancelReply, removeJob } from '../../jobRemoval';
+import { executeRetryJob } from '../jobMove';
 
 export { changeJobDelay, changeJobPriority, extendJobLock } from './jobSetters';
 
@@ -56,29 +58,14 @@ export async function removeAsync(ctx: ManagementContext, id: string): Promise<v
 
 // ============ Retry Operations ============
 
-/** Retry a specific job — BullMQ contract: failed → waiting. */
-export async function retryJob(ctx: ManagementContext, id: string): Promise<void> {
-  if (ctx.embedded) {
-    const mgr = getSharedManager();
-    const state = await mgr.getJobState(jobId(id));
-    if (state === 'failed') {
-      const count = mgr.retryDlq(ctx.name, jobId(id));
-      if (count === 0) throw new Error(`Job ${id} is failed but not present in DLQ`);
-      return;
-    }
-    if (state === 'active') {
-      const ok = await mgr.moveActiveToWait(jobId(id));
-      if (!ok) throw new Error(`Failed to retry active job ${id}`);
-      return;
-    }
-    if (state === 'waiting' || state === 'prioritized' || state === 'delayed') return;
-    throw new Error(`Cannot retry job ${id} from state '${state}'`);
-  }
-  const res = await ctx.tcp!.send({ cmd: 'MoveToWait', id });
-  if (res.ok !== true) {
-    const err = typeof res.error === 'string' ? res.error : 'retry failed';
-    throw new Error(err);
-  }
+/** Retry a specific job — BullMQ contract: failed/completed → waiting. */
+export function retryJob(
+  ctx: ManagementContext,
+  id: string,
+  state?: 'completed' | 'failed',
+  opts?: RetryJobOpts
+): Promise<void> {
+  return executeRetryJob(ctx, id, state, opts);
 }
 
 /** Retry jobs matching criteria */

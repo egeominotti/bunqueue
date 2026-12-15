@@ -101,16 +101,20 @@ curl http://localhost:6790/ready     # readiness probe (503 when storage/mainten
 
 ## Pluggable OpenTelemetry
 
-Pass a structural `Telemetry` adapter (`{ tracer, contextManager, meter? }`) to `Queue`, `FlowProducer`, `Worker`, `SandboxedWorker`, and `Bunqueue` for end-to-end distributed traces and client metrics with **zero runtime dependencies**. Interfaces (`Telemetry`, `Tracer`, `Span`, `SpanKind`, `ContextManager`, `Meter`, `Counter`, `Histogram`) match `@opentelemetry/api` adapters directly:
+Pass a structural `Telemetry` adapter (`{ tracer, contextManager, meter? }`) to `Queue`, `JobScheduler`, `FlowProducer`, `Worker`, `SandboxedWorker`, and `Bunqueue` for end-to-end distributed traces and client metrics with **zero runtime dependencies**. Interfaces (`Telemetry`, `Tracer`, `Span`, `SpanKind`, `ContextManager`, `Meter`, `Counter`, `Histogram`, `Gauge`) and canonical `bunqueue.*` constants (`MetricNames`, `TelemetryAttributes`) match `@opentelemetry/api` adapters directly:
 
 ```typescript
 import {
   Bunqueue,
   FlowProducer,
+  MetricNames,
   Queue,
   SandboxedWorker,
   SpanKind,
+  TelemetryAttributes,
   Worker,
+  trace,
+  withDetachedContext,
   type ContextManager,
   type Meter,
   type Span,
@@ -123,12 +127,13 @@ const telemetry: Telemetry<unknown> = {
   tracer: myOtelTracer as Tracer<unknown>,
   contextManager: {
     active: () => myOtelContext.active(),
+    root: () => myOtelRootContext(), // optional: enables withDetachedContext()
     with: (ctx, fn) => myOtelContext.with(ctx, fn),
     // Serialize/deserialize W3C traceparent/tracestate metadata across persistence & wire
     getMetadataFromContext: (ctx) => serializeW3CTraceContext(ctx),
     fromMetadata: (activeCtx, metadata) => extractW3CTraceContext(activeCtx, metadata),
   } satisfies ContextManager<unknown>,
-  meter: myOtelMeter as Meter, // optional
+  meter: myOtelMeter as Meter, // optional: createCounter, createHistogram, optional createGauge
 };
 
 const queue = new Queue('orders', { telemetry });
@@ -139,10 +144,19 @@ const app = new Bunqueue('billing', { processor: billAccount, telemetry });
 
 // Skip automatic trace context injection for sensitive or detached jobs
 await queue.add('audit', { id: 'a-1' }, { telemetry: { omitContext: true } });
+
+// Push current per-state queue counts to MetricNames.QueueJobsCount ('bunqueue.queue.jobs') gauge
+await queue.recordJobCountsMetric();
+
+// Run custom operations inside a fault-isolated span or detached from the active context
+await queue.trace(SpanKind.CLIENT, 'reconcile', 'orders', async (span) => {
+  span?.setAttribute(TelemetryAttributes.QueueName, 'orders');
+});
+withDetachedContext(telemetry, () => backgroundAudit());
 ```
 
-- **W3C trace context propagation:** `Queue.add()`, `Queue.addBulk()`, `FlowProducer.add()`, and `FlowProducer.addBulk()` open `SpanKind.PRODUCER` spans (`add <queue>.<job>`, `addBulk <queue>`, `addFlow <queue>.<job>`, `addBulkFlows`), serialize active context via `getMetadataFromContext` (or the BullMQ-compatible `getMetadata` alias), and store it on cloned `opts.telemetry.metadata` across Embedded/SQLite, TCP, and PostgreSQL without mutating caller objects. `Worker` and `SandboxedWorker` restore the parent context via `fromMetadata` and open a `SpanKind.CONSUMER` span (`process <queue>`) with `bunqueue.queue.name`, `bunqueue.job.id`, `bunqueue.job.name`, `bunqueue.job.attempts_made` (plus `bunqueue.worker.sandboxed: true` for `SandboxedWorker`).
-- **Built-in meter instruments:** when `telemetry.meter` is provided, consumers record `bunqueue.jobs.completed` (counter), `bunqueue.jobs.failed` (counter), and `bunqueue.job.duration` (histogram in `ms` tagged with `bunqueue.queue.name`, `bunqueue.job.name`, and `bunqueue.job.status`).
+- **W3C trace context propagation:** `Queue.add()`, `Queue.addBulk()`, `FlowProducer.add()`, and `FlowProducer.addBulk()` open `SpanKind.PRODUCER` spans (`add <queue>.<job>`, `addBulk <queue>`, `addFlow <queue>.<job>`, `addBulkFlows`), serialize active context via `getMetadataFromContext` (or the `getMetadata` alias), and store it on cloned `opts.telemetry.metadata` across Embedded/SQLite, TCP, and PostgreSQL without mutating caller objects. `Worker` and `SandboxedWorker` restore the parent context via `fromMetadata` and open a `SpanKind.CONSUMER` span (`process <queue>`) tagged with `bunqueue.queue.name`, `bunqueue.job.id`, `bunqueue.job.name`, `bunqueue.job.attempts_made` (plus `bunqueue.worker.sandboxed: true` on `SandboxedWorker`). `Queue.trace()`, `Worker.trace()`, `JobScheduler.trace()`, and standalone `trace()` wrap custom callbacks in the same fault-isolated span helper (stamping `TelemetryAttributes.QueueName` and `TelemetryAttributes.QueueOperation`).
+- **Built-in meter instruments & canonical constants:** `MetricNames` exports `8` native metric names (`bunqueue.queue.jobs`, `bunqueue.jobs.completed`, `bunqueue.jobs.failed`, `bunqueue.jobs.delayed`, `bunqueue.jobs.retried`, `bunqueue.jobs.waiting`, `bunqueue.jobs.waiting_children`, `bunqueue.job.duration`), and `TelemetryAttributes` exports `37` native `bunqueue.*` span/metric attribute keys. When `telemetry.meter` is provided, consumers record `MetricNames.JobsCompleted`, `MetricNames.JobsFailed`, and `MetricNames.JobDuration`, and `queue.recordJobCountsMetric()` records per-state counts on `MetricNames.QueueJobsCount` via optional `meter.createGauge()`.
 - **Fault isolation:** every telemetry hook is wrapped so a throwing tracer, context manager, or meter never fails enqueueing or job execution and never masks processor errors. Control-flow errors (`DelayedError`, `RateLimitError`, `WaitingError`, `WaitingChildrenError`) are not recorded as failed exceptions.
 
 ## Bundled alerts, Datadog, and OpenTelemetry

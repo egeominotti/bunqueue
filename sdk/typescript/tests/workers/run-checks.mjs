@@ -96,4 +96,6 @@ export const CERT_ROUTES = [
   '/cert-conn',
   '/cert-bunqueue',
   '/cert-exports',
+  '/cert-v6',
+  '/cert-v6-relay',
 ];

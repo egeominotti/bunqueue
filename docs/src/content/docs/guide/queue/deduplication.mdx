@@ -57,14 +57,27 @@ await queue.add('sync-profile', { userId: '123' }, {
 await queue.add('index-doc', { docId: '42', rev: 9 }, {
   deduplication: { id: 'doc-42', ttl: 300_000, replace: true },
 });
+
+// Reschedule pending owner delay on duplicate without inserting a second job
+await queue.add('digest', { userId: '123' }, {
+  delay: 30_000,
+  deduplication: { id: 'digest-123', ttl: 60_000, reschedule: true, extend: true },
+});
+
+// Coalesce while active (keepLastIfActive): keep latest payload and enqueue once active owner finishes
+await queue.add('rebuild-cache', { scope: 'catalog', rev: 12 }, {
+  deduplication: { id: 'cache-catalog', keepLastIfActive: true },
+});
 ```
 
 | Option | Type | Default | Behavior |
 | --- | --- | --- | --- |
 | `id` | `string` | (required) | Queue-scoped deduplication key |
 | `ttl` | `number` | - | Maximum key lifetime in ms |
-| `extend` | `boolean` | `false` | Requires positive `ttl`; resets TTL on duplicate (if owner is active, extends TTL and rejects duplicate) |
-| `replace` | `boolean` | `false` | Replaces a pending owner with a fresh job (never cancels an active job; wins if both `extend` and `replace` are set) |
+| `keepLastIfActive` | `boolean` | `false` | While an owner is `active`, retains the latest incoming payload and enqueues one successor automatically when the active owner finishes |
+| `replace` | `boolean` | `false` | Replaces a pending owner with a fresh job (never cancels an active job; transfers key ownership cleanly) |
+| `reschedule` | `boolean` | `false` | Updates an existing queued owner's `runAt` to `now + delay` on duplicate (also extends TTL when paired with `extend` and `ttl`) |
+| `extend` | `boolean` | `false` | Requires positive `ttl`; resets TTL on duplicate (ignored when `keepLastIfActive: true`) |
 
 <DocIsoDiagram id="guide/queue/deduplication" />
 

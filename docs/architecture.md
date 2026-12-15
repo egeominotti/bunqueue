@@ -77,34 +77,41 @@ client · cli · mcp   Facades: SDK (Queue/Worker/Flow/Workflow), CLI/TUI, MCP s
   `LimiterManager`, `GroupLimiterManager`, `groupLimiterStatus.ts`, `ExpiryWakeTimers`,
   `DependencyTracker`, `TemporalManager`, `WaiterManager`, `ShardCounters`,
   `jobStreamStore.ts`, `CompactJob` with lazy `_rawData` pass-through and direct
-  `MSGPACK_ENCODE` slab serialization), shared `src/domain/job/options.ts` validation,
-  `src/domain/types/errors.ts` (`BunqueueError`, `GroupMaxSizeExceededError`),
+  `MSGPACK_ENCODE` slab serialization), `domain/relay/` (`RelayStore`, `topicMatcher.ts`),
+  shared `src/domain/job/options.ts` validation, `src/domain/types/errors.ts`
+  (`ErrorCode`, `BunqueueError`, `GroupMaxSizeExceededError`),
   `src/domain/types/jobs/telemetry.ts`, `timeoutRule.ts`, `cancellation.ts`, and
   `flowFailureRepair.ts`.
 - **`application/`:** thin `QueueManager` façade inheriting capability modules under
-  `queue-manager/` (including `groupAdmin.ts`), stateless hot-path algorithms under
-  `operations/` (`push*`, `pull*`, `ack*`, `checkpointResult.ts`, `groupMaintenance.ts`,
-  `jobCancel.ts`, `completedRemoval.ts`, `jobMoveOperations.ts`, `jobClaim.ts`)
-  wired via `ContextFactory`, plus `dlqManager.ts`/`dlqRetry.ts`, `completedCleanup.ts`,
+  `queue-manager/` (including `groupAdmin.ts` and `relay.ts`), stateless hot-path algorithms under
+  `operations/` (`push*`, `pull*`, `pullClaimHelpers.ts`, `ack*`, `checkpointResult.ts`,
+  `groupMaintenance.ts`, `jobCancel.ts`, `completedRemoval.ts`, `jobMoveOperations.ts`,
+  `jobFieldsUpdate.ts`, `jobClaim.ts`) wired via `ContextFactory`, `RelayManager` (lock-independent
+  namespace-partitioned pub/sub coordinator), `EventsManager` (bounded per-queue replay ring
+  backing `lastEventId`), plus `dlqManager.ts`/`dlqRetry.ts`, `completedCleanup.ts`,
   `completedRetry.ts`, `emptyQueueCleanup.ts`, `clientOwnership.ts`/`clientTracking.ts`,
   `orphanRecovery.ts`, `flowChildFailure.ts`, `repeatJobs.ts`, `DependencyResultTracker`,
   and `QueueStatsAggregator`.
 - **`infrastructure/`:** `StorageAdapterRegistry` + `ServerStorageManager` selecting
-  `SqliteStorage` (`persistence/sqlite/`) or `PostgresQueueStore` + `PostgresQueueManager`
-  (`persistence/postgres/` including `checkpointResult.ts`, `concurrencyWake.ts`,
-  `claimSelectionGroupBatch*.ts`, `groupBatchWake.ts`, `groupQueries.ts`,
-  `groupJobQueries.ts`, `groupMaintenance.ts`, `groupRepair.ts`;
-  `application/postgres-queue-manager/` including `groups.ts` and `limitViews.ts`),
-  TCP/HTTP listeners (`http*.ts`, `handlers/groupAdmin.ts`, `jobStreamSse*.ts`,
-  `tlsReload.ts`, `shutdownCoordinator.ts`), `CronScheduler`, `S3BackupManager`,
+  `SqliteStorage` (`persistence/sqlite/`, including `relay.ts`) or `PostgresQueueStore` +
+  `PostgresQueueManager` (`persistence/postgres/` including `checkpointResult.ts`,
+  `concurrencyWake.ts`, `claimSelectionGroupBatch*.ts`, `groupBatchWake.ts`, `groupQueries.ts`,
+  `groupJobQueries.ts`, `groupMaintenance.ts`, `groupRepair.ts`, `delayMutations.ts`,
+  `retryTerminalBatch.ts`, `relay.ts`, `relayAdmin.ts`, `relayHub.ts`, `relaySchema.ts`,
+  `relaySchemaFingerprint.ts`; `application/postgres-queue-manager/` including `groups.ts`,
+  `limitViews.ts`, and `relay.ts`), TCP/HTTP listeners (`http*.ts`, `handlers/groupAdmin.ts`,
+  `handlers/relay.ts`, `tcp/relaySubscriptions.ts`, `jobStreamSse*.ts`, `tlsReload.ts`,
+  `shutdownCoordinator.ts`), `CronScheduler`, `S3BackupManager`,
   `CloudAgent` (with `cloud/queueAdapter/` Strategy), and `QueueCountsScheduler`.
-- **`client/`:** thin façades (`Queue`, `Worker`, `SandboxedWorker`, `QueueEvents`,
-  `FlowProducer`, `QueueGroup`, `Bunqueue`, `ConcurrencyPool`, `Workflow`/`Engine`,
+- **`client/`:** thin façades (`Queue`, `JobScheduler`, `Relay`, `Worker`, `SandboxedWorker`,
+  `QueueEvents`, `QueueEventsProducer`, `FlowProducer`, `QueueGroup`, `Bunqueue`,
+  `ConcurrencyPool`, `AsyncFifoQueue`, `LockManager`, `Workflow`/`Engine`,
   `Forwarder`, `TcpPool`) with split `runtime/` and `types/` directories,
-  `telemetry*.ts` (zero-dependency OpenTelemetry producer/consumer instrumentation),
+  `telemetry*.ts` (`MetricNames`, `TelemetryAttributes`, `Gauge`, `withDetachedContext`, `trace`
+  zero-dependency OpenTelemetry producer/consumer instrumentation),
   `jobClone.ts`, `worker/{poolLease,checkpointHook,workerTtl}.ts`,
   `sandboxed/runtime/ttl.ts`, unified `client/jobWait.ts`, and dedicated TCP
-  event/stream subscriptions.
+  event/stream/relay subscriptions.
 - **`shared/`:** `fnv1a`/`uuid`/`shardIndex`, `RWLock`/`AsyncLock` (`lockTimeoutMs`),
   `Semaphore`, `LRUMap`/`BoundedSet`/`BoundedMap`/`TtlMap`, `MinHeap`, `SkipList`,
   `Histogram`, `Logger`, `storageHealth.ts`, `webhookValidation`, `timers.ts`
@@ -183,11 +190,14 @@ Clients ──► Broker B (TCP/HTTP) ──┘    jobs · leases · limits · c
   through `handleCommand`. Each client socket carries a 64 MiB ordered write queue
   (resumed on `drain`, cleared on reconnect) and an abort signal that cancels long-poll
   waiters on disconnect or server shutdown drain.
-- **Transport-level subscriptions:** `SubscribeEvents` (`tcp/eventSubscriptions.ts`) and
+- **Transport-level subscriptions:** `SubscribeEvents` (`tcp/eventSubscriptions.ts`, supporting
+  optional `lastEventId` replay from `EventsManager`'s bounded per-queue ring buffer or
+  PostgreSQL commit-ordered `bunqueue_events` with live-arrival deduplication),
   `SubscribeJobStream` (`tcp/jobStreamSubscriptions.ts`, `application/jobStreamManager.ts`,
-  `postgres/jobStream*.ts`) maintain socket-owned subscriber registries, sending
-  unsolicited `type: 'event'` / `type: 'stream'` / `type: 'streamEnd'` frames strictly
-  after the subscription ACK.
+  `postgres/jobStream*.ts`), and `RelaySubscribe`/`RelayUnsubscribe` (`tcp/relaySubscriptions.ts`)
+  maintain socket-owned subscriber registries, sending unsolicited `type: 'event'` /
+  `type: 'stream'` / `type: 'streamEnd'` / `type: 'relayMessage'` / `type: 'relayLag'` frames
+  strictly after the subscription ACK.
 
 ## Deployment Modes
 
@@ -271,6 +281,29 @@ Clients ──► Broker B (TCP/HTTP) ──┘    jobs · leases · limits · c
    delay (`delayed`); otherwise commits the DLQ entry (`commitFailedJob`) with
    `FailureReason` and propagates any parent flow-failure policy (`flowChildFailure.ts`).
 
+### Relay Pub/Sub Flow (`Relay`)
+
+1. A `Relay` client registers a `(namespace, nodeId)` with `leaseDuration` and `inboxMaxLength`,
+   attaches a live inbox stream (in-process listener in embedded mode or dedicated `RelaySubscribe`
+   socket in TCP mode), and runs unref'd heartbeat and expired-node sweep timers.
+2. `subscribe(pattern, listener)` registers a local endpoint before calling the broker so any
+   concurrent live arrivals buffer until an exact-topic unexpired retained message (`retained: true`)
+   finishes delivering; live frames matching `retained.mid` are skipped.
+3. `publish(topic, data, { retain? })` allocates a monotonic `mid`, updates optional retained state,
+   matches live nodes' `*`/`>` subscription patterns, appends per-node inbox entries (trimming
+   overflow oldest-first and incrementing `dropped`), and notifies subscribers:
+   - **Memory / SQLite WAL:** `RelayManager` operates completely outside queue shard locks and
+     commits atomically to SQLite v41 `relay_*` tables (`persistRelayPublish`) before notifying
+     local/TCP listeners.
+   - **PostgreSQL 17-19 HA:** `publishPostgresRelay` commits transactionally into v31
+     `bunqueue_relay_*` tables under canonical `node_id COLLATE "C"` row locks and emits
+     `pg_notify('bunqueue_relay_events', ...)`; `PostgresRelayHub` arms `LISTEN` strictly before
+     its initial inbox drain (with a `250 ms` fallback poll) to deliver across brokers with zero
+     missed publishes.
+4. Client `RelayRuntime` serializes listener invocation and flushes coalesced `RelayAck(upToSeq)`
+   updates; on `NodeNotRegistered`, it automatically re-registers, replays subscriptions, and
+   emits `'recovered'` ([Native Relay](./features/relay.md)).
+
 ### MCP tool call (`bunqueue-mcp`)
 
 1. Arrives over stdio or Streamable HTTP (`Host`/`Origin` 403 -> path 404 -> bearer 401 ->
@@ -302,7 +335,8 @@ never `await` inside a synchronous critical section):
 
 `Semaphore` bounds worker concurrency; lease tokens, `stalledCandidates`, and
 `RetiredTimeoutGeneration` records prevent stale workers from double-completing jobs
-([Concurrency & Locking](./features/concurrency-and-locking.md)).
+([Concurrency & Locking](./features/concurrency-and-locking.md)). `RelayManager` is decoupled
+from this hierarchy and never acquires queue `shards[N]` or `processingShards[N]` locks.
 
 ## Persistence, Multi-Broker & Shutdown
 
@@ -310,15 +344,19 @@ never `await` inside a synchronous critical section):
   `mmap_size=256 MB`), double-buffered `WriteBuffer` (10 ms / 100 jobs, `PendingSegment`
   ID index), exponential retry (`100 ms -> 30 s`, 10 attempts), per-row conflict isolation,
   trigger-maintained `completed_job_counts`, `queue_event_counts`, resumable migrations
-  (`SCHEMA_VERSION = 40`), and startup recovery before listeners bind. See
-  [Persistence](./features/persistence.md) and [Data Model](./data-model.md#sqlite-schema).
+  (`SCHEMA_VERSION = 41`, adding 4 namespace-partitioned `relay_*` tables), and startup
+  recovery before listeners bind. See [Persistence](./features/persistence.md),
+  [Native Relay](./features/relay.md), and [Data Model](./data-model.md#sqlite-schema).
 - **PostgreSQL 17-19 multi-broker:** selected by `ServerStorageManager` via
-  `StorageAdapterRegistry`. PostgreSQL transactions own admission, `FOR UPDATE SKIP LOCKED`
-  claims, DB-clock lease fencing, dependency-safe removal (`removeUnprocessedChildren.ts`),
-  and commit-ordered outbox replay (`(commit_seq, event_id)` + `pg_notify` hints), while
+  `StorageAdapterRegistry`. PostgreSQL transactions (`POSTGRES_SCHEMA_VERSION = 31`) own
+  admission, `FOR UPDATE SKIP LOCKED` claims, DB-clock lease fencing, dependency-safe
+  removal (`removeUnprocessedChildren.ts`), commit-ordered outbox replay (`(commit_seq, event_id)`
+  + `pg_notify` hints, also serving `SubscribeEvents.lastEventId`), and HA Relay tables +
+  `PostgresRelayHub` (`LISTEN bunqueue_relay_events` + 250 ms fallback poll), while
   each broker maintains a bounded `REPEATABLE READ` local projection (`queueLoads.ts`,
   `projectionRefreshes.ts`, `operationGate.ts`). See
-  [PostgreSQL 17-19 Multi-Broker Persistence](./features/postgres-multibroker.md).
+  [PostgreSQL 17-19 Multi-Broker Persistence](./features/postgres-multibroker.md) and
+  [Native Relay](./features/relay.md).
 - **Graceful teardown & TLS reload (`shutdownCoordinator.ts`, `tlsReload.ts`):**
   `SIGINT`/`SIGTERM` run one shared shutdown sequence: stop intake & pull delivery ->
   drain active jobs while serving existing sockets up to `shutdownTimeoutMs` -> close TCP/
@@ -423,10 +461,11 @@ Bounded in-memory collections (cleanup evicts ~10% when full):
 ### Persistence, scheduling & orchestration
 - [Persistence (SQLite)](./features/persistence.md) — WAL store, `WriteBuffer`, MessagePack serialization, migrations, and recovery.
 - [PostgreSQL 17-19 Multi-Broker Persistence](./features/postgres-multibroker.md) — Database-authoritative backend, `SKIP LOCKED` claims, fencing, and event replay.
-- [Scheduler & Cron](./features/scheduler-and-cron.md) — Event-driven cron/interval firing with crash-safe persisted slots.
+- [Scheduler & Cron](./features/scheduler-and-cron.md): Event-driven cron/interval firing with crash-safe persisted slots and standalone `JobScheduler`.
 - [Background Tasks](./features/background-tasks.md) — Timeouts, stall/lock recovery, DLQ/dependency maintenance, cleanup, and startup recovery.
 - [FlowProducer & Job Dependencies](./features/flow-producer.md) — Atomic `PUSHF` DAGs, parent/child failure policies, and `DependencyResultTracker`.
 - [Workflow Engine](./features/workflow-engine.md) — Saga orchestration over `__wf:steps` with SQLite/PostgreSQL durability and reverse compensation.
+- [Native Relay (Topic Pub/Sub)](./features/relay.md): Lock-independent topic pub/sub (`*`/`>`), retained messages, durable inboxes, PostgreSQL HA `LISTEN/NOTIFY`, and `RelayBroker.tla` verification.
 
 ### Transports, client SDKs, observability & interfaces
 - [Wire Protocol Specification](./protocol.md), [TCP Wire Protocol & Framing](./features/tcp-protocol.md), [TCP Server Command Handlers](./features/tcp-server-handlers.md) — Binary framing, auth, category routers, and server bootstrap.

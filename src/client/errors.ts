@@ -7,11 +7,19 @@
 
 import {
   BunqueueError,
+  ErrorCode,
   GROUP_MAX_SIZE_ERROR_BRAND,
   GroupMaxSizeExceededError,
+  type BunqueueErrorOptions,
 } from '../domain/types/errors.js';
 
-export { BunqueueError, GROUP_MAX_SIZE_ERROR_BRAND, GroupMaxSizeExceededError };
+export {
+  BunqueueError,
+  ErrorCode,
+  GROUP_MAX_SIZE_ERROR_BRAND,
+  GroupMaxSizeExceededError,
+  type BunqueueErrorOptions,
+};
 
 /** Shared cross-entry / cross-realm brand for UnrecoverableError detection. */
 export const UNRECOVERABLE_ERROR_BRAND = Symbol.for('bunqueue.unrecoverable');
@@ -20,7 +28,7 @@ const GROUP_MAX_SIZE_MESSAGE = /^Group [\s\S]+ has reached its maximum size of \
 
 /** The TCP connection is closed or was lost mid-command. */
 export class ConnectionClosedError extends BunqueueError {
-  constructor(message: string, options?: ErrorOptions) {
+  constructor(message: string, options?: BunqueueErrorOptions) {
     super(message, options);
     this.name = 'ConnectionClosedError';
   }
@@ -28,7 +36,7 @@ export class ConnectionClosedError extends BunqueueError {
 
 /** No response received for a command within the timeout. */
 export class CommandTimeoutError extends BunqueueError {
-  constructor(message: string, options?: ErrorOptions) {
+  constructor(message: string, options?: BunqueueErrorOptions) {
     super(message, options);
     this.name = 'CommandTimeoutError';
   }
@@ -36,7 +44,7 @@ export class CommandTimeoutError extends BunqueueError {
 
 /** The server answered ok=false; message carries the server error. */
 export class CommandError extends BunqueueError {
-  constructor(message: string, options?: ErrorOptions) {
+  constructor(message: string, options?: BunqueueErrorOptions) {
     super(message, options);
     this.name = 'CommandError';
   }
@@ -44,7 +52,7 @@ export class CommandError extends BunqueueError {
 
 /** A command cannot be encoded within the protocol's wire constraints. */
 export class SerializationError extends BunqueueError {
-  constructor(message: string, options?: ErrorOptions) {
+  constructor(message: string, options?: BunqueueErrorOptions) {
     super(message, options);
     this.name = 'SerializationError';
   }
@@ -52,7 +60,7 @@ export class SerializationError extends BunqueueError {
 
 /** Authentication with the server failed. */
 export class AuthError extends BunqueueError {
-  constructor(message: string, options?: ErrorOptions) {
+  constructor(message: string, options?: BunqueueErrorOptions) {
     super(message, options);
     this.name = 'AuthError';
   }
@@ -65,7 +73,7 @@ export class AuthError extends BunqueueError {
 export class UnrecoverableError extends BunqueueError {
   readonly [UNRECOVERABLE_ERROR_BRAND] = true;
 
-  constructor(message?: string, options?: ErrorOptions) {
+  constructor(message?: string, options?: BunqueueErrorOptions) {
     super(message, options);
     this.name = 'UnrecoverableError';
   }

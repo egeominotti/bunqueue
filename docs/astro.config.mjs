@@ -215,6 +215,7 @@ export default defineConfig({
             { label: 'CPU-Intensive Workers', link: '/guide/cpu-intensive-workers/' },
             { label: 'Rate Limiting', link: '/guide/rate-limiting/' },
             { label: 'Live Streaming', link: '/guide/streaming/' },
+            { label: 'Relay Pub/Sub', link: '/guide/relay/' },
             { label: 'Dead Letter Queue', link: '/guide/dlq/' },
             { label: 'Cron Jobs', link: '/guide/cron/' },
             { label: 'Flows (Parent-Child)', link: '/guide/flow/' },

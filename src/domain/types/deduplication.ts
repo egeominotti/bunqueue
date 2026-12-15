@@ -22,6 +22,8 @@ export interface DeduplicationOptions {
   replace?: boolean;
   /** When true, keep the latest duplicate while active and enqueue it when the active job finishes */
   keepLastIfActive?: boolean;
+  /** When true, reschedule an existing waiting/prioritized/delayed owner's runAt on duplicate */
+  reschedule?: boolean;
 }
 
 /**

@@ -80,6 +80,14 @@ export interface SandboxedWorkerOptions {
   group?: GroupWorkerOptions;
   /** Optional key prefix prepended to `queueName` for broker commands (BullMQ parity). */
   prefixKey?: string;
+  /** BullMQ-compatible alias for `prefixKey`. */
+  prefix?: string;
+  /** BullMQ sandbox alias: when `false` and `isolation` is omitted, uses `'process'` isolation. */
+  useWorkerThreads?: boolean;
+  /** BullMQ sandbox alias: options forwarded for child-process workers. */
+  workerForkOptions?: Record<string, unknown>;
+  /** BullMQ sandbox alias: options forwarded for worker-thread workers. */
+  workerThreadsOptions?: Record<string, unknown>;
   /** Optional SQLite database path validated against `getSharedManager()` in embedded mode. */
   dataPath?: string;
   /** Explicit mode override (`false` forces TCP even without `connection`; default: `!connection`). */
@@ -107,4 +115,6 @@ export interface RequiredSandboxedWorkerOptions {
   skipStalledCheck: boolean;
   removeOnComplete: boolean | number | KeepJobs | undefined;
   removeOnFail: boolean | number | KeepJobs | undefined;
+  workerForkOptions: Record<string, unknown> | undefined;
+  workerThreadsOptions: Record<string, unknown> | undefined;
 }

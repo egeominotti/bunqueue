@@ -22,6 +22,10 @@ export abstract class WorkerLifecycle<
     return this._closingPromise;
   }
 
+  disconnect(): Promise<void> {
+    return this.close();
+  }
+
   private stopHeartbeats(): void {
     this.stopJobHeartbeat();
     this.workerHeartbeatTimer?.clear();
@@ -32,6 +36,7 @@ export abstract class WorkerLifecycle<
     this._closing = true;
     this.running = false;
     this.paused = false;
+    this.abortManualPulls();
     safeEmitWorkerEvent(this, 'closing', 'closing-listener', '', 'closing queue');
     this.clearPollTimer();
     this.poolLease?.cancelAndReleaseHeld();

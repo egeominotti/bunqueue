@@ -6,6 +6,7 @@ import { pullEmbedded, pullTcp, type PullConfig } from '../workerPull';
 import { resolvePullBatchBudget } from './batchAssembly';
 import { WorkerBuffer } from './buffer';
 import type { WorkerDelivery } from './state';
+import { computeRateLimitPollDelay } from './v6Options';
 
 /**
  * Transient pull refusal (`isQuietPullFailure`: rate limit, lock timeout, redacted internal error)
@@ -247,10 +248,9 @@ export abstract class WorkerPolling<
     this.poolLease?.markIdle();
     const waitTime = this.rateLimiter.getTimeUntilNextSlot(this.rateLimitWaitSlots);
     this.rateLimitWaitSlots = 1;
-    this.schedulePoll(Math.max(waitTime, 10));
+    this.schedulePoll(computeRateLimitPollDelay(waitTime, this.opts.maximumRateLimitDelay));
   }
 
-  /** Arm the single pull-loop wake-up via `safeTimeout` (honours delays above 2^31 ms). */
   private schedulePoll(delay: number): void {
     if (!this.running || this._closing || this.closed) return;
     const deadline = performance.now() + delay;

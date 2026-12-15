@@ -14,10 +14,12 @@ import { storageLog } from '../../shared/logger';
 import { decodeMessagePack, encodeMessagePack } from '../../shared/msgpack';
 
 export interface StoredJobOptions {
+  attemptsStarted?: number;
   cronName?: string;
   manuallyParked?: boolean;
   weight?: number;
   processedBy?: string;
+  deferredFailure?: string;
   telemetry?: JobTelemetryOptions;
   removeOnComplete?: KeepJobsPolicy;
   removeOnFail?: KeepJobsPolicy;
@@ -31,6 +33,7 @@ export interface StoredJobOptions {
   deduplicationReplace: boolean;
   deduplicationKeepLastIfActive?: boolean;
   deduplicationNextJob?: JobInput;
+  deduplicationReschedule?: boolean;
   debounceId: string | null;
   debounceTtl: number | null;
   durable: boolean;
@@ -59,10 +62,15 @@ function validStoredOrder(value: unknown): string | null {
 /** Persist generation policies that do not have dedicated legacy columns. */
 export function encodeJobOptions(job: Job): Uint8Array {
   const options = {
+    ...(typeof job.attemptsStarted === 'number' &&
+      Number.isSafeInteger(job.attemptsStarted) &&
+      job.attemptsStarted >= 0 && { attemptsStarted: job.attemptsStarted }),
     ...(job.cronName !== undefined && { cronName: job.cronName }),
     ...(job.manuallyParked && { manuallyParked: true }),
     ...(job.weight !== undefined && job.weight > 1 && { weight: job.weight }),
     ...(job.processedBy !== undefined && { processedBy: job.processedBy }),
+    ...(typeof job.deferredFailure === 'string' &&
+      job.deferredFailure.length > 0 && { deferredFailure: job.deferredFailure }),
     ...(job.telemetry !== undefined && { telemetry: job.telemetry }),
     ...(typeof job.removeOnComplete !== 'boolean' && { removeOnComplete: job.removeOnComplete }),
     ...(typeof job.removeOnFail !== 'boolean' && { removeOnFail: job.removeOnFail }),
@@ -78,6 +86,7 @@ export function encodeJobOptions(job: Job): Uint8Array {
     ...(job.deduplicationNextJob !== undefined && {
       deduplicationNextJob: job.deduplicationNextJob,
     }),
+    ...(job.deduplicationReschedule && { deduplicationReschedule: true }),
     debounceId: job.debounceId,
     debounceTtl: job.debounceTtl,
     durable: job.durable ?? false,
@@ -95,6 +104,9 @@ export function decodeJobOptions(blob: Uint8Array | null, context: string): Stor
     const decoded = decodeMessagePack<Partial<StoredJobOptions>>(blob);
     const telemetry = sanitizeJobTelemetry(decoded.telemetry);
     return {
+      ...(typeof decoded.attemptsStarted === 'number' &&
+        Number.isSafeInteger(decoded.attemptsStarted) &&
+        decoded.attemptsStarted >= 0 && { attemptsStarted: decoded.attemptsStarted }),
       ...(typeof decoded.cronName === 'string' && { cronName: decoded.cronName }),
       ...(decoded.manuallyParked === true && { manuallyParked: true }),
       ...(typeof decoded.weight === 'number' &&
@@ -102,6 +114,8 @@ export function decodeJobOptions(blob: Uint8Array | null, context: string): Stor
         decoded.weight > 1 && { weight: decoded.weight }),
       ...(typeof decoded.processedBy === 'string' &&
         decoded.processedBy.length > 0 && { processedBy: decoded.processedBy }),
+      ...(typeof decoded.deferredFailure === 'string' &&
+        decoded.deferredFailure.length > 0 && { deferredFailure: decoded.deferredFailure }),
       ...(telemetry !== undefined && { telemetry }),
       ...(decoded.removeOnComplete !== undefined &&
         typeof decoded.removeOnComplete !== 'boolean' &&
@@ -129,6 +143,7 @@ export function decodeJobOptions(blob: Uint8Array | null, context: string): Stor
         decoded.deduplicationNextJob !== null && {
           deduplicationNextJob: decoded.deduplicationNextJob,
         }),
+      ...(decoded.deduplicationReschedule === true && { deduplicationReschedule: true }),
       debounceId: decoded.debounceId ?? null,
       debounceTtl: decoded.debounceTtl ?? null,
       durable: decoded.durable ?? false,

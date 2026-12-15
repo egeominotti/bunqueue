@@ -1,19 +1,20 @@
-import { delayArgument } from '../../domain/job/options';
 import {
   normalizeProgress,
   priorityChange,
   validateUpdatedJobData,
 } from '../../domain/job/mutations';
+import type { DlqFilter } from '../../domain/types/dlq';
+import type { ObliterateOptions } from '../../domain/types/group';
 import type { JobId } from '../../domain/types/job';
+import type { RetryCompletedOptions } from '../completedRetry';
+import type { MoveToDelayedEngineOpts, RetryJobEngineOpts } from '../operations/jobFieldsUpdate';
 import type {
   MoveToWaitingChildrenOpts,
   MoveToWaitingChildrenOutcome,
 } from '../operations/jobStateTransitions';
-import { movePostgresJobToWaitingChildrenOutcome } from '../../infrastructure/persistence/postgres/mutations';
+import * as retryBatch from '../../infrastructure/persistence/postgres/retryTerminalBatch';
 import { PostgresQueueManagerCloud } from './cloud';
 import {
-  clearIdleClientReleaseSession,
-  getOrCreateClientReleaseSession,
   runClientReleaseSession,
   type ClientReleaseDeps,
   type ClientReleaseSession,
@@ -36,6 +37,44 @@ export class PostgresQueueManagerOperations extends PostgresQueueManagerCloud {
     };
   }
 
+  private withReady<T>(fn: () => Promise<T>, priority?: 'critical'): Promise<T> {
+    return this.runPostgresOperation(async () => {
+      await this.postgresReady;
+      return await fn();
+    }, priority);
+  }
+
+  private runDirect(
+    id: JobId,
+    execute: Parameters<typeof runDirectPostgresMutation>[2],
+    priority?: 'critical'
+  ): Promise<boolean> {
+    return this.withReady(
+      () => runDirectPostgresMutation(this.directMutationContext(), id, execute),
+      priority
+    );
+  }
+
+  private runDelayMutation(
+    id: JobId,
+    token: string | undefined,
+    buildOpts: () => Parameters<
+      PostgresQueueManagerCloud['postgresStore']['changeDelayWithResult']
+    >[3],
+    priority?: 'critical'
+  ): Promise<boolean> {
+    return this.withReady(() => {
+      const opts = buildOpts();
+      const usedToken = this.tokenFor(id, token) ?? undefined;
+      return runDirectPostgresMutation(
+        this.directMutationContext(),
+        id,
+        () => this.postgresStore.changeDelayWithResult(id, 0, usedToken, opts),
+        { forgetToken: usedToken }
+      );
+    }, priority);
+  }
+
   override async shutdownPostgres(): Promise<void> {
     try {
       await super.shutdownPostgres();
@@ -45,155 +84,140 @@ export class PostgresQueueManagerOperations extends PostgresQueueManagerCloud {
     }
   }
 
-  override async cancel(id: JobId): Promise<boolean> {
-    return await this.runPostgresOperation(async () => {
-      await this.postgresReady;
-      const queue = await this.postgresStore.cancelReturningQueue(id);
-      if (queue === null) return false;
-      this.invalidateQueueRefreshes(queue, id); // the committed row's queue, even if not local
-      this.projectionRefreshes.supersede(id);
-      this.forgetToken(id);
-      this.postgresSnapshot.remove(id);
-      return true;
-    });
+  override cancel(id: JobId): Promise<boolean> {
+    return this.withReady(() =>
+      retryBatch.runPostgresCancel(this.directMutationContext(), this.postgresStore, id)
+    );
   }
 
   override async updateProgress(id: JobId, progress: number, message?: string): Promise<boolean> {
-    // The base engine's setter rules (domain/job/mutations.ts): these overrides skip super.
-    const update = normalizeProgress(progress, message);
-    return await this.runPostgresOperation(async () => {
-      await this.postgresReady;
-      return await runDirectPostgresMutation(this.directMutationContext(), id, () =>
-        this.postgresStore.updateProgressWithResult(id, update.progress, update.message)
-      );
-    }, 'critical');
+    const u = normalizeProgress(progress, message);
+    return await this.runDirect(
+      id,
+      () => this.postgresStore.updateProgressWithResult(id, u.progress, u.message),
+      'critical'
+    );
   }
 
   override async checkpointResult(id: JobId, result: unknown, token?: string): Promise<boolean> {
-    return await this.runPostgresOperation(async () => {
-      await this.postgresReady;
-      const effectiveToken =
-        token !== undefined
-          ? token
-          : this.locklessClaims.has(id)
-            ? (this.activeTokens.get(id) ?? undefined)
-            : undefined;
-      return await runDirectPostgresMutation(this.directMutationContext(), id, () =>
-        this.postgresStore.checkpointResultWithResult(id, result, effectiveToken)
-      );
-    }, 'critical');
+    const tok = token ?? (this.locklessClaims.has(id) ? this.activeTokens.get(id) : undefined);
+    return await this.runDirect(
+      id,
+      () => this.postgresStore.checkpointResultWithResult(id, result, tok),
+      'critical'
+    );
   }
 
   override async updateJobData(id: JobId, data: unknown): Promise<boolean> {
-    // Serializable, with no size limit: 2.9.10 accepted any update size.
     const dataError = validateUpdatedJobData(data);
     if (dataError) throw new Error(dataError);
-    return await this.runPostgresOperation(async () => {
-      await this.postgresReady;
-      return await runDirectPostgresMutation(this.directMutationContext(), id, () =>
-        this.postgresStore.updateDataWithResult(id, data)
-      );
-    });
+    return await this.runDirect(id, () => this.postgresStore.updateDataWithResult(id, data));
   }
 
   override async changePriority(id: JobId, priority: number, lifo?: boolean): Promise<boolean> {
-    // The base engine's change (no super call): missing priority 0, a boolean lifo.
-    const change = priorityChange(priority, lifo);
-    return await this.runPostgresOperation(async () => {
-      await this.postgresReady;
-      return await runDirectPostgresMutation(this.directMutationContext(), id, () =>
-        this.postgresStore.changePriorityWithResult(id, change.priority, change.lifo)
-      );
+    const c = priorityChange(priority, lifo);
+    return await this.runDirect(id, () =>
+      this.postgresStore.changePriorityWithResult(id, c.priority, c.lifo)
+    );
+  }
+
+  override promote(id: JobId): Promise<boolean> {
+    return this.runDirect(id, () => this.postgresStore.promoteWithResult(id));
+  }
+
+  private runQueueRefreshCount(queue: string, run: () => Promise<number>): Promise<number> {
+    return this.withReady(async () => {
+      const count = await run();
+      if (count > 0) await this.refreshQueueAfterCommit(queue);
+      return count;
     });
   }
 
-  override async promote(id: JobId): Promise<boolean> {
-    return await this.runPostgresOperation(async () => {
-      await this.postgresReady;
-      return await runDirectPostgresMutation(this.directMutationContext(), id, () =>
-        this.postgresStore.promoteWithResult(id)
-      );
-    });
+  override promoteJobs(queue: string, count?: number): Promise<number> {
+    return this.runQueueRefreshCount(
+      queue,
+      async () => (await this.postgresStore.promoteMany(queue, count)).length
+    );
   }
 
-  override async promoteJobs(queue: string, count?: number): Promise<number> {
-    return await this.runPostgresOperation(async () => {
-      await this.postgresReady;
-      const promoted = await this.postgresStore.promoteMany(queue, count);
-      if (promoted.length > 0) await this.refreshQueueAfterCommit(queue);
-      return promoted.length;
-    });
+  override moveToDelayed(
+    id: JobId,
+    delay: number,
+    token?: string,
+    opts?: MoveToDelayedEngineOpts
+  ): Promise<boolean> {
+    const build = () => retryBatch.buildPostgresDelayOptions(delay, opts);
+    return this.runDelayMutation(id, token, build, 'critical');
   }
 
-  override async moveToDelayed(id: JobId, delay: number, token?: string): Promise<boolean> {
-    return await this.runPostgresOperation(() => this.changeDelay(id, delay, token), 'critical');
+  override changeDelay(
+    id: JobId,
+    rawDelay: number,
+    token?: string,
+    opts?: MoveToDelayedEngineOpts
+  ): Promise<boolean> {
+    const build = () => retryBatch.buildPostgresDelayOptions(rawDelay, opts);
+    return this.runDelayMutation(id, token, build);
   }
 
-  override async changeDelay(id: JobId, rawDelay: number, token?: string): Promise<boolean> {
-    // The base engine's argument rule (moveToDelayed delegates here): no super call. A
-    // negative delay is clamped to now, as this engine did on 2.9.10 (`now + max(0, delay)`;
-    // the SQLite engine kept the past run time, and each keeps its own result).
-    const delay = Math.max(0, delayArgument(rawDelay));
-    return await this.runPostgresOperation(async () => {
-      await this.postgresReady;
-      const usedToken = this.tokenFor(id, token) ?? undefined;
-      return await runDirectPostgresMutation(
-        this.directMutationContext(),
-        id,
-        () =>
-          this.postgresStore.changeDelayWithResult(id, 0, usedToken, { relativeDelayMs: delay }),
-        { forgetToken: usedToken }
-      );
-    });
+  override retryDlqDurable(
+    queue: string,
+    id?: JobId,
+    count?: number,
+    filter?: DlqFilter,
+    opts?: RetryJobEngineOpts
+  ): Promise<number> {
+    if (!opts) return super.retryDlqDurable(queue, id, count, filter);
+    return this.runQueueRefreshCount(queue, () =>
+      retryBatch.retryPostgresDlqWithOpts(this.postgresStore, queue, id, count, filter, opts)
+    );
   }
 
-  override async moveActiveToWait(id: JobId, token?: string): Promise<boolean> {
-    return await this.runPostgresOperation(async () => {
-      await this.postgresReady;
-      const usedToken = this.tokenFor(id, token) ?? undefined;
-      return await runDirectPostgresMutation(
-        this.directMutationContext(),
-        id,
-        () =>
-          this.postgresStore.changeDelayWithResult(id, 0, usedToken, {
-            preserveEarlierRunAt: true,
-            onlyActive: true,
-            relativeDelayMs: 0,
-          }),
-        { forgetToken: usedToken }
-      );
-    }, 'critical');
+  override retryCompletedDurable(
+    queue: string,
+    id?: JobId,
+    options: RetryCompletedOptions = {}
+  ): Promise<number> {
+    if (!retryBatch.hasV6RetryOptions(options))
+      return super.retryCompletedDurable(queue, id, options);
+    return this.runQueueRefreshCount(queue, () =>
+      retryBatch.retryPostgresCompletedWithOpts(this.postgresStore, queue, id, options)
+    );
   }
 
-  override async changeWaitingDelay(id: JobId, delay: number): Promise<boolean> {
-    return await this.runPostgresOperation(() => this.changeDelay(id, delay));
+  override obliterate(queue: string, opts?: ObliterateOptions): void {
+    super.obliterate(queue, opts);
+    this.eventsManager.clearQueueHistory(queue);
   }
 
-  override async moveToWaitingChildrenOutcome(
+  override async obliterateDurable(queue: string, opts?: ObliterateOptions): Promise<void> {
+    await super.obliterateDurable(queue, opts);
+    this.eventsManager.clearQueueHistory(queue);
+  }
+
+  override moveActiveToWait(id: JobId, token?: string): Promise<boolean> {
+    const opts = { preserveEarlierRunAt: true, onlyActive: true, relativeDelayMs: 0 };
+    return this.runDelayMutation(id, token, () => opts, 'critical');
+  }
+
+  override changeWaitingDelay(id: JobId, delay: number): Promise<boolean> {
+    return this.runPostgresOperation(() => this.changeDelay(id, delay));
+  }
+
+  override moveToWaitingChildrenOutcome(
     id: JobId,
     token?: string,
     opts?: MoveToWaitingChildrenOpts
   ): Promise<MoveToWaitingChildrenOutcome> {
-    return await this.runPostgresOperation(async () => {
-      await this.postgresReady;
-      const usedToken = this.tokenFor(id, token) ?? undefined;
-      const outcome: MoveToWaitingChildrenOutcome = this.postgresStore.context
-        ? await movePostgresJobToWaitingChildrenOutcome(
-            this.postgresStore.context,
-            id,
-            usedToken,
-            opts
-          )
-        : (await this.postgresStore.moveToWaitingChildren(id, usedToken))
-          ? 'moved'
-          : 'not-active';
-      if (outcome === 'moved') {
-        if (usedToken !== undefined && this.activeTokens.get(id) === usedToken) {
-          this.forgetToken(id);
-        }
-        await this.refreshJob(id);
-      }
-      return outcome;
+    return this.withReady(() => {
+      const tok = this.tokenFor(id, token) ?? undefined;
+      return retryBatch.runPostgresWaitingChildrenOutcome(
+        this.directMutationContext(),
+        this.postgresStore,
+        id,
+        tok,
+        opts
+      );
     }, 'critical');
   }
 
@@ -205,20 +229,11 @@ export class PostgresQueueManagerOperations extends PostgresQueueManagerCloud {
     return (await this.moveToWaitingChildrenOutcome(id, token, opts)) === 'moved';
   }
 
-  override async discard(id: JobId, token?: string): Promise<boolean> {
-    return await this.runPostgresOperation(async () => {
-      await this.postgresReady;
-      const usedToken = this.tokenFor(id, token) ?? undefined;
-      const removed = await this.postgresStore.discard(id, usedToken);
-      if (removed) {
-        if (usedToken !== undefined && this.activeTokens.get(id) === usedToken) {
-          this.forgetToken(id);
-        } else if (!this.activeTokens.has(id)) {
-          this.detachClient(id);
-        }
-        await this.refreshJob(id);
-      }
-      return removed;
+  override discard(id: JobId, token?: string): Promise<boolean> {
+    return this.withReady(() => {
+      const ctx = this.directMutationContext();
+      const tok = this.tokenFor(id, token) ?? undefined;
+      return retryBatch.runPostgresDiscard(ctx, this.postgresStore, id, tok);
     }, 'critical');
   }
 
@@ -226,24 +241,17 @@ export class PostgresQueueManagerOperations extends PostgresQueueManagerCloud {
     return this.postgresSnapshot.getByUniqueKey(queue, key)?.id ?? null;
   }
 
-  override async removeDeduplicationKey(queue: string, key: string): Promise<number> {
-    return await this.runPostgresOperation(async () => {
-      const job = this.postgresSnapshot.getByUniqueKey(queue, key);
-      if (!job) return 0;
-      const removed = await runDirectPostgresMutation(this.directMutationContext(), job.id, () =>
-        this.postgresStore.clearUniqueKeyWithResult(job.id)
-      );
-      return removed ? 1 : 0;
+  override removeDeduplicationKey(queue: string, key: string): Promise<number> {
+    return this.runPostgresOperation(() => {
+      const ctx = this.directMutationContext();
+      return retryBatch.runPostgresRemoveDeduplicationKey(ctx, this.postgresStore, queue, key);
     });
   }
 
-  override async removeJobDeduplicationKey(id: string): Promise<boolean> {
-    return await this.runPostgresOperation(async () => {
-      await this.postgresReady;
-      return await runDirectPostgresMutation(this.directMutationContext(), id as JobId, () =>
-        this.postgresStore.clearUniqueKeyWithResult(id as JobId)
-      );
-    });
+  override removeJobDeduplicationKey(id: string): Promise<boolean> {
+    return this.runDirect(id as JobId, () =>
+      this.postgresStore.clearUniqueKeyWithResult(id as JobId)
+    );
   }
 
   private clientReleaseDeps(): ClientReleaseDeps {
@@ -259,8 +267,8 @@ export class PostgresQueueManagerOperations extends PostgresQueueManagerCloud {
     };
   }
 
-  override async releaseClientJobs(clientId: string): Promise<number> {
-    return await this.runPostgresOperation(
+  override releaseClientJobs(clientId: string): Promise<number> {
+    return this.runPostgresOperation(
       () => runClientReleaseSession(this.clientReleaseSessions, clientId, this.clientReleaseDeps()),
       'critical'
     );
@@ -268,25 +276,11 @@ export class PostgresQueueManagerOperations extends PostgresQueueManagerCloud {
 
   override forceReleaseClientJobs(clientId: string): number {
     const deps = this.clientReleaseDeps();
-    const admitted = this.operations.tryRunSync(() => {
-      const session = getOrCreateClientReleaseSession(this.clientReleaseSessions, clientId, deps);
-      const tracked = session?.leases.size ?? 0;
-      if (tracked > 0 && session) {
-        try {
-          this.enqueueWrite(() =>
-            runClientReleaseSession(this.clientReleaseSessions, clientId, deps)
-              .then(() => undefined)
-              .finally(() =>
-                clearIdleClientReleaseSession(this.clientReleaseSessions, clientId, session)
-              )
-          );
-        } catch (error) {
-          clearIdleClientReleaseSession(this.clientReleaseSessions, clientId, session);
-          throw error;
-        }
-      }
-      return tracked;
-    });
+    const admitted = this.operations.tryRunSync(() =>
+      retryBatch.enqueueClientRelease(this.clientReleaseSessions, clientId, deps, (op) =>
+        this.enqueueWrite(op)
+      )
+    );
     return admitted.accepted
       ? admitted.value
       : (this.clientReleaseSessions.get(clientId)?.leases.size ?? 0);

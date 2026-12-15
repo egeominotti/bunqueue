@@ -4,6 +4,7 @@
  */
 
 import { normalizeLegacyJobPayload, type Job as InternalJob } from '../domain/types/job';
+import { formatQueueQualifiedName } from './jobJson';
 import { serializeReturnvalue } from './queue/jobMetadata';
 import type { JobJson, JobJsonRaw, RepeatOptions, JobOptions } from './types';
 
@@ -143,6 +144,8 @@ export function buildJobOpts(
             ttl: job.deduplicationTtl ?? undefined,
             extend: job.deduplicationExtend,
             replace: job.deduplicationReplace,
+            ...(job.deduplicationKeepLastIfActive ? { keepLastIfActive: true } : {}),
+            ...(job.deduplicationReschedule ? { reschedule: true } : {}),
           }
         : undefined,
     debounce:
@@ -152,6 +155,7 @@ export function buildJobOpts(
     group: job.groupId ? { id: job.groupId } : undefined,
     ...(job.weight !== undefined && job.weight > 1 ? { weight: job.weight } : {}),
     ...(job.telemetry !== undefined ? { telemetry: { ...job.telemetry } } : {}),
+    ...(job.deferredFailure !== undefined ? { deferredFailure: job.deferredFailure } : {}),
   };
 }
 
@@ -190,11 +194,15 @@ interface PublicJobJsonSource<T> {
   readonly failedReason?: string;
   readonly parentKey?: string;
   readonly gid?: string;
+  readonly prefix?: string;
+  readonly queueQualifiedName?: string;
+  readonly deferredFailure?: string;
 }
 
 /** Serialize a PublicJob + live internal job fields to JobJson. */
 export function buildJobJson<T>(pub: PublicJobJsonSource<T>, job: InternalJob): JobJson<T> {
   const gid = pub.gid ?? job.groupId ?? undefined;
+  const deferredFailure = pub.deferredFailure ?? job.deferredFailure;
   return {
     id: pub.id,
     name: pub.name,
@@ -209,15 +217,17 @@ export function buildJobJson<T>(pub: PublicJobJsonSource<T>, job: InternalJob): 
     failedReason: pub.failedReason,
     finishedOn: job.completedAt ?? undefined,
     processedOn: job.startedAt ?? undefined,
-    queueQualifiedName: `bull:${job.queue}`,
+    queueQualifiedName: pub.queueQualifiedName ?? formatQueueQualifiedName(pub.prefix, job.queue),
     parentKey: pub.parentKey,
     ...(gid !== undefined ? { gid } : {}),
+    ...(deferredFailure !== undefined ? { deferredFailure } : {}),
   };
 }
 
 /** Serialize a PublicJob + live internal job fields to raw stringified JobJsonRaw. */
 export function buildJobJsonRaw<T>(pub: PublicJobJsonSource<T>, job: InternalJob): JobJsonRaw {
   const gid = pub.gid ?? job.groupId ?? undefined;
+  const deferredFailure = pub.deferredFailure ?? job.deferredFailure;
   return {
     id: pub.id,
     name: pub.name,
@@ -234,5 +244,6 @@ export function buildJobJsonRaw<T>(pub: PublicJobJsonSource<T>, job: InternalJob
     processedOn: job.startedAt ? String(job.startedAt) : undefined,
     parentKey: pub.parentKey,
     ...(gid !== undefined ? { gid } : {}),
+    ...(deferredFailure !== undefined ? { deferredFailure } : {}),
   };
 }

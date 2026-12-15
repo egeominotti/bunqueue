@@ -9,6 +9,7 @@ import type * as Management from './management';
 import type * as Monitoring from './monitoring';
 import type * as Protocol from './protocol';
 import type * as Query from './query';
+import type * as Relay from './relay';
 import type * as Workers from './workers';
 
 export type Command =
@@ -138,4 +139,23 @@ export type Command =
   | Protocol.SubscribeEventsCommand
   | Protocol.UnsubscribeEventsCommand
   | Protocol.SubscribeJobStreamCommand
-  | Protocol.UnsubscribeJobStreamCommand;
+  | Protocol.UnsubscribeJobStreamCommand
+  | Protocol.RelaySubscribeCommand
+  | Protocol.RelayUnsubscribeCommand
+  | Relay.RelayRegisterNodeCommand
+  | Relay.RelayHeartbeatCommand
+  | Relay.RelayUnregisterNodeCommand
+  | Relay.RelaySweepNodesCommand
+  | Relay.RelayAddSubscriptionCommand
+  | Relay.RelayRemoveSubscriptionCommand
+  | Relay.RelayPublishCommand
+  | Relay.RelayReadInboxCommand
+  | Relay.RelayAckCommand
+  | Relay.RelayDeleteRetainedCommand
+  | Relay.RelayGetCountsCommand
+  | Relay.RelayGetNodesCommand
+  | Relay.RelayGetSubscriptionsCommand
+  | Relay.RelayGetPatternsCommand
+  | Relay.RelayGetRetainedCommand
+  | Relay.RelayGetNamespacesCommand
+  | Relay.RelayGetNodeConnectionsCommand;

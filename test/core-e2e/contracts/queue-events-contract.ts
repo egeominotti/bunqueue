@@ -37,6 +37,7 @@ export async function runQueueEventsContract(mode: CoreE2eMode): Promise<Coverag
     });
     const producer = new QueueEventsProducer(queue.name, harness.queueOptions());
     harness.addCleanup(() => producer.close());
+    await tracker.invoke('QueueEventsProducer', 'waitUntilReady', () => producer.waitUntilReady());
     await tracker.invoke('QueueEventsProducer', 'publishEvent', () =>
       producer.publishEvent({ eventName: 'custom-e2e', ok: true })
     );

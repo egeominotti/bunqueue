@@ -88,12 +88,18 @@ function createSandboxJob(job, deliveryId, isFailed, markFailed) {
     }
     return promise;
   };
+  const resolvedPrefix = typeof job.prefix === 'string' && job.prefix.length > 0 ? job.prefix : 'bull';
+  const resolvedQueueName = typeof job.queueName === 'string' ? job.queueName : typeof job.queue === 'string' ? job.queue : '';
+  const resolvedQualified = job.queueQualifiedName ?? (resolvedQueueName.startsWith(resolvedPrefix + ':') ? resolvedQueueName : resolvedPrefix + ':' + resolvedQueueName);
+  let currentProgress = job.progress ?? 0;
   const sandboxJob = {
     id: job.id,
     name: job.name,
     data: job.data,
     queue: job.queue,
-    queueName: job.queueName ?? job.queue,
+    queueName: resolvedQueueName,
+    prefix: resolvedPrefix,
+    queueQualifiedName: resolvedQualified,
     attempts: job.attempts,
     attemptsMade: job.attemptsMade ?? job.attempts,
     attemptsStarted: job.attemptsStarted ?? job.attempts,
@@ -111,13 +117,21 @@ function createSandboxJob(job, deliveryId, isFailed, markFailed) {
     deduplicationId: job.deduplicationId,
     repeatJobKey: job.repeatJobKey,
     gid: job.gid,
+    deferredFailure: job.deferredFailure,
     stacktrace: job.stacktrace ?? null,
     returnvalue: job.returnvalue,
+    returnValue: job.returnValue !== undefined ? job.returnValue : job.returnvalue,
     failedReason: job.failedReason,
     progress(value) {
-      if (!isFailed()) self.postMessage({ type: 'progress', jobId: job.id, progress: value });
+      if (!isFailed()) {
+        currentProgress = value;
+        self.postMessage({ type: 'progress', jobId: job.id, progress: value });
+      }
     },
-    updateProgress(value) { return rpc('updateProgress', [value], true); },
+    updateProgress(value) {
+      if (!isFailed()) currentProgress = value;
+      return rpc('updateProgress', [value], true);
+    },
     log(message) {
       if (!isFailed()) self.postMessage({ type: 'log', jobId: job.id, message });
       return Promise.resolve();
@@ -140,7 +154,7 @@ function createSandboxJob(job, deliveryId, isFailed, markFailed) {
     getIgnoredChildrenFailures() { return rpc('getIgnoredChildrenFailures', []); },
     getDependencies(opts) { return rpc('getDependencies', [opts]); },
     getDependenciesCount(opts) { return rpc('getDependenciesCount', [opts]); },
-    moveToDelayed(timestamp, token) { return rpc('moveToDelayed', [timestamp, token]); },
+    moveToDelayed(timestamp, token, opts) { return rpc('moveToDelayed', [timestamp, token, opts]); },
     moveToWait(token) { return rpc('moveToWait', [token]); },
     moveToWaitingChildren(token, opts) { return rpc('moveToWaitingChildren', [token, opts]); },
     moveToCompleted(returnValue, token) { return rpc('moveToCompleted', [returnValue, token]); },
@@ -163,6 +177,32 @@ function createSandboxJob(job, deliveryId, isFailed, markFailed) {
     toJSON() { return rpc('toJSON', []); },
     asJSON() { return rpc('asJSON', []); },
     asJSONSandbox() { return rpc('asJSONSandbox', []); },
+    toFlowEntry(parentKeyOpts) {
+      const jobData = {
+        id: sandboxJob.id,
+        name: sandboxJob.name,
+        data: JSON.stringify(sandboxJob.data),
+        opts: JSON.stringify(sandboxJob.opts),
+        progress: typeof currentProgress === 'object' && currentProgress !== null ? JSON.stringify(currentProgress) : String(currentProgress ?? 0),
+        delay: String(sandboxJob.delay),
+        timestamp: String(sandboxJob.timestamp),
+        attemptsMade: String(sandboxJob.attemptsMade),
+        stacktrace: sandboxJob.stacktrace ? JSON.stringify(sandboxJob.stacktrace) : null,
+        returnvalue: sandboxJob.returnvalue === undefined ? undefined : JSON.stringify(sandboxJob.returnvalue),
+        failedReason: sandboxJob.failedReason,
+        processedOn: sandboxJob.processedOn === undefined ? undefined : String(sandboxJob.processedOn),
+        parentKey: sandboxJob.parentKey,
+        ...(sandboxJob.gid !== undefined ? { gid: sandboxJob.gid } : {}),
+        ...(sandboxJob.deferredFailure !== undefined ? { deferredFailure: sandboxJob.deferredFailure } : {}),
+      };
+      return {
+        jobData,
+        jobId: sandboxJob.id,
+        prefix: sandboxJob.prefix,
+        queueName: sandboxJob.queueName,
+        ...(parentKeyOpts !== undefined ? { parentKeyOpts } : {}),
+      };
+    },
     fail(error) {
       if (isFailed()) return;
       markFailed();
@@ -215,7 +255,7 @@ self.onmessage = async (event) => {
     result = await resolveValue(
       raw,
       ac.signal,
-      (v) => { sandboxJob.returnvalue = v; },
+      (v) => { sandboxJob.returnvalue = v; sandboxJob.returnValue = v; },
       checkpoint
     );
     completed = !failed;

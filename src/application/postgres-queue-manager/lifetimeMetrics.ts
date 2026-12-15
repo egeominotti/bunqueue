@@ -99,6 +99,7 @@ export function buildPostgresBroadcastEvent(event: PostgresStoreEvent, mapped: E
     queue: event.queue,
     jobId: event.jobId,
     timestamp: event.occurredAt,
+    ...(event.eventId !== undefined && { eventId: event.eventId }),
     ...(groupId !== undefined && { groupId }),
     ...(event.job?.name !== undefined && { name: event.job.name }),
     ...(Object.hasOwn(event, 'result') && { data: event.result }),

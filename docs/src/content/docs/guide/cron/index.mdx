@@ -129,14 +129,45 @@ await job.updateData({ endpoint: '/api/v2' }); // propagates to future runs
 
 `repeat` requires exactly one of `every` or `pattern`, uses `repeat.jobId` instead of top-level `jobId`, and cannot combine with flow parent/child dependencies.
 
-## Managing schedulers
+## Standalone `JobScheduler` and managing schedulers
+
+Manage recurring schedules directly on `Queue`, or use the standalone `JobScheduler` class (`isJobScheduler()` type guard) when a control-plane service manages schedules without holding a `Queue` instance:
 
 ```typescript
-const one = await queue.getJobScheduler('daily-report');
-const list = await queue.getJobSchedulers(0, 99, true); // inclusive start/end, asc=true
-const total = await queue.getJobSchedulersCount();
-await queue.removeJobScheduler('daily-report');
+import { JobScheduler, isJobScheduler } from 'bunqueue/client';
+
+const scheduler = new JobScheduler('reports', {
+  embedded: true, // or connection: { host: '127.0.0.1', port: 6789 }
+  settings: {
+    // Optional custom next-run calculator
+    repeatStrategy: (millis, opts) => millis + (opts.every ?? 60_000),
+  },
+});
+
+console.log(isJobScheduler(scheduler)); // true
+await scheduler.waitUntilReady();
+
+await scheduler.upsertJobScheduler(
+  'quarterly-close',
+  {
+    pattern: '0 9 * * 1-5',
+    tz: 'Europe/Rome',
+    startDate: new Date('2026-01-01T00:00:00Z'),
+    endDate: new Date('2026-12-31T23:59:59Z'),
+    key: 'finance:quarterly',
+  },
+  { name: 'close', data: { ledger: 'eu' } }
+);
+
+const one = await scheduler.getJobScheduler('quarterly-close'); // alias: getScheduler()
+const list = await scheduler.getJobSchedulers(0, 99, true); // inclusive start/end, asc=true
+const total = await scheduler.getJobSchedulersCount(); // alias: getSchedulersCount()
+const exists = await scheduler.isJobScheduler('quarterly-close');
+await scheduler.removeJobScheduler('quarterly-close');
+await scheduler.close();
 ```
+
+`getJobScheduler()` and `getJobSchedulers()` return `JobSchedulerJson` records containing `id`, `key`, `name`, `next`, `pattern`/`every`, `limit`, `iterationCount`, `tz`, `startDate`, `endDate`, and `template` (`{ data?, opts? }`). All `Queue` scheduler methods (`upsertJobScheduler`, `getJobScheduler`, `getJobSchedulers`, `getJobSchedulersCount`, `removeJobScheduler`) share the same options and return format.
 
 ```bash
 bunqueue cron add daily-report -q reports -d '{"type":"sales"}' -s "0 9 * * *" -z UTC
@@ -151,7 +182,9 @@ bunqueue cron delete daily-report
 | --- | --- | --- |
 | `pattern` | - | 5-field, 6-field (leading seconds), or `@shortcut` cron expression (overrides `every`) |
 | `every` | - | Fixed interval in ms (positive safe integer) |
-| `timezone` | `'UTC'` (embedded) / host local (TCP) | IANA timezone (`tz` in Python) |
+| `timezone` / `tz` | `'UTC'` (embedded) / host local (TCP) | IANA timezone (`tz` is an alias for `timezone`) |
+| `startDate` / `endDate` | - | Earliest / latest firing bounds (`Date`, ISO string, or epoch ms); passing `endDate` stops further runs |
+| `key` | - | Custom scheduler metadata key returned in `JobSchedulerJson.key` |
 | `limit` | unlimited | Max executions before stopping (`<= 0` = unlimited) |
 | `immediately` | `false` | Fire one run immediately on initial creation |
 | `preventOverlap` | `true` | Skip firing if the previous tick is still waiting, delayed, or active |

@@ -14,6 +14,13 @@ import {
   releaseClaimedJobOwnership,
 } from './jobClaim';
 import { shouldPreserveDedupKeyOnRequeue, takeOwnedDedupNextJob } from './dedupLifecycle';
+import {
+  applyJobFieldsUpdate,
+  assertApplicableFieldsUpdate,
+  assertValidFieldsToUpdate,
+  persistUpdatedJobFields,
+  type MoveToDelayedEngineOpts,
+} from './jobFieldsUpdate';
 import type { JobManagementContext } from './jobManagement';
 
 /** Move active job back to delayed. */
@@ -21,8 +28,10 @@ export async function moveJobToDelayed(
   jobId: JobId,
   delay: number,
   ctx: JobManagementContext,
-  token?: string
+  token?: string,
+  opts?: MoveToDelayedEngineOpts
 ): Promise<boolean> {
+  assertValidFieldsToUpdate(opts?.fieldsToUpdate);
   const location = ctx.jobIndex.get(jobId);
   if (location?.type !== 'processing') return false;
 
@@ -31,6 +40,7 @@ export async function moveJobToDelayed(
     const claimed = ctx.processingShards[procIdx].get(jobId);
     if (claimed) {
       assertProcessingLease(jobId, claimed, token, ctx.jobLocks);
+      assertApplicableFieldsUpdate(claimed, opts?.fieldsToUpdate);
       ctx.processingShards[procIdx].delete(jobId);
       releaseClaimedJobOwnership(jobId, ctx);
     }
@@ -51,6 +61,9 @@ export async function moveJobToDelayed(
       return false;
     }
     const now = Date.now();
+    const applied = applyJobFieldsUpdate(job, opts?.fieldsToUpdate);
+    const countAttempt = opts?.skipAttempt === false;
+    if (countAttempt) job.attempts += 1;
     job.runAt = now + delay;
     job.startedAt = null;
     shard.getQueue(job.queue).push(job);
@@ -58,7 +71,9 @@ export async function moveJobToDelayed(
     shard.incrementQueued(jobId, isDelayed, job.createdAt, job.queue, job.runAt);
     ctx.jobIndex.set(jobId, { type: 'queue', shardIdx: idx, queueName: job.queue });
     shard.notify(job.queue);
+    if (countAttempt) ctx.storage?.updateForRetry(job);
     ctx.storage?.updateRunAt(jobId, job.runAt);
+    persistUpdatedJobFields(job, applied, ctx.storage);
     return true;
   });
   if (!moved) return false;

@@ -14,12 +14,16 @@ import { resolvePublicJobPayload } from '../../jobHelpers';
 import { removeJobDeduplicationKey } from '../../jobDeduplication';
 import { fetchTcpJobRows } from './queryTcpPages';
 import { metadataFromJob, type TerminalJobView } from '../jobMetadata';
+import { executeRetryJob, moveJobToDelayed } from '../jobMove';
+import type { JobReflectionMeta } from '../types/job';
+import { resolveContextPrefix } from './add/payload';
 import { progressUpdate } from '../commandArgs';
 import { runInBackground, type BackgroundReporting } from '../backgroundCommand';
 import { assertFlowTcpOk } from '../../flowJobTypes';
 
 export interface QueryContext extends BackgroundReporting {
   name: string;
+  prefixKey?: string;
   embedded: boolean;
   tcp: TcpConnectionPool | null;
   getJobState: (id: string) => Promise<JobStateType>;
@@ -51,6 +55,28 @@ export interface QueryContext extends BackgroundReporting {
   waitJobUntilFinished?: (id: string, queueEvents: unknown, ttl?: number) => Promise<unknown>;
 }
 
+function buildSimpleJob<T>(
+  ctx: QueryContext,
+  id: string,
+  name: string,
+  data: T,
+  createdAt: number,
+  meta: JobReflectionMeta,
+  prefix?: string
+): Job<T> {
+  return createSimpleJob(id, name, data, createdAt, {
+    queueName: ctx.name,
+    ...(prefix ? { prefix } : {}),
+    embedded: ctx.embedded,
+    tcp: ctx.tcp,
+    getJobState: ctx.getJobState,
+    removeAsync: ctx.removeAsync,
+    retryJob: ctx.retryJob,
+    getChildrenValues: ctx.getChildrenValues,
+    meta,
+  });
+}
+
 /** Get a single job by ID */
 export async function getJob<T>(ctx: QueryContext, id: string): Promise<Job<T> | null> {
   if (ctx.embedded) {
@@ -62,7 +88,8 @@ export async function getJob<T>(ctx: QueryContext, id: string): Promise<Job<T> |
     if (result === undefined && job.completedAt !== null) {
       result = await manager.getResultAsync(job.id);
     }
-    const meta = metadataFromJob(job, result);
+    const prefix = resolveContextPrefix(ctx);
+    const meta = metadataFromJob(job, result, prefix);
 
     // Use toPublicJob with full wiring (all callbacks route to the shared manager)
     if (ctx.updateJobData) {
@@ -70,6 +97,7 @@ export async function getJob<T>(ctx: QueryContext, id: string): Promise<Job<T> |
       return toPublicJob<T>({
         job,
         name,
+        prefix,
         returnvalue: meta.returnvalue,
         failedReason: meta.failedReason,
         updateProgress: async (jid, progress, message) => {
@@ -80,7 +108,10 @@ export async function getJob<T>(ctx: QueryContext, id: string): Promise<Job<T> |
         stream: (jid, data, opts) => mgr.streamJobChunkAsync(jobId(jid), data, opts?.event),
         getState: (jid) => ctx.getJobState(jid),
         remove: (jid) => ctx.removeAsync(jid),
-        retry: (jid) => ctx.retryJob(jid),
+        retry: (jid, state, opts) =>
+          state === undefined && opts === undefined
+            ? ctx.retryJob(jid)
+            : executeRetryJob(ctx, jid, state, opts),
         getChildrenValues: (jid) => ctx.getChildrenValues(jid),
         updateData: ctx.updateJobData,
         promote: ctx.promoteJob,
@@ -95,7 +126,10 @@ export async function getJob<T>(ctx: QueryContext, id: string): Promise<Job<T> |
         moveToFailed: ctx.moveJobToFailed,
         moveToWait: ctx.moveJobToWait,
         moveToDelayed: ctx.moveJobToDelayed
-          ? (jid, ts, tok) => ctx.moveJobToDelayed!(jid, ts, tok)
+          ? (jid, ts, tok, opts) =>
+              opts === undefined
+                ? ctx.moveJobToDelayed!(jid, ts, tok)
+                : moveJobToDelayed(ctx, jid, ts, tok, opts)
           : undefined,
         moveToWaitingChildren: ctx.moveJobToWaitingChildren,
         waitUntilFinished: ctx.waitJobUntilFinished,
@@ -114,17 +148,7 @@ export async function getJob<T>(ctx: QueryContext, id: string): Promise<Job<T> |
       });
     }
 
-    // Fallback to simple job — reflect priority/delay/opts from the real job (#88)
-    return createSimpleJob(String(job.id), name, data as T, job.createdAt, {
-      queueName: ctx.name,
-      embedded: ctx.embedded,
-      tcp: ctx.tcp,
-      getJobState: ctx.getJobState,
-      removeAsync: ctx.removeAsync,
-      retryJob: ctx.retryJob,
-      getChildrenValues: ctx.getChildrenValues,
-      meta,
-    });
+    return buildSimpleJob(ctx, String(job.id), name, data as T, job.createdAt, meta, prefix);
   }
 
   const response = await ctx.tcp!.send({ cmd: 'GetJob', id });
@@ -136,16 +160,17 @@ export async function getJob<T>(ctx: QueryContext, id: string): Promise<Job<T> |
 
   const j = response.job as TerminalJobView & { data: T; progress?: number };
   const { name, data } = resolvePublicJobPayload(j);
-  return createSimpleJob(String(j.id), name, data as T, j.createdAt ?? Date.now(), {
-    queueName: ctx.name,
-    embedded: ctx.embedded,
-    tcp: ctx.tcp,
-    getJobState: ctx.getJobState,
-    removeAsync: ctx.removeAsync,
-    retryJob: ctx.retryJob,
-    getChildrenValues: ctx.getChildrenValues,
-    meta: metadataFromJob(normalizeTcpJobView(j)),
-  });
+  const prefix = resolveContextPrefix(ctx);
+  const meta = metadataFromJob(normalizeTcpJobView(j), undefined, prefix);
+  return buildSimpleJob(
+    ctx,
+    String(j.id),
+    name,
+    data as T,
+    j.createdAt ?? Date.now(),
+    meta,
+    prefix
+  );
 }
 
 function isNotFoundTcpResponse(response: Record<string, unknown>): boolean {
@@ -236,18 +261,11 @@ export function getJobs<T>(ctx: QueryContext, options: GetJobsOptions = {}): Job
           : 100,
   });
 
+  const prefix = resolveContextPrefix(ctx);
   return jobs.map((j) => {
     const { name, data } = resolvePublicJobPayload(j);
-    return createSimpleJob(String(j.id), name, data as T, j.createdAt, {
-      queueName: ctx.name,
-      embedded: ctx.embedded,
-      tcp: ctx.tcp,
-      getJobState: ctx.getJobState,
-      removeAsync: ctx.removeAsync,
-      retryJob: ctx.retryJob,
-      getChildrenValues: ctx.getChildrenValues,
-      meta: metadataFromJob(j, manager.getResult(j.id)),
-    });
+    const meta = metadataFromJob(j, manager.getResult(j.id), prefix);
+    return buildSimpleJob(ctx, String(j.id), name, data as T, j.createdAt, meta, prefix);
   });
 }
 
@@ -267,18 +285,10 @@ export async function getJobsAsync<T>(
   const jobs = rows as unknown as Array<TerminalJobView & { data: T; progress?: number }>;
 
   const now = Date.now();
+  const prefix = resolveContextPrefix(ctx);
   return jobs.map((j) => {
     const { name, data } = resolvePublicJobPayload(j);
-    const createdAt = j.createdAt ?? now;
-    return createSimpleJob(String(j.id), name, data as T, createdAt, {
-      queueName: ctx.name,
-      embedded: ctx.embedded,
-      tcp: ctx.tcp,
-      getJobState: ctx.getJobState,
-      removeAsync: ctx.removeAsync,
-      retryJob: ctx.retryJob,
-      getChildrenValues: ctx.getChildrenValues,
-      meta: metadataFromJob(normalizeTcpJobView(j)),
-    });
+    const meta = metadataFromJob(normalizeTcpJobView(j), undefined, prefix);
+    return buildSimpleJob(ctx, String(j.id), name, data as T, j.createdAt ?? now, meta, prefix);
   });
 }

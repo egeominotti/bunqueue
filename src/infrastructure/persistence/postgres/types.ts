@@ -180,6 +180,7 @@ export interface PostgresFailureInput {
   readonly error?: string;
   readonly stack?: string[];
   readonly unrecoverable?: boolean;
+  readonly clearDeferredFailure?: boolean;
   readonly removeOnFail?: KeepJobsPolicy;
   readonly retryDelay?: number;
   readonly failureReason?: string;
@@ -187,6 +188,7 @@ export interface PostgresFailureInput {
 
 export interface PostgresStoreEvent {
   readonly id: number;
+  readonly eventId?: string;
   readonly queue: string;
   readonly type: string;
   readonly jobId: JobId;

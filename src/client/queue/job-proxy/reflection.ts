@@ -1,4 +1,5 @@
 import type { Job, JobJson, JobJsonRaw } from '../../types';
+import { formatQueueQualifiedName } from '../../jobJson';
 import type { JobReflectionMeta, ReflectedFields } from '../types/job';
 import { serializeReturnvalue } from '../jobMetadata';
 
@@ -17,9 +18,11 @@ export function buildJobJson<T>(job: Job<T>): JobJson<T> {
     failedReason: job.failedReason,
     processedOn: job.processedOn,
     finishedOn: job.finishedOn,
-    queueQualifiedName: `bull:${job.queueName}`,
+    queueQualifiedName:
+      job.queueQualifiedName ?? formatQueueQualifiedName(job.prefix, job.queueName),
     parentKey: job.parentKey,
     ...(job.gid !== undefined ? { gid: job.gid } : {}),
+    ...(job.deferredFailure !== undefined ? { deferredFailure: job.deferredFailure } : {}),
   };
 }
 
@@ -40,6 +43,7 @@ export function buildJobJsonRaw<T>(job: Job<T>): JobJsonRaw {
     finishedOn: job.finishedOn === undefined ? undefined : String(job.finishedOn),
     parentKey: job.parentKey,
     ...(job.gid !== undefined ? { gid: job.gid } : {}),
+    ...(job.deferredFailure !== undefined ? { deferredFailure: job.deferredFailure } : {}),
   };
 }
 
@@ -64,5 +68,6 @@ export function reflectFields(
     returnvalue: meta?.returnvalue,
     failedReason: meta?.failedReason,
     gid: meta?.gid ?? (opts.group?.id !== undefined ? String(opts.group.id) : undefined),
+    deferredFailure: meta?.deferredFailure ?? opts.deferredFailure,
   };
 }

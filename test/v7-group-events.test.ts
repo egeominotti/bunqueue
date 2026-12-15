@@ -108,7 +108,7 @@ for (const mode of ['embedded', 'tcp'] as const) {
           expect(await queue.pauseGroup('g1')).toBe(true);
           await waitUntil(() => paused.length === 1, 'first groups:paused');
           expect(paused[0].data).toEqual({ groupId: 'g1' });
-          expect(paused[0].id).toMatch(/^\d+-0$/);
+          expect(paused[0].id).toMatch(/^\d+-\d+$/);
 
           // Repeat pause (idempotent) -> false, zero duplicate events
           expect(await queue.pauseGroup('g1')).toBe(false);
@@ -119,7 +119,7 @@ for (const mode of ['embedded', 'tcp'] as const) {
           expect(await queue.resumeGroup('g1')).toBe(true);
           await waitUntil(() => resumed.length === 1, 'first groups:resumed');
           expect(resumed[0].data).toEqual({ groupId: 'g1' });
-          expect(resumed[0].id).toMatch(/^\d+-0$/);
+          expect(resumed[0].id).toMatch(/^\d+-\d+$/);
 
           // Repeat resume (idempotent) -> false, zero duplicate events
           expect(await queue.resumeGroup('g1')).toBe(false);

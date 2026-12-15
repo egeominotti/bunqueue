@@ -84,6 +84,7 @@ async function buildEmbeddedNode<T>(
     job: createFlowJobObject(id, payload.name, payload.data as T, job.queue, {
       callbacks: context.buildCallbacks(job.queue),
       snapshot: job,
+      prefix: context.prefixKey || undefined,
     }),
   };
   if (depth <= 0 || job.childrenIds.length === 0 || maxChildren === 0) return node;
@@ -144,6 +145,7 @@ async function buildTcpNode<T>(
     job: createFlowJobObject(id, payload.name, payload.data as T, queueName, {
       callbacks: context.buildCallbacks(queueName),
       snapshot: job as unknown as DomainJob,
+      prefix: context.prefixKey || undefined,
     }),
   };
   const childIds = childIdsFromTcp(job);

@@ -63,6 +63,16 @@ export class CertTracker {
     return res;
   }
 
+  async invokeKey<T>(key: string, op: () => Promise<T>): Promise<T> {
+    const startedAt = performance.now();
+    const res = await op();
+    const dot = key.indexOf('.');
+    const surface = dot >= 0 ? key.slice(0, dot) : key;
+    const method = dot >= 0 ? key.slice(dot + 1) : '';
+    this.record(surface, method, 'async-success', startedAt, key);
+    return res;
+  }
+
   recordValue<T>(key: string, value: T): T {
     return this.callKey(key, () => value);
   }

@@ -42,6 +42,8 @@ export interface MoveToDelayedCommand extends BaseCommand {
   readonly id: string;
   readonly delay: number;
   readonly token?: string;
+  readonly fieldsToUpdate?: Record<string, unknown>;
+  readonly skipAttempt?: boolean;
 }
 export interface DiscardCommand extends BaseCommand {
   readonly cmd: 'Discard';

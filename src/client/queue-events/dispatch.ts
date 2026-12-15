@@ -88,7 +88,7 @@ function emitWithJobScope(
 
 /** Dispatch one broker JobEvent to QueueEvents listeners (including job-scoped `${event}:${jobId}`). */
 export function dispatchQueueEvent(emitter: EventEmitter, event: JobEvent): void {
-  const eventId = `${event.timestamp}-0`;
+  const eventId = event.eventId ?? `${event.timestamp}-0`;
   switch (event.eventType) {
     case EventType.Pushed:
       emitWithJobScope(emitter, 'waiting', { jobId: event.jobId }, eventId);

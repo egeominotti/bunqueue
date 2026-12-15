@@ -1,4 +1,9 @@
-import type { GetDependenciesOpts, JobDependencies, JobDependenciesCount } from '../../types';
+import type {
+  GetDependenciesOpts,
+  JobDependencies,
+  JobDependenciesCount,
+  MoveToDelayedOpts,
+} from '../../types';
 import * as bullmqCompatOps from '../bullmqCompat';
 import * as deduplicationOps from '../deduplication';
 import * as jobMoveOps from '../jobMove';
@@ -19,7 +24,11 @@ export class QueueScheduling<
     jobTemplate?: JobTemplate<T, N>
   ): Promise<SchedulerInfo | null> {
     return schedulerOps.upsertJobScheduler(
-      { ...this.ctx, defaultJobOptions: this.opts.defaultJobOptions },
+      {
+        ...this.ctx,
+        defaultJobOptions: this.opts.defaultJobOptions,
+        repeatStrategy: this.opts.settings?.repeatStrategy,
+      },
       schedulerId,
       repeatOpts,
       jobTemplate
@@ -72,8 +81,8 @@ export class QueueScheduling<
     return jobMoveOps.moveJobToWait(this.moveCtx, id, token);
   }
 
-  moveJobToDelayed(id: string, timestamp: number, token?: string) {
-    return jobMoveOps.moveJobToDelayed(this.moveCtx, id, timestamp, token);
+  moveJobToDelayed(id: string, timestamp: number, token?: string, opts?: MoveToDelayedOpts) {
+    return jobMoveOps.moveJobToDelayed(this.moveCtx, id, timestamp, token, opts);
   }
 
   moveJobToWaitingChildren(
@@ -98,7 +107,7 @@ export class QueueScheduling<
 
   getDependencies(
     parentId: string,
-    type?: 'processed' | 'unprocessed',
+    type?: 'processed' | 'unprocessed' | 'failed' | 'ignored',
     start?: number,
     end?: number
   ) {

@@ -3,6 +3,8 @@ export type {
   ClientTlsOptions,
   ConnectionOptions,
   QueueOptions,
+  QueueSettings,
+  QueueStreamOptions,
 } from './connection';
 export type { DlqConfig, DlqEntry, DlqFilter, DlqStats, FailureReason } from './dlq';
 export type {
@@ -43,6 +45,8 @@ export { GroupStatus } from '../../domain/types/group';
 export type { ConcurrencyOptions, GroupMetaOptions } from '../../domain/types/group';
 export type {
   ChangePriorityOpts,
+  DependenciesOpts,
+  FlowEntry,
   GetDependenciesOpts,
   Job,
   JobDependencies,
@@ -51,6 +55,8 @@ export type {
   JobJsonRaw,
   JobJsonSandbox,
   JobStateType,
+  MoveToDelayedOpts,
+  RetryJobOpts,
 } from './job';
 export type { QueueMetrics, QueueMetricsMeta, QueueMetricType } from './metrics';
 export type {
@@ -69,6 +75,7 @@ export type {
   BatchWorkerOptions,
   GroupWorkerOptions,
   JobTtlMap,
+  MetricsOptions,
   RateLimiterOptions,
   StallConfig,
   WorkerOptions,
@@ -80,6 +87,7 @@ export type {
   ContextManager,
   Counter,
   Exception,
+  Gauge,
   Histogram,
   Meter,
   Span,

@@ -37,13 +37,22 @@ export abstract class SandboxedPool<T = unknown> extends SandboxedControl<T> {
       prev.terminated = true;
       prev.worker.terminate();
     }
-    const { isolation, maxMemory, memoryCheckInterval, killGraceMs } = this.options;
+    const {
+      isolation,
+      maxMemory,
+      memoryCheckInterval,
+      killGraceMs,
+      workerForkOptions,
+      workerThreadsOptions,
+    } = this.options;
     const worker = spawnSandboxWorker(this.wrapperPath, {
       isolation,
       smol: maxMemory <= 64,
       maxMemory,
       memoryCheckInterval,
       killGraceMs,
+      workerForkOptions,
+      workerThreadsOptions,
     });
     const workerProcess = createWorkerSlotRecord(worker, prev);
     if (prev) this.workers[index] = workerProcess;

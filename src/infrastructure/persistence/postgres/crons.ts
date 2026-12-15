@@ -1,4 +1,9 @@
-import { createCronJob, type CronJob, type CronJobInput } from '../../../domain/types/cron';
+import {
+  assertValidCronWindow,
+  createCronJob,
+  type CronJob,
+  type CronJobInput,
+} from '../../../domain/types/cron';
 import { expandCronShortcut, getNextCronRun, getNextIntervalRun } from '../../scheduler/cronParser';
 import { assertPersistedCronSupported } from '../../scheduler/cron/persisted';
 import { assertValidCronInput } from '../../scheduler/cron/validation';
@@ -72,13 +77,30 @@ export function decodePostgresCron(row: PostgresCronRow): CronJob {
 
 function validateInput(input: CronJobInput): void {
   assertValidCronInput(input);
+  assertValidCronWindow(input);
 }
 
-function nextRun(input: CronJobInput, now: number): number {
-  if (input.schedule) {
-    return getNextCronRun(expandCronShortcut(input.schedule), now, input.timezone);
+function clampWindow(candidate: number, endDate: number | null | undefined): number {
+  if (!Number.isFinite(candidate) || candidate <= 0) return 0;
+  if (endDate != null && candidate > endDate) return 0;
+  return candidate;
+}
+
+function nextRun(input: CronJobInput, now: number, hasExisting: boolean): number {
+  if (input.endDate != null && now > input.endDate) return 0;
+  if (input.startDate != null && input.endDate != null && input.startDate > input.endDate) return 0;
+  const futureStart = input.startDate != null && input.startDate > now ? input.startDate : null;
+  let candidate: number;
+  if (input.immediately && !hasExisting) {
+    candidate = futureStart ?? now;
+  } else if (input.schedule) {
+    const from = futureStart !== null ? futureStart - 1 : now;
+    candidate = getNextCronRun(expandCronShortcut(input.schedule), from, input.timezone);
+  } else {
+    candidate =
+      futureStart !== null ? futureStart : getNextIntervalRun(input.repeatEvery as number, now);
   }
-  return getNextIntervalRun(input.repeatEvery as number, now);
+  return clampWindow(candidate, input.endDate);
 }
 
 export async function upsertPostgresCron(
@@ -94,10 +116,7 @@ export async function upsertPostgresCron(
       FOR UPDATE
     `;
     const now = await databaseNow(tx);
-    const cron = createCronJob(
-      input,
-      input.immediately && !existing[0] ? now : nextRun(input, now)
-    );
+    const cron = createCronJob(input, nextRun(input, now, Boolean(existing[0])));
     cron.executions = existing[0]?.executions ?? 0;
     await tx`
       INSERT INTO bunqueue_crons
@@ -151,12 +170,18 @@ export async function removePostgresCron(ctx: PostgresContext, name: string): Pr
 }
 
 export function followingPostgresCronRun(cron: CronJob, now: number): number {
+  const start = cron.startDate ?? null;
+  let candidate: number;
   if (cron.schedule) {
-    return getNextCronRun(expandCronShortcut(cron.schedule), now, cron.timezone ?? undefined);
+    const from = start !== null && now < start ? start - 1 : now;
+    candidate = getNextCronRun(expandCronShortcut(cron.schedule), from, cron.timezone ?? undefined);
+  } else {
+    const interval = cron.repeatEvery as number;
+    const scheduled = getNextIntervalRun(interval, cron.nextRun);
+    candidate = scheduled <= now ? getNextIntervalRun(interval, now) : scheduled;
+    if (start !== null && candidate < start) candidate = start;
   }
-  const interval = cron.repeatEvery as number;
-  const scheduled = getNextIntervalRun(interval, cron.nextRun);
-  return scheduled <= now ? getNextIntervalRun(interval, now) : scheduled;
+  return clampWindow(candidate, cron.endDate);
 }
 
 /** Recalculate missed rows only on the oldest live broker for this namespace. */
@@ -192,10 +217,30 @@ export async function reconcilePostgresCronsOnStartup(ctx: PostgresContext): Pro
     let reconciled = 0;
     for (const row of rows) {
       const cron = decodePostgresCron(row);
+      if (cron.endDate != null && now > cron.endDate) {
+        if (cron.nextRun !== 0) {
+          cron.nextRun = 0;
+          await tx`
+            UPDATE bunqueue_crons
+            SET payload = ${encodePostgresValue(cron)}, next_run = 0, updated_at = ${now}
+            WHERE namespace = ${ctx.config.namespace} AND name = ${cron.name}
+          `;
+          reconciled++;
+        }
+        continue;
+      }
       if (!cron.skipMissedOnRestart && !cron.skipIfNoWorker) continue;
-      cron.nextRun = cron.schedule
-        ? getNextCronRun(expandCronShortcut(cron.schedule), now, cron.timezone ?? undefined)
-        : getNextIntervalRun(cron.repeatEvery as number, now);
+      const start = cron.startDate ?? null;
+      const rawNext = cron.schedule
+        ? getNextCronRun(
+            expandCronShortcut(cron.schedule),
+            start !== null && now < start ? start - 1 : now,
+            cron.timezone ?? undefined
+          )
+        : start !== null && start > now
+          ? start
+          : getNextIntervalRun(cron.repeatEvery as number, now);
+      cron.nextRun = clampWindow(rawNext, cron.endDate);
       await tx`
         UPDATE bunqueue_crons
         SET payload = ${encodePostgresValue(cron)}, next_run = ${cron.nextRun}, updated_at = ${now}

@@ -1,8 +1,4 @@
-/**
- * Events Manager
- * Job event subscription and broadcasting
- */
-
+/** Events manager: job event subscription, broadcasting, and bounded lastEventId replay. */
 import type { JobId } from '../domain/types/job';
 import { EventType, type JobEvent } from '../domain/types/queue';
 import type { WebhookManager } from './webhookManager';
@@ -14,32 +10,74 @@ import {
   type CompletionWaiterRegistry,
   type CompletionWaitOutcome,
 } from './completionWaiters';
+import { type BufferedJobEvent, parseEventId, QueueEventRing } from './eventHistoryRing';
 
 export type { CompletionWaitOutcome } from './completionWaiters';
-
-/** Event subscriber callback */
+export type { BufferedJobEvent } from './eventHistoryRing';
 export type EventSubscriber = (event: JobEvent) => void;
 export type EventBatchSubscriber = (events: readonly JobEvent[]) => void;
 
+const DEFAULT_MAX_HISTORY_PER_QUEUE = 1_000;
+const WEBHOOK_EVENT_MAP: Partial<Record<EventType, WebhookEvent>> = {
+  [EventType.Pushed]: 'job.pushed',
+  [EventType.Pulled]: 'job.started',
+  [EventType.Completed]: 'job.completed',
+  [EventType.Failed]: 'job.failed',
+};
+
 /** Events manager class */
 export class EventsManager {
-  /** Use Set for O(1) subscribe/unsubscribe instead of indexOf+splice */
   private readonly subscribers = new Set<EventSubscriber>();
-  /** Optional batch path for internal subscribers such as durable telemetry. */
   private readonly batchSubscribers = new Map<EventSubscriber, EventBatchSubscriber>();
-  /** Waiters for specific job completions - for efficient WaitJob implementation */
   private readonly completionWaiters: CompletionWaiterRegistry = new Map();
+  private readonly queueHistory = new Map<string, QueueEventRing>();
+  private maxHistoryPerQueue = DEFAULT_MAX_HISTORY_PER_QUEUE;
+  private lastTimestamp = 0;
+  private seq = 0;
 
   constructor(private readonly webhookManager: WebhookManager) {}
 
-  /** Number of active event subscribers */
   get subscriberCount(): number {
     return this.subscribers.size;
   }
 
-  /** Number of jobs with active completion waiters */
   get completionWaiterCount(): number {
     return this.completionWaiters.size;
+  }
+
+  setMaxHistoryPerQueue(max: number): void {
+    const normalized = Number.isFinite(max) ? Math.max(0, Math.floor(max)) : 0;
+    this.maxHistoryPerQueue = normalized;
+    if (normalized === 0) {
+      this.queueHistory.clear();
+      return;
+    }
+    for (const ring of this.queueHistory.values()) ring.resize(normalized);
+  }
+
+  clearQueueHistory(queue: string): void {
+    this.queueHistory.delete(queue);
+  }
+
+  getEventsSince(queue: string, lastEventId: string): BufferedJobEvent[] {
+    if (lastEventId === '$') return [];
+    const ring = this.queueHistory.get(queue);
+    if (!ring) return [];
+    const entries = ring.snapshot();
+    if (lastEventId === '' || lastEventId === '0' || lastEventId === '0-0') {
+      return entries.map(({ id, event }) => ({ id, event }));
+    }
+    const parsed = parseEventId(lastEventId);
+    if (!parsed) return [];
+    const out: BufferedJobEvent[] = [];
+    for (const entry of entries) {
+      const after =
+        parsed.ts !== null
+          ? entry.ts > parsed.ts || (entry.ts === parsed.ts && entry.seq > parsed.seq)
+          : entry.seq > parsed.seq;
+      if (after) out.push({ id: entry.id, event: entry.event });
+    }
+    return out;
   }
 
   /** Subscribe to job events - O(1) add and remove */
@@ -47,17 +85,16 @@ export class EventsManager {
     this.subscribers.add(callback);
     if (batchCallback) this.batchSubscribers.set(callback, batchCallback);
     return () => {
-      this.subscribers.delete(callback); // O(1) instead of O(n)
+      this.subscribers.delete(callback);
       this.batchSubscribers.delete(callback);
     };
   }
 
-  /** Clear all subscribers (for shutdown) */
+  /** Clear all subscribers, waiters, and buffered queue history (for shutdown) */
   clear(): void {
     this.subscribers.clear();
     this.batchSubscribers.clear();
-    // Release every waiter as completed, without an event: a caller that needs the
-    // result reads it itself (QueueManager.waitForJobResult falls back to the store).
+    this.queueHistory.clear();
     for (const waiters of this.completionWaiters.values()) {
       for (const waiter of waiters) {
         if (!waiter.cancelled) waiter.resolve();
@@ -66,12 +103,7 @@ export class EventsManager {
     this.completionWaiters.clear();
   }
 
-  /**
-   * Wait for a specific job to complete - event-driven, no polling
-   * Returns true if job completed, false if timeout. `timeoutMs` must be a finite
-   * number >= 0 (0 times out on the next tick; longer than 2^31 - 1 ms is honoured);
-   * anything else throws a TypeError/RangeError synchronously, before a waiter exists.
-   */
+  /** Wait for a specific job to complete - event-driven, no polling. */
   waitForJobCompletion(jobId: JobId, timeoutMs: number, signal?: AbortSignal): Promise<boolean> {
     return awaitCompletion(
       this.completionWaiters,
@@ -80,11 +112,7 @@ export class EventsManager {
     );
   }
 
-  /**
-   * Same wait and contract as `waitForJobCompletion`, resolving with how it ended:
-   * a waiter woken by the job's `completed` event carries the event's data (the job's
-   * return value), which a job removed on completion keeps nowhere else.
-   */
+  /** Wait for job completion and resolve with outcome metadata and completion return value. */
   waitForJobOutcome(
     jobId: JobId,
     timeoutMs: number,
@@ -106,7 +134,36 @@ export class EventsManager {
     );
   }
 
-  /** Broadcast event to all subscribers - optimized to skip work when no listeners */
+  private recordEvent(event: JobEvent): JobEvent & { readonly eventId: string } {
+    const rawTs = Number.isFinite(event.timestamp) ? Math.trunc(event.timestamp) : Date.now();
+    let id: string;
+    let ts: number;
+    let seq: number;
+    if (typeof event.eventId === 'string' && event.eventId.length > 0) {
+      id = event.eventId;
+      const parsed = parseEventId(id);
+      ts = parsed?.ts ?? rawTs;
+      seq = parsed?.seq ?? 0;
+    } else {
+      ts = rawTs >= this.lastTimestamp ? rawTs : this.lastTimestamp;
+      this.lastTimestamp = ts;
+      seq = ++this.seq;
+      id = `${ts}-${seq}`;
+    }
+    const stamped =
+      event.eventId === id
+        ? (event as JobEvent & { readonly eventId: string })
+        : { ...event, eventId: id };
+    if (this.maxHistoryPerQueue > 0 && event.queue) {
+      let ring = this.queueHistory.get(event.queue);
+      if (!ring)
+        this.queueHistory.set(event.queue, (ring = new QueueEventRing(this.maxHistoryPerQueue)));
+      ring.push({ id, ts, seq, event: stamped });
+    }
+    return stamped;
+  }
+
+  /** Broadcast event to all subscribers - records history even when no listeners exist. */
   broadcast(
     event: Partial<JobEvent> & {
       eventType: EventType;
@@ -116,64 +173,49 @@ export class EventsManager {
       error?: string;
     }
   ): void {
+    const stamped = this.recordEvent(event);
     const hasSubscribers = this.subscribers.size > 0;
     const hasWebhooks = this.webhookManager.hasEnabledWebhooks();
-    const isCompletion = event.eventType === EventType.Completed;
-    const hasWaiters = isCompletion && this.completionWaiters.size > 0;
-
-    // Fast path: nothing to notify
-    if (!hasSubscribers && !hasWebhooks && !hasWaiters) {
-      return;
-    }
-
-    // Notify subscribers
+    const hasWaiters = stamped.eventType === EventType.Completed && this.completionWaiters.size > 0;
+    if (!hasSubscribers && !hasWebhooks && !hasWaiters) return;
     if (hasSubscribers) {
       for (const sub of this.subscribers) {
         try {
-          sub(event);
-        } catch {
-          // Ignore subscriber errors
-        }
+          sub(stamped);
+        } catch {}
       }
     }
-
-    if (hasWaiters) this.notifyCompletionWaiters(event);
-    if (hasWebhooks) this.triggerWebhook(event);
+    if (hasWaiters) this.notifyCompletionWaiters(stamped);
+    if (hasWebhooks) this.triggerWebhook(stamped);
   }
 
   /** Broadcast an ordered batch while allowing internal subscribers to persist once. */
   broadcastBatch(events: readonly JobEvent[]): void {
     if (events.length === 0) return;
+    const stampedEvents = events.map((event) => this.recordEvent(event));
     const hasSubscribers = this.subscribers.size > 0;
     const hasWebhooks = this.webhookManager.hasEnabledWebhooks();
     const hasWaiters = this.completionWaiters.size > 0;
     if (!hasSubscribers && !hasWebhooks && !hasWaiters) return;
-
     if (hasSubscribers) {
       for (const [subscriber, batchSubscriber] of this.batchSubscribers) {
         if (!this.subscribers.has(subscriber)) continue;
         try {
-          batchSubscriber(events);
-        } catch {
-          // Ignore subscriber errors.
-        }
+          batchSubscriber(stampedEvents);
+        } catch {}
       }
     }
-
-    for (const event of events) {
+    for (const event of stampedEvents) {
       if (hasSubscribers) {
         for (const subscriber of this.subscribers) {
           if (this.batchSubscribers.has(subscriber)) continue;
           try {
             subscriber(event);
-          } catch {
-            // Ignore subscriber errors and continue with the ordered batch.
-          }
+          } catch {}
         }
       }
-      if (hasWaiters && event.eventType === EventType.Completed) {
+      if (hasWaiters && event.eventType === EventType.Completed)
         this.notifyCompletionWaiters(event);
-      }
       if (hasWebhooks) this.triggerWebhook(event);
     }
   }
@@ -189,7 +231,7 @@ export class EventsManager {
   }
 
   private triggerWebhook(event: JobEvent): void {
-    const webhookEvent = this.mapEventToWebhook(event.eventType);
+    const webhookEvent = WEBHOOK_EVENT_MAP[event.eventType];
     if (!webhookEvent) return;
     this.webhookManager
       .trigger(webhookEvent, String(event.jobId), event.queue, {
@@ -204,35 +246,5 @@ export class EventsManager {
           error: String(err),
         });
       });
-  }
-
-  /** Map internal event type to webhook event */
-  private mapEventToWebhook(eventType: EventType): WebhookEvent | null {
-    switch (eventType) {
-      case EventType.Pushed:
-        return 'job.pushed';
-      case EventType.Pulled:
-        return 'job.started';
-      case EventType.Completed:
-        return 'job.completed';
-      case EventType.Failed:
-        return 'job.failed';
-      case EventType.Progress:
-      case EventType.Stalled:
-      case EventType.Removed:
-      case EventType.Delayed:
-      case EventType.Duplicated:
-      case EventType.Retried:
-      case EventType.WaitingChildren:
-      case EventType.Drained:
-      case EventType.Paused:
-      case EventType.Resumed:
-      case EventType.GroupsPaused:
-      case EventType.GroupsResumed:
-      case EventType.Cleaned:
-      case EventType.Custom:
-        // These events don't have webhook mappings yet
-        return null;
-    }
   }
 }

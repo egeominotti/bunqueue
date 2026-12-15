@@ -1,8 +1,94 @@
 import { fileURLToPath } from 'node:url';
-import { UnrecoverableError } from '../errors';
-import type { IPCResponse, SandboxThread } from '../sandboxed/types';
+import { buildFailureError } from '../sandboxed/runtime/sandboxError';
+import { READY_TIMEOUT_MS, type ThreadEvents } from '../sandboxed/runtime/thread';
+import type {
+  IPCResponse,
+  SandboxControlFlowKind,
+  SandboxThread,
+  WorkerProcess,
+} from '../sandboxed/types';
 import type { FlowJobData, Job } from '../types';
 import { persistJobCheckpoint } from './checkpointHook';
+
+export interface PooledSlot {
+  process: WorkerProcess;
+  onMessage: ((msg: IPCResponse) => void) | null;
+  onDeath: ((reason: string) => void) | null;
+  cancelReady?: (reason: Error) => void;
+}
+
+export function waitSandboxSlotReady(
+  slot: PooledSlot,
+  onSlotDead: (slot: PooledSlot) => void
+): Promise<void> {
+  const thread = slot.process.worker as unknown as ThreadEvents;
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      settle(new Error('Sandboxed processor did not become ready in time'));
+    }, READY_TIMEOUT_MS);
+    const settle = (err?: Error): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      slot.cancelReady = undefined;
+      if (err) reject(err);
+      else resolve();
+    };
+    slot.cancelReady = (err) => settle(err);
+    const handleDeath = (reason: string): void => {
+      settle(new Error(reason));
+      if (!slot.process.terminated) {
+        slot.process.terminated = true;
+        onSlotDead(slot);
+        slot.onDeath?.(reason);
+      }
+    };
+    thread.onmessage = (event) => {
+      if (event.data.type === 'ready') {
+        slot.process.loading = false;
+        settle();
+        return;
+      }
+      slot.onMessage?.(event.data);
+    };
+    thread.onerror = (error) => handleDeath(error.message || 'uncaught error in the processor');
+    thread.addEventListener?.('close', (event) => {
+      handleDeath(`thread exited with code ${event.code ?? 'unknown'}`);
+    });
+  });
+}
+
+export function serializeWorkerSandboxJob<T extends FlowJobData, N extends string>(
+  job: Job<T, unknown, N>
+): Record<string, unknown> {
+  return {
+    id: job.id,
+    name: job.name,
+    data: job.data,
+    queue: job.queueName,
+    queueName: job.queueName,
+    prefix: job.prefix,
+    queueQualifiedName: job.queueQualifiedName,
+    attempts: job.attemptsMade,
+    attemptsMade: job.attemptsMade,
+    attemptsStarted: job.attemptsStarted,
+    opts: job.opts,
+    timestamp: job.timestamp,
+    progress: job.progress,
+    delay: job.delay,
+    priority: job.priority,
+    stalledCounter: job.stalledCounter,
+    stacktrace: job.stacktrace,
+    parentId: job.parent?.id ?? null,
+    processedBy: job.processedBy,
+    returnvalue: job.returnvalue,
+    returnValue: job.returnvalue,
+    ...(job.token !== undefined ? { token: job.token } : {}),
+    ...(job.gid !== undefined ? { gid: job.gid } : {}),
+    ...(job.deferredFailure !== undefined ? { deferredFailure: job.deferredFailure } : {}),
+  };
+}
 
 export function resolveProcessorPath(processor: string | URL): string {
   if (processor instanceof URL) {
@@ -21,12 +107,15 @@ export function resolveProcessorPath(processor: string | URL): string {
 
 function buildRpcFailureError(meta: Record<string, unknown> | undefined): Error {
   const message = typeof meta?.error === 'string' ? meta.error : 'Job failed';
-  const err = meta?.unrecoverable === true ? new UnrecoverableError(message) : new Error(message);
-  if (typeof meta?.errorName === 'string' && !(err instanceof UnrecoverableError)) {
-    err.name = meta.errorName;
-  }
-  if (typeof meta?.stack === 'string') err.stack = meta.stack;
-  return err;
+  return buildFailureError(message, {
+    errorName: typeof meta?.errorName === 'string' ? meta.errorName : undefined,
+    stack: typeof meta?.stack === 'string' ? meta.stack : undefined,
+    unrecoverable: meta?.unrecoverable === true,
+    controlFlow:
+      typeof meta?.controlFlow === 'string'
+        ? (meta.controlFlow as SandboxControlFlowKind)
+        : undefined,
+  });
 }
 
 async function invokeWorkerSandboxRpc<T extends FlowJobData, N extends string>(
@@ -68,7 +157,11 @@ async function invokeWorkerSandboxRpc<T extends FlowJobData, N extends string>(
     case 'getDependenciesCount':
       return await job.getDependenciesCount(args[0] as Parameters<Job['getDependenciesCount']>[0]);
     case 'moveToDelayed':
-      await job.moveToDelayed(args[0] as number, (args[1] as string | undefined) ?? job.token);
+      await job.moveToDelayed(
+        args[0] as number,
+        (args[1] as string | undefined) ?? job.token,
+        args[2] as Parameters<Job['moveToDelayed']>[2]
+      );
       return undefined;
     case 'moveToWait':
       return await job.moveToWait((args[0] as string | undefined) ?? job.token);

@@ -202,6 +202,8 @@ export interface JobEvent {
   readonly groupId?: string;
   /** Internal marker used to exclude retry-attempt failures from terminal metrics. */
   readonly terminal?: boolean;
+  /** Monotonic broker event identifier (`<timestamp>-<seq>`) for `lastEventId` replay. */
+  readonly eventId?: string;
 }
 
 /** Webhook configuration */

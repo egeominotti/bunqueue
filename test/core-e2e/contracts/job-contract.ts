@@ -23,6 +23,22 @@ export async function runJobContract(mode: CoreE2eMode): Promise<CoverageTracker
         sandbox.data.value === 1,
       'asJSONSandbox did not preserve sandbox job shape'
     );
+    const flowEntry = tracker.call('Job', 'toFlowEntry', () =>
+      mutable.toFlowEntry({ id: 'parent-1', queue: 'bull:parent' })
+    );
+    ensure(
+      flowEntry.jobId === mutable.id &&
+        flowEntry.queueName === queue.name &&
+        flowEntry.prefix === 'bull' &&
+        JSON.parse(flowEntry.jobData.data).value === 1 &&
+        flowEntry.parentKeyOpts?.id === 'parent-1',
+      'Job.toFlowEntry did not preserve flow entry shape'
+    );
+    const bound = new harness.client.Job(queue, 'bound-add', { value: 77 }, { durable: true });
+    const boundId = await tracker.invoke('Job', 'addJob', () => bound.addJob());
+    ensure(boundId.length > 0 && bound.id === boundId, 'Job.addJob did not bind added id');
+    ensure((await queue.getJob(boundId))?.data.value === 77, 'Job.addJob did not persist job');
+    await bound.remove();
     const batchSibling = await queue.add('batch-sibling', { value: 99 }, { durable: true });
     tracker.call('Job', 'setBatch', () => mutable.setBatch([mutable, batchSibling]));
     const batch = tracker.call('Job', 'getBatch', () => mutable.getBatch());

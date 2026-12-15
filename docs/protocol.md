@@ -150,9 +150,11 @@ is applied recursively to every outgoing frame.
 
 ## 6. Command reference
 
-Exact request field names are normative in `command.ts`. This section defines
-the shapes and the rules a client MUST get right. All commands below answer
-`{ok: true, ...}` unless stated.
+The wire protocol defines **146 commands** (`139` routed through the 12 server
+category routers, `Auth`, and `6` transport-level subscription commands). Exact
+request field names are normative in `src/domain/types/commands/union.ts`. This
+section defines the shapes and the rules a client MUST get right. All commands
+below answer `{ok: true, ...}` unless stated.
 
 ### 6.1 Producing
 
@@ -166,7 +168,9 @@ Job options on `PUSH` (all optional, exact names): `priority`, `delay`,
 `'exponential'`, or any custom strategy name; `delay` is a finite number `>= 0`, 1000 when missing;
 `maxDelay` is `0..86400000` ms and defaults to a 1 h cap; `jitter` is an optional BullMQ fraction
 in `0..1`), `ttl`, `timeout`,
-`jobId`, `uniqueKey`, `dedup {ttl, extend, replace}`, `dependsOn: []`,
+`jobId`, `uniqueKey`, `dedup {ttl?, extend?, replace?, keepLastIfActive?, reschedule?}`,
+`deferredFailure` (optional string, max `65536` chars; fails the job unrecoverably
+immediately on claim; accepted on `PUSH` and each `PUSHB` `JobInput` entry), `dependsOn: []`,
 `parentId`, `childrenIds: []`, `tags: []`, `groupId`, `groupMaxSize`, `lifo`,
 `removeOnComplete` (`boolean | int >= -1 | {age?, count?, limit?}`),
 `removeOnFail` (`boolean | int >= -1 | {age?, count?, limit?}`), `stallTimeout`, `durable`, `repeat`,
@@ -195,10 +199,15 @@ Client MUSTs:
   checks instead. After completion or DLQ, an ID can create a fresh generation.
   See [Custom-ID limits](https://bunqueue.dev/guide/queue/deduplication/#custom-id-limits).
 - The broker deduplicates on `uniqueKey` alone; `dedup` is only the
-  `ttl`/`extend`/`replace` policy and is ignored without a `uniqueKey`. A
-  client `deduplication {id, ttl?, extend?, replace?}` option MUST send `id`
-  as `uniqueKey` and only the policy fields as `dedup`, on `PUSH` and on every
-  `PUSHB` entry.
+  `ttl`/`extend`/`replace`/`keepLastIfActive`/`reschedule` policy and is ignored
+  without a `uniqueKey` (precedence: `keepLastIfActive` while active > `replace`
+  > `reschedule` > `extend` > `reject`; `reschedule: true` moves a queued owner's
+  `runAt` to `now + delay` on duplicate push). A client `deduplication {id, ttl?, extend?, replace?, keepLastIfActive?, reschedule?}`
+  option MUST send `id` as `uniqueKey` and only the policy fields as `dedup`, on
+  `PUSH` and on every `PUSHB` entry.
+- `deferredFailure` (optional string, max `65536` chars) is accepted on `PUSH`
+  and every `PUSHB` `JobInput` entry; when set, the job stays queued normally
+  until claimed and then fails unrecoverably immediately on claim.
 - `groupId` is the normalized job-group identifier: a non-empty string of at
   most 256 characters. Public clients may accept safe integers but MUST encode
   them as decimal strings on the wire.
@@ -281,12 +290,14 @@ Client MUSTs:
 
 #### Queue event stream
 
-| Command             | Request                | Response |
-| ------------------- | ---------------------- | -------- |
-| `SubscribeEvents`      | `queue`, `eventTypes?`   | `{}`                                                             |
-| `UnsubscribeEvents`    | none                     | `{}`                                                             |
-| `SubscribeJobStream`   | `id`, `afterSeq?`        | `{data: {subscribed: true, id, closed, state?, truncated}}`      |
-| `UnsubscribeJobStream` | `id?`                    | `{}`                                                             |
+| Command                | Request                                  | Response                                                         |
+| ---------------------- | ---------------------------------------- | ---------------------------------------------------------------- |
+| `SubscribeEvents`      | `queue`, `eventTypes?`, `lastEventId?`   | `{}`                                                             |
+| `UnsubscribeEvents`    | none                                     | `{}`                                                             |
+| `SubscribeJobStream`   | `id`, `afterSeq?`                        | `{data: {subscribed: true, id, closed, state?, truncated}}`      |
+| `UnsubscribeJobStream` | `id?`                                    | `{}`                                                             |
+| `RelaySubscribe`       | `namespace`, `nodeId`, `afterSeq?`, `lagThreshold?` | `{data: {subscribed: true, namespace, nodeId}}`       |
+| `RelayUnsubscribe`     | `namespace?`, `nodeId?`                  | `{}`                                                             |
 
 One TCP connection can subscribe to one queue at a time. A new subscription
 replaces the previous queue and filter; unsubscribe leaves the connection usable
@@ -296,14 +307,25 @@ for normal commands. `eventTypes` (optional, 1 to 32 event type names of 1 to
 refused and leaves the previous subscription in place. Names are not checked against the broker's own types, so a
 type the broker never emits just never arrives (including `groups:paused` and `groups:resumed`, which carry `event.groupId` and are also forwarded on HTTP SSE `/events`, `/events/queues/:queue`, and WebSocket `/ws` with `groups:*`). A broker older than the filter
 ignores the field and sends every type, so a client must still check
-`event.eventType`. Matching lifecycle events are server-initiated frames:
+`event.eventType`.
+
+Optional `lastEventId` (string, max `128` characters: `"0-0"`, `"<ts>-<seq>"`, or
+`"$"`) replays missed queue events before live delivery. Omitting `lastEventId`
+or passing `"$"` subscribes to live events only. For any other cursor, the server
+buffers concurrent live arrivals while loading historical events from the queue's
+bounded `QueueEventRing` (or PostgreSQL commit-ordered `bunqueue_events`), writes
+the `SubscribeEvents` `{ok: true}` ACK frame strictly before flushing replayed
+`{ type: "event", event }` frames, deduplicates buffered live events by `eventId`
+and `(eventType, jobId, timestamp)`, and then attaches the live socket
+subscription. Matching lifecycle events are server-initiated frames:
 
 ```text
 { type: "event", event: JobEvent }
 ```
 
-They carry no `reqId`. A pipelined client MUST recognize this envelope before
-request correlation and MUST NOT resolve an in-flight command with it.
+They carry no `reqId`. A pipelined client MUST recognize this envelope (along
+with `stream`, `streamEnd`, `relayMessage`, and `relayLag`) before request
+correlation and MUST NOT resolve an in-flight command with it.
 
 For `SubscribeJobStream`, the server always writes the `SubscribeJobStream` ACK
 response frame before flushing replay `{ type: "stream", jobId, chunk }` and
@@ -311,6 +333,8 @@ terminal `{ type: "streamEnd", jobId, state, result?, error?, truncated? }`
 frames; clients MUST still tolerate and deduplicate by `chunk.seq > lastSeenSeq`
 across reconnects. Once `streamEnd` is delivered, the server detaches the
 subscription automatically so clients do not need to send `UnsubscribeJobStream`.
+See section 6.8 for `RelaySubscribe`, `RelayUnsubscribe`, `relayMessage`, and
+`relayLag` wire contracts.
 
 ### 6.3 Consuming (the worker loop)
 
@@ -445,7 +469,9 @@ duration: positiveSafeInteger}, batch?: {minSize: positiveSafeInteger, timeoutMs
 `Pause`/`Resume`/`IsPaused` (`{paused}` top-level), `Drain` (`{count}`),
 `Clean` (`grace`, `limit`, `state` -> `{ids, count}`), `Obliterate` (`queue`, `force?: bool`, `count?: nonNegFinite`; `force: false` rejects while active jobs exist), `Cancel` (by
 `id`), `Discard` (`id`, `token?`), `Promote`, `PromoteJobs` (`queue`, `count?` ->
-`{count}`), `MoveToWait` (= "retry job"), `MoveToDelayed`,
+`{count}`), `MoveToWait` (`id`, `token?`, `state?: 'completed' | 'failed'`, `fieldsToUpdate?`,
+`resetAttemptsMade?: bool`, `resetAttemptsStarted?: bool`; = "retry job"),
+`MoveToDelayed` (`id`, `delay`, `token?`, `fieldsToUpdate?`, `skipAttempt?: bool`),
 `MoveToWaitingChildren` (`id`, `token?` -> `{data: {moved: true}}`),
 `ChangePriority`, `ChangeDelay`, `Update` (job data), `UpdateParent` (`childId`,
 `parentId`), `RemoveDeduplicationKey` (`queue`, `deduplicationId` ->
@@ -462,9 +488,18 @@ duration: positiveSafeInteger}, batch?: {minSize: positiveSafeInteger, timeoutMs
 lease, the exact current token is required; unlocked jobs retain the
 administrative form. Worker processor Job objects bind that token automatically
 for the tokenless public `retry()`, `changeDelay(delay)`, and synchronous
-`discard()` methods. For a failed job, PostgreSQL `MoveToWait` executes the
-durable DLQ retry transaction; memory/SQLite retains the existing synchronous
-retry path.
+`discard()` methods. Both `MoveToDelayed` and `MoveToWait` accept an optional
+plain-object `fieldsToUpdate` (rejecting `__proto__`, `constructor`, and
+`prototype`, and applying whitelisted fields such as `data`, `progress`,
+`progressMessage`, `deferredFailure`, and `opts` overrides `priority`, `delay`,
+`maxAttempts`/`attempts`, `backoff`). On `MoveToDelayed`, `skipAttempt?: boolean`
+controls whether attempts are preserved or incremented (`false` increments). On
+`MoveToWait`, `state?: 'completed' | 'failed'` selects the required terminal
+source state (setting `state: 'completed'` retries a completed job and rejects if
+the job is `failed`), while `resetAttemptsMade?: boolean` and
+`resetAttemptsStarted?: boolean` control attempt counter resets on retry. For a
+failed job, PostgreSQL `MoveToWait` executes the durable DLQ retry transaction;
+memory/SQLite retains the existing synchronous retry path.
 
 `Cancel` removes a pending job (`waiting`, `prioritized`, `delayed`,
 `waiting-children`) or a completed one: its data and result are deleted, and
@@ -540,12 +575,12 @@ entries.
 
 ### 6.6 Schedulers (cron)
 
-| Command      | Request                                                                                                                                                                                                                                              | Response                                         |
-| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
-| `Cron`       | `name`, `jobName?`, `queue`, `data`, `schedule?` (cron pattern), `repeatEvery?` (ms), `timezone?`, `immediately?`, **`maxLimit?`**, `uniqueKey?`, `dedup?`, `skipIfNoWorker?`, `skipMissedOnRestart?`, `preventOverlap?`, `priority?`, `jobOptions?` | `{cron}` (authoritative normalized definition)   |
-| `CronGet`    | `name`                                                                                                                                                                                                                                               | `{cron}` (top-level; not-found → error)          |
-| `CronList`   | -                                                                                                                                                                                                                                                    | `{crons: []}`                                    |
-| `CronDelete` | `name`                                                                                                                                                                                                                                               | `{}`                                             |
+| Command      | Request                                                                                                                                                                                                                                                                               | Response                                       |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
+| `Cron`       | `name`, `jobName?`, `queue`, `data`, `schedule?` (cron pattern), `repeatEvery?` (ms), `timezone?`, `immediately?`, **`maxLimit?`**, `uniqueKey?`, `dedup?` (`{ttl?, extend?, replace?, keepLastIfActive?, reschedule?}`), `skipIfNoWorker?`, `skipMissedOnRestart?`, `preventOverlap?`, `priority?`, `jobOptions?`, `startDate?`, `endDate?`, `schedulerKey?` | `{cron}` (authoritative normalized definition) |
+| `CronGet`    | `name`                                                                                                                                                                                                                                                                                | `{cron}` (top-level; not-found -> error)       |
+| `CronList`   | -                                                                                                                                                                                                                                                                                     | `{crons: []}`                                  |
+| `CronDelete` | `name`                                                                                                                                                                                                                                                                                | `{}`                                           |
 
 - An SDK "limit" option MUST map to wire **`maxLimit`** (#111). `maxLimit`
   `<= 0` means unlimited.
@@ -559,6 +594,12 @@ entries.
   `backoff`, `timeout`, `delay`, `stallTimeout`, `removeOnComplete`,
   `removeOnFail`); anything else there is silently ignored by the server,
   so clients MUST map their names into it.
+- `startDate` and `endDate` (optional finite epoch ms timestamps) bound the
+  scheduler's active firing window (`nextRun` becomes `0` once past `endDate`);
+  `schedulerKey` (optional string) attaches caller-defined scheduler metadata;
+  `dedup` supports the full `{ttl?, extend?, replace?, keepLastIfActive?, reschedule?}`
+  policy for spawned jobs. `Cron`, `CronGet`, and `CronList` echo `startDate`,
+  `endDate`, and `schedulerKey` on the returned `cron` object when set.
 - A scheduler that reaches `maxLimit` is **removed** from the scheduler map:
   a subsequent `CronGet`/`CronDelete` answers "not found". Cleanup code must
   tolerate that.
@@ -585,8 +626,10 @@ entries.
   `GetQueueLimits` (`queue`, `maxJobs?`) → `{data: {limits}}`.
 - `ListWorkers` → `{data: {workers}}`; `Stats` → `{stats}`; legacy broker-wide
   `Metrics` → `{metrics}`. Queue-scoped
-  `Metrics(queue,type,start,end)` → `{data:{meta,data,count}}`, and
-  `TrimEvents(queue,maxLength)` → `{data:{removed}}`. `ListQueues` → `{queues}`
+  `Metrics(queue,type,start,end)` → `{data:{meta,data,count}}`,
+  `TrimEvents(queue,maxLength)` → `{data:{removed}}`, and
+  `PublishEvent(queue,eventName,payload,maxEvents?)` → `{data:{published:true}}`.
+  `ListQueues` → `{queues}`
   (names as strings); `Ping` → `{data: {pong, time}}`; `Prometheus` →
   `{data: {metrics}}` (Prometheus text exposition format); `CompactMemory` →
   `{}`.
@@ -602,7 +645,84 @@ entries.
   `DashboardQueue` (`queue`, `includeJobs?`, `jobsLimit?`) →
   `{data: {name, counts, paused, priorityCounts, dlqPreview, jobs?, timestamp}}`.
 
-### 6.8 Response wrapping summary
+### 6.8 Relay (topic pub/sub)
+
+19 commands (17 RPC commands defined in `src/domain/types/commands/relay.ts`
+plus 2 transport subscription commands `RelaySubscribe`/`RelayUnsubscribe` in
+`src/domain/types/commands/protocol.ts`) back the native topic pub/sub broker:
+
+| Command                   | Request fields                                                            | Response (`data` wrapped unless noted)                                      |
+| ------------------------- | ------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| `RelayRegisterNode`       | `namespace`, `nodeId`, `info?` (`{name?, host?, pid?, version?}`), `leaseDurationMs`, `inboxMaxLength` | `{data: RelayNodeState}` (`id`, `info`, `registeredAt`, `leaseUntil`, `lastHeartbeat?`, `backlog`, `dropped`, `subscriptions`) |
+| `RelayHeartbeat`          | `namespace`, `nodeId`, `leaseDurationMs`                                  | `{data: {backlog, dropped, leaseUntil}}`                                    |
+| `RelayUnregisterNode`     | `namespace`, `nodeId`                                                     | `{data: {removed: bool}}`                                                   |
+| `RelaySweepNodes`         | `namespace`                                                               | `{data: {swept: string[]}}`                                                 |
+| `RelayAddSubscription`    | `namespace`, `nodeId`, `endpointId`, `pattern`                            | `{data: {retained: {mid, ts, data} \| null}}`                               |
+| `RelayRemoveSubscription` | `namespace`, `nodeId`, `endpointId`, `pattern?`                           | `{data: {removed: number}}`                                                 |
+| `RelayPublish`            | `namespace`, `topic`, `data` (string), `retainMs?` (`0`), `maxSize?` (`524288`) | `{data: {mid, nodes, endpoints}}`                                     |
+| `RelayReadInbox`          | `namespace`, `nodeId`, `afterSeq?`, `limit?`                              | `{data: {entries: [{seq, mid, topic, data, ts, endpointIds}]}}`             |
+| `RelayAck`                | `namespace`, `nodeId`, `upToSeq`                                          | `{data: {acked: number}}`                                                   |
+| `RelayDeleteRetained`     | `namespace`, `topic`                                                      | `{data: {deleted: bool}}`                                                   |
+| `RelayGetCounts`          | `namespace`                                                               | `{data: {nodes, subscriptions, patterns, retained}}`                        |
+| `RelayGetNodes`           | `namespace`, `start?`, `end?`                                             | `{data: {nodes: RelayNodeState[]}}`                                         |
+| `RelayGetSubscriptions`   | `namespace`, `filter?` (`{nodeId}` or `{pattern}`), `start?`, `end?`      | `{data: {subscriptions: [{nodeId, endpointId, pattern}]}}`                  |
+| `RelayGetPatterns`        | `namespace`, `start?`, `end?`                                             | `{data: {patterns: [{pattern, subscriptions}]}}`                            |
+| `RelayGetRetained`        | `namespace`, `start?`, `end?`                                             | `{data: {retained: [{topic, mid, ts, expiresAt, data}]}}`                   |
+| `RelayGetNamespaces`      | none                                                                      | `{data: {namespaces: string[]}}`                                            |
+| `RelayGetNodeConnections` | `namespace`, `nodeId`                                                     | `{data: {connections: [{address, age, idle}]}}`                             |
+| `RelaySubscribe`          | `namespace`, `nodeId`, `afterSeq?` (`0`), `lagThreshold?` (`5000`)        | `{data: {subscribed: true, namespace, nodeId}}`                             |
+| `RelayUnsubscribe`        | `namespace?`, `nodeId?`                                                   | `{}` (bare ok; omitting either detaches all Relay streams on this socket)   |
+
+Relay error wire format (`src/infrastructure/server/tcp/relaySubscriptions.ts`):
+when a Relay RPC or subscription command fails with a domain `RelayError`, the
+error response includes a numeric `relayErrorCode` field alongside `error`:
+
+```jsonc
+{ "ok": false, "reqId": "any-string", "error": "Relay node not registered (-3): ...", "relayErrorCode": -3 }
+```
+
+| `relayErrorCode` | Enum member (`RelayErrorCode`) | Meaning                                                     |
+| ---------------- | ------------------------------ | ----------------------------------------------------------- |
+| `-1`             | `InvalidTopic`                 | Concrete topic is malformed or contains wildcard characters |
+| `-2`             | `InvalidPattern`               | Subscription pattern violates `*` / trailing `>` grammar    |
+| `-3`             | `NodeNotRegistered`            | Target `(namespace, nodeId)` is absent or expired           |
+| `-4`             | `DataTooLarge`                 | UTF-8 byte length of `data` exceeds `maxSize`               |
+| `-5`             | `InvalidId`                    | Malformed `namespace`, `nodeId`, or `endpointId`            |
+| `-6`             | `IncompatibleLayout`           | Incompatible relay storage schema layout                    |
+
+Live Relay streaming (`RelaySubscribe`): a single TCP socket may hold at most
+**64** active `(namespace, nodeId)` Relay subscriptions (`MAX_RELAY_SUBS_PER_CONNECTION`).
+Re-subscribing to the same `(namespace, nodeId)` replaces the prior stream. The
+server always writes the `RelaySubscribe` `{ok: true, data: {subscribed: true, namespace, nodeId}}`
+ACK frame strictly **before** flushing initial inbox entries (`seq > afterSeq`)
+and live arrivals as unsolicited server-initiated frames (carrying no `reqId`):
+
+```jsonc
+// Unsolicited inbox delivery frame
+{
+  "type": "relayMessage",
+  "namespace": "default",
+  "nodeId": "node-1",
+  "seq": 42,
+  "endpointIds": ["ep-1"],
+  "message": { "topic": "orders.created", "data": "{\"id\":1}", "mid": "...", "ts": 1710000000000, "retained": false },
+  "backlog": 1,
+  "dropped": 0,
+  "lagging": false
+}
+
+// Unsolicited inbox lag notification frame
+{
+  "type": "relayLag",
+  "namespace": "default",
+  "nodeId": "node-1",
+  "backlog": 5000,
+  "dropped": 12,
+  "threshold": 5000
+}
+```
+
+### 6.9 Response wrapping summary
 
 Wrapped in `data`: `GetLogs → data.logs/count`, `AddLog → data.added`,
 `ListWorkers → data.workers`, `GetChildrenValues → data.values`,
@@ -612,9 +732,11 @@ Wrapped in `data`: `GetLogs → data.logs/count`, `AddLog → data.added`,
 `UnregisterWorker`/`RemoveDlqJob`/`RemoveJobDeduplicationKey` → `data.removed`,
 `GetDlqStats → data.stats`, `GetQueueLimits → data.limits`,
 `GetDeduplicationJobId → data.jobId`, `RemoveDeduplicationKey → data.count`,
-`MoveToWaitingChildren → data.moved`, `Prometheus → data.metrics`,
-`StorageStatus → data`, `DashboardOverview`/`DashboardQueues`/`DashboardQueue`
-→ `data`, and every job-group getter/control result listed in section 6.4.
+`MoveToWaitingChildren → data.moved`, `PublishEvent → data.published`,
+`Prometheus → data.metrics`, `StorageStatus → data`,
+`DashboardOverview`/`DashboardQueues`/`DashboardQueue` → `data`, every job-group
+getter/control result listed in section 6.4, all 17 Relay RPC commands in section
+6.8, and `RelaySubscribe` (`data.subscribed/namespace/nodeId`).
 
 Top-level: `IsPaused → paused`, `CronGet → cron`, `CronList → crons`,
 `GetProgress → progress/message`, `PULL → job+token`, `PULLB → jobs+tokens`,

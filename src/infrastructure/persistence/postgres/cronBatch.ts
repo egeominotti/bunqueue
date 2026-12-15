@@ -157,6 +157,10 @@ async function processCronNamesSerially(
         `;
         if (!row) return false;
         const cron = decodePostgresCron(row);
+        if (cron.endDate != null && (txNow > cron.endDate || cron.nextRun > cron.endDate)) {
+          await skipSinglePostgresCron(tx, ctx, cron, txNow);
+          return false;
+        }
         if (cron.skipIfNoWorker && !(await hasActivePostgresWorker(tx, ctx, cron.queue, txNow))) {
           await skipSinglePostgresCron(tx, ctx, cron, txNow);
           return false;
@@ -189,18 +193,17 @@ async function runPostgresCronChunkBatch(ctx: PostgresContext, names: string[]):
       FOR UPDATE SKIP LOCKED
     `;
     if (rows.length === 0) return 0;
-
     const decoded = rows.map(decodePostgresCron);
     const workerQueues = [
       ...new Set(decoded.filter((cron) => cron.skipIfNoWorker).map((cron) => cron.queue)),
     ];
     const activeQueues = await selectActiveWorkerQueues(tx, ctx, workerQueues, txNow);
-
     const jobsToAdmit: Job[] = [];
     const updatedCrons: CronJob[] = [];
     for (const cron of decoded) {
-      if (cron.skipIfNoWorker && !activeQueues.has(cron.queue)) {
-        cron.nextRun = followingPostgresCronRun(cron, txNow);
+      const expired = cron.endDate != null && (txNow > cron.endDate || cron.nextRun > cron.endDate);
+      if (expired || (cron.skipIfNoWorker && !activeQueues.has(cron.queue))) {
+        cron.nextRun = expired ? 0 : followingPostgresCronRun(cron, txNow);
         updatedCrons.push(cron);
         continue;
       }
@@ -209,11 +212,8 @@ async function runPostgresCronChunkBatch(ctx: PostgresContext, names: string[]):
       cron.nextRun = followingPostgresCronRun(cron, txNow);
       updatedCrons.push(cron);
     }
-
     if (jobsToAdmit.length > 0) {
-      if (hasIntraBatchUniqueKeyCollision(jobsToAdmit)) {
-        throw new PostgresBatchAdmissionConflict();
-      }
+      if (hasIntraBatchUniqueKeyCollision(jobsToAdmit)) throw new PostgresBatchAdmissionConflict();
       await admitPostgresJobsBatchWithAdmissions(tx, ctx, jobsToAdmit);
     }
     await batchUpdatePostgresCrons(tx, ctx, updatedCrons, txNow);

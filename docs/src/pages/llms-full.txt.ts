@@ -35,6 +35,7 @@ const ORDER = [
   'guide/cpu-intensive-workers',
   'guide/rate-limiting',
   'guide/streaming',
+  'guide/relay',
   'guide/dlq',
   'guide/cron',
   'guide/flow',

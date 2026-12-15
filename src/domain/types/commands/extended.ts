@@ -56,6 +56,10 @@ export interface MoveToWaitCommand extends BaseCommand {
   readonly cmd: 'MoveToWait';
   readonly id: string;
   readonly token?: string;
+  readonly state?: 'completed' | 'failed';
+  readonly fieldsToUpdate?: Record<string, unknown>;
+  readonly resetAttemptsMade?: boolean;
+  readonly resetAttemptsStarted?: boolean;
 }
 export interface PromoteJobsCommand extends BaseCommand {
   readonly cmd: 'PromoteJobs';

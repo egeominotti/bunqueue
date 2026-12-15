@@ -7,17 +7,36 @@ export class QueueConnection<
   R = unknown,
   N extends string = string,
 > extends QueueCompatibility<T, R, N> {
-  async disconnect(): Promise<void> {
+  get closing(): Promise<void> | undefined {
+    return this._closing;
+  }
+
+  disconnect(): Promise<void> {
+    this._closing ??= this.performDisconnect();
+    return this._closing;
+  }
+
+  private async performDisconnect(): Promise<void> {
     if (this.addBatcher) {
       await this.addBatcher.flush();
       await this.addBatcher.waitForInFlight();
       this.addBatcher.stop();
     }
-    this.close();
+    this.finalizeClose();
   }
 
   close(): void {
+    this._closing ??= Promise.resolve();
+    this.finalizeClose();
+  }
+
+  private finalizeClose(): void {
+    this.queueClosed = true;
     this.addBatcher?.stop();
+    if (this.queueEventsInstance) {
+      this.queueEventsInstance.close();
+      this.queueEventsInstance = null;
+    }
     this.releaseConnection();
     // Write the shared manager's buffered inserts so a resolved add() survives an
     // immediate process.exit(). Never creates a manager or revives one that was shut

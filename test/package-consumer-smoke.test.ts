@@ -109,12 +109,12 @@ describe('published package consumer contract', () => {
     expect(existsSync(join(packageRoot, 'dist/mcp/index.d.ts'))).toBe(true);
 
     // Pin the code-splitting and reachable .d.ts footprint budget so an
-    // accidental revert to unbundled tsc emit fails here immediately.
+    // accidental revert to unbundled tsc emit (>5.4 MiB) fails here immediately.
     const stats = walkPackageStats(packageRoot);
     expect(stats.totalFiles).toBeLessThanOrEqual(500);
     expect(stats.jsFiles).toBeLessThanOrEqual(80);
     expect(stats.dtsFiles).toBeLessThanOrEqual(400);
-    expect(stats.totalBytes).toBeLessThanOrEqual(3.5 * 1024 * 1024);
+    expect(stats.totalBytes).toBeLessThanOrEqual(4.25 * 1024 * 1024);
 
     // Unpacked executable bins must keep executable permissions in the tarball.
     for (const binRel of ['dist/main.js', 'dist/cli/index.js', 'dist/mcp/index.js']) {

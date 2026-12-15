@@ -2,8 +2,10 @@ import type { EventEmitter } from 'node:events';
 import { jobId, type Job as DomainJob } from '../../../domain/types/job';
 import { getSharedManager, type SharedManager } from '../../manager';
 import { createPublicJob } from '../../jobConversion';
+import { countFlowDependencies, paginateFlowDependencies } from '../../flowJobDependencies';
 import { waitJobUntilFinished } from '../../jobWait';
 import { buildFailCommand, failEmbeddedArgs } from '../../queue/failWire';
+import { buildMoveToDelayedWireOpts, buildRetryWireOpts } from '../../queue/jobMetadata';
 import {
   assertJobDelay,
   assertLockExtension,
@@ -14,6 +16,7 @@ import {
 } from '../../queue/commandArgs';
 import type { FlowJobData, Job } from '../../types';
 import type { TcpConnectionPool } from '../../tcpPool';
+import { loadManagerFlowDependencies } from '../../worker/handlers/dependencies';
 import { safeEmitWorkerEvent } from '../../worker/safeEmit';
 import {
   createChangeDelayHandler,
@@ -46,24 +49,15 @@ function createCustomManagerEventJob(
   domainJob: DomainJob,
   manager: SharedManager,
   emitter: EventEmitter,
-  token?: string
+  token?: string,
+  prefix?: string
 ): Job {
-  const getDeps = async () => {
-    const processed: Record<string, unknown> = {};
-    const unprocessed: string[] = [];
-    for (const childId of domainJob.childrenIds ?? []) {
-      const state = await manager.getJobState(childId);
-      const result = state === 'completed' ? manager.getResult(childId) : undefined;
-      const key = `${domainJob.queue}:${String(childId)}`;
-      if (state === 'completed' || state === 'failed') processed[key] = result ?? null;
-      else unprocessed.push(key);
-    }
-    return { processed, unprocessed };
-  };
+  const getDeps = () => loadManagerFlowDependencies(manager, domainJob);
   const jobHolder: { current: Job | null } = { current: null };
   const publicJob = createPublicJob({
     job: domainJob,
     name: domainJob.name,
+    prefix,
     token,
     updateProgress: async (id, progress) => {
       const update = progressUpdate(progress);
@@ -99,12 +93,21 @@ function createCustomManagerEventJob(
       if (state === 'unknown') return;
       throw new Error(`Job ${id} cannot be removed (current state: ${state})`);
     },
-    retry: async (id) => {
+    retry: async (id, targetState, opts) => {
       const targetId = jobId(id);
       const state = await manager.getJobState(targetId);
+      const wireOpts = buildRetryWireOpts(opts);
       if (state === 'failed') {
-        if (manager.retryDlq(domainJob.queue, targetId) === 0) {
+        if (targetState === 'completed')
+          throw new Error(`Cannot retry job ${id} from state 'failed'`);
+        if (manager.retryDlq(domainJob.queue, targetId, undefined, wireOpts) === 0) {
           throw new Error(`Job ${id} is failed but not present in DLQ`);
+        }
+        return;
+      }
+      if (state === 'completed' && targetState === 'completed') {
+        if (manager.retryCompleted(domainJob.queue, targetId, wireOpts) === 0) {
+          throw new Error(`Completed job ${id} cannot be retried`);
         }
         return;
       }
@@ -132,9 +135,10 @@ function createCustomManagerEventJob(
     },
     clearLogs: async (id, keepLogs) => void manager.clearLogs(jobId(id), keepLogs),
     moveToWait: (id, token) => manager.moveActiveToWait(jobId(id), token),
-    moveToDelayed: async (id, timestamp, token) => {
+    moveToDelayed: async (id, timestamp, token, opts) => {
       const delay = delayUntil(timestamp);
-      if (!(await manager.moveToDelayed(jobId(id), delay, token))) {
+      const wireOpts = buildMoveToDelayedWireOpts(opts);
+      if (!(await manager.moveToDelayed(jobId(id), delay, token, wireOpts))) {
         throw new Error(`Failed to move job ${id} to delayed`);
       }
     },
@@ -145,14 +149,8 @@ function createCustomManagerEventJob(
     discard: (id) => {
       void manager.discard(jobId(id)).catch(() => undefined);
     },
-    getDependencies: () => getDeps(),
-    getDependenciesCount: async () => {
-      const deps = await getDeps();
-      return {
-        processed: Object.keys(deps.processed).length,
-        unprocessed: deps.unprocessed.length,
-      };
-    },
+    getDependencies: async (_id, opts) => paginateFlowDependencies(await getDeps(), opts),
+    getDependenciesCount: async (_id, opts) => countFlowDependencies(await getDeps(), opts),
     removeDeduplicationKey: (id) => manager.removeJobDeduplicationKey(id),
     moveToCompleted: async (id, returnValue, token) => {
       await manager.ack(jobId(id), returnValue, token);
@@ -172,10 +170,11 @@ export function buildSandboxedEventJob(
   tcp: TcpConnectionPool | null,
   customManager: SharedManager | null,
   emitter: EventEmitter,
-  token?: string
+  token?: string,
+  prefix?: string
 ): Job {
   if (!tcp && customManager) {
-    return createCustomManagerEventJob(domainJob, customManager, emitter, token);
+    return createCustomManagerEventJob(domainJob, customManager, emitter, token, prefix);
   }
   const embedded = !tcp;
   const moveToCompleted = async (
@@ -210,6 +209,7 @@ export function buildSandboxedEventJob(
   const publicJob = createPublicJob({
     job: domainJob,
     name: domainJob.name,
+    prefix,
     token,
     updateProgress: createProgressHandler(embedded, tcp, emitter, jobHolder),
     log: createLogHandler(embedded, tcp, emitter, jobHolder),

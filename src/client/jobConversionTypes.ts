@@ -10,18 +10,21 @@ import type {
   GetDependenciesOpts,
   JobDependencies,
   JobDependenciesCount,
-} from './types';
+  MoveToDelayedOpts,
+  RetryJobOpts,
+} from './types/job';
 
 /** Options for creating a public job */
 export interface CreatePublicJobOptions {
   job: InternalJob;
   name: string;
+  prefix?: string;
   updateProgress: (id: string, progress: number | object, message?: string) => Promise<void>;
   log: (id: string, message: string) => Promise<void>;
   stream?: (id: string, data: unknown, opts?: StreamChunkOptions) => Promise<JobStreamReceipt>;
   getState?: (id: string) => Promise<JobStateType>;
   remove?: (id: string) => Promise<void>;
-  retry?: (id: string) => Promise<void>;
+  retry?: (id: string, state?: 'completed' | 'failed', opts?: RetryJobOpts) => Promise<void>;
   getChildrenValues?: (id: string) => Promise<Record<string, unknown>>;
   // BullMQ v5 additional callbacks
   updateData?: (id: string, data: unknown) => Promise<void>;
@@ -36,7 +39,12 @@ export interface CreatePublicJobOptions {
   moveToCompleted?: (id: string, returnValue: unknown, token?: string) => Promise<unknown>;
   moveToFailed?: (id: string, error: Error, token?: string) => Promise<void>;
   moveToWait?: (id: string, token?: string) => Promise<boolean>;
-  moveToDelayed?: (id: string, timestamp: number, token?: string) => Promise<void>;
+  moveToDelayed?: (
+    id: string,
+    timestamp: number,
+    token?: string,
+    opts?: MoveToDelayedOpts
+  ) => Promise<void>;
   moveToWaitingChildren?: (
     id: string,
     token?: string,
@@ -62,7 +70,14 @@ export interface CreatePublicJobOptions {
 export type PublicJobMethodContext = Required<
   Omit<
     CreatePublicJobOptions,
-    'job' | 'name' | 'token' | 'processedBy' | 'stacktrace' | 'returnvalue' | 'failedReason'
+    | 'job'
+    | 'name'
+    | 'prefix'
+    | 'token'
+    | 'processedBy'
+    | 'stacktrace'
+    | 'returnvalue'
+    | 'failedReason'
   >
 >;
 
@@ -70,12 +85,13 @@ export type PublicJobMethodContext = Required<
 export interface ToPublicJobOptions {
   job: InternalJob;
   name: string;
+  prefix?: string;
   updateProgress?: (id: string, progress: number | object, message?: string) => Promise<void>;
   log?: (id: string, message: string) => Promise<void>;
   stream?: (id: string, data: unknown, opts?: StreamChunkOptions) => Promise<JobStreamReceipt>;
   getState?: (id: string) => Promise<JobStateType>;
   remove?: (id: string) => Promise<void>;
-  retry?: (id: string) => Promise<void>;
+  retry?: (id: string, state?: 'completed' | 'failed', opts?: RetryJobOpts) => Promise<void>;
   getChildrenValues?: (id: string) => Promise<Record<string, unknown>>;
   // BullMQ v5 additional callbacks
   updateData?: (id: string, data: unknown) => Promise<void>;
@@ -90,7 +106,12 @@ export interface ToPublicJobOptions {
   moveToCompleted?: (id: string, returnValue: unknown, token?: string) => Promise<unknown>;
   moveToFailed?: (id: string, error: Error, token?: string) => Promise<void>;
   moveToWait?: (id: string, token?: string) => Promise<boolean>;
-  moveToDelayed?: (id: string, timestamp: number, token?: string) => Promise<void>;
+  moveToDelayed?: (
+    id: string,
+    timestamp: number,
+    token?: string,
+    opts?: MoveToDelayedOpts
+  ) => Promise<void>;
   moveToWaitingChildren?: (
     id: string,
     token?: string,

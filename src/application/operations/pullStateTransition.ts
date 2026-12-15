@@ -31,6 +31,7 @@ import type { DependencyResultTracker } from '../dependencyResultTracker';
 import { retirePreviousDeliveryLock } from './jobClaim';
 import { recordWakeAt } from './pullFilter';
 import { recordPreviousProcessedBy, restorePreviousProcessedBy } from './pullFinalization';
+import { recordPreviousAttemptsStarted, restorePreviousAttemptsStarted } from './pullClaimHelpers';
 import { persistRelease } from './releasePersistence';
 
 /** Dependencies shared by the single and batch pull paths. */
@@ -56,6 +57,7 @@ export interface PullContext {
   }) => void;
   broadcastBatch?: (events: readonly JobEvent[]) => void;
   dashboardEmit?: (event: string, data: Record<string, unknown>) => void;
+  failDeferredJob?: (job: Job, error: string) => Promise<void>;
   isShutdown?: () => boolean;
 }
 
@@ -197,12 +199,7 @@ export function tryDequeueNextJob(
 
     const dequeued = grouped ? priorityQueue.remove(job.id) : priorityQueue.pop();
     if (dequeued?.id !== job.id) {
-      // The slots above are held under the candidate's id, so they go back with it.
-      // peek() and pop() agree while the shard lock is held; should they ever differ,
-      // the popped job was never checked (expiry, readiness, group, limits), so it is
-      // neither activated nor re-keyed onto the candidate's slots: it returns to the
-      // queue unchanged (its queued counters were never decremented) and this pull
-      // stops, loudly, rather than strand a slot or run an unchecked job.
+      // Release slots held under candidate's id and return unchecked dequeued job unchanged.
       if (job.groupId) shard.releaseGroup(queue, job.groupId, job.id);
       shard.releaseConcurrency(queue, job.id);
       if (dequeued) {
@@ -221,6 +218,8 @@ export function tryDequeueNextJob(
     if (dequeued.groupId) shard.advanceGroup(queue, dequeued.groupId);
 
     recordPreviousProcessedBy(dequeued);
+    recordPreviousAttemptsStarted(dequeued);
+    dequeued.attemptsStarted = (dequeued.attemptsStarted ?? 0) + 1;
     dequeued.startedAt = now;
     dequeued.lastHeartbeat = now;
     if (scan.processedBy !== undefined) dequeued.processedBy = scan.processedBy;
@@ -272,6 +271,7 @@ export async function requeueJob(
     if (last?.state === 'active' && last.timestamp === job.startedAt) job.timeline.pop();
     job.startedAt = null;
     restorePreviousProcessedBy(job);
+    restorePreviousAttemptsStarted(job);
     shard.getQueue(queue).push(job);
     shard.incrementQueued(job.id, false, job.createdAt, queue, job.runAt);
     ctx.jobIndex.set(job.id, queueJobLocation(idx, queue));

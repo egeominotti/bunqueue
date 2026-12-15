@@ -7,14 +7,17 @@ import { toPublicJob } from '../../../types';
 import { jobId } from '../../../../domain/types/job';
 import { normalizeKeepJobs } from '../../../../domain/types/jobs/retention';
 import { createJobProxy } from '../../jobProxy';
+import { executeRetryJob, moveJobToDelayed } from '../../jobMove';
 import type { AddContext } from '../../types/add';
 import {
+  buildEmbeddedDedup,
   buildJobData,
   buildPushPayload,
   buildRepeatOptions,
   EMPTY_JOB_OPTIONS,
   mergeJobOptions,
   reflectionMeta,
+  resolveContextPrefix,
   resolveGroupId,
 } from './payload';
 import { addOptionsError } from './validation';
@@ -54,14 +57,8 @@ export async function add<T>(
         tags: merged.tags,
         groupId: resolveGroupId(merged),
         groupMaxSize: merged.group?.maxSize,
-        dedup: merged.deduplication
-          ? {
-              ttl: merged.deduplication.ttl,
-              extend: merged.deduplication.extend,
-              replace: merged.deduplication.replace,
-              keepLastIfActive: merged.deduplication.keepLastIfActive,
-            }
-          : undefined,
+        dedup: buildEmbeddedDedup(merged.deduplication),
+        deferredFailure: merged.deferredFailure,
         lifo: merged.lifo,
         removeOnComplete,
         removeOnFail,
@@ -86,9 +83,11 @@ export async function add<T>(
       throw rehydrateEmbeddedPushError(error);
     }
 
+    const prefix = resolveContextPrefix(context as AddContext & { prefixKey?: string });
     return toPublicJob<T>({
       job,
       name: jobName,
+      prefix,
       updateProgress: async (id, progress, message) => {
         const update = progressUpdate(progress, message);
         await manager.updateProgress(jobId(id), update.progress, update.message);
@@ -100,7 +99,10 @@ export async function add<T>(
       stream: (id, data, opts) => manager.streamJobChunkAsync(jobId(id), data, opts?.event),
       getState: (id) => context.getJobState(id),
       remove: (id) => context.removeAsync(id),
-      retry: (id) => context.retryJob(id),
+      retry: (id, state, opts) =>
+        state === undefined && opts === undefined
+          ? context.retryJob(id)
+          : executeRetryJob(context, id, state, opts),
       getChildrenValues: (id) => context.getChildrenValues(id),
       updateData: (id, value) => context.updateJobData(id, value),
       promote: (id) => context.promoteJob(id),
@@ -113,7 +115,10 @@ export async function add<T>(
       moveToCompleted: (id, result, token) => context.moveJobToCompleted(id, result, token),
       moveToFailed: (id, error, token) => context.moveJobToFailed(id, error, token),
       moveToWait: (id, token) => context.moveJobToWait(id, token),
-      moveToDelayed: (id, timestamp, token) => context.moveJobToDelayed(id, timestamp, token),
+      moveToDelayed: (id, timestamp, token, opts) =>
+        opts === undefined
+          ? context.moveJobToDelayed(id, timestamp, token)
+          : moveJobToDelayed(context, id, timestamp, token, opts),
       moveToWaitingChildren: (id, token, opts) => context.moveJobToWaitingChildren(id, token, opts),
       waitUntilFinished: (id, queueEvents, ttl) =>
         context.waitJobUntilFinished(id, queueEvents, ttl),
@@ -136,18 +141,24 @@ export async function add<T>(
     throw toPushError((response.error as string | undefined) ?? 'Failed to add job');
   }
 
+  const prefix = resolveContextPrefix(context as AddContext & { prefixKey?: string });
   return createJobProxy(
     response.id as string,
     jobName,
     data,
-    context.jobProxyCtx ?? {
-      queueName: context.name,
-      tcp,
-      getJobState: context.getJobState,
-      removeAsync: context.removeAsync,
-      retryJob: context.retryJob,
-      getChildrenValues: context.getChildrenValues,
-    },
-    merged === EMPTY_JOB_OPTIONS ? undefined : reflectionMeta(merged)
+    context.jobProxyCtx
+      ? prefix
+        ? { ...context.jobProxyCtx, prefix }
+        : context.jobProxyCtx
+      : {
+          queueName: context.name,
+          ...(prefix ? { prefix } : {}),
+          tcp,
+          getJobState: context.getJobState,
+          removeAsync: context.removeAsync,
+          retryJob: context.retryJob,
+          getChildrenValues: context.getChildrenValues,
+        },
+    merged === EMPTY_JOB_OPTIONS && !prefix ? undefined : reflectionMeta(merged, prefix)
   );
 }

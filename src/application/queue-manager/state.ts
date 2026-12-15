@@ -15,6 +15,7 @@ import { BoundedMap, BoundedSet, LRUMap } from '../../shared/lru';
 import { WebhookManager } from '../webhookManager';
 import { WorkerManager } from '../workerManager';
 import { EventsManager } from '../eventsManager';
+import { RelayManager } from '../relayManager';
 import {
   clearWorkerMonitoringState,
   createMonitoringState,
@@ -80,6 +81,7 @@ export abstract class QueueManagerState {
   readonly webhookManager: WebhookManager;
   readonly workerManager: WorkerManager;
   protected readonly eventsManager: EventsManager;
+  protected readonly relayManager: RelayManager;
   protected dashboardEmit: ((event: string, data: Record<string, unknown>) => void) | null = null;
   protected recoveryStats: { queues: number; jobs: number } | null = null;
   protected readonly maxLogsPerJob = 100;
@@ -104,6 +106,12 @@ export abstract class QueueManagerState {
 
   protected isShutdown(): boolean {
     return this.closed;
+  }
+
+  protected sweepAllRelayNamespaces(): void {
+    for (const namespace of this.relayManager.getNamespaces()) {
+      this.relayManager.sweepExpiredNodes(namespace);
+    }
   }
 
   protected scheduleJobTimeout(job: Job): void {
@@ -225,6 +233,8 @@ export abstract class QueueManagerState {
       );
       this.eventsManager = new EventsManager(this.webhookManager);
       cleanupFailedInitialization.push(() => this.eventsManager.clear());
+      this.relayManager = new RelayManager({ storage: this.storage ?? undefined });
+      cleanupFailedInitialization.push(() => this.relayManager.close());
       this.eventsManager.subscribe(
         (event) => {
           this.telemetryJournal.record(event);
@@ -260,7 +270,8 @@ export abstract class QueueManagerState {
       if (this.storage) this.cronScheduler.load(persistedCrons);
       this.backgroundTaskHandles = bgTasks.startBackgroundTasks(
         this.contextFactory.getBackgroundContext(),
-        this.cronScheduler
+        this.cronScheduler,
+        () => this.sweepAllRelayNamespaces()
       );
     } catch (error) {
       for (let index = cleanupFailedInitialization.length - 1; index >= 0; index--) {

@@ -1,6 +1,6 @@
 # Persistence (SQLite, WriteBuffer, ReadThrough)
 
-> **Category:** Infrastructure · **Source:** `src/infrastructure/persistence/sqlite.ts`, `src/infrastructure/persistence/sqlite/` (`jobLifecycle.ts`, `admission.ts`, `completed.ts`, `removeUnprocessedSql.ts`, `telemetryStore.ts`, `telemetryWrites.ts`, `queueDeletionSql.ts`), `src/infrastructure/persistence/types/`, `src/infrastructure/persistence/sqliteBatch.ts`, `src/infrastructure/persistence/batchInsert.ts`, `src/infrastructure/persistence/writeBuffer.ts`, `src/infrastructure/persistence/writeBufferPending.ts`, `src/infrastructure/persistence/schema.ts`, `src/infrastructure/persistence/migrations.ts`, `src/infrastructure/persistence/sqliteMigration.ts`, `src/infrastructure/persistence/statements.ts`, `src/infrastructure/persistence/sqliteSerializer.ts`
+> **Category:** Infrastructure · **Source:** `src/infrastructure/persistence/sqlite.ts`, `src/infrastructure/persistence/sqlite/` (`jobLifecycle.ts`, `admission.ts`, `completed.ts`, `removeUnprocessedSql.ts`, `telemetryStore.ts`, `telemetryWrites.ts`, `queueDeletionSql.ts`, `relay.ts`), `src/infrastructure/persistence/types/`, `src/infrastructure/persistence/sqliteBatch.ts`, `src/infrastructure/persistence/batchInsert.ts`, `src/infrastructure/persistence/writeBuffer.ts`, `src/infrastructure/persistence/writeBufferPending.ts`, `src/infrastructure/persistence/schema.ts`, `src/infrastructure/persistence/migrations.ts`, `src/infrastructure/persistence/sqliteMigration.ts`, `src/infrastructure/persistence/statements.ts`, `src/infrastructure/persistence/sqliteSerializer.ts`
 
 ## Purpose
 
@@ -18,7 +18,7 @@ queries. The optional server-only multi-broker backend lives separately in
 Owns:
 
 - SQLite `Database` handle, PRAGMA tuning, base schema, and incremental resumable
-  migrations (`SCHEMA_VERSION = 40`).
+  migrations (`SCHEMA_VERSION = 41`).
 - Buffered and immediate durable inserts (`insertJob`, `insertJobImmediate`,
   `insertJobsBatch`) plus two-phase admission metadata (`retireGenerationId`,
   `completionPins`) for fail-closed publication.
@@ -114,7 +114,7 @@ Supporting modules:
 
 - `sqliteBatch.ts` re-exports `BatchInsertManager` (`insertJobsBatch` -> `{ transient, conflicts, error? }`, never throws) and `WriteBuffer` (`add`, `addBatch`, `flush`, `flushIfReady`, `hasPending`, `getPendingJob(s)`, `setPendingState`, `updatePending`, `removePending`, `pendingCount`, `stop`, `stopGracefully(timeoutMs=5000)`, `getRetryState`, `onFlushSuccess`).
 - `sqliteSerializer.ts`: `pack`, `unpack`, `rowToJob`, `reconstructDlqEntry`, `persistedJobStateForWrite`, `CORRUPT_DEPENDS_ON`, `isCorruptDependsOn`.
-- `schema.ts`: `PRAGMA_SETTINGS`, `SCHEMA`, `MIGRATION_TABLE`, `SCHEMA_VERSION = 40`.
+- `schema.ts`: `PRAGMA_SETTINGS`, `RELAY_SCHEMA`, `SCHEMA`, `MIGRATION_TABLE`, `SCHEMA_VERSION = 41`.
 - `statements.ts`: `SQL_STATEMENTS`, `prepareStatements(db)`, `StatementName`, `DbJob`, `DbCron`, `DbQueueState`.
 
 ## Schema & Serialization
@@ -133,11 +133,12 @@ for full DDL.
 | `completed_job_counts` | `queue TEXT PK`. Exact retained-completed count per queue maintained by `jobs` triggers; empty rows are deleted. |
 | `job_results` | `job_id TEXT PK`. Persisted MessagePack return values. |
 | `dlq` | `id INTEGER PK AUTOINCREMENT`. Append-only DLQ history (`entry` BLOB); one `job_id` may have multiple rows. |
-| `cron_jobs` | `name TEXT PK`. Recurring schedules including `dedup`, `skip_missed_on_restart`, `skip_if_no_worker`, `prevent_overlap`, and `job_options`. |
+| `cron_jobs` | `name TEXT PK`. Recurring schedules including `dedup`, `skip_missed_on_restart`, `skip_if_no_worker`, `prevent_overlap`, and `job_options` (also carrying optional `__bqCronMeta` for `startDate`/`endDate`/`schedulerKey`). |
 | `queue_state` | `name TEXT PK`. Persisted pause, rate/concurrency limits (including v40 `concurrency_expires_at`), stall config, and `dlq_config` BLOB. |
 | `group_state` | `(queue, group_id)`. Per-group rate, duration, concurrency overrides (including v40 `concurrency_expires_at`), and durable pause state (rows deleted when last override clears). |
 | `queue_event_counts` | `queue TEXT PK`. Exact bounded event count per queue without storing per-event payload rows. |
 | `queue_metrics_meta` / `queue_metric_buckets` | `(queue, type)` cumulative totals and `(queue, type, minute)` pruned minute buckets. |
+| `relay_nodes` / `relay_subscriptions` / `relay_retained` / `relay_inbox` | Schema v41 namespace-partitioned Relay pub/sub state + 4 secondary indexes (`sqlite/relay.ts`), hydrated on boot via `loadRelaySnapshot()`. |
 | `migrations` / `migration_progress` | Applied `version` history and `(version, phase)` resumable keyset backfill checkpoints. |
 
 ## Write, Admission & Lifecycle Invariants
@@ -235,12 +236,18 @@ for full DDL.
   5. Listeners bind only after migration and recovery finish; any post-storage init error
      runs reverse cleanup so startup fails cleanly.
 - **Schema migrations (`sqliteMigration.ts`):** rejects databases newer than
-  `SCHEMA_VERSION = 40` (v40 adds `queue_state.concurrency_expires_at`,
-  `group_state.concurrency_expires_at`, and `jobs.checkpoint_result`; PostgreSQL advances
-  to `POSTGRES_SCHEMA_VERSION = 30`, adding v30 `last_heartbeat`/`state_meta` overlay
+  `SCHEMA_VERSION = 41` (v40 added `queue_state.concurrency_expires_at`,
+  `group_state.concurrency_expires_at`, and `jobs.checkpoint_result`; v41 adds the 4
+  namespace-partitioned `relay_*` tables and 4 indexes; PostgreSQL advances
+  to `POSTGRES_SCHEMA_VERSION = 31`, adding v31 `bunqueue_relay_*` tables +
+  `bunqueue_relay_mid_seq` on top of v30 `last_heartbeat`/`state_meta` overlay
   columns, lock-free O(1) completion retention tables/triggers, and 1-RTT PL/pgSQL log
-  helpers on top of v29 concurrency/group columns, while `opts.telemetry` persists without
-  new DDL in SQLite `extended_options` and PostgreSQL `payload`), ensures base schema idempotently, and commits each version
+  helpers, while `opts.telemetry`, `deferredFailure`, and `keepLastIfActive` persist without new
+  DDL in SQLite `jobs.extended_options` and PostgreSQL `bunqueue_jobs.payload`, `attemptsStarted`
+  persists in SQLite `jobs.extended_options` and in PostgreSQL `bunqueue_jobs.state_meta` on claim
+  (preserving HOT updates with zero `payload` rewrite), and `CronJob` window fields (`startDate`,
+  `endDate`, `schedulerKey`) persist in SQLite `cron_jobs.job_options` (`__bqCronMeta`) and in
+  PostgreSQL `bunqueue_crons.payload`), ensures base schema idempotently, and commits each version
   sequentially (ignoring only exact duplicate object/column errors; I/O or corruption
   aborts without marking complete). Resumable data backfills commit keyset cursors in
   `migration_progress` (500 rows or 8 MiB per transaction, stderr progress logs).
@@ -293,12 +300,13 @@ for full DDL.
 - **Completed retention:** `completedRetentionMs` (default `null`; when set, deletes at
   most 1,000 rows per 10 s tick). Deleted pages return to SQLite's freelist; reclaiming
   filesystem space requires an offline `VACUUM`.
-- **Active v40 indexes:** `idx_jobs_queue_created`, `idx_jobs_queue_state_created`,
+- **Active v41 indexes:** `idx_jobs_queue_created`, `idx_jobs_queue_state_created`,
   partial `idx_jobs_run_at WHERE state IN ('waiting','prioritized','waiting-children','delayed')`,
   `idx_jobs_state_started`, `idx_jobs_completed_retention`,
   `idx_jobs_completed_retention_global`, `idx_flow_failures_child`,
-  `idx_dependency_completions_queue`, and `dlq` indexes on `queue`, `job_id`, and
-  `entered_at`. `SqliteCompleted` caches its cleanup statements, single-queue count
+  `idx_dependency_completions_queue`, `dlq` indexes on `queue`, `job_id`, and
+  `entered_at`, plus v41 Relay indexes (`idx_relay_nodes_lease`, `idx_relay_nodes_registered`,
+  `idx_relay_subscriptions_pattern`, `idx_relay_retained_expires`). `SqliteCompleted` caches its cleanup statements, single-queue count
   statement, candidate page statements, and transaction wrapper lazily per connection.
 
 ## Related Docs

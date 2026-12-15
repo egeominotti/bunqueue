@@ -42,7 +42,11 @@ function createPulledEvent(job: Job, queue: string, ctx: PullContext): PulledEve
 }
 
 function needsOptionsUpdate(job: Job): boolean {
-  return job.processedBy !== undefined || previousProcessedBy.get(job) !== undefined;
+  return (
+    job.attemptsStarted !== undefined ||
+    job.processedBy !== undefined ||
+    previousProcessedBy.get(job) !== undefined
+  );
 }
 
 function persistActive(job: Job, fallbackStartedAt: number, ctx: PullContext): void {

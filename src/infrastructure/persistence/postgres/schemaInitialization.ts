@@ -2,6 +2,7 @@ import type { TransactionSQL } from 'bun';
 import { postgresAdvisoryLockName } from './advisoryLocks';
 import { databaseNow, type PostgresContext } from './context';
 import { hasCurrentPostgresGroupSchema } from './groupSchemaFingerprint';
+import { hasCurrentPostgresRelaySchema } from './relaySchemaFingerprint';
 import { backfillPostgresJobTags } from './jobTags';
 import {
   POSTGRES_MIN_COMPATIBLE_SCHEMA_VERSION,
@@ -31,6 +32,7 @@ async function hasCurrentSchema(tx: TransactionSQL): Promise<boolean> {
   const valid =
     (await hasCurrentPostgresCatalogObjects(tx)) &&
     (await hasCurrentPostgresGroupSchema(tx)) &&
+    (await hasCurrentPostgresRelaySchema(tx)) &&
     (await hasCanonicalEventFunctions(tx));
   if (!valid && compat.state === 'compatible-newer') {
     throw new Error(

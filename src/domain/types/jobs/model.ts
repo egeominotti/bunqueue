@@ -56,6 +56,8 @@ export interface Job {
   startedAt: number | null;
   completedAt: number | null;
   attempts: number;
+  /** Number of times this job has been claimed/started by a worker. */
+  attemptsStarted?: number;
   readonly maxAttempts: number;
   readonly backoff: number;
   readonly backoffConfig: BackoffConfig | null;
@@ -92,6 +94,8 @@ export interface Job {
   readonly deduplicationKeepLastIfActive?: boolean;
   /** Latest deduplicated successor stored while this job is active (`keepLastIfActive`). */
   deduplicationNextJob?: JobInput;
+  /** When true, duplicate push reschedules an existing queued owner's runAt. */
+  readonly deduplicationReschedule?: boolean;
   readonly debounceId: string | null;
   readonly debounceTtl: number | null;
   /** Optional rate-limit cost/weight (positive safe integer; omitted when default 1). */
@@ -106,6 +110,8 @@ export interface Job {
   processedBy?: string;
   /** Incremental checkpointed returnvalue preserved across retries and recovery. */
   checkpointResult?: unknown;
+  /** Deferred failure message: when set, the job fails as unrecoverable upon claim. */
+  deferredFailure?: string;
   /** Optional serialized OpenTelemetry trace propagation metadata. */
   readonly telemetry?: JobTelemetryOptions;
   timeline: JobTimelineEntry[];
@@ -146,7 +152,14 @@ export interface JobInput {
     offset?: number;
     jobId?: string;
   };
-  dedup?: { ttl?: number; extend?: boolean; replace?: boolean; keepLastIfActive?: boolean };
+  dedup?: {
+    ttl?: number;
+    extend?: boolean;
+    replace?: boolean;
+    keepLastIfActive?: boolean;
+    reschedule?: boolean;
+  };
+  deferredFailure?: string;
   durable?: boolean;
   stackTraceLimit?: number;
   keepLogs?: number;

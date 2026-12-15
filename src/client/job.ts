@@ -1,6 +1,7 @@
 import type { JobStreamReceipt, StreamChunkOptions } from '../domain/types/jobStream';
 import type {
   ChangePriorityOpts,
+  FlowEntry,
   GetDependenciesOpts,
   JobDependencies,
   JobDependenciesCount,
@@ -10,17 +11,37 @@ import type {
   JobQueueLike,
   JobQueueMethods,
   JobStateType,
+  MoveToDelayedOpts,
   RemoveJobOpts,
   RetryJobOpts,
 } from './types/job';
 import type { JobOptions } from './types/options';
-import { buildBaseJobJsonSandbox, hydrateJobFromJob } from './jobClone';
-import { buildBaseJobJson, buildBaseJobJsonRaw, hydrateJobFromJson } from './jobJson';
+import {
+  buildBaseJobJsonSandbox,
+  buildJobFlowEntry,
+  getJobRawPrefix,
+  hydrateJobFromJob,
+  initJobFields,
+  resolveQueuePrefix,
+  runBoundJobAdd,
+  runBoundRemoveDedupKey,
+  runBoundWaitUntilFinished,
+  runStaticAddJobLog,
+} from './jobClone';
+import {
+  buildBaseJobJson,
+  buildBaseJobJsonRaw,
+  formatQueueQualifiedName,
+  hydrateJobFromJson,
+  normalizeJobPrefix,
+  parseJobOptsFromJson,
+} from './jobJson';
 
 export type { JobQueueLike, JobQueueMethods } from './types/job';
 
-/** Module-private queue & batch bindings so `class Job` stays structurally typed (zero private fields). */
+/** Module-private queue, prefix & batch bindings so `class Job` stays structurally typed (zero private fields). */
 const jobQueueBindings = new WeakMap<object, JobQueueMethods>();
+const jobPrefixBindings = new WeakMap<object, string>();
 const jobBatchBindings = new WeakMap<object, Job<unknown, unknown, string>[]>();
 
 function queueFor(job: object): JobQueueMethods | undefined {
@@ -55,27 +76,24 @@ export class Job<T = unknown, R = unknown, N extends string = string> {
   deduplicationId?: string;
   repeatJobKey?: string;
   gid?: string;
+  deferredFailure?: string;
   attemptsStarted!: number;
   setAsFailed?: (error: Error) => void;
+
+  get prefix(): string {
+    return jobPrefixBindings.get(this) ?? resolveQueuePrefix(queueFor(this));
+  }
+  set prefix(value: string) {
+    jobPrefixBindings.set(this, normalizeJobPrefix(value));
+  }
+  get queueQualifiedName(): string {
+    return formatQueueQualifiedName(this.prefix, this.queueName, getJobRawPrefix(this));
+  }
 
   constructor(queue?: JobQueueMethods, name?: N, data?: T, opts: JobOptions = {}, id = '') {
     if (arguments.length === 0) return;
     if (queue) jobQueueBindings.set(this, queue);
-    this.id = id;
-    this.name = (name ?? '') as N;
-    this.data = data as T;
-    this.queueName = queue?.name ?? '';
-    this.attemptsMade = 0;
-    this.attemptsStarted = 0;
-    this.timestamp = opts.timestamp ?? Date.now();
-    this.progress = 0;
-    this.delay = typeof opts.delay === 'number' && opts.delay > 0 ? opts.delay : 0;
-    this.stacktrace = null;
-    this.stalledCounter = 0;
-    this.priority = typeof opts.priority === 'number' ? opts.priority : 0;
-    this.opts = opts;
-    this.deduplicationId = opts.jobId ?? opts.deduplication?.id;
-    this.gid = opts.group?.id !== undefined ? String(opts.group.id) : undefined;
+    initJobFields<T, R, N>(this, queue, name, data, opts, id);
   }
 
   static async fromId<T = unknown, R = unknown, N extends string = string>(
@@ -102,7 +120,7 @@ export class Job<T = unknown, R = unknown, N extends string = string> {
     job: Job<T, R, N>
   ): Job<T, R, N> {
     const cloned = new Job<T, R, N>();
-    hydrateJobFromJob<T, R, N>(cloned, queue?.name ?? job?.queueName ?? '', job);
+    hydrateJobFromJob<T, R, N>(cloned, queue?.name ?? job?.queueName ?? '', job, queue);
     if (queue) jobQueueBindings.set(cloned, queue);
     const batch = typeof job.getBatch === 'function' ? job.getBatch() : [];
     if (batch.length > 0) cloned.setBatch(batch);
@@ -117,24 +135,25 @@ export class Job<T = unknown, R = unknown, N extends string = string> {
   ): Promise<Job<T, R, N>> {
     return queue.add(name, data, opts);
   }
-
   static createBulk<T = unknown, R = unknown, N extends string = string>(
     queue: JobQueueLike<T, R, N>,
     jobs: Array<{ name: N; data: T; opts?: JobOptions }>
   ): Promise<Job<T, R, N>[]> {
     return queue.addBulk(jobs);
   }
-
-  static addJobLog(
-    queue: JobQueueMethods,
-    jobId: string,
-    logRow: string,
-    keepLogs?: number
-  ): Promise<number> {
-    if (!queue.addJobLog) {
-      return Promise.reject(new Error('addJobLog: queue does not support addJobLog'));
-    }
-    return queue.addJobLog(jobId, logRow, keepLogs);
+  static addJob<T = unknown, R = unknown, N extends string = string>(
+    queue: JobQueueLike<T, R, N>,
+    name: N,
+    data: T,
+    opts?: JobOptions
+  ): Promise<Job<T, R, N>> {
+    return queue.add(name, data, opts);
+  }
+  static optsFromJSON(rawOpts?: string | Record<string, unknown>): JobOptions {
+    return parseJobOptsFromJson(rawOpts);
+  }
+  static addJobLog(queue: JobQueueMethods, jobId: string, logRow: string, keepLogs?: number) {
+    return runStaticAddJobLog(queue, jobId, logRow, keepLogs);
   }
 
   async updateProgress(progress: number | object, _message?: string): Promise<void> {
@@ -155,8 +174,8 @@ export class Job<T = unknown, R = unknown, N extends string = string> {
   remove(_opts?: RemoveJobOpts): Promise<void> {
     return queueFor(this)?.removeAsync?.(this.id) ?? Promise.resolve();
   }
-  retry(_state?: 'completed' | 'failed', _opts?: RetryJobOpts): Promise<void> {
-    return queueFor(this)?.retryJob?.(this.id) ?? Promise.resolve();
+  retry(state?: 'completed' | 'failed', opts?: RetryJobOpts): Promise<void> {
+    return queueFor(this)?.retryJob?.(this.id, state, opts) ?? Promise.resolve();
   }
   getChildrenValues<ChildR = unknown>(): Promise<Record<string, ChildR>> {
     const queue = queueFor(this);
@@ -164,23 +183,23 @@ export class Job<T = unknown, R = unknown, N extends string = string> {
       ? (queue.getChildrenValues(this.id) as Promise<Record<string, ChildR>>)
       : Promise.resolve({});
   }
-  async isWaiting(): Promise<boolean> {
-    return (await this.getState()) === 'waiting';
+  isWaiting(): Promise<boolean> {
+    return this.getState().then((s) => s === 'waiting');
   }
-  async isActive(): Promise<boolean> {
-    return (await this.getState()) === 'active';
+  isActive(): Promise<boolean> {
+    return this.getState().then((s) => s === 'active');
   }
-  async isDelayed(): Promise<boolean> {
-    return (await this.getState()) === 'delayed';
+  isDelayed(): Promise<boolean> {
+    return this.getState().then((s) => s === 'delayed');
   }
-  async isCompleted(): Promise<boolean> {
-    return (await this.getState()) === 'completed';
+  isCompleted(): Promise<boolean> {
+    return this.getState().then((s) => s === 'completed');
   }
-  async isFailed(): Promise<boolean> {
-    return (await this.getState()) === 'failed';
+  isFailed(): Promise<boolean> {
+    return this.getState().then((s) => s === 'failed');
   }
-  async isWaitingChildren(): Promise<boolean> {
-    return (await this.getState()) === 'waiting-children';
+  isWaitingChildren(): Promise<boolean> {
+    return this.getState().then((s) => s === 'waiting-children');
   }
   async updateData(data: T): Promise<void> {
     await queueFor(this)?.updateJobData?.(this.id, data);
@@ -222,6 +241,12 @@ export class Job<T = unknown, R = unknown, N extends string = string> {
   asJSONSandbox(): JobJsonSandbox<T, R, N> {
     return buildBaseJobJsonSandbox(this, this.toJSON());
   }
+  toFlowEntry(parentKeyOpts?: Record<string, unknown>): FlowEntry {
+    return buildJobFlowEntry(this, parentKeyOpts);
+  }
+  addJob(): Promise<string> {
+    return runBoundJobAdd(queueFor(this), this);
+  }
   setBatch(jobs: Job<T, R, N>[]): void {
     jobBatchBindings.set(this, [...jobs] as Job<unknown, unknown, string>[]);
   }
@@ -240,8 +265,8 @@ export class Job<T = unknown, R = unknown, N extends string = string> {
   moveToWait(token?: string): Promise<boolean> {
     return queueFor(this)?.moveJobToWait?.(this.id, token) ?? Promise.resolve(false);
   }
-  moveToDelayed(timestamp: number, token?: string): Promise<void> {
-    return queueFor(this)?.moveJobToDelayed?.(this.id, timestamp, token) ?? Promise.resolve();
+  moveToDelayed(timestamp: number, token?: string, opts?: MoveToDelayedOpts): Promise<void> {
+    return queueFor(this)?.moveJobToDelayed?.(this.id, timestamp, token, opts) ?? Promise.resolve();
   }
   moveToWaitingChildren(
     token?: string,
@@ -252,11 +277,7 @@ export class Job<T = unknown, R = unknown, N extends string = string> {
     );
   }
   waitUntilFinished(queueEvents: unknown, ttl?: number): Promise<R> {
-    const queue = queueFor(this);
-    if (!queue?.waitJobUntilFinished) {
-      return Promise.reject(new Error('waitUntilFinished: no connection'));
-    }
-    return queue.waitJobUntilFinished(this.id, queueEvents, ttl) as Promise<R>;
+    return runBoundWaitUntilFinished<R>(queueFor(this), this.id, queueEvents, ttl);
   }
   discard(): void {
     // No-op without broker transport context; concrete job proxies override.
@@ -270,11 +291,8 @@ export class Job<T = unknown, R = unknown, N extends string = string> {
   removeChildDependency(): Promise<boolean> {
     return Promise.resolve(false);
   }
-  async removeDeduplicationKey(): Promise<boolean> {
-    const dedupId = this.deduplicationId ?? this.opts?.deduplication?.id;
-    const queue = queueFor(this);
-    if (!dedupId || !queue?.removeDeduplicationKey) return false;
-    return (await queue.removeDeduplicationKey(dedupId)) > 0;
+  removeDeduplicationKey(): Promise<boolean> {
+    return runBoundRemoveDedupKey(queueFor(this), this);
   }
   removeUnprocessedChildren(): Promise<void> {
     return Promise.resolve();

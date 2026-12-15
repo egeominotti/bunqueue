@@ -1,8 +1,12 @@
 import { Job } from '../../job';
-import type { ChangePriorityOpts, JobJson, JobJsonRaw } from '../../types';
+import { bindJobRawPrefix } from '../../jobClone';
+import type { ChangePriorityOpts, GetDependenciesOpts, JobJson, JobJsonRaw } from '../../types';
+import type { MoveToDelayedOpts, RetryJobOpts } from '../../types/job';
 import { removeJobDeduplicationKey } from '../../jobDeduplication';
 import { waitJobUntilFinished } from '../../jobWait';
 import { buildFailCommand } from '../failWire';
+import { buildMoveToDelayedWireOpts } from '../jobMetadata';
+import { executeRetryJob } from '../jobMove';
 import {
   assertJobDelay,
   assertDelayChanged,
@@ -20,7 +24,7 @@ import {
 } from '../commandArgs';
 import type { JobProxyContext, JobReflectionMeta } from '../types/job';
 import { sendInBackground } from '../backgroundCommand';
-import { computeDependencies } from './dependencies';
+import { computeDependencies, computeDependenciesCount } from './dependencies';
 import { buildJobJson, buildJobJsonRaw, reflectFields } from './reflection';
 import { assertFlowTcpOk } from '../../flowJobTypes';
 import { sendJobStreamChunk } from '../operations/jobStream';
@@ -43,6 +47,11 @@ class TcpJobProxy<T, R = unknown, N extends string = string> extends Job<T, R, N
     this.data = data;
     this.queueName = ctx.queueName;
     this.#ctx = ctx;
+    const resolvedPrefix = meta?.prefix ?? ctx.prefix;
+    if (resolvedPrefix !== undefined) {
+      this.prefix = resolvedPrefix;
+      bindJobRawPrefix(this, resolvedPrefix);
+    }
     if (meta === undefined) {
       this.attemptsMade = 0;
       this.attemptsStarted = 0;
@@ -76,6 +85,7 @@ class TcpJobProxy<T, R = unknown, N extends string = string> extends Job<T, R, N
     this.deduplicationId = reflected.deduplicationId;
     this.repeatJobKey = reflected.repeatJobKey;
     this.gid = reflected.gid;
+    this.deferredFailure = reflected.deferredFailure;
   }
 
   override async updateProgress(progress: number | object, message?: string): Promise<void> {
@@ -95,11 +105,14 @@ class TcpJobProxy<T, R = unknown, N extends string = string> extends Job<T, R, N
   remove(_opts?: { removeChildren?: boolean }) {
     return this.#ctx.removeAsync(this.id);
   }
-  retry(
-    _state?: 'completed' | 'failed',
-    _opts?: { resetAttemptsMade?: boolean; resetAttemptsStarted?: boolean }
-  ) {
-    return this.#ctx.retryJob(this.id);
+  retry(state?: 'completed' | 'failed', opts?: RetryJobOpts) {
+    if (state === undefined && opts === undefined) return this.#ctx.retryJob(this.id);
+    return executeRetryJob(
+      { name: this.queueName, embedded: false, tcp: this.#ctx.tcp },
+      this.id,
+      state,
+      opts
+    );
   }
   override getChildrenValues<ChildR = unknown>() {
     return this.#ctx.getChildrenValues(this.id) as Promise<Record<string, ChildR>>;
@@ -162,16 +175,12 @@ class TcpJobProxy<T, R = unknown, N extends string = string> extends Job<T, R, N
     assertLogsCleared(await this.#ctx.tcp.send({ cmd: 'ClearLogs', id: this.id, keepLogs }));
   }
 
-  getDependencies() {
-    return computeDependencies(this.id, this.queueName, this.#ctx.tcp);
+  getDependencies(opts?: GetDependenciesOpts) {
+    return computeDependencies(this.id, this.queueName, this.#ctx.tcp, opts);
   }
 
-  async getDependenciesCount() {
-    const dependencies = await computeDependencies(this.id, this.queueName, this.#ctx.tcp);
-    return {
-      processed: Object.keys(dependencies.processed).length,
-      unprocessed: dependencies.unprocessed.length,
-    };
+  getDependenciesCount(opts?: GetDependenciesOpts) {
+    return computeDependenciesCount(this.id, this.queueName, this.#ctx.tcp, opts);
   }
 
   override toJSON(): JobJson<T, R, N> {
@@ -203,14 +212,20 @@ class TcpJobProxy<T, R = unknown, N extends string = string> extends Job<T, R, N
     });
     return moveToWaitResult(response);
   }
-  override async moveToDelayed(targetTimestamp: number, token?: string): Promise<void> {
+  override async moveToDelayed(
+    targetTimestamp: number,
+    token?: string,
+    opts?: MoveToDelayedOpts
+  ): Promise<void> {
     const delay = delayUntil(targetTimestamp);
+    const wireOpts = buildMoveToDelayedWireOpts(opts);
     assertFlowTcpOk(
       await this.#ctx.tcp.send({
         cmd: 'MoveToDelayed',
         id: this.id,
         delay,
         ...(token === undefined ? {} : { token }),
+        ...wireOpts,
       }),
       'MoveToDelayed'
     );

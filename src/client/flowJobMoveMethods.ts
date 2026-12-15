@@ -1,6 +1,8 @@
 import { jobId } from '../domain/types/job';
+import type { MoveToDelayedOpts } from './types/job';
 import { getSharedManager } from './manager';
 import { buildFailCommand, failEmbeddedArgs } from './queue/failWire';
+import { buildMoveToDelayedWireOpts } from './queue/jobMetadata';
 import { assertFlowTcpOk, type FlowJobRuntime } from './flowJobTypes';
 import { delayUntil } from './queue/commandArgs';
 import { removeJobDeduplicationKey } from './jobDeduplication';
@@ -44,9 +46,12 @@ export function buildFlowJobMoveMethods(runtime: FlowJobRuntime) {
       );
       return true;
     },
-    moveToDelayed: async (timestamp: number, token?: string) => {
+    moveToDelayed: async (timestamp: number, token?: string, opts?: MoveToDelayedOpts) => {
       const delay = delayUntil(timestamp);
-      if (embedded) return void (await getSharedManager().moveToDelayed(jobId(id), delay, token));
+      const wireOpts = buildMoveToDelayedWireOpts(opts);
+      if (embedded) {
+        return void (await getSharedManager().moveToDelayed(jobId(id), delay, token, wireOpts));
+      }
       if (!tcp) return;
       assertFlowTcpOk(
         await tcp.send({
@@ -54,6 +59,7 @@ export function buildFlowJobMoveMethods(runtime: FlowJobRuntime) {
           id,
           delay,
           ...(token === undefined ? {} : { token }),
+          ...wireOpts,
         }),
         'MoveToDelayed'
       );

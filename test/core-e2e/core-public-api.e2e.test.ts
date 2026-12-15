@@ -15,6 +15,9 @@ import { runQueueLimitsWorkerContract } from './contracts/queue-limits-worker-co
 import { runQueueQueryContract } from './contracts/queue-query-contract';
 import { runSandboxedWorkerContract } from './contracts/sandboxed-worker-contract';
 import { runTcpConnectionPoolContract } from './contracts/tcp-connection-pool-contract';
+import { runV6QueueSchedulerContract } from './contracts/v6-queue-scheduler-contract';
+import { runV6RelayContract } from './contracts/v6-relay-contract';
+import { runV6UtilitiesContract } from './contracts/v6-utilities-contract';
 import { runWorkerContract } from './contracts/worker-contract';
 import { runWorkflowContract } from './contracts/workflow-contract';
 import { runWorkflowEmitterContract } from './contracts/workflow-emitter-contract';
@@ -47,6 +50,9 @@ const CONTRACTS = [
   runQueueEventsContract,
   runQueueGroupContract,
   runBunqueueContract,
+  runV6QueueSchedulerContract,
+  runV6RelayContract,
+  runV6UtilitiesContract,
   runWorkflowContract,
 ] as const;
 

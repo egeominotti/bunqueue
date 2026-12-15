@@ -36,6 +36,7 @@ function prepareClaims(
     const token = String(generateLockToken());
     // Any stored timeout/stallTimeout or requested TTL yields a valid BIGINT deadline.
     const leaseUntil = postgresClaimLeaseUntil(now, leaseMs, job);
+    job.attemptsStarted = (job.attemptsStarted ?? 0) + 1;
     job.startedAt = now;
     job.lastHeartbeat = now;
     if (processedBy !== undefined) job.processedBy = processedBy;

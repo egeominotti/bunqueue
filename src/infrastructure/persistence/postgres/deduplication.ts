@@ -43,6 +43,23 @@ export async function clearPostgresDeduplication(
   return { ...stored, job: updatedJob, version: stored.version + 1 };
 }
 
+async function recordDuplicatedEvent(
+  tx: TransactionSQL,
+  ctx: PostgresContext,
+  job: Job,
+  state: PostgresJobRow['state'],
+  now: number
+): Promise<void> {
+  await recordPostgresEvent(tx, ctx, {
+    queue: job.queue,
+    type: 'duplicated',
+    jobId: job.id,
+    occurredAt: now,
+    job,
+    state,
+  });
+}
+
 function buildNextInputFromJob(job: Job): JobInput {
   return {
     name: job.name,
@@ -65,11 +82,13 @@ function buildNextInputFromJob(job: Job): JobInput {
     stallTimeout: job.stallTimeout ?? undefined,
     repeat: job.repeat ?? undefined,
     dedup: {
+      ttl: job.deduplicationTtl ?? undefined,
       extend: job.deduplicationExtend || undefined,
       replace: job.deduplicationReplace || undefined,
+      reschedule: job.deduplicationReschedule || undefined,
       keepLastIfActive: true,
     },
-    durable: job.durable,
+    deferredFailure: job.deferredFailure,
     stackTraceLimit: job.stackTraceLimit,
     keepLogs: job.keepLogs ?? undefined,
     sizeLimit: job.sizeLimit ?? undefined,
@@ -77,7 +96,10 @@ function buildNextInputFromJob(job: Job): JobInput {
     removeDependencyOnFailure: job.removeDependencyOnFailure || undefined,
     continueParentOnFailure: job.continueParentOnFailure || undefined,
     ignoreDependencyOnFailure: job.ignoreDependencyOnFailure || undefined,
+    debounceId: job.debounceId ?? undefined,
+    debounceTtl: job.debounceTtl ?? undefined,
     weight: job.weight,
+    telemetry: job.telemetry,
   };
 }
 
@@ -100,14 +122,7 @@ export async function storePostgresDedupNextJob(
         unique_expires_at = NULL, version = version + 1
     WHERE namespace = ${ctx.config.namespace} AND id = ${row.id}
   `;
-  await recordPostgresEvent(tx, ctx, {
-    queue: updatedJob.queue,
-    type: 'duplicated',
-    jobId: updatedJob.id,
-    occurredAt: now,
-    job: updatedJob,
-    state: stored.state,
-  });
+  await recordDuplicatedEvent(tx, ctx, updatedJob, stored.state, now);
   return { ...stored, job: updatedJob, version: stored.version + 1 };
 }
 
@@ -157,6 +172,40 @@ export async function extendPostgresDeduplication(
   return { ...stored, job: updatedJob, version: stored.version + 1 };
 }
 
+/** Reschedule a waiting/prioritized/delayed deduplication owner's runAt atomically. */
+export async function reschedulePostgresDeduplication(
+  tx: TransactionSQL,
+  ctx: PostgresContext,
+  row: PostgresJobRow,
+  newRunAt: number,
+  extendTtl: number | null,
+  now: number
+): Promise<PostgresStoredJob> {
+  const stored = decodePostgresJob(row);
+  const updatedJob: Job = {
+    ...stored.job,
+    runAt: newRunAt,
+    ...(extendTtl !== null && { deduplicationTtl: extendTtl }),
+  };
+  const nextState =
+    newRunAt > now ? 'delayed' : updatedJob.priority > 0 ? 'prioritized' : 'waiting';
+  const uniqueExpiresAt =
+    extendTtl !== null
+      ? now + extendTtl
+      : row.unique_expires_at === null
+        ? null
+        : Number(row.unique_expires_at);
+  await tx`
+    UPDATE bunqueue_jobs
+    SET payload = ${encodePostgresValue(updatedJob)}, run_at = ${newRunAt}, state = ${nextState},
+        last_heartbeat = NULL, state_meta = NULL,
+        unique_expires_at = ${uniqueExpiresAt}, version = version + 1
+    WHERE namespace = ${ctx.config.namespace} AND id = ${row.id}
+  `;
+  await recordDuplicatedEvent(tx, ctx, updatedJob, nextState, now);
+  return { ...stored, job: updatedJob, state: nextState, version: stored.version + 1 };
+}
+
 /** Filter atomic flow trees whose root uniqueKey is already live in PostgreSQL. */
 export async function filterPostgresFlowRootDedup(
   tx: TransactionSQL,
@@ -199,14 +248,7 @@ export async function filterPostgresFlowRootDedup(
       ) {
         existing = await extendPostgresDeduplication(tx, ctx, row, job.deduplicationTtl, now);
       }
-      await recordPostgresEvent(tx, ctx, {
-        queue: existing.job.queue,
-        type: 'duplicated',
-        jobId: existing.job.id,
-        occurredAt: now,
-        job: existing.job,
-        state: existing.state,
-      });
+      await recordDuplicatedEvent(tx, ctx, existing.job, existing.state, now);
       skippedRoots.add(String(job.id));
       deduplicated.push(existing.job);
       continue;
@@ -222,14 +264,7 @@ export async function filterPostgresFlowRootDedup(
             : prior.priority > 0
               ? 'prioritized'
               : 'waiting';
-      await recordPostgresEvent(tx, ctx, {
-        queue: prior.queue,
-        type: 'duplicated',
-        jobId: prior.id,
-        occurredAt: now,
-        job: prior,
-        state: priorState,
-      });
+      await recordDuplicatedEvent(tx, ctx, prior, priorState, now);
       skippedRoots.add(String(job.id));
       deduplicated.push(prior);
     } else {

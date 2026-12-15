@@ -40,8 +40,8 @@ describe('SQLite Performance Indexes', () => {
     }
   });
 
-  test('schema version is 40', () => {
-    expect(SCHEMA_VERSION).toBe(40);
+  test('schema version is 41', () => {
+    expect(SCHEMA_VERSION).toBe(41);
   });
 
   test('bounded dependency-completion table and queue index exist', () => {

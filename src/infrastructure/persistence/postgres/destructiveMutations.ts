@@ -1,7 +1,14 @@
 import type { TransactionSQL } from 'bun';
+import {
+  applyJobFieldsUpdate,
+  assertValidFieldsToUpdate,
+  type RetryJobEngineOpts,
+} from '../../../application/operations/jobFieldsUpdate';
+import { clampDuration } from '../../../domain/job/optionBounds';
 import { jobId, MAX_TIMELINE_ENTRIES, type Job, type JobId } from '../../../domain/types/job';
 import { decodePostgresJob, encodePostgresValue } from './codec';
 import { postgresJobTags } from './jobTags';
+import { postgresPriorityColumn } from './priorityColumn';
 import { databaseNow, recordPostgresEvent, type PostgresContext } from './context';
 import {
   lockPostgresDestructionCandidates,
@@ -122,8 +129,10 @@ export async function removePostgresJob(
 export async function retryPostgresTerminalJob(
   ctx: PostgresContext,
   id: JobId,
-  requestedTimestamp?: number
+  requestedTimestamp?: number,
+  opts?: RetryJobEngineOpts
 ): Promise<boolean> {
+  assertValidFieldsToUpdate(opts?.fieldsToUpdate);
   for (let attempt = 0; attempt < 3; attempt++) {
     const outcome = await ctx.sql.begin(async (tx): Promise<boolean | 'retry'> => {
       const initialDependencyIds = await readDependencyIds(tx, ctx, id);
@@ -146,7 +155,9 @@ export async function retryPostgresTerminalJob(
       ) {
         return 'retry';
       }
-      job.attempts = 0;
+      if (opts?.resetAttemptsMade !== false) job.attempts = 0;
+      if (opts?.resetAttemptsStarted === true) job.attemptsStarted = 0;
+      delete job.deferredFailure;
       job.stallCount = 0;
       job.completedAt = null;
       job.startedAt = null;
@@ -154,6 +165,10 @@ export async function retryPostgresTerminalJob(
       job.progress = 0;
       job.progressMessage = null;
       job.lastHeartbeat = timestamp;
+      const applied = applyJobFieldsUpdate(job, opts?.fieldsToUpdate);
+      if (applied.delayOverride !== undefined && applied.delayOverride > 0) {
+        job.runAt = timestamp + clampDuration(applied.delayOverride);
+      }
       const state: PostgresJobState =
         job.dependsOn.length > 0 && (await hasUnresolvedDependencies(tx, ctx, id))
           ? 'waiting-children'
@@ -171,7 +186,8 @@ export async function retryPostgresTerminalJob(
       await tx`
         UPDATE bunqueue_jobs
         SET payload = ${encodePostgresValue(job)}, last_heartbeat = NULL, state_meta = NULL,
-            state = ${state}, run_at = ${timestamp},
+            state = ${state}, attempts = ${job.attempts}, max_attempts = ${job.maxAttempts},
+            priority = ${postgresPriorityColumn(job.priority)}, run_at = ${job.runAt},
             tags = ${tx.array(postgresJobTags(job), 'TEXT')},
             started_at = NULL, completed_at = NULL, result = NULL, dlq_entry = NULL,
             error = NULL, failure_reason = NULL, lease_owner = NULL, lease_token = NULL,

@@ -97,6 +97,16 @@ export function parseJobFromResponse(
   if (typeof jobData.processedBy === 'string' && jobData.processedBy.length > 0) {
     (parsed as { processedBy?: string }).processedBy = jobData.processedBy;
   }
+  if (
+    typeof jobData.attemptsStarted === 'number' &&
+    Number.isSafeInteger(jobData.attemptsStarted) &&
+    jobData.attemptsStarted >= 0
+  ) {
+    parsed.attemptsStarted = jobData.attemptsStarted;
+  }
+  if (typeof jobData.deferredFailure === 'string' && jobData.deferredFailure.length > 0) {
+    parsed.deferredFailure = jobData.deferredFailure;
+  }
   if (Object.hasOwn(jobData, 'checkpointResult') && jobData.checkpointResult !== undefined) {
     parsed.checkpointResult = jobData.checkpointResult;
   } else if (Object.hasOwn(jobData, 'returnvalue') && jobData.returnvalue !== undefined) {

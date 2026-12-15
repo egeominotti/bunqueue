@@ -1,6 +1,12 @@
+import { EventType, type JobEvent } from '../../../domain/types/queue';
 import { decodePostgresEvent, numeric } from './codec';
 import type { PostgresContext } from './context';
 import type { PostgresStoreEvent } from './types';
+
+export interface PostgresReplayedQueueEvent {
+  readonly id: string;
+  readonly event: JobEvent & { readonly eventId: string };
+}
 
 export interface PostgresEventJournalCursor {
   readonly commitSeq: number;
@@ -123,4 +129,167 @@ export async function prunePostgresEventCommits(
     if (deleted.length < batchSize) break;
   }
   return total;
+}
+
+const VALID_QUEUE_EVENT_TYPES = new Set<string>([
+  EventType.Pushed,
+  EventType.Pulled,
+  EventType.Completed,
+  EventType.Failed,
+  EventType.Progress,
+  EventType.Stalled,
+  EventType.Removed,
+  EventType.Delayed,
+  EventType.Duplicated,
+  EventType.Retried,
+  EventType.WaitingChildren,
+  EventType.Drained,
+  EventType.Paused,
+  EventType.Resumed,
+  EventType.GroupsPaused,
+  EventType.GroupsResumed,
+  EventType.Cleaned,
+  EventType.Custom,
+]);
+
+type ParsedReplayCursor = 'tail' | 'all' | { readonly ts: number | null; readonly seq: number };
+
+function parseReplayCursor(lastEventId: string): ParsedReplayCursor {
+  if (lastEventId === '$') return 'tail';
+  if (lastEventId === '' || lastEventId === '0' || lastEventId === '0-0') return 'all';
+  const dash = /^(\d+)-(\d+)$/.exec(lastEventId);
+  if (dash) {
+    const ts = Number(dash[1]);
+    const seq = Number(dash[2]);
+    return Number.isSafeInteger(ts) && Number.isSafeInteger(seq) ? { ts, seq } : 'tail';
+  }
+  if (/^\d+$/.test(lastEventId)) {
+    const seq = Number(lastEventId);
+    return Number.isSafeInteger(seq) ? { ts: null, seq } : 'tail';
+  }
+  return 'tail';
+}
+
+function toReplayedQueueEvent(
+  event: PostgresStoreEvent & { readonly eventId: string }
+): PostgresReplayedQueueEvent | null {
+  if (!VALID_QUEUE_EVENT_TYPES.has(event.type)) return null;
+  const mapped = event.type as EventType;
+  const resultObj =
+    event.result && typeof event.result === 'object' && !Array.isArray(event.result)
+      ? (event.result as Record<string, unknown>)
+      : null;
+  const dedupId =
+    mapped === EventType.Duplicated
+      ? (event.job?.uniqueKey ?? event.job?.debounceId ?? undefined)
+      : undefined;
+  const groupId =
+    mapped === EventType.GroupsPaused || mapped === EventType.GroupsResumed
+      ? (event.groupId ?? (typeof resultObj?.groupId === 'string' ? resultObj.groupId : undefined))
+      : undefined;
+  return {
+    id: event.eventId,
+    event: {
+      eventType: mapped,
+      queue: event.queue,
+      jobId: event.jobId,
+      timestamp: event.occurredAt,
+      eventId: event.eventId,
+      ...(groupId !== undefined && { groupId }),
+      ...(event.job?.name !== undefined && { name: event.job.name }),
+      ...(Object.hasOwn(event, 'result') && { data: event.result }),
+      ...(event.error !== undefined && { error: event.error }),
+      ...(mapped === EventType.Progress &&
+        typeof event.job?.progress === 'number' && { progress: event.job.progress }),
+      ...(mapped === EventType.Failed && {
+        terminal: event.state === 'failed',
+        ...(event.job && { attemptsMade: event.job.attempts }),
+      }),
+      ...(dedupId !== undefined && { deduplicationId: dedupId }),
+      ...(mapped === EventType.Cleaned &&
+        typeof resultObj?.count === 'number' && { count: resultObj.count }),
+      ...(mapped === EventType.Custom &&
+        typeof resultObj?.eventName === 'string' && { customEventName: resultObj.eventName }),
+    },
+  };
+}
+
+/** Replay committed queue events strictly after `lastEventId` in commit order. */
+export async function loadPostgresQueueEventsSince(
+  ctx: PostgresContext,
+  queue: string,
+  lastEventId: string,
+  limit = 1_000
+): Promise<PostgresReplayedQueueEvent[]> {
+  const cursor = parseReplayCursor(lastEventId);
+  if (cursor === 'tail' || limit <= 0) return [];
+  const ns = ctx.config.namespace;
+  const boundedLimit = Math.max(1, Math.floor(limit));
+  let rows: JournalEventRow[];
+  if (cursor === 'all') {
+    rows = await ctx.sql<JournalEventRow[]>`
+      SELECT event.id, event.queue, event.event_type, event.job_id,
+             event.occurred_at, event.payload, journal.commit_seq
+      FROM bunqueue_event_commits AS journal
+      JOIN bunqueue_events AS event
+        ON event.namespace = journal.namespace AND event.transaction_id = journal.transaction_id
+      WHERE journal.namespace = ${ns} AND journal.commit_seq IS NOT NULL AND event.queue = ${queue}
+      ORDER BY journal.commit_seq DESC, event.id DESC
+      LIMIT ${boundedLimit}
+    `;
+  } else if (cursor.ts !== null) {
+    rows = await ctx.sql<JournalEventRow[]>`
+      WITH anchor AS (
+        SELECT j.commit_seq, e.id FROM bunqueue_event_commits AS j
+        JOIN bunqueue_events AS e
+          ON e.namespace = j.namespace AND e.transaction_id = j.transaction_id
+        WHERE j.namespace = ${ns} AND j.commit_seq IS NOT NULL
+          AND e.queue = ${queue} AND e.id = ${cursor.seq} AND e.occurred_at = ${cursor.ts}
+        LIMIT 1
+      )
+      SELECT event.id, event.queue, event.event_type, event.job_id,
+             event.occurred_at, event.payload, journal.commit_seq
+      FROM bunqueue_event_commits AS journal
+      JOIN bunqueue_events AS event
+        ON event.namespace = journal.namespace AND event.transaction_id = journal.transaction_id
+      LEFT JOIN anchor ON TRUE
+      WHERE journal.namespace = ${ns} AND journal.commit_seq IS NOT NULL AND event.queue = ${queue}
+        AND (
+          (anchor.commit_seq IS NOT NULL AND (journal.commit_seq, event.id) > (anchor.commit_seq, anchor.id))
+          OR (anchor.commit_seq IS NULL AND (event.occurred_at, event.id) > (${cursor.ts}::bigint, ${cursor.seq}::bigint))
+        )
+      ORDER BY journal.commit_seq DESC, event.id DESC
+      LIMIT ${boundedLimit}
+    `;
+  } else {
+    rows = await ctx.sql<JournalEventRow[]>`
+      WITH anchor AS (
+        SELECT j.commit_seq, e.id FROM bunqueue_event_commits AS j
+        JOIN bunqueue_events AS e
+          ON e.namespace = j.namespace AND e.transaction_id = j.transaction_id
+        WHERE j.namespace = ${ns} AND j.commit_seq IS NOT NULL
+          AND e.queue = ${queue} AND e.id = ${cursor.seq}
+        LIMIT 1
+      )
+      SELECT event.id, event.queue, event.event_type, event.job_id,
+             event.occurred_at, event.payload, journal.commit_seq
+      FROM bunqueue_event_commits AS journal
+      JOIN bunqueue_events AS event
+        ON event.namespace = journal.namespace AND event.transaction_id = journal.transaction_id
+      LEFT JOIN anchor ON TRUE
+      WHERE journal.namespace = ${ns} AND journal.commit_seq IS NOT NULL AND event.queue = ${queue}
+        AND (
+          (anchor.commit_seq IS NOT NULL AND (journal.commit_seq, event.id) > (anchor.commit_seq, anchor.id))
+          OR (anchor.commit_seq IS NULL AND event.id > ${cursor.seq}::bigint)
+        )
+      ORDER BY journal.commit_seq DESC, event.id DESC
+      LIMIT ${boundedLimit}
+    `;
+  }
+  const out: PostgresReplayedQueueEvent[] = [];
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const mapped = toReplayedQueueEvent(decodePostgresEvent(rows[i]));
+    if (mapped) out.push(mapped);
+  }
+  return out;
 }

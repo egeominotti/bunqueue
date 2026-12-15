@@ -1,5 +1,5 @@
 import type { PoolHealth } from '../../tcpPool';
-import type { ChangePriorityOpts } from '../../types';
+import type { ChangePriorityOpts, RetryJobOpts } from '../../types';
 import * as controlOps from '../operations/control';
 import * as managementOps from '../operations/management';
 import { safeEmitQueueEvent } from '../types/events';
@@ -51,6 +51,10 @@ export class QueueControl<T = unknown, R = unknown, N extends string = string> e
     return controlOps.getVersion(this.ctx);
   }
 
+  getMeta(): Promise<controlOps.QueueMeta> {
+    return controlOps.getMeta(this.ctx, this.opts.streams?.events?.maxLen);
+  }
+
   isPaused() {
     return controlOps.isPaused(this.ctx);
   }
@@ -78,8 +82,8 @@ export class QueueControl<T = unknown, R = unknown, N extends string = string> e
     safeEmitQueueEvent(this, 'removed', id);
   }
 
-  retryJob(id: string) {
-    return managementOps.retryJob(this.ctx, id);
+  retryJob(id: string, state?: 'completed' | 'failed', opts?: RetryJobOpts) {
+    return managementOps.retryJob(this.ctx, id, state, opts);
   }
 
   retryJobs(opts?: { state?: 'failed' | 'completed'; count?: number; timestamp?: number }) {

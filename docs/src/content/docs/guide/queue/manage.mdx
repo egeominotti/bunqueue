@@ -27,13 +27,15 @@ const counts = await queue.getJobCountsAsync();
 // { waiting, prioritized, active, completed, failed, delayed, 'waiting-children', paused }
 const byPriority = await queue.getCountsPerPriorityAsync();
 
-// Filtered lists and state shortcuts (end: -1 traverses all matching jobs)
+// Filtered lists, state shortcuts, and ID ranges (end: -1 traverses all matching jobs)
 const failed = await queue.getJobsAsync({ state: 'failed', start: 0, end: 50 });
 const allFailed = await queue.getFailedAsync(0, -1);
 const prioritized = await queue.getPrioritized(0, 10);
 const waitingChildren = await queue.getWaitingChildren(0, 10);
+const recentIds = await queue.getRanges(['waiting', 'active', 'delayed'], 0, 49, false);
 
-// Individual async counts (also: getWaitingCount, getActiveCount, getCompletedCount, getDelayedCount)
+// Queue metadata and individual async counts (also: getWaitingCount, getActiveCount, getCompletedCount, getDelayedCount)
+const meta = await queue.getMeta(); // { paused, maxLenEvents?, version?, concurrency? }
 const failedCount = await queue.getFailedCount();
 const prioritizedCount = await queue.getPrioritizedCount();
 ```
@@ -60,14 +62,19 @@ await queue.promoteJobs({ count: 50 }); // delayed -> waiting
 await queue.retryJobs({ state: 'failed', count: 100 });
 await queue.retryCompletedAsync('job-id-123'); // omit ID to retry all completed
 
-// Single-job mutations
+// Single-job mutations and rate-limit cleanup
 await queue.promoteJob('job-id');
-await queue.retryJob('job-id');
+await queue.retryJob('job-id', 'failed', {
+  fieldsToUpdate: { data: { retried: true } },
+  resetAttemptsMade: true,
+  resetAttemptsStarted: true,
+});
 await queue.updateJobData('job-id', { updated: true });
 await queue.changeJobDelay('job-id', 10_000);
 await queue.changeJobPriority('job-id', { priority: 20 });
 await queue.extendJobLock('job-id', token, 30_000);
 await queue.clearJobLogs('job-id', 50);
+await queue.removeRateLimitKey(); // alias for removeGlobalRateLimitAsync()
 
 // Clean shutdown
 await queue.waitUntilReady();
@@ -83,36 +90,53 @@ await queue.disconnect(); // TCP: flush buffered autoBatch adds, then close
 Emit progress and logs, inspect flow dependencies, or block until a job settles:
 
 ```typescript
-import { QueueEvents } from 'bunqueue/client';
+import { QueueEvents, QueueEventsProducer } from 'bunqueue/client';
 
 await queue.updateJobProgress('job-id', 75);
 await queue.addJobLog('job-id', 'Step 3 completed');
 const { logs, count } = await queue.getJobLogs('job-id', 0, 100);
 
-// Flow dependency introspection
+// Cursor-paginated flow dependency introspection (processed, unprocessed, failed, ignored)
 const childValues = await queue.getChildrenValues('parent-job-id');
-const deps = await queue.getJobDependencies('job-id');
+const deps = await queue.getJobDependencies('job-id', {
+  processed: { cursor: 0, count: 50 },
+  failed: { cursor: 0, count: 50 },
+  ignored: { cursor: 0, count: 50 },
+});
+const depCounts = await queue.getJobDependenciesCount('job-id');
 
-// Wait for final completion or terminal failure (pass QueueEvents for high concurrency, or null)
+// Subscribe with optional lastEventId replay ('0-0', '<ts>-<seq>', or '$') or reuse queue.getQueueEvents()
 const queueEvents = new QueueEvents('emails', {
   embedded: false,
   connection: { host: '127.0.0.1', port: 6789 },
+  lastEventId: '0-0',
 });
 queueEvents.on('groups:paused', ({ groupId }) => console.log('group paused:', groupId));
 queueEvents.on('groups:resumed', ({ groupId }) => console.log('group resumed:', groupId));
 await queueEvents.waitUntilReady();
+
+// Publish custom events onto the queue's event stream (optional maxEvents trim bound)
+const producer = new QueueEventsProducer('emails', {
+  embedded: false,
+  connection: { host: '127.0.0.1', port: 6789 },
+});
+await producer.publishEvent({ eventName: 'batch-ready', count: 42 }, 1000);
+
 const result = await queue.waitJobUntilFinished('job-id', queueEvents, 30_000);
 ```
 
-`waitJobUntilFinished(id, queueEvents, ttl)` settles only on the final outcome (retryable failures do not reject early). Passing `QueueEvents` reuses one event stream for high-concurrency request/reply; passing `null` polls with a 30s default timeout (`ttl <= 0` disables timeout). `QueueEvents` also emits `'groups:paused'` and `'groups:resumed'` (`{ groupId }`) whenever `pauseGroup()` or `resumeGroup()` changes group state.
+`waitJobUntilFinished(id, queueEvents, ttl)` settles only on the final outcome (retryable failures do not reject early). Passing `QueueEvents` reuses one event stream for high-concurrency request/reply; passing `null` polls with a 30s default timeout (`ttl <= 0` disables timeout). You can also call `queue.getQueueEvents()` to lazily bind a `QueueEvents` instance to the queue's transport (closed automatically when the queue closes). Setting `lastEventId` replays missed events from the broker's per-queue ring buffer (or PostgreSQL's commit-ordered `bunqueue_events` journal) before switching seamlessly to live events without duplicates. `QueueEvents` also emits `'groups:paused'` and `'groups:resumed'` (`{ groupId }`) whenever `pauseGroup()` or `resumeGroup()` changes group state.
 
-For custom worker loops, manual BullMQ-compatible state transitions accept the active lock `token`:
+For custom worker loops, manual state transitions accept the active lock `token` and optional update options:
 
 ```typescript
 await queue.moveJobToCompleted('job-id', { ok: true }, token);
 await queue.moveJobToFailed('job-id', new Error('reason'), token);
 await queue.moveJobToWait('job-id', token);
-await queue.moveJobToDelayed('job-id', Date.now() + 60_000, token);
+await queue.moveJobToDelayed('job-id', Date.now() + 60_000, token, {
+  fieldsToUpdate: { data: { step: 2 }, progress: 50 },
+  skipAttempt: true,
+});
 await queue.moveJobToWaitingChildren('job-id', token);
 ```
 
@@ -127,6 +151,7 @@ const workerCount = await queue.getWorkersCount();
 const completed = await queue.getMetrics('completed', 0, 59); // newest 60 minutes
 const failed = await queue.getMetrics('failed', 0, -1); // all retained buckets
 const trimmed = await queue.trimEvents(1000); // keep newest 1,000 journal entries
+await queue.recordJobCountsMetric(); // record per-state counts on Telemetry meter gauge
 ```
 
 `getMetrics(type, start = 0, end = -1)` returns `{ meta: { count, prevTS, prevCount }, data, count }`, where `data[0]` is the current partial minute and `start`/`end` are inclusive. For server-wide Prometheus (`/prometheus`) and JSON (`/metrics`), see [Monitoring](/guide/monitoring/).

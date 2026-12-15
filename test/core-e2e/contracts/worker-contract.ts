@@ -197,6 +197,53 @@ export async function runWorkerContract(mode: CoreE2eMode): Promise<CoverageTrac
       tracker.call('Worker', 'isClosed', () => lifecycle.isClosed()),
       'close did not close worker'
     );
+
+    const tracedSpans: Array<{ name: string; ended: boolean }> = [];
+    const tracedWorker = harness.worker(harness.unique('traced'), async () => undefined, {
+      autorun: false,
+      telemetry: {
+        tracer: {
+          startSpan(name) {
+            const rec = { name, ended: false };
+            tracedSpans.push(rec);
+            return {
+              setSpanOnContext: (ctx) => ctx,
+              setAttribute: () => undefined,
+              setAttributes: () => undefined,
+              addEvent: () => undefined,
+              recordException: () => undefined,
+              end: () => {
+                rec.ended = true;
+              },
+            };
+          },
+        },
+        contextManager: {
+          active: () => ({}),
+          with: (_ctx, fn) => fn(),
+          fromMetadata: (ctx) => ctx,
+          getMetadataFromContext: () => 'traced-meta',
+        },
+      },
+    });
+    const tracedValue = await tracker.invoke('Worker', 'trace', () =>
+      tracedWorker.trace(
+        harness.client.SpanKind.CONSUMER,
+        'worker-op',
+        tracedWorker.name,
+        async (_span, dstMeta) => {
+          ensure(dstMeta === 'traced-meta', `Worker.trace dstMeta mismatch: ${String(dstMeta)}`);
+          return 'worker-traced';
+        }
+      )
+    );
+    ensure(tracedValue === 'worker-traced', 'Worker.trace returned wrong value');
+    ensure(
+      tracedSpans.length === 1 && tracedSpans[0]?.ended === true,
+      'Worker.trace did not record and end span'
+    );
+    await tracker.invoke('Worker', 'disconnect', () => tracedWorker.disconnect());
+    ensure(tracedWorker.isClosed(), 'Worker.disconnect did not close worker');
   } finally {
     await harness.close();
   }

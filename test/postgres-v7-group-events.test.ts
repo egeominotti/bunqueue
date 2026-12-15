@@ -138,7 +138,7 @@ describe.skipIf(!postgresUrl)('PostgreSQL HA QueueEvents groups:paused and group
         'Broker B receives groups:paused for tenant-1'
       );
       expect(unfilteredPaused[0].data).toEqual({ groupId: 'tenant-1' });
-      expect(unfilteredPaused[0].id).toMatch(/^\d+-0$/);
+      expect(unfilteredPaused[0].id).toMatch(/^\d+-\d+$/);
       expect(filteredPaused[0]).toEqual({ groupId: 'tenant-1' });
 
       // Idempotent repeat pauseGroup on Broker A and Broker B emits ZERO duplicates
@@ -165,7 +165,7 @@ describe.skipIf(!postgresUrl)('PostgreSQL HA QueueEvents groups:paused and group
         'Broker B receives groups:resumed for tenant-1'
       );
       expect(unfilteredResumed[0].data).toEqual({ groupId: 'tenant-1' });
-      expect(unfilteredResumed[0].id).toMatch(/^\d+-0$/);
+      expect(unfilteredResumed[0].id).toMatch(/^\d+-\d+$/);
       expect(filteredResumed[0]).toEqual({ groupId: 'tenant-1' });
 
       // Idempotent repeat resumeGroup emits ZERO duplicates

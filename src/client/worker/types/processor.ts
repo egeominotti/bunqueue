@@ -9,6 +9,8 @@ import type { Telemetry } from '../../telemetry';
 
 export interface ProcessorConfig<T, R, N extends string = string> {
   name: string;
+  prefix?: string;
+  maxStartedAttempts?: number;
   processor: Processor<T, R, N>;
   embedded: boolean;
   tcp: TcpConnection | null;

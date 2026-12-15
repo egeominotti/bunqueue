@@ -52,7 +52,9 @@ export interface PushCommand extends BaseCommand {
     extend?: boolean;
     replace?: boolean;
     keepLastIfActive?: boolean;
+    reschedule?: boolean;
   };
+  readonly deferredFailure?: string;
   readonly debounceId?: string;
   readonly debounceTtl?: number;
   readonly weight?: number;

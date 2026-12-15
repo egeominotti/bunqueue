@@ -1,0 +1,159 @@
+---
+title: 'bunqueue Relay: Wildcard Pub/Sub & Retained Topics'
+description: 'Native topic pub/sub in bunqueue with * and > wildcards, retained messages, bounded durable inboxes, automatic lease recovery, and PostgreSQL HA.'
+head:
+  - tag: meta
+    attrs:
+      property: og:image
+      content: https://bunqueue.dev/og-image.png
+  - tag: meta
+    attrs:
+      name: keywords
+      content: 'bunqueue relay, topic pubsub, wildcard subscriptions, retained messages, durable inbox, postgresql listen notify, bun pubsub'
+---
+
+`Relay` is bunqueue's built-in topic pub/sub broker. Services publish JSON messages to dot-delimited topics, subscribe with `*` and `>` wildcards, retain the latest state per topic with TTLs, and receive ordered deliveries through bounded per-node inboxes across in-memory, embedded SQLite WAL, TCP server, and active-active PostgreSQL 17-19 HA deployments.
+
+## Quick start
+
+Use `Relay` directly from `bunqueue/client` (Bun) or `bunqueue-client` (Node.js, Deno, Bun, Cloudflare Workers). Omit `connection` (or pass `embedded: true`) to run in-process in Bun, or pass `connection` to talk to a bunqueue server:
+
+```typescript
+import { Relay } from 'bunqueue/client';
+
+const relay = new Relay({
+  embedded: true, // or connection: { host: '127.0.0.1', port: 6789 }
+  namespace: 'app',
+  name: 'orders-service',
+});
+
+await relay.waitUntilReady();
+
+const sub = await relay.subscribe<{ orderId: string; total: number }>(
+  'orders.*.created',
+  (msg) => {
+    console.log(msg.topic, msg.mid, msg.retained, msg.data);
+  }
+);
+
+const result = await relay.publish('orders.eu.created', {
+  orderId: 'ord-42',
+  total: 129.5,
+});
+console.log(`Delivered to ${result.nodes} node(s), ${result.endpoints} endpoint(s)`);
+
+await sub.unsubscribe();
+await relay.close();
+```
+
+Relay operates independently of queue shard locks (`RelayManager` owns its own store and tables), so high-frequency pub/sub traffic never contends with job `PUSH`, `PULL`, or `ACK` paths.
+
+## Topic and pattern grammar
+
+Topics and subscription patterns are dot-separated UTF-8 strings (max `1,024` bytes, max `128` segments, no leading/trailing `.`, no empty segments, and no whitespace or control characters):
+
+| Pattern | Matches | Does not match |
+| --- | --- | --- |
+| `orders.eu.created` | Exact topic `orders.eu.created` only | `orders.us.created`, `orders.eu.created.v2` |
+| `orders.*.created` | Exactly one segment in place of `*` (`orders.eu.created`, `orders.us.created`) | `orders.created`, `orders.eu.west.created` |
+| `orders.>` | One or more trailing segments (`orders.eu`, `orders.eu.created`) | `orders` |
+| `>` | Any valid concrete topic | (none) |
+
+- Concrete topics passed to `publish()` and `deleteRetained()` reject `*` and `>` with `RelayErrorCode.InvalidTopic` (`-1`).
+- Wildcards must occupy a full segment, and `>` is allowed only as the final segment (otherwise `RelayErrorCode.InvalidPattern`, `-2`).
+
+## Retained messages
+
+Pass `{ retain: ttlMs }` to `publish()` to store the latest payload for that exact topic until `ttlMs` milliseconds elapse (pass `0` or omit `retain` to disable retention):
+
+```typescript
+// Retain latest service config for 5 minutes
+await relay.publish(
+  'config.billing',
+  { maxRetries: 5, currency: 'EUR' },
+  { retain: 300_000 }
+);
+
+// Exact-topic subscribers receive the unexpired retained message first (msg.retained === true)
+// strictly before any live messages arriving concurrently
+const sub = await relay.subscribe('config.billing', (msg) => {
+  console.log(msg.retained ? 'snapshot:' : 'live:', msg.data);
+});
+
+// Remove the retained entry early (returns true if an unexpired entry was deleted)
+const removed = await relay.deleteRetained('config.billing');
+await sub.unsubscribe();
+```
+
+- Retained snapshots deliver **only** on exact-topic subscriptions (wildcard subscriptions receive live traffic only).
+- Live messages arriving while an exact subscription is attaching are buffered locally and replayed strictly after the retained snapshot, skipping any duplicate with the same `mid`.
+
+## Leases, backpressure, and automatic recovery
+
+Each `Relay` instance registers a leased node (`nodeId` + `namespace`), renews its lease periodically (`heartbeatInterval`, default `leaseDuration / 3`), sweeps expired nodes and expired retained entries (`sweepInterval`), and acknowledges delivered inbox sequences with coalesced `RelayAck` calls.
+
+```typescript
+relay.on('lag', ({ backlog, dropped, threshold }) => {
+  console.warn(`Relay inbox lag: backlog=${backlog}, dropped=${dropped}, threshold=${threshold}`);
+});
+
+relay.on('recovered', () => {
+  console.info('Node re-registered and active subscriptions restored');
+});
+
+relay.on('swept', (expiredNodeIds) => {
+  console.info('Swept expired relay nodes:', expiredNodeIds);
+});
+
+relay.on('error', (err) => {
+  console.error('Relay error:', err);
+});
+```
+
+- **Bounded durable inboxes:** When a slow consumer falls behind `inboxMaxLength` (default `10,000`), the oldest unacknowledged entries are dropped, `dropped` increments atomically, and `'lag'` fires whenever `backlog >= lagThreshold` or new drops occur.
+- **Automatic recovery:** If a broker restarts or a node lease expires (`RelayErrorCode.NodeNotRegistered`, `-3`), `Relay` automatically re-registers the node, restores every active endpoint subscription, re-attaches the live inbox stream, and emits `'recovered'`.
+- **Persistence & HA:** SQLite persists Relay state across restarts in schema `v41` (`relay_nodes`, `relay_subscriptions`, `relay_retained`, `relay_inbox`). PostgreSQL 17-19 multi-broker clusters persist in schema `v31` (`bunqueue_relay_*` tables + `bunqueue_relay_mid_seq`) and fan out cross-broker deliveries via `LISTEN`/`NOTIFY` on `bunqueue_relay_events` with a `250 ms` fallback poll.
+
+## Admin and introspection
+
+Inspect live namespaces, nodes, subscriptions, patterns, retained entries, and TCP socket connections from any `Relay` client (all range arguments use inclusive `[start, end]`, default `0, -1`):
+
+```typescript
+const counts = await relay.getCounts(); // { nodes, subscriptions, patterns, retained }
+const nodes = await relay.getNodes(0, 49);
+const subsByNode = await relay.getSubscriptions({ nodeId: relay.nodeId });
+const subsByPattern = await relay.getSubscriptions({ pattern: 'orders.*.created' });
+const patterns = await relay.getPatterns();
+const retained = await relay.getRetained();
+const conns = await relay.getNodeConnections(); // TCP stream connections for this node
+const namespaces = await relay.getNamespaces();
+```
+
+## Options and error codes
+
+| `RelayOptions` field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `connection` | `ConnectionOptions` | `undefined` | TCP broker connection; omit (or set `embedded: true`) for in-process Bun mode |
+| `embedded` | `boolean` | `connection === undefined` | Force embedded (`true`) or TCP (`false`) mode |
+| `dataPath` | `string` | env / in-memory | Embedded SQLite path (must match active shared manager) |
+| `namespace` | `string` | `'default'` | Logical namespace isolating nodes, subscriptions, retained topics, and inboxes |
+| `nodeId` | `string` | random UUID | Unique node identifier within `namespace` (max `256` chars) |
+| `name` | `string` | `nodeId` | Human-readable node name reported in `RelayNodeInfo` |
+| `leaseDuration` | `number` | `30000` | Node lease TTL in ms |
+| `heartbeatInterval` | `number` | `Math.floor(leaseDuration / 3)` (`10000`) | Lease renewal cadence in ms |
+| `sweepInterval` | `number` | `leaseDuration` (`30000`) | Expired node and retained-entry sweep cadence in ms |
+| `maxMessageSize` | `number` | `524288` (512 KiB) | Max UTF-8 byte length of JSON-serialized message payload |
+| `inboxMaxLength` | `number` | `10000` | Max buffered unacknowledged messages per node before oldest-first drop |
+| `lagThreshold` | `number` | `Math.floor(inboxMaxLength / 2)` (`5000`) | Backlog threshold emitting `'lag'` (must not exceed `inboxMaxLength`) |
+| `blockTimeout` | `number` | `5000` | Default consumer block timeout in ms |
+
+| `RelayErrorCode` | Value | Trigger |
+| --- | --- | --- |
+| `InvalidTopic` | `-1` | Empty, malformed, oversized (`> 1024` bytes / `> 128` segments), or wildcard concrete topic |
+| `InvalidPattern` | `-2` | Malformed pattern, partial-segment wildcard, or non-final `>` |
+| `NodeNotRegistered` | `-3` | Heartbeat, subscribe, or stream attach for an unknown or expired node |
+| `DataTooLarge` | `-4` | Serialized payload exceeds `maxMessageSize` UTF-8 bytes |
+| `InvalidId` | `-5` | Empty, whitespace-only, control-char, or `> 256`-char `namespace`/`nodeId`/`name`/`endpointId` |
+| `IncompatibleLayout` | `-6` | Incompatible storage layout |
+
+**Next:** [Live Streaming](/guide/streaming/) · [TCP Protocol Reference](/api/tcp/) · [TypeScript Types](/api/types/)

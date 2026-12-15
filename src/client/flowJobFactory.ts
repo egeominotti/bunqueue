@@ -5,6 +5,7 @@
 
 import type { Job as DomainJob } from '../domain/types/job';
 import { jobId, normalizeLegacyJobPayload } from '../domain/types/job';
+import { bindJobRawPrefix } from './jobClone';
 import { buildJobProperties, buildSerializationMethods } from './jobConversionHelpers';
 import { buildJobOpts } from './jobHelpers';
 import { buildFlowJobCoreMethods } from './flowJobCoreMethods';
@@ -60,7 +61,7 @@ function defaultSerialization<T>(
   name: string,
   getData: () => T,
   getGid: () => string | undefined,
-  queueName: string,
+  getQueueQualifiedName: () => string,
   timestamp: number
 ): Pick<Job<T>, 'toJSON' | 'asJSON'> {
   return {
@@ -76,7 +77,7 @@ function defaultSerialization<T>(
         timestamp,
         attemptsMade: 0,
         stacktrace: null,
-        queueQualifiedName: `bull:${queueName}`,
+        queueQualifiedName: getQueueQualifiedName(),
         ...(gid !== undefined ? { gid } : {}),
       };
     },
@@ -124,6 +125,7 @@ export function extractFlowJobPayload(job: { readonly name?: unknown; readonly d
 interface FlowJobObjectOptions {
   callbacks?: FlowJobCallbacks;
   snapshot?: DomainJob;
+  prefix?: string;
 }
 
 /** Create a Job object for a newly committed or fetched flow node. */
@@ -167,6 +169,7 @@ export function createFlowJobObject<T, R = unknown, N extends string = string>(
       deduplicationId: undefined,
       repeatJobKey: undefined,
       gid: undefined,
+      deferredFailure: undefined,
       attemptsStarted: 0,
       ...coreMethods,
       ...defaultSerialization(
@@ -174,13 +177,17 @@ export function createFlowJobObject<T, R = unknown, N extends string = string>(
         name,
         () => result.data,
         () => result.gid,
-        queueName,
+        () => result.queueQualifiedName,
         timestamp
       ),
       ...buildFlowJobMoveMethods(runtime),
     },
     Job.prototype
   ) as Job<T, R, N>;
+  if (factoryOptions.prefix) {
+    result.prefix = factoryOptions.prefix;
+    bindJobRawPrefix(result, factoryOptions.prefix);
+  }
   result.updateData = async (nextData: T) => {
     await coreMethods.updateData(nextData);
     (result as { data: T }).data = nextData;
@@ -193,6 +200,8 @@ export function createFlowJobObject<T, R = unknown, N extends string = string>(
     id,
     name,
     jobOpts: options,
+    prefix: result.prefix,
+    rawPrefixKey: factoryOptions.prefix,
   });
   Object.assign(result, {
     toJSON: () => ({ ...serialization.toJSON(), data: result.data }),

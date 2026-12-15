@@ -4,6 +4,7 @@
  */
 
 import { EventEmitter } from 'node:events';
+import { resolvePrefixKey } from './jobPrefix';
 import { rejectLegacyConnectionOptions } from './legacyConnectionOptions';
 import { getSharedManager } from './manager';
 import { resolveToken } from './resolveToken';
@@ -64,7 +65,7 @@ export class FlowProducer extends EventEmitter {
     super();
     this.embedded = opts.embedded ?? FORCE_EMBEDDED;
     this.dataPath = opts.dataPath;
-    this.prefixKey = opts.prefixKey ?? opts.prefix ?? '';
+    this.prefixKey = resolvePrefixKey(opts);
     this.defaultJobOptions = opts.defaultJobOptions;
     this.telemetry = opts.telemetry;
     rejectLegacyConnectionOptions('FlowProducer', opts, this.embedded);
@@ -273,8 +274,12 @@ export class FlowProducer extends EventEmitter {
     snapshots: ReadonlyMap<string, DomainJob>,
     allSnapshots: readonly DomainJob[]
   ): JobNode<T, R, N> {
-    return buildPlannedFlowNode<T, R, N>(node, snapshots, allSnapshots, (q) =>
-      this.buildCallbacks(q)
+    return buildPlannedFlowNode<T, R, N>(
+      node,
+      snapshots,
+      allSnapshots,
+      (q) => this.buildCallbacks(q),
+      this.prefixKey || undefined
     );
   }
 

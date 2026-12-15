@@ -6,7 +6,7 @@
 
 Provides outbound/inbound observability and connection-scoped job ownership:
 - **`WebhookManager`:** in-memory webhook registry, SSRF-validated HTTP delivery, linear retry backoff, HMAC-SHA256 signing, and O(1) counters.
-- **`EventsManager` & `completionWaiters.ts`:** in-process scalar/batch pub-sub hub feeding `QueueTelemetryJournal`, TCP `SubscribeEvents`, SSE/WS streams, `WaitJob`, and webhook triggers.
+- **`EventsManager` & `completionWaiters.ts`:** in-process scalar/batch pub-sub hub with a bounded per-queue ring buffer (`QueueEventRing`, default `1,000` events/queue) stamping monotonic `eventId = "${ts}-${seq}"` for `lastEventId` replay, feeding `QueueTelemetryJournal`, TCP `SubscribeEvents`, SSE/WS streams, `WaitJob`, and webhook triggers.
 - **`jobLogsManager`:** bounded in-memory per-job log buffers (durable on PostgreSQL).
 - **`clientOwnership` & `clientTracking`:** O(1) client-to-delivery tracking (`clientJobs` + reverse `clientJobOwners`) that releases unrenewed active jobs back to their queues on disconnect.
 
@@ -15,7 +15,7 @@ Delegated: event origin ([Job Lifecycle](./job-lifecycle.md)), SSE/WS routes ([H
 ## Interfaces, Commands & Events
 
 - **`WebhookManager`:** `add(url, events, queue?, secret?)`, `remove`, `get`, `setEnabled`, `list`, `trigger`, `hasEnabledWebhooks` (O(1)), `getStats`, `setDeliveryPolicy`/`getDeliveryPolicy`, `setDashboardEmit`.
-- **`EventsManager`:** `subscribe(cb, batchCb?)`, `broadcast`, `broadcastBatch`, `needsBroadcast`, `waitForJobCompletion(jobId, timeoutMs, signal?)`, `waitForJobOutcome`, `clear()`. `QueueManager.waitForJobResult` and `capturedCompletionResult` wrap these for `WaitJob`.
+- **`EventsManager`:** `subscribe(cb, batchCb?)`, `broadcast`, `broadcastBatch`, `needsBroadcast`, `getEventsSince(queue, lastEventId)`, `setMaxHistoryPerQueue(max)`, `clearQueueHistory(queue)`, `waitForJobCompletion(jobId, timeoutMs, signal?)`, `waitForJobOutcome`, `clear()`. `QueueManager.waitForJobResult` and `capturedCompletionResult` wrap these for `WaitJob`.
 - **`jobLogsManager`:** `addJobLog(jobId, message, ctx, level?)`, `getJobLogs`, `clearJobLogs(jobId, ctx, keepLogs?)`.
 - **`clientOwnership` / `clientTracking`:** `registerClientJob`, `unregisterClientJob`, `detachClientJob`, `ownsCurrentDelivery`, `dropClient`, `pruneEndedClientDeliveries`, `releaseClientJobs`, `forceReleaseClientJobs`.
 - **TCP / HTTP:** `AddWebhook`, `RemoveWebhook`, `ListWebhooks`, `SetWebhookEnabled` (`GET|POST /webhooks`, `DELETE /webhooks/:id`, `PUT /webhooks/:id/enabled`); `AddLog`, `GetLogs`, `ClearLogs` (`GET|POST|DELETE /jobs/:id/logs`); `SubscribeEvents`, `UnsubscribeEvents`.
@@ -28,11 +28,11 @@ Delegated: event origin ([Job Lifecycle](./job-lifecycle.md)), SSE/WS routes ([H
 
 ### Event Broadcast, Telemetry & TCP Subscriptions
 
-1. `broadcast` / `broadcastBatch` short-circuit immediately when no subscribers, enabled webhooks, or completion waiters exist. Subscriber exceptions are isolated.
+1. `broadcast` / `broadcastBatch` always stamp `eventId` and record into the per-queue `QueueEventRing` (when `maxHistoryPerQueue > 0`) before short-circuiting delivery when no subscribers, enabled webhooks, or completion waiters exist. Subscriber exceptions are isolated.
 2. `QueueTelemetryJournal` subscribes to every broadcast to persist bounded per-queue event counts/history (`trimEvents`) and 1-minute terminal metrics (retryable `failed` events with `terminal: false` stay in the journal without incrementing failed metrics). Batch journal writes run before ordinary subscriber fan-out.
 3. For `Completed`, `notifyCompletionWaiters` resolves all waiters for `jobId` with `{ completed: true, fromEvent: true, result: event.data }`, delivering return values even for `removeOnComplete` jobs. `clear()` on shutdown resolves outstanding waiters with `{ completed: true, fromEvent: false }`. `waitForJobCompletion`/`waitForJobResult` validate `timeoutMs` as finite `>= 0` (via `safeTimeout`), rejecting negative/`NaN`/`Infinity`/non-numbers synchronously.
 4. `mapEventToWebhook` fires webhooks asynchronously for `pushed`/`pulled`/`completed`/`failed`; `updateJobProgress` triggers `job.progress` directly.
-5. **TCP event fan-out:** `TcpConnectionRegistry` maintains one lazy `EventsManager` bridge while `EventSubscriberIndex` (queue -> sockets) is non-empty. Events encode once per matching queue and skip encoding entirely if no subscriber's `eventTypes` filter accepts them (TCP Workers subscribe with `eventTypes: ['stalled']`). Batch events concatenate matching frames per socket into one `SocketWriteQueue` write.
+5. **TCP event fan-out & `lastEventId` replay:** `TcpConnectionRegistry` maintains one lazy `EventsManager` bridge while `EventSubscriberIndex` (queue -> sockets) is non-empty. Events encode once per matching queue and skip encoding entirely if no subscriber's `eventTypes` filter accepts them (TCP Workers subscribe with `eventTypes: ['stalled']`). Batch events concatenate matching frames per socket into one `SocketWriteQueue` write. When `SubscribeEvents` supplies a `lastEventId` other than `'$'` (`'0-0'`, `'<ts>-<seq>'`, max `128` chars), `handleEventSubscriptionWithReplay` attaches a temporary live buffer, queries `getEventsSinceAsync` (`EventsManager` ring in SQLite/memory or commit-ordered `loadPostgresQueueEventsSince` in PostgreSQL), acknowledges `SubscribeEvents`, then flushes replayed events and deduplicated live arrivals before registering the socket on the live index.
 
 ### Webhook Delivery & SSRF Protection
 

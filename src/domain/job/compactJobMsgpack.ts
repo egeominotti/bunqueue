@@ -13,7 +13,7 @@ import {
   writeRaw,
   writeString,
 } from '../../shared/msgpack/slab';
-import type { JobTimelineEntry, KeepJobsPolicy } from '../types/job';
+import type { Job, JobTimelineEntry } from '../types/job';
 import {
   BLOCK_A_DEFAULT,
   BLOCK_B_DEFAULT,
@@ -24,60 +24,29 @@ import {
 } from './compactJobMsgpackTables';
 import { JOB_DEFAULTS } from './constants';
 
-export interface CompactJobLike {
+export interface CompactJobLike extends Omit<
+  Job,
+  | 'id'
+  | 'backoffConfig'
+  | 'dependsOn'
+  | 'parentId'
+  | 'childrenIds'
+  | 'tags'
+  | 'stacktrace'
+  | 'repeat'
+  | 'deduplicationNextJob'
+  | 'telemetry'
+  | 'timeline'
+> {
   readonly id: unknown;
-  readonly queue: string;
-  readonly name: string;
-  readonly data: unknown;
-  readonly priority: number;
-  readonly createdAt: number;
-  readonly lifo: boolean;
-  readonly runAt: number;
-  readonly startedAt: number | null;
-  readonly completedAt: number | null;
-  readonly attempts: number;
-  readonly maxAttempts: number;
-  readonly backoff: number;
   readonly backoffConfig: unknown;
-  readonly ttl: number | null;
-  readonly timeout: number | null;
-  readonly uniqueKey: string | null;
-  readonly cronName?: string;
-  readonly customId: string | null;
   readonly dependsOn: readonly unknown[];
   readonly parentId: unknown;
   readonly childrenIds: readonly unknown[];
-  readonly childrenCompleted: number;
   readonly tags: readonly string[];
-  readonly groupId: string | null;
-  readonly progress: number;
-  readonly progressMessage: string | null;
   readonly stacktrace: readonly string[] | null;
-  readonly removeOnComplete: KeepJobsPolicy;
-  readonly removeOnFail: KeepJobsPolicy;
   readonly repeat: unknown;
-  readonly lastHeartbeat: number;
-  readonly stallTimeout: number | null;
-  readonly stallCount: number;
-  readonly stackTraceLimit: number;
-  readonly keepLogs: number | null;
-  readonly sizeLimit: number | null;
-  readonly failParentOnFailure: boolean;
-  readonly removeDependencyOnFailure: boolean;
-  readonly continueParentOnFailure: boolean;
-  readonly ignoreDependencyOnFailure: boolean;
-  readonly deduplicationTtl: number | null;
-  readonly deduplicationExtend: boolean;
-  readonly deduplicationReplace: boolean;
-  readonly deduplicationKeepLastIfActive?: boolean;
   readonly deduplicationNextJob?: unknown;
-  readonly debounceId: string | null;
-  readonly debounceTtl: number | null;
-  readonly weight?: number;
-  readonly durable?: boolean;
-  readonly manuallyParked?: boolean;
-  readonly processedBy?: string;
-  readonly checkpointResult?: unknown;
   readonly telemetry?: unknown;
   readonly _tlState: number;
   readonly _tlTs: number;
@@ -118,23 +87,29 @@ export function encodeCompactJob(
   w: MsgpackValueWriter,
   depth: number
 ): void {
+  const hasAttemptsStarted = j.attemptsStarted !== undefined;
   const hasCron = j.cronName !== undefined;
   const hasKeepLast = j.deduplicationKeepLastIfActive === true;
   const hasNextJob = j.deduplicationNextJob !== undefined;
+  const hasReschedule = j.deduplicationReschedule === true;
   const hasWeight = j.weight !== undefined && j.weight > 1;
   const hasParked = j.manuallyParked !== undefined;
   const hasProc = j.processedBy !== undefined;
   const hasCheckpoint = j.checkpointResult !== undefined;
+  const hasDeferredFailure = j.deferredFailure !== undefined;
   const hasTelemetry = j.telemetry !== undefined;
   const count =
     47 +
+    (hasAttemptsStarted ? 1 : 0) +
     (hasCron ? 1 : 0) +
     (hasKeepLast ? 1 : 0) +
     (hasNextJob ? 1 : 0) +
+    (hasReschedule ? 1 : 0) +
     (hasWeight ? 1 : 0) +
     (hasParked ? 1 : 0) +
     (hasProc ? 1 : 0) +
     (hasCheckpoint ? 1 : 0) +
+    (hasDeferredFailure ? 1 : 0) +
     (hasTelemetry ? 1 : 0);
   const d = depth + 1;
 
@@ -168,6 +143,10 @@ export function encodeCompactJob(
   wNumOrNull(s, K.completedAt, j.completedAt);
   writeRaw(s, K.attempts);
   writeNumber(s, j.attempts);
+  if (hasAttemptsStarted) {
+    writeRaw(s, K.attemptsStarted);
+    writeNumber(s, j.attemptsStarted!);
+  }
 
   if (
     j.maxAttempts === JOB_DEFAULTS.maxAttempts &&
@@ -248,6 +227,7 @@ export function encodeCompactJob(
     !j.deduplicationReplace &&
     !hasKeepLast &&
     !hasNextJob &&
+    !hasReschedule &&
     j.debounceId === null &&
     j.debounceTtl === null
   ) {
@@ -269,6 +249,7 @@ export function encodeCompactJob(
     wBool(s, K.deduplicationReplace, j.deduplicationReplace);
     if (hasKeepLast) wBool(s, K.deduplicationKeepLastIfActive, true);
     if (hasNextJob) wField(s, w, K.deduplicationNextJob, j.deduplicationNextJob, d);
+    if (hasReschedule) wBool(s, K.deduplicationReschedule, true);
     wField(s, w, K.debounceId, j.debounceId, d);
     wNumOrNull(s, K.debounceTtl, j.debounceTtl);
   }
@@ -284,6 +265,10 @@ export function encodeCompactJob(
     writeString(s, j.processedBy!);
   }
   if (hasCheckpoint) wField(s, w, K.checkpointResult, j.checkpointResult, d);
+  if (hasDeferredFailure) {
+    writeRaw(s, K.deferredFailure);
+    writeString(s, j.deferredFailure!);
+  }
   if (hasTelemetry) wField(s, w, K.telemetry, j.telemetry, d);
 
   if (j._tl === undefined) {

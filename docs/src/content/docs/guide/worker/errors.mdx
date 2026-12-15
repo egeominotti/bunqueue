@@ -45,7 +45,25 @@ worker.on('failed', (job, err) => {
 | **`UnrecoverableError`** | `failed` / DLQ | Skips remaining retries and emits `failed` |
 | **Any other `Error`** | Retry or DLQ | Retries with backoff while attempts remain, else moves to DLQ |
 
-If a job's `timeout` expires mid-run, the broker records that failed attempt and ignores any late return or throw from the stale lease.
+If a job's `timeout` expires mid-run, the broker records that failed attempt and ignores any late return or throw from the stale lease. Setting `deferredFailure` on `JobOptions` causes the broker to fail the job as unrecoverable immediately upon claim.
+
+## Typed errors and `ErrorCode`
+
+`BunqueueError` and its subclasses (`AuthError`, `CommandError`, `CommandTimeoutError`, `ConnectionClosedError`, `SerializationError`, `GroupMaxSizeExceededError`, `UnrecoverableError`) support optional numeric `ErrorCode` values (`-1` through `-11`) on `error.code`:
+
+| `ErrorCode` | Value | Meaning |
+| --- | --- | --- |
+| `JobNotExist` | `-1` | Target job does not exist |
+| `JobLockNotExist` | `-2` | Active job has no matching lock |
+| `JobNotInState` | `-3` | Job is not in the expected lifecycle state |
+| `JobPendingChildren` | `-4` | Parent job still has unprocessed children |
+| `ParentJobNotExist` | `-5` | Referenced parent job does not exist |
+| `JobLockMismatch` | `-6` | Provided lock token does not match the active lease |
+| `ParentJobCannotBeReplaced` | `-7` | Parent job cannot be replaced while dependents exist |
+| `JobBelongsToJobScheduler` | `-8` | Job is owned by an active job scheduler |
+| `JobHasFailedChildren` | `-9` | Parent job has recorded failed children |
+| `SchedulerJobIdCollision` | `-10` | Scheduler job ID collided with an existing record |
+| `SchedulerJobSlotsBusy` | `-11` | Scheduler slots are currently saturated |
 
 ## Control errors
 

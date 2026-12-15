@@ -179,8 +179,8 @@ afterAll(async () => {
 describe.skipIf(!postgresUrl)(
   'PostgreSQL Schema v30 RTT consolidation, WAL elimination & O(1) completion retention',
   () => {
-    test('1. upgrades v29 -> v30 cleanly, backfills completion retention state, and repairs trigger drift', async () => {
-      expect(POSTGRES_SCHEMA_VERSION).toBe(30);
+    test('1. upgrades v29 -> v30+ cleanly, backfills completion retention state, and repairs trigger drift', async () => {
+      expect(POSTGRES_SCHEMA_VERSION).toBeGreaterThanOrEqual(30);
       await withIsolatedDatabase(async (sql, url) => {
         const ctx = makeCtx(sql, url, 'mig-v30');
         await initializePostgresSchema(ctx);
@@ -214,7 +214,7 @@ describe.skipIf(!postgresUrl)(
         const [ver] = await sql<{ version: number }[]>`
           SELECT MAX(version) AS version FROM bunqueue_schema_migrations
         `;
-        expect(Number(ver.version)).toBe(30);
+        expect(Number(ver.version)).toBe(POSTGRES_SCHEMA_VERSION);
 
         const stateRows = await sql<Array<{ namespace: string; total_count: string }>>`
           SELECT namespace, total_count::text

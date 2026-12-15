@@ -1,10 +1,16 @@
 import { jobId, type Job as InternalJob } from '../../../domain/types/job';
+import { lastFailedReason } from '../../../domain/job/terminal';
 import { assertTcpOk } from '../../flowJobTypes';
+import {
+  countFlowDependencies,
+  paginateFlowDependencies,
+  type FlowDependencies,
+} from '../../flowJobDependencies';
 import { removeJobDeduplicationKey } from '../../jobDeduplication';
 import { waitJobUntilFinished } from '../../jobWait';
-import { getSharedManager } from '../../manager';
+import { getSharedManager, type SharedManager } from '../../manager';
 import { mapJobState } from '../../queue/operations/query';
-import type { JobDependencies, JobDependenciesCount } from '../../types';
+import type { GetDependenciesOpts, JobDependencies, JobDependenciesCount } from '../../types';
 import type { PendingTransitionSettlement, TcpConnection } from '../types';
 
 export function createWaitUntilFinishedHandler(
@@ -53,67 +59,138 @@ export function createDiscardHandler(
   };
 }
 
+export async function loadManagerFlowDependencies(
+  manager: SharedManager,
+  internalJob: InternalJob
+): Promise<FlowDependencies> {
+  const childIds = internalJob.childrenIds ?? [];
+  const processed: Record<string, unknown> = {};
+  const unprocessed: string[] = [];
+  const [f, ig] = await Promise.all([
+    manager.getFailedChildrenValues(internalJob.id),
+    manager.getIgnoredChildrenFailures(internalJob.id),
+  ]);
+  const failed: Record<string, string> = { ...f };
+  const ignored: Record<string, string> = { ...ig };
+  for (const childId of childIds) {
+    const [child, state] = await Promise.all([
+      manager.getJob(childId),
+      manager.getJobState(childId),
+    ]);
+    const result = state === 'completed' ? manager.getResult(childId) : undefined;
+    const failedReason = state === 'failed' && child ? lastFailedReason(child) : undefined;
+    const key = `${child?.queue || internalJob.queue}:${String(childId)}`;
+    if (state === 'completed' || state === 'failed') {
+      processed[key] = result ?? null;
+      if (state === 'failed' && !Object.hasOwn(ignored, key) && !Object.hasOwn(failed, key)) {
+        failed[key] = failedReason ?? 'Job failed';
+      }
+    } else {
+      unprocessed.push(key);
+    }
+  }
+  return { processed, unprocessed, failed, ignored };
+}
+
+async function loadWorkerFlowDependencies(
+  embedded: boolean,
+  tcp: TcpConnection | null,
+  internalJob: InternalJob
+): Promise<FlowDependencies> {
+  if (embedded) return loadManagerFlowDependencies(getSharedManager(), internalJob);
+  const childIds = internalJob.childrenIds ?? [];
+  const processed: Record<string, unknown> = {};
+  const unprocessed: string[] = [];
+  let failed: Record<string, string> = {};
+  let ignored: Record<string, string> = {};
+  if (tcp) {
+    const [fRes, igRes] = await Promise.all([
+      tcp.send({ cmd: 'GetFailedChildrenValues', id: String(internalJob.id) }),
+      tcp.send({ cmd: 'GetIgnoredChildrenFailures', id: String(internalJob.id) }),
+    ]);
+    if (fRes?.ok === true) {
+      failed = { ...((fRes.values as Record<string, string>) ?? {}) };
+    } else if (!(typeof fRes?.error === 'string' && /not found/i.test(fRes.error))) {
+      assertTcpOk(fRes, 'GetFailedChildrenValues');
+    }
+    if (igRes?.ok === true) {
+      ignored = { ...((igRes.values as Record<string, string>) ?? {}) };
+    } else if (!(typeof igRes?.error === 'string' && /not found/i.test(igRes.error))) {
+      assertTcpOk(igRes, 'GetIgnoredChildrenFailures');
+    }
+  }
+  for (const childId of childIds) {
+    let state: string = 'unknown';
+    let result: unknown;
+    let failedReason: string | undefined;
+    let childQueue = internalJob.queue;
+    if (tcp) {
+      const stateResponse = await tcp.send({ cmd: 'GetState', id: String(childId) });
+      if (stateResponse?.ok !== true) {
+        if (typeof stateResponse?.error === 'string' && /not found/i.test(stateResponse.error)) {
+          state = 'unknown';
+        } else {
+          assertTcpOk(stateResponse, 'GetState');
+        }
+      } else {
+        state = mapJobState((stateResponse as { state?: string }).state);
+      }
+      const jobResponse = await tcp.send({ cmd: 'GetJob', id: String(childId) });
+      if (jobResponse?.ok !== true) {
+        if (!(typeof jobResponse?.error === 'string' && /not found/i.test(jobResponse.error))) {
+          assertTcpOk(jobResponse, 'GetJob');
+        }
+      } else {
+        const child = jobResponse.job as
+          { queue?: string; state?: string; failedReason?: string } | undefined;
+        if (child?.queue) childQueue = child.queue;
+        if (state === 'unknown' && child?.state) state = mapJobState(child.state);
+        if (typeof child?.failedReason === 'string' && child.failedReason.length > 0) {
+          failedReason = child.failedReason;
+        }
+      }
+      if (state === 'completed') {
+        const resultResponse = await tcp.send({ cmd: 'GetResult', id: String(childId) });
+        if (resultResponse?.ok !== true) {
+          if (!(
+            typeof resultResponse?.error === 'string' && /not found/i.test(resultResponse.error)
+          )) {
+            assertTcpOk(resultResponse, 'GetResult');
+          }
+        } else {
+          result = (resultResponse as { result?: unknown }).result;
+        }
+      }
+    }
+    const key = `${childQueue}:${String(childId)}`;
+    if (state === 'completed' || state === 'failed') {
+      processed[key] = result ?? null;
+      if (state === 'failed' && !Object.hasOwn(ignored, key) && !Object.hasOwn(failed, key)) {
+        failed[key] = failedReason ?? 'Job failed';
+      }
+    } else {
+      unprocessed.push(key);
+    }
+  }
+  return { processed, unprocessed, failed, ignored };
+}
+
 export function createGetDependenciesHandler(
   embedded: boolean,
   tcp: TcpConnection | null,
   internalJob: InternalJob
-): (_id: string) => Promise<JobDependencies> {
-  return async () => {
-    const childIds = internalJob.childrenIds;
-    const processed: Record<string, unknown> = {};
-    const unprocessed: string[] = [];
-    for (const childId of childIds) {
-      let state: string = 'unknown';
-      let result: unknown;
-      if (embedded) {
-        const manager = getSharedManager();
-        state = await manager.getJobState(childId);
-        if (state === 'completed') result = manager.getResult(childId);
-      } else if (tcp) {
-        const stateResponse = await tcp.send({ cmd: 'GetState', id: String(childId) });
-        if (stateResponse?.ok !== true) {
-          if (typeof stateResponse?.error === 'string' && /not found/i.test(stateResponse.error)) {
-            state = 'unknown';
-          } else {
-            assertTcpOk(stateResponse, 'GetState');
-          }
-        } else {
-          state = mapJobState((stateResponse as { state?: string }).state);
-        }
-        if (state === 'completed') {
-          const resultResponse = await tcp.send({ cmd: 'GetResult', id: String(childId) });
-          if (resultResponse?.ok !== true) {
-            if (!(
-              typeof resultResponse?.error === 'string' && /not found/i.test(resultResponse.error)
-            )) {
-              assertTcpOk(resultResponse, 'GetResult');
-            }
-          } else {
-            result = (resultResponse as { result?: unknown }).result;
-          }
-        }
-      }
-      const key = `${internalJob.queue}:${String(childId)}`;
-      if (state === 'completed' || state === 'failed') processed[key] = result ?? null;
-      else unprocessed.push(key);
-    }
-    return { processed, unprocessed };
-  };
+): (_id: string, opts?: GetDependenciesOpts) => Promise<JobDependencies> {
+  return async (_id: string, opts?: GetDependenciesOpts) =>
+    paginateFlowDependencies(await loadWorkerFlowDependencies(embedded, tcp, internalJob), opts);
 }
 
 export function createGetDependenciesCountHandler(
   embedded: boolean,
   tcp: TcpConnection | null,
   internalJob: InternalJob
-): (_id: string) => Promise<JobDependenciesCount> {
-  const getDependencies = createGetDependenciesHandler(embedded, tcp, internalJob);
-  return async (id: string) => {
-    const dependencies = await getDependencies(id);
-    return {
-      processed: Object.keys(dependencies.processed).length,
-      unprocessed: dependencies.unprocessed.length,
-    };
-  };
+): (_id: string, opts?: GetDependenciesOpts) => Promise<JobDependenciesCount> {
+  return async (_id: string, opts?: GetDependenciesOpts) =>
+    countFlowDependencies(await loadWorkerFlowDependencies(embedded, tcp, internalJob), opts);
 }
 
 export function createRemoveDeduplicationKeyHandler(

@@ -1,8 +1,4 @@
-/**
- * SQLite Serialization Utilities
- * MessagePack encoding/decoding and row conversion
- * Uses the zero-dependency native MessagePack codec
- */
+/** SQLite MessagePack serialization and row-to-domain conversion utilities. */
 
 import {
   type Job,
@@ -50,11 +46,7 @@ export function decodeStoredNamedPayload(
   return { name: legacy.name, data: legacy.data };
 }
 
-/**
- * Normalize jobs constructed by pre-stallCount integrations at the persistence
- * boundary. The database keeps its NOT NULL invariant while an omitted legacy
- * field receives the same zero default as a freshly created Job.
- */
+/** Normalize omitted legacy stallCount to 0 at the persistence boundary. */
 export function persistedStallCount(job: Pick<Job, 'stallCount'>): number {
   return job.stallCount ?? 0;
 }
@@ -115,11 +107,7 @@ export function isCorruptDependsOn(job: Job): boolean {
   return (job as { [CORRUPT_DEPENDS_ON]?: boolean })[CORRUPT_DEPENDS_ON] === true;
 }
 
-/**
- * Decode a job's `depends_on` blob, distinguishing a genuine decode FAILURE
- * from a legitimately empty list. On decode failure, returns `corrupt: true`
- * (with empty ids) instead of silently swallowing it into a healthy empty array.
- */
+/** Decode `depends_on`, marking corrupt blobs so recovery routes them to DLQ. */
 function decodeDependsOn(
   buffer: Uint8Array | null,
   context: string
@@ -184,6 +172,7 @@ export function rowToJob(row: DbJob): Job {
     startedAt: row.started_at,
     completedAt: row.completed_at,
     attempts: row.attempts,
+    ...(extended.attemptsStarted !== undefined && { attemptsStarted: extended.attemptsStarted }),
     maxAttempts: row.max_attempts,
     backoff: row.backoff,
     backoffConfig: extended.backoffConfig,
@@ -223,10 +212,12 @@ export function rowToJob(row: DbJob): Job {
     ...(extended.deduplicationNextJob !== undefined && {
       deduplicationNextJob: extended.deduplicationNextJob,
     }),
+    ...(extended.deduplicationReschedule && { deduplicationReschedule: true }),
     debounceId: extended.debounceId,
     debounceTtl: extended.debounceTtl,
     ...(extended.weight !== undefined && { weight: extended.weight }),
     ...(extended.processedBy !== undefined && { processedBy: extended.processedBy }),
+    ...(extended.deferredFailure !== undefined && { deferredFailure: extended.deferredFailure }),
     ...(extended.telemetry !== undefined && { telemetry: extended.telemetry }),
     ...(row.checkpoint_result != null && {
       checkpointResult: unpack<unknown>(

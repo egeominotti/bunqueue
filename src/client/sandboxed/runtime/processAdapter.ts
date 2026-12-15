@@ -12,7 +12,7 @@ import type { ChildProcess } from 'node:child_process';
 import { safeInterval, safeTimeout, type SafeTimer } from '../../../shared/timers';
 import type { IPCResponse, SandboxThread } from '../types';
 import {
-  buildExecArgv,
+  buildForkOptions,
   loadChildProcess,
   readOsRssBytesAsync,
   type ChildProcessModule,
@@ -41,6 +41,7 @@ export interface SandboxProcessOptions {
   readonly maxMemory: number;
   readonly memoryCheckInterval: number;
   readonly killGraceMs: number;
+  readonly workerForkOptions?: Record<string, unknown>;
 }
 
 export class SandboxProcess implements SandboxThread {
@@ -69,11 +70,7 @@ export class SandboxProcess implements SandboxThread {
     this.maxMemoryBytes = opts.maxMemory * 1024 * 1024;
     this.killGraceMs = opts.killGraceMs;
 
-    this.child = this.cp.fork(wrapperPath, [], {
-      stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
-      serialization: 'advanced',
-      execArgv: buildExecArgv(opts.smol, opts.maxMemory),
-    });
+    this.child = this.cp.fork(wrapperPath, [], buildForkOptions(opts));
     LIVE_CHILDREN.add(this.child);
 
     this.child.on('message', (data: unknown) => {

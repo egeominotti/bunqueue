@@ -214,6 +214,9 @@ export async function certQueueDlqCron(env: Env): Promise<Record<string, unknown
     await queue.removeJobScheduler(patternId);
 
     // QueueEventsProducer
+    await tracker.invoke('QueueEventsProducer', 'waitUntilReady', () =>
+      eventsProdA.waitUntilReady()
+    );
     await tracker.invoke('QueueEventsProducer', 'publishEvent', () =>
       eventsProdA.publishEvent({ eventName: 'wk-custom-event', ok: true })
     );

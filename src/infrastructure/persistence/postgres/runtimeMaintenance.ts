@@ -6,6 +6,7 @@ import { sweepPostgresCompletionRetention } from './completionLifecycle';
 import { prunePostgresGroupStates } from './groupStateRetention';
 import { pruneExpiredPostgresJobStreams } from './jobStreams';
 import { recoverExpiredPostgresLeases } from './recovery';
+import { sweepAllPostgresRelayExpiredNodes } from './relayMaintenance';
 import { sweepPostgresEventRetention } from './telemetry';
 import {
   assertPostgresOperationNotAborted,
@@ -129,6 +130,12 @@ export async function runPostgresStartupMaintenance(
     () => prunePostgresEventCommits(ctx),
     signal
   );
+  await runStartupMaintenanceStep(
+    ctx,
+    'relay-retention',
+    () => sweepAllPostgresRelayExpiredNodes(ctx),
+    signal
+  );
 }
 
 /** Pre-registration cron table warmup check. */
@@ -152,4 +159,5 @@ export function runPostgresPeriodicSweeps(
   );
   void postCommitMaintenance.run('group-state-retention', () => prunePostgresGroupStates(ctx));
   void postCommitMaintenance.run('job-stream-retention', () => pruneExpiredPostgresJobStreams(ctx));
+  void postCommitMaintenance.run('relay-retention', () => sweepAllPostgresRelayExpiredNodes(ctx));
 }

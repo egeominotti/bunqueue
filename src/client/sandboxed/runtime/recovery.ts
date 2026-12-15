@@ -217,6 +217,13 @@ export class SandboxedRecovery<T = unknown> extends SandboxedDispatch<T> {
   }
 
   protected createEventJob(domainJob: DomainJob, token?: string): Job {
-    return buildSandboxedEventJob(domainJob, this.tcp, this.customManager, this, token);
+    return buildSandboxedEventJob(
+      domainJob,
+      this.tcp,
+      this.customManager,
+      this,
+      token,
+      this.rawPrefixKey
+    );
   }
 }

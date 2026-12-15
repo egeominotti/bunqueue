@@ -54,7 +54,9 @@ export abstract class SandboxedDispatch<T = unknown> extends SandboxedPool<T> {
       const abortedReason = this.cancelledJobs.has(jobIdStr)
         ? (this.cancelReasons.get(jobIdStr) ?? 'Job cancelled by worker')
         : undefined;
-      worker.worker.postMessage(buildIpcJobRequest(job, token, deliveryId, abortedReason));
+      worker.worker.postMessage(
+        buildIpcJobRequest(job, token, deliveryId, abortedReason, this.rawPrefixKey)
+      );
       worker.dispatched = true;
     } catch (error) {
       const reason = `Dispatch failed: ${error instanceof Error ? error.message : String(error)}`;

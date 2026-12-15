@@ -10,6 +10,10 @@ import {
   PRIORITY_NOT_CHANGED_ERROR,
 } from '../../../../domain/job/mutations';
 import { validateDelayArgument, validateNumericField } from '../../protocol';
+import { validateMoveToDelayedOpts, validateMoveToWaitOpts } from '../../protocol/validation';
+import type { RetryJobEngineOpts } from '../../../../application/operations/jobFieldsUpdate';
+import type { RetryCompletedOptions } from '../../../../application/completedRetry';
+import type { DlqFilter } from '../../../../domain/types/dlq';
 import type { HandlerContext } from '../../types';
 import { sanitizeServerError } from '../../errors';
 
@@ -78,14 +82,25 @@ export async function handleMoveToDelayed(
 ): Promise<Response> {
   const delayError = validateDelayArgument(command.delay);
   if (delayError) return response.error(delayError, requestId);
+  const parsed = validateMoveToDelayedOpts(command);
+  if (parsed.error) return response.error(parsed.error, requestId);
   const id = jobId(command.id);
-  const success = await context.queueManager.moveToDelayed(id, command.delay, command.token);
-  if (success) {
-    context.queueManager.emitDashboardEvent('job:moved-to-delayed', {
-      jobId: command.id,
-      delay: command.delay,
-    });
-    return response.ok(undefined, requestId);
+  try {
+    const success = await context.queueManager.moveToDelayed(
+      id,
+      command.delay,
+      command.token,
+      parsed.opts
+    );
+    if (success) {
+      context.queueManager.emitDashboardEvent('job:moved-to-delayed', {
+        jobId: command.id,
+        delay: command.delay,
+      });
+      return response.ok(undefined, requestId);
+    }
+  } catch (err) {
+    return response.error(sanitizeServerError(err), requestId);
   }
   const state = await context.queueManager.getJobState(id);
   if (state === 'unknown') return response.error('Job not found', requestId);
@@ -199,6 +214,8 @@ export async function handleMoveToWait(
   context: HandlerContext,
   requestId?: string
 ): Promise<Response> {
+  const parsed = validateMoveToWaitOpts(command);
+  if (parsed.error) return response.error(parsed.error, requestId);
   const id = jobId(command.id);
   if (command.token !== undefined) {
     const moved = await context.queueManager.moveActiveToWait(id, command.token);
@@ -221,17 +238,51 @@ export async function handleMoveToWait(
       : response.error(JOB_NOT_DELAYED_ERROR, requestId);
   }
   if (state === 'failed') {
+    if (command.state === 'completed') {
+      return response.error("Cannot move job from state 'failed' to waiting", requestId);
+    }
     const job = await context.queueManager.getJob(id);
     if (!job) return response.error('Job not found', requestId);
-    const manager = context.queueManager as typeof context.queueManager & {
-      retryDlqDurable?: (queue: string, jobId: typeof id) => Promise<number>;
-    };
-    const count = manager.retryDlqDurable
-      ? await manager.retryDlqDurable(job.queue, id)
-      : manager.retryDlq(job.queue, id);
-    return count > 0
-      ? response.ok(undefined, requestId)
-      : response.error('Failed job not in DLQ', requestId);
+    try {
+      const manager = context.queueManager as typeof context.queueManager & {
+        retryDlqDurable?: (
+          queue: string,
+          jobId: typeof id,
+          count?: number,
+          filter?: DlqFilter,
+          opts?: RetryJobEngineOpts
+        ) => Promise<number>;
+      };
+      const count = manager.retryDlqDurable
+        ? await manager.retryDlqDurable(job.queue, id, undefined, undefined, parsed.opts)
+        : manager.retryDlq(job.queue, id, undefined, parsed.opts);
+      return count > 0
+        ? response.ok(undefined, requestId)
+        : response.error('Failed job not in DLQ', requestId);
+    } catch (err) {
+      return response.error(sanitizeServerError(err), requestId);
+    }
+  }
+  if (state === 'completed' && command.state === 'completed') {
+    const job = await context.queueManager.getJob(id);
+    if (!job) return response.error('Job not found', requestId);
+    try {
+      const manager = context.queueManager as typeof context.queueManager & {
+        retryCompletedDurable?: (
+          queue: string,
+          jobId: typeof id,
+          options?: RetryCompletedOptions
+        ) => Promise<number>;
+      };
+      const count = manager.retryCompletedDurable
+        ? await manager.retryCompletedDurable(job.queue, id, parsed.opts)
+        : manager.retryCompleted(job.queue, id, parsed.opts);
+      return count > 0
+        ? response.ok(undefined, requestId)
+        : response.error('Completed job cannot be retried', requestId);
+    } catch (err) {
+      return response.error(sanitizeServerError(err), requestId);
+    }
   }
   if (state === 'waiting' || state === 'prioritized') return response.ok(undefined, requestId);
   return response.error(`Cannot move job from state '${state}' to waiting`, requestId);

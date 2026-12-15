@@ -9,6 +9,8 @@ import type { BackgroundContext, BackgroundTaskHandles, LockContext } from '../t
 import { safeInterval, type SafeTimer } from '../../shared/timers';
 import { performDlqMaintenance } from './dlq';
 
+const relaySweepIntervals = new WeakMap<BackgroundTaskHandles, SafeTimer>();
+
 function getLockContext(ctx: BackgroundContext): LockContext {
   return {
     jobIndex: ctx.jobIndex,
@@ -33,7 +35,8 @@ function getLockContext(ctx: BackgroundContext): LockContext {
 
 export function startBackgroundTasks(
   ctx: BackgroundContext,
-  cronScheduler: CronScheduler
+  cronScheduler: CronScheduler,
+  onRelaySweep?: () => void
 ): BackgroundTaskHandles {
   const timeoutScheduler = ctx.timeoutScheduler;
   const intervals: SafeTimer[] = [];
@@ -83,8 +86,19 @@ export function startBackgroundTasks(
     }, ctx.config.stallCheckMs);
     intervals.push(lockCheckInterval);
 
+    const relaySweepInterval = onRelaySweep
+      ? safeInterval(() => {
+          try {
+            onRelaySweep();
+          } catch (error: unknown) {
+            handleTaskError('cleanup', error);
+          }
+        }, ctx.config.cleanupIntervalMs)
+      : null;
+    if (relaySweepInterval) intervals.push(relaySweepInterval);
+
     cronScheduler.start();
-    return {
+    const handles: BackgroundTaskHandles = {
       cleanupInterval,
       timeoutScheduler,
       depCheckInterval,
@@ -93,6 +107,8 @@ export function startBackgroundTasks(
       lockCheckInterval,
       cronScheduler,
     };
+    if (relaySweepInterval) relaySweepIntervals.set(handles, relaySweepInterval);
+    return handles;
   } catch (error) {
     for (const interval of intervals) interval.clear();
     timeoutScheduler.stop();
@@ -108,5 +124,10 @@ export function stopBackgroundTasks(handles: BackgroundTaskHandles): void {
   handles.stallCheckInterval.clear();
   handles.dlqMaintenanceInterval.clear();
   handles.lockCheckInterval.clear();
+  const relaySweep = relaySweepIntervals.get(handles);
+  if (relaySweep) {
+    relaySweep.clear();
+    relaySweepIntervals.delete(handles);
+  }
   handles.cronScheduler.stop();
 }

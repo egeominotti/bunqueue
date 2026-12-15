@@ -3,6 +3,7 @@ import type { JobStreamReceipt, StreamChunkOptions } from '../../../domain/types
 import type { SafeTimer } from '../../../shared/timers';
 import type {
   ChangePriorityOpts,
+  FlowEntry,
   GetDependenciesOpts,
   JobDependencies,
   JobDependenciesCount,
@@ -10,6 +11,7 @@ import type {
   JobJsonRaw,
   JobJsonSandbox,
   JobStateType,
+  MoveToDelayedOpts,
   RemoveJobOpts,
   RetryJobOpts,
 } from '../../types/job';
@@ -96,12 +98,15 @@ export interface SerializedSandboxJob {
   data: unknown;
   queue: string;
   queueName: string;
+  prefix: string;
+  queueQualifiedName: string;
   attempts: number;
   attemptsMade: number;
   attemptsStarted: number;
   opts: Record<string, unknown>;
   token?: string;
   timestamp: number;
+  progress?: number | object;
   delay: number;
   priority: number;
   parent?: { id: string; queueQualifiedName: string };
@@ -113,8 +118,10 @@ export interface SerializedSandboxJob {
   deduplicationId?: string;
   repeatJobKey?: string;
   gid?: string;
+  deferredFailure?: string;
   stacktrace: string[] | null;
   returnvalue: unknown;
+  returnValue?: unknown;
   failedReason?: string;
 }
 
@@ -125,6 +132,8 @@ export interface SandboxedJob<T = unknown, R = unknown, N extends string = strin
   data: T;
   queue: string;
   queueName: string;
+  prefix: string;
+  queueQualifiedName: string;
   attempts: number;
   attemptsMade: number;
   attemptsStarted: number;
@@ -142,8 +151,10 @@ export interface SandboxedJob<T = unknown, R = unknown, N extends string = strin
   deduplicationId?: string;
   repeatJobKey?: string;
   gid?: string;
+  deferredFailure?: string;
   stacktrace: string[] | null;
   returnvalue?: R;
+  returnValue?: R;
   failedReason?: string;
   progress(value: number | object): void;
   updateProgress(value: number | object): Promise<void>;
@@ -163,7 +174,7 @@ export interface SandboxedJob<T = unknown, R = unknown, N extends string = strin
   getIgnoredChildrenFailures(): Promise<Record<string, string>>;
   getDependencies(opts?: GetDependenciesOpts): Promise<JobDependencies>;
   getDependenciesCount(opts?: GetDependenciesOpts): Promise<JobDependenciesCount>;
-  moveToDelayed(timestamp: number, token?: string): Promise<void>;
+  moveToDelayed(timestamp: number, token?: string, opts?: MoveToDelayedOpts): Promise<void>;
   moveToWait(token?: string): Promise<boolean>;
   moveToWaitingChildren(
     token?: string,
@@ -184,6 +195,7 @@ export interface SandboxedJob<T = unknown, R = unknown, N extends string = strin
   toJSON(): Promise<JobJson<T, R, N>>;
   asJSON(): Promise<JobJsonRaw>;
   asJSONSandbox(): Promise<JobJsonSandbox<T, R, N>>;
+  toFlowEntry(parentKeyOpts?: Record<string, unknown>): FlowEntry;
   fail(error: string | Error): void;
 }
 

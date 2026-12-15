@@ -12,6 +12,7 @@ import {
   validateJobData,
   validateJobOptions,
 } from '../protocol';
+import { validatePushBatchV6Fields, validatePushV6Fields } from '../protocol/validation';
 import { validatePushBatchJobs, validatePushDependencies } from './pushBatchValidation';
 import { MAX_BATCH_COMMAND_ITEMS } from '../tcp/constants';
 
@@ -39,7 +40,7 @@ export async function handlePush(
   if (groupError) return resp.error(groupError, reqId);
 
   // Every bounded option of the command, stallTimeout and timestamp included.
-  const optionsError = validateJobOptions(cmd);
+  const optionsError = validateJobOptions(cmd) ?? validatePushV6Fields(cmd);
   if (optionsError) return resp.error(optionsError, reqId);
 
   try {
@@ -82,6 +83,7 @@ export async function handlePush(
         keepLogs: cmd.keepLogs,
         sizeLimit: cmd.sizeLimit,
         dedup: cmd.dedup,
+        deferredFailure: cmd.deferredFailure,
         debounceId: cmd.debounceId,
         debounceTtl: cmd.debounceTtl,
         weight: cmd.weight,
@@ -118,7 +120,8 @@ export async function handlePushBatch(
   // (extended to earlier same-batch custom ids for intra-batch chains).
   try {
     if (ctx.connectionSignal?.aborted) return resp.error('Connection closed', reqId);
-    const jobsError = await validatePushBatchJobs(cmd.jobs, ctx);
+    const jobsError =
+      (await validatePushBatchJobs(cmd.jobs, ctx)) ?? validatePushBatchV6Fields(cmd.jobs);
     if (jobsError) return resp.error(jobsError, reqId);
     if (ctx.connectionSignal?.aborted) return resp.error('Connection closed', reqId);
 

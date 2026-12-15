@@ -8,11 +8,13 @@ import { createJobProxy, createSimpleJob } from '../../jobProxy';
 import type { AddContext, ExtendedJobOptions } from '../../types/add';
 import {
   buildBulkWireJob,
+  buildEmbeddedDedup,
   buildJobData,
   buildRepeatOptions,
   EMPTY_JOB_OPTIONS,
   mergeJobOptions,
   reflectionMeta,
+  resolveContextPrefix,
   resolveGroupId,
 } from './payload';
 import { assertBulkOptions } from './validation';
@@ -69,14 +71,8 @@ export async function addBulk<T>(
         removeDependencyOnFailure: options.removeDependencyOnFailure,
         continueParentOnFailure: options.continueParentOnFailure,
         ignoreDependencyOnFailure: options.ignoreDependencyOnFailure,
-        dedup: options.deduplication
-          ? {
-              ttl: options.deduplication.ttl,
-              extend: options.deduplication.extend,
-              replace: options.deduplication.replace,
-              keepLastIfActive: options.deduplication.keepLastIfActive,
-            }
-          : undefined,
+        dedup: buildEmbeddedDedup(options.deduplication),
+        deferredFailure: options.deferredFailure,
         debounceId: options.debounce?.id,
         debounceTtl: options.debounce?.ttl,
         weight: options.weight,
@@ -90,8 +86,10 @@ export async function addBulk<T>(
     } catch (error) {
       throw rehydrateEmbeddedPushError(error);
     }
+    const prefix = resolveContextPrefix(context as AddContext & { prefixKey?: string });
     const simpleCtx = {
       queueName: context.name,
+      ...(prefix ? { prefix } : {}),
       embedded: context.embedded,
       tcp: context.tcp,
       getJobState: context.getJobState,
@@ -108,7 +106,7 @@ export async function addBulk<T>(
         jobs[i].data,
         now,
         simpleCtx,
-        opt === EMPTY_JOB_OPTIONS ? undefined : reflectionMeta(opt)
+        opt === EMPTY_JOB_OPTIONS && !prefix ? undefined : reflectionMeta(opt, prefix)
       );
     }
     return result;
@@ -129,14 +127,20 @@ export async function addBulk<T>(
     throw new Error(`Invalid PUSHB response: expected ${jobs.length} job IDs, got ${actual}`);
   }
   const ids = response.ids as string[];
-  const proxyCtx = context.jobProxyCtx ?? {
-    queueName: context.name,
-    tcp,
-    getJobState: context.getJobState,
-    removeAsync: context.removeAsync,
-    retryJob: context.retryJob,
-    getChildrenValues: context.getChildrenValues,
-  };
+  const prefix = resolveContextPrefix(context as AddContext & { prefixKey?: string });
+  const proxyCtx = context.jobProxyCtx
+    ? prefix
+      ? { ...context.jobProxyCtx, prefix }
+      : context.jobProxyCtx
+    : {
+        queueName: context.name,
+        ...(prefix ? { prefix } : {}),
+        tcp,
+        getJobState: context.getJobState,
+        removeAsync: context.removeAsync,
+        retryJob: context.retryJob,
+        getChildrenValues: context.getChildrenValues,
+      };
   const result = new Array<Job<T>>(ids.length);
   for (let i = 0; i < ids.length; i++) {
     const opt = merged[i];
@@ -145,7 +149,7 @@ export async function addBulk<T>(
       jobs[i].name,
       jobs[i].data,
       proxyCtx,
-      opt === EMPTY_JOB_OPTIONS ? undefined : reflectionMeta(opt),
+      opt === EMPTY_JOB_OPTIONS && !prefix ? undefined : reflectionMeta(opt, prefix),
       now
     );
   }

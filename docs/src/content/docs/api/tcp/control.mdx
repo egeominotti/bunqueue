@@ -23,7 +23,7 @@ Wire commands for mutating jobs, controlling queues, configuring rate/concurrenc
 | `Update` | `id`, `data` | `{ "ok": true }` | Replaces JSON-serializable `data` in place (no payload size cap) |
 | `ChangePriority` | `id`, `priority`, `lifo?` | `{ "ok": true }` | Repositions a queued job (`priority` finite, default `0`); fails if not queued |
 | `Promote` | `id` | `{ "ok": true }` | Moves a delayed job to `waiting` immediately |
-| `MoveToDelayed` | `id`, `delay`, `token?` | `{ "ok": true }` | Moves an `active` job to `delayed` (`token` required if locked; clamps at `4.32e15` ms) |
+| `MoveToDelayed` | `id`, `delay`, `token?`, `fieldsToUpdate?`, `skipAttempt?` | `{ "ok": true }` | Moves an `active` or queued job to `delayed` (`token` required if locked; clamps at `4.32e15` ms; applies whitelisted `fieldsToUpdate`; `skipAttempt: false` increments attempts) |
 | `Discard` | `id`, `token?` | `{ "ok": true }` | Moves job straight to DLQ (`token` required if actively leased) |
 | `WaitJob` | `id`, `timeout?` | `{ "ok": true, "completed": true, "result"? }` | Event-driven completion wait (`timeout` default `30000` ms, max `600000` ms; `0` = instant lookup) |
 | `Pause` / `Resume` | `queue` | `{ "ok": true }` | Stop or resume pulling new jobs from `queue` (active jobs continue) |
@@ -163,7 +163,8 @@ Create, inspect, list, and delete recurring cron or fixed-interval schedules by 
 | `jobName` | `string` | `"default"` (top-level `job.name` of spawned jobs) |
 | `schedule` / `repeatEvery` | `string` / `number` | Cron expression (`"*/5 * * * *"`) or positive safe-integer ms (max `4.32e15` ms) |
 | `timezone`, `priority`, `maxLimit` | `string`, `number`, `number` | IANA timezone (`"Europe/Rome"`), finite priority, max total runs before auto-removal |
-| `uniqueKey`, `dedup` | `string`, `object` | Spawned-job dedup key and `{ ttl?, extend?, replace? }` |
+| `uniqueKey`, `dedup` | `string`, `object` | Spawned-job dedup key and `{ ttl?, extend?, replace?, keepLastIfActive?, reschedule? }` |
+| `startDate`, `endDate`, `schedulerKey` | `number`, `number`, `string` | Optional earliest/latest firing epoch ms bounds and custom scheduler metadata key |
 | `skipMissedOnRestart`, `preventOverlap` | `boolean` | Default `true` |
 | `immediately`, `skipIfNoWorker` | `boolean` | Default `false` |
 | `jobOptions` | `object` | `maxAttempts`, `backoff`, `timeout`, `delay`, `stallTimeout`, `removeOnComplete`, `removeOnFail` (same validation as [`PUSH`](/api/tcp/jobs/#push)) |

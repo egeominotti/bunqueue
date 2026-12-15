@@ -111,3 +111,34 @@ Events supported: `job.pushed`, `job.started`, `job.completed`, `job.failed`, `j
 { "cmd": "AddWebhook", "url": "https://example.com/hooks/bunqueue", "events": ["job.completed", "job.failed"], "queue": "emails", "secret": "whsec_abc123" }
 // -> { "ok": true, "data": { "webhookId": "019ce9d7-...", "url": "https://example.com/hooks/bunqueue", "events": ["job.completed", "job.failed"], "queue": "emails", "createdAt": 1710000000000 } }
 ```
+
+## Relay
+
+19 commands (17 RPC + 2 streaming) backing bunqueue's native topic pub/sub broker ([Relay Pub/Sub Guide](/guide/relay/)). Error replies carry optional `"relayErrorCode"` (`-1` InvalidTopic, `-2` InvalidPattern, `-3` NodeNotRegistered, `-4` DataTooLarge, `-5` InvalidId, `-6` IncompatibleLayout).
+
+| Command | Key Fields | Response | Notes |
+| --- | --- | --- | --- |
+| `RelayRegisterNode` | `namespace`, `nodeId`, `info?`, `leaseDurationMs`, `inboxMaxLength` | `{ "ok": true, "data": RelayNodeState }` | Register or reset a leased node and its bounded inbox |
+| `RelayHeartbeat` | `namespace`, `nodeId`, `leaseDurationMs` | `{ "ok": true, "data": { "backlog", "dropped", "leaseUntil" } }` | Renew node lease and read current backlog/drop counters |
+| `RelayUnregisterNode` | `namespace`, `nodeId` | `{ "ok": true, "data": { "removed": bool } }` | Remove node, its subscriptions, and its inbox |
+| `RelaySweepNodes` | `namespace` | `{ "ok": true, "data": { "swept": [...] } }` | Reclaim expired nodes and expired retained entries |
+| `RelayAddSubscription` | `namespace`, `nodeId`, `endpointId`, `pattern` | `{ "ok": true, "data": { "retained": RelayRetainedMessage \| null } }` | Bind endpoint to exact or wildcard (`*`, `>`) pattern; returns unexpired retained snapshot for exact topics |
+| `RelayRemoveSubscription` | `namespace`, `nodeId`, `endpointId`, `pattern?` | `{ "ok": true, "data": { "removed": N } }` | Remove one pattern or all patterns for `endpointId` |
+| `RelayPublish` | `namespace`, `topic`, `data`, `retainMs?`, `maxSize?` | `{ "ok": true, "data": { "mid", "nodes", "endpoints" } }` | Publish JSON string payload (default max 512 KiB) and optional retained TTL |
+| `RelayReadInbox` | `namespace`, `nodeId`, `afterSeq?`, `limit?` | `{ "ok": true, "data": { "entries": [...] } }` | Poll buffered inbox entries strictly after `afterSeq` |
+| `RelayAck` | `namespace`, `nodeId`, `upToSeq` | `{ "ok": true, "data": { "acked": N } }` | Delete acknowledged inbox entries with `seq <= upToSeq` |
+| `RelayDeleteRetained` | `namespace`, `topic` | `{ "ok": true, "data": { "deleted": bool } }` | Remove retained entry (`true` if unexpired) |
+| `RelayGetCounts` | `namespace` | `{ "ok": true, "data": { "nodes", "subscriptions", "patterns", "retained" } }` | Namespace aggregate counts |
+| `RelayGetNodes` | `namespace`, `start?`, `end?` | `{ "ok": true, "data": { "nodes": [...] } }` | Paginated node states (inclusive `[start, end]`) |
+| `RelayGetSubscriptions` | `namespace`, `filter?`, `start?`, `end?` | `{ "ok": true, "data": { "subscriptions": [...] } }` | Filter by `{ nodeId }` or `{ pattern }` |
+| `RelayGetPatterns` | `namespace`, `start?`, `end?` | `{ "ok": true, "data": { "patterns": [...] } }` | Distinct active patterns and subscription counts |
+| `RelayGetRetained` | `namespace`, `start?`, `end?` | `{ "ok": true, "data": { "retained": [...] } }` | Unexpired retained entries ordered by `(expiresAt, topic)` |
+| `RelayGetNamespaces` | none | `{ "ok": true, "data": { "namespaces": [...] } }` | Active namespaces across nodes, subscriptions, and retained topics |
+| `RelayGetNodeConnections` | `namespace`, `nodeId` | `{ "ok": true, "data": { "connections": [{ "address", "age", "idle" }] } }` | Active TCP `RelaySubscribe` sockets attached to `nodeId` |
+| `RelaySubscribe` | `namespace`, `nodeId`, `afterSeq?`, `lagThreshold?` | `{ "ok": true, "data": { "subscribed": true, "namespace", "nodeId" } }` | Attach live inbox stream (max 64/socket); emits unsolicited `relayMessage` / `relayLag` frames strictly after ACK |
+| `RelayUnsubscribe` | `namespace?`, `nodeId?` | `{ "ok": true }` | Detach one `(namespace, nodeId)` stream or all Relay streams on the socket |
+
+```jsonc
+{ "cmd": "RelayPublish", "namespace": "app", "topic": "orders.eu.created", "data": "{\"orderId\":\"ord-42\"}", "retainMs": 60000 }
+// -> { "ok": true, "data": { "mid": "001710000000000-000000000001", "nodes": 2, "endpoints": 3 } }
+```

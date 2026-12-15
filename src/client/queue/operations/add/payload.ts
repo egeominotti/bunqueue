@@ -2,9 +2,10 @@ import { jobId } from '../../../../domain/types/job';
 import { normalizeKeepJobs } from '../../../../domain/types/jobs/retention';
 import { effectiveJobDelay } from '../../../../domain/job/options';
 import { clampDuration, coerceNumericString } from '../../../../domain/job/optionBounds';
-import type { JobOptions } from '../../../types';
+import type { DeduplicationOptions, JobOptions } from '../../../types';
 import type { ExtendedJobOptions } from '../../types/add';
 import { normalizeGroupId } from '../../../groupId';
+import { resolvePrefixKey } from '../../../jobPrefix';
 
 /** Shared immutable empty options sentinel for zero-allocation fast paths. */
 export const EMPTY_JOB_OPTIONS: ExtendedJobOptions = Object.freeze({}) as ExtendedJobOptions;
@@ -48,6 +49,25 @@ export function buildRepeatOptions(repeat: NonNullable<JobOptions['repeat']>) {
   };
 }
 
+export function buildEmbeddedDedup(dedup: DeduplicationOptions | undefined) {
+  if (!dedup) return undefined;
+  return {
+    ttl: dedup.ttl,
+    extend: dedup.extend,
+    replace: dedup.replace,
+    ...(dedup.keepLastIfActive !== undefined && { keepLastIfActive: dedup.keepLastIfActive }),
+    ...(dedup.reschedule !== undefined && { reschedule: dedup.reschedule }),
+  };
+}
+
+export function resolveContextPrefix(ctx: {
+  readonly prefixKey?: string;
+  readonly opts?: { readonly prefixKey?: string; readonly prefix?: string };
+}): string | undefined {
+  const raw = ctx.prefixKey || resolvePrefixKey(ctx.opts);
+  return raw.length > 0 ? raw : undefined;
+}
+
 function applyCommonWireOptions(
   payload: Record<string, unknown>,
   options: ExtendedJobOptions,
@@ -63,15 +83,9 @@ function applyCommonWireOptions(
   if (options.jobId !== undefined) payload[bulk ? 'customId' : 'jobId'] = options.jobId;
   if (options.deduplication) {
     if (options.deduplication.id !== undefined) payload.uniqueKey = options.deduplication.id;
-    payload.dedup = {
-      ttl: options.deduplication.ttl,
-      extend: options.deduplication.extend,
-      replace: options.deduplication.replace,
-      ...(options.deduplication.keepLastIfActive !== undefined && {
-        keepLastIfActive: options.deduplication.keepLastIfActive,
-      }),
-    };
+    payload.dedup = buildEmbeddedDedup(options.deduplication);
   }
+  if (options.deferredFailure !== undefined) payload.deferredFailure = options.deferredFailure;
   if (options.dependsOn !== undefined) {
     payload.dependsOn = bulk ? options.dependsOn.map((id) => jobId(id)) : options.dependsOn;
   }
@@ -170,13 +184,25 @@ export function buildJobData(data: unknown, options: ExtendedJobOptions): unknow
  * read back from the broker is; a numeric string is its number, and a delay beyond the
  * honoured range is clamped (see normalizeJobInput).
  */
-export function reflectionMeta(options: ExtendedJobOptions): {
+export function reflectionMeta(
+  options: ExtendedJobOptions,
+  prefix?: string
+): {
   priority?: number;
   delay?: number;
   gid?: string;
+  deferredFailure?: string;
+  prefix?: string;
   opts: JobOptions;
 } {
-  if (options === EMPTY_JOB_OPTIONS) return { priority: undefined, delay: undefined, opts: {} };
+  if (options === EMPTY_JOB_OPTIONS) {
+    return {
+      priority: undefined,
+      delay: undefined,
+      ...(prefix !== undefined ? { prefix } : {}),
+      opts: {},
+    };
+  }
   const delay =
     options.delay === undefined
       ? undefined
@@ -188,6 +214,8 @@ export function reflectionMeta(options: ExtendedJobOptions): {
     priority,
     delay,
     ...(gid !== undefined ? { gid } : {}),
+    ...(options.deferredFailure !== undefined ? { deferredFailure: options.deferredFailure } : {}),
+    ...(prefix !== undefined ? { prefix } : {}),
     opts: delay === options.delay ? { ...options } : { ...options, delay },
   };
 }

@@ -132,6 +132,25 @@ export function resolveTtl(raw: unknown): number | JobTtlMap | undefined {
   return validateWorkerTtl(raw, OWNER);
 }
 
+export function resolvePlainRecordOption(
+  raw: unknown,
+  name: string
+): Record<string, unknown> | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    throw new TypeError(`${OWNER}: ${name} must be a plain object`);
+  }
+  return { ...(raw as Record<string, unknown>) };
+}
+
+export function resolveUseWorkerThreads(raw: unknown): boolean | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== 'boolean') {
+    throw new TypeError(`${OWNER}: useWorkerThreads must be a boolean`);
+  }
+  return raw;
+}
+
 export function resolveSandboxedDurations(
   options: SandboxedWorkerOptions,
   tcp: boolean

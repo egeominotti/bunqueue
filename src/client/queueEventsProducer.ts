@@ -1,4 +1,5 @@
 import type { ConnectionOptions } from './types/connection';
+import { resolvePrefixKey } from './jobPrefix';
 import { rejectLegacyConnectionOptions } from './legacyConnectionOptions';
 import { getSharedManager } from './manager';
 import { resolveToken } from './resolveToken';
@@ -33,7 +34,7 @@ export class QueueEventsProducer {
     this.embedded = opts.embedded ?? opts.connection === undefined;
     rejectLegacyConnectionOptions('QueueEventsProducer', opts, this.embedded);
     this.name = name;
-    this.queueKey = (opts.prefixKey ?? opts.prefix ?? '') + name;
+    this.queueKey = resolvePrefixKey(opts) + name;
     this.dataPath = opts.dataPath;
 
     if (this.embedded) {
@@ -85,6 +86,21 @@ export class QueueEventsProducer {
         });
         this.useSharedPool = false;
       }
+    }
+  }
+
+  /** Wait until the underlying embedded manager or TCP broker connection is ready. */
+  async waitUntilReady(): Promise<void> {
+    if (this.closed) throw new Error('QueueEventsProducer is closed');
+    if (this.embedded) {
+      getSharedManager(this.dataPath);
+      return;
+    }
+    const response = await this.tcp!.send({ cmd: 'Ping' });
+    if (response.ok !== true) {
+      throw new Error(
+        typeof response.error === 'string' ? response.error : 'QueueEventsProducer is not ready'
+      );
     }
   }
 

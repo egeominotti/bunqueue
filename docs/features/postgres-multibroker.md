@@ -76,13 +76,15 @@ memory/PostgreSQL. Listeners bind only after schema and event-stream startup suc
   `brokerSessions.ts`/`brokerHeartbeat.ts`/`brokerClusterInventory.ts`,
   `events.ts`/`eventJournal.ts`/`eventRetention.ts`/`eventCatchupCursors.ts`/`eventCommitGc.ts`/`batchEvents.ts`,
   `metricWrites.ts`/`metricSchema.ts`, `mutationCore.ts`, `mutations.ts`,
+  `delayMutations.ts`, `retryTerminalBatch.ts`,
   `jobStreams.ts`/`jobStreamHub.ts`,
+  `relaySchema.ts`/`relaySchemaFingerprint.ts`/`relay.ts`/`relayAdmin.ts`/`relayHub.ts`,
   `crons.ts`/`cronBatch.ts`, `logs.ts`/`jobLogSchema.ts`, `rateLimit.ts`,
   `readModels.ts`/`snapshotBudget.ts`.
 - **`PostgresQueueManager` (`application/postgres-queue-manager/`):** adapts the async
   durable store to the transport-facing `QueueManager` surface (`config.ts`, `state.ts`,
   `delivery.ts`, `terminalDelivery.ts`, `lease.ts`, `operations.ts`, `directMutations.ts`,
-  `control.ts`,
+  `control.ts`, `relay.ts`,
   `groups.ts`, `groupQueries.ts`, `limitViews.ts`, `queries.ts`, `services.ts`,
   `operationGate.ts`, `snapshot.ts`, `snapshotViews.ts`, `batchSnapshot.ts`,
   `directEvents.ts`, `projectionRefreshes.ts`, `jobRefreshes.ts`, `queueRefreshes.ts`,
@@ -93,7 +95,7 @@ memory/PostgreSQL. Listeners bind only after schema and event-stream startup suc
   `REPEATABLE READ READ ONLY` Strategy under `infrastructure/cloud/queueAdapter/` with
   zero fallback to broker-local caches for shared data.
 
-### Pooler fallback, startup retry & schema v30 compatibility
+### Pooler fallback, startup retry & schema v31 compatibility
 
 - **PgBouncer / proxy fallback (`connection.ts`):** `connectPostgresWithPoolerFallback()`
   sends `application_name`, `statement_timeout`, `lock_timeout`, and
@@ -109,20 +111,23 @@ memory/PostgreSQL. Listeners bind only after schema and event-stream startup suc
   duplicate broker (`PostgresBrokerIdentityInUseError`), or schema mismatch; aborts cleanly
   on `close()`.
 - **Schema initialization & fingerprinting (`schemaInitialization.ts`, `schemaCompatibility.ts`,
-  `schemaFingerprint.ts`, `groupSchemaFingerprint.ts`):** `POSTGRES_SCHEMA_VERSION = 30`
-  (`POSTGRES_MIN_COMPATIBLE_SCHEMA_VERSION = 30`). v29 added
+  `schemaFingerprint.ts`, `groupSchemaFingerprint.ts`, `relaySchemaFingerprint.ts`):**
+  `POSTGRES_SCHEMA_VERSION = 31` (`POSTGRES_MIN_COMPATIBLE_SCHEMA_VERSION = 31`). v29 added
   `bunqueue_queue_state.concurrency_expires_at`, `bunqueue_group_state.concurrency_expires_at`,
-  and `bunqueue_group_state.last_worker_concurrency`. v30 adds unindexed nullable
+  and `bunqueue_group_state.last_worker_concurrency`. v30 added unindexed nullable
   `bunqueue_jobs.last_heartbeat BIGINT` and `state_meta BYTEA` (MessagePack overlay for
   `processedBy`, `progress`, `progressMessage`, `timeline`, lossless float/`>int32`
-  `priority`, `lifo`, and `clearedDedupNext`, avoiding full `payload` rewrites on claim,
-  renew, ack, progress, and priority mutations; `updatePostgresProgress` executes as a
-  PostgreSQL HOT update; full-`payload` writes clear `last_heartbeat = NULL` and
-  `state_meta = NULL`), `bunqueue_completion_retention_state` and
+  `priority`, `lifo`, `attemptsStarted` persisted on claim, and `clearedDedupNext`, avoiding
+  full `payload` rewrites on claim, renew, ack, progress, and priority mutations and
+  preserving PostgreSQL HOT updates; `updatePostgresProgress` executes as a PostgreSQL HOT
+  update; full-`payload` writes clear `last_heartbeat = NULL` and `state_meta = NULL`), `bunqueue_completion_retention_state` and
   `bunqueue_completion_retention_deltas` with `AFTER INSERT`/`AFTER DELETE FOR EACH STATEMENT`
   triggers for lock-free O(1) completion retention probing and `FOR UPDATE SKIP LOCKED`
   compaction, and 1-RTT linearizable PL/pgSQL helpers `bunqueue_add_job_log` and
-  `bunqueue_clear_job_logs`. Runs under cluster-wide advisory lock
+  `bunqueue_clear_job_logs`. v31 adds HA Relay pub/sub persistence (`bunqueue_relay_mid_seq`,
+  `bunqueue_relay_nodes`, `bunqueue_relay_subscriptions`, `bunqueue_relay_retained`,
+  `bunqueue_relay_inbox`, plus 4 secondary indexes verified by `hasCurrentPostgresRelaySchema`).
+  Runs under cluster-wide advisory lock
   `bunqueue:schema` with transaction-local `lock_timeout` floor `min(statementTimeoutMs, 5000)` ms
   and up to 5 contention retries (`40001`/`40P01`/`55P03`).
   - **Expand-and-contract:** `evaluatePostgresSchemaCompatibility()` checks all
@@ -137,7 +142,7 @@ memory/PostgreSQL. Listeners bind only after schema and event-stream startup suc
     deleting data), trigger transition tables, and PL/pgSQL bodies. Matching clusters skip
     DDL without locking live job tables; drifted current-version objects repair
     transactionally without `CASCADE`.
-  - Complete v30 table/index definitions live in [Data Model](../data-model.md#postgresql-17-19-schema).
+  - Complete v31 table/index definitions live in [Data Model](../data-model.md#postgresql-17-19-schema).
 
 ### Health, partition readiness, heartbeat recovery & operation gate
 
@@ -259,7 +264,8 @@ full-namespace scans under stale statistics.
    `bunqueue_jobs` update, `bunqueue_group_state` rotation/budget updates,
    `bunqueue_queue_state` sequence/rate updates, and `'pulled'` `bunqueue_events` insert
    into one write CTE without rewriting `payload`, stamping `last_heartbeat`, `state_meta`
-   (including `processedBy` and `timeline`), opaque `lease_token`, `lease_until`,
+   (including `processedBy`, `timeline`, and `attemptsStarted`, preserving HOT updates with
+   zero `payload` rewrite), opaque `lease_token`, `lease_until`,
    `lease_duration_ms`, `lease_broker_id`, and `lease_broker_session_id` (stateless
    `workerName` authoritative cross-broker; anonymous lockless claims never leak
    `brokerId`). `moveActiveToWait` preserves earlier `runAt` (`preserveEarlierRunAt: true`)
@@ -357,13 +363,25 @@ full-namespace scans under stale statistics.
   batched `completions-pruned` outbox event with the pruned IDs (receiving brokers call
   targeted `evictPrunedCompletions` without full-queue reloads), and defers cleanly on
   `POSTGRES_MAINTENANCE_CONTENDED` without degrading `/ready`.
+- **HA Relay pub/sub (`relay.ts`, `relayAdmin.ts`, `relayHub.ts`, `relaySchema.ts`):**
+  transactional `publishPostgresRelay` locks matched nodes in `ORDER BY node_id COLLATE "C" ASC FOR UPDATE`
+  order, appends bounded inbox rows, trims overflow oldest-first while incrementing `dropped`,
+  and emits `pg_notify('bunqueue_relay_events', payload)` (`POSTGRES_RELAY_CHANNEL`; switches to
+  `{ broadcast: true }` above `200` nodes). `PostgresRelayHub` arms `LISTEN` strictly before
+  draining initial inbox entries (`500`-row batches) and runs a `250 ms` fallback poll to
+  recover from missed notifications across brokers ([Native Relay](./relay.md)).
+- **Queue event `lastEventId` replay (`eventJournal.ts`):** `loadPostgresQueueEventsSince()`
+  replays committed queue events strictly after `'0-0'` or `'<ts>-<seq>'` in `(commit_seq, id)`
+  order across brokers for `SubscribeEvents.lastEventId`.
 - **Job streams (`jobStreams.ts`, `jobStreamHub.ts`):** `appendPostgresJobStreamChunk()`
   runs as one autocommit atomic CTE (live check, job advisory lock, `seq` allocation,
   insert, 1,024-chunk / 2 MiB trim with per-store `LRUMap` fast-path hint, and
   `NOTIFY bunqueue_job_streams`). `PostgresJobStreamHub` performs a guaranteed pre-`done`
   `REPEATABLE READ` final read on terminal events; expired terminal streams sweep after
   5 min.
-- **Batched crons (`crons.ts`, `cronBatch.ts`):** `drainDuePostgresCrons()` filters
+- **Batched crons (`crons.ts`, `cronBatch.ts`):** `bunqueue_crons.payload` persists the
+  complete MessagePack `CronJob` including optional window fields (`startDate`, `endDate`,
+  `schedulerKey`). `drainDuePostgresCrons()` filters
   `next_run > 0`, inlines `clock_timestamp()` (1 SQL round-trip when idle), and drains up
   to `max(limit, 1000)` due crons in 100-row `FOR UPDATE SKIP LOCKED` batched transactions
   with automatic rollback and per-cron serial fallback on `uniqueKey`/poison-pill conflicts.
@@ -457,10 +475,11 @@ DLQ timestamps use PostgreSQL `clock_timestamp()` for clock-skew immunity.
 ## Feature Parity, Failure Modes & Boundaries
 
 - **Supported:** complete TCP/HTTP lifecycle, priority/FIFO/LIFO, delays, retries/backoff,
-  TTL, custom IDs, unique-key `reject`/`extend`/`replace`, groups, `PUSHF` dependencies &
-  flow failure policies, repeat successors, pause, weighted rate/concurrency limits, stall/
-  lease recovery, DLQ policies, crons, workers, job logs, job streams, metrics, and event
-  trimming.
+  TTL, custom IDs, unique-key `reject`/`extend`/`reschedule`/`replace`/`keepLastIfActive`,
+  groups, `PUSHF` dependencies & flow failure policies, repeat successors, pause, weighted
+  rate/concurrency limits, stall/lease recovery, DLQ policies, crons (including `startDate`/
+  `endDate`/`schedulerKey`), workers, job logs, job streams, `SubscribeEvents.lastEventId`
+  replay, native Relay HA pub/sub, metrics, and event trimming.
 - **Intentional boundaries:** server-only (embedded uses memory/SQLite); S3 backup is
   SQLite-only; MySQL is unsupported; local compatibility snapshots may lag remote commits
   briefly while durable point/control reads hit PostgreSQL directly.
@@ -502,7 +521,7 @@ BUNQUEUE_TEST_POSTGRES_URL=postgres://... bun run test:postgres:ten-broker # 10-
 ## Related Docs
 
 - [Executable PostgreSQL Multi-Broker Example](../../examples/postgres-multibroker/README.md)
-- [Data Model](../data-model.md) (full PostgreSQL v30 tables, columns, and indexes)
-- [Persistence](./persistence.md), [Architecture](../architecture.md), [Test Isolation](../testing.md)
+- [Data Model](../data-model.md) (full PostgreSQL v31 tables, columns, and indexes)
+- [Native Relay](./relay.md), [Persistence](./persistence.md), [Architecture](../architecture.md), [Test Isolation](../testing.md)
 - [Configuration & Entrypoint](./configuration.md), [TCP Server Handlers](./tcp-server-handlers.md),
   [Shared Timers & Durations](./shared-timers.md)

@@ -19,6 +19,7 @@ import { TcpConnectionPool } from '../../tcpPool';
 import { WORKER_CONSTANTS } from '../constants';
 import type { ExtendedWorkerOptions } from '../types';
 import { validateWorkerTtl } from '../workerTtl';
+import { resolveWorkerV6Options } from './v6Options';
 
 type WorkerDurations = Pick<
   ExtendedWorkerOptions,
@@ -213,6 +214,7 @@ export function resolveWorkerOptions(
     settings = { backoffStrategy: options.settings.backoffStrategy };
   }
   const durations = resolveDurations(options, concurrencyPool !== undefined);
+  const v6 = resolveWorkerV6Options(options);
   // It gates starts and sizes the TCP pool (min(concurrency, 8)).
   const concurrency = resolveWorkerConcurrency(options.concurrency ?? 1, 'Worker: concurrency');
   const batch = options.batch;
@@ -268,6 +270,7 @@ export function resolveWorkerOptions(
     concurrencyPool,
     ttl,
     telemetry: options.telemetry,
+    ...v6,
   };
 }
 

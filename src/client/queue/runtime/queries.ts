@@ -17,6 +17,8 @@ import { safeEmitQueueEvent } from '../types/events';
 import { traceProducerAdd, traceProducerAddBulk } from '../../telemetryHelpers';
 import { QueueGroups } from './groups';
 
+export type JobRangeType = JobStateType | 'wait' | 'paused';
+
 /** Job creation, lookup, state-listing, and count operations. */
 export class QueueQueries<T = unknown, R = unknown, N extends string = string> extends QueueGroups<
   T,
@@ -121,6 +123,30 @@ export class QueueQueries<T = unknown, R = unknown, N extends string = string> e
       this.queryCtx,
       queryStateOps.normalizeGetJobsOptions(optsOrTypes, start, end, asc)
     ) as Promise<Job<T, R, N>[]>;
+  }
+
+  /** Return job IDs in inclusive `[start, end]` range for the requested state(s) (BullMQ v6). */
+  async getRanges(
+    types: JobRangeType[] | JobRangeType = ['waiting', 'active', 'delayed'],
+    start = 0,
+    end = -1,
+    asc = false
+  ): Promise<string[]> {
+    if (Array.isArray(types) && types.length === 0) return [];
+    if (!Number.isFinite(start) || !Number.isFinite(end)) return [];
+    const normStart = Math.trunc(start);
+    const normEnd = Math.trunc(end);
+    if (normStart >= 0 && normEnd >= 0 && normEnd < normStart) return [];
+    if (normStart < 0 || (normEnd < 0 && normEnd !== -1)) {
+      const jobs = await this.getJobsAsync(types, 0, -1, asc);
+      const from = normStart < 0 ? Math.max(0, jobs.length + normStart) : normStart;
+      const to = normEnd < 0 ? jobs.length + normEnd : normEnd;
+      if (to < from) return [];
+      return jobs.slice(from, to + 1).map((job) => job.id);
+    }
+    const exclusiveEnd = normEnd === -1 ? -1 : normEnd + 1;
+    const jobs = await this.getJobsAsync(types, normStart, exclusiveEnd, asc);
+    return jobs.map((job) => job.id);
   }
 
   getWaiting(start?: number, end?: number): Job<T, R, N>[] {

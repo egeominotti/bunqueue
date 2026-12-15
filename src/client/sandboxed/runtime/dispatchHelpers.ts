@@ -1,30 +1,24 @@
 import type { Job as DomainJob } from '../../../domain/types/job';
-import { UnrecoverableError } from '../../errors';
 import { toPublicJob } from '../../jobConversion';
 import type { KeepJobs } from '../../types';
 import { releaseHeldPoolLease } from '../../worker/poolLease';
 import type { QueueOps } from '../queueOps';
-import type { IPCRequest, SandboxControlFlowKind, WorkerProcess } from '../types';
+import type { IPCRequest, WorkerProcess } from '../types';
 import { log } from './log';
+import { buildFailureError, type FailDetails } from './sandboxError';
 import { clearWorkerTimer, resolveEffectiveTimeout } from './ttl';
 
-export { clearWorkerTimer, resolveEffectiveTimeout };
-
-export interface FailDetails {
-  readonly errorName?: string;
-  readonly stack?: string;
-  readonly unrecoverable?: boolean;
-  readonly controlFlow?: SandboxControlFlowKind;
-}
+export { buildFailureError, clearWorkerTimer, resolveEffectiveTimeout, type FailDetails };
 
 /** Build the full BullMQ-compatible IPC job payload sent to a sandbox worker thread. */
 export function buildIpcJobRequest(
   job: DomainJob,
   token: string | null,
   deliveryId?: number,
-  abortedReason?: string
+  abortedReason?: string,
+  prefix?: string
 ): IPCRequest {
-  const pub = toPublicJob({ job, name: job.name });
+  const pub = toPublicJob({ job, name: job.name, prefix });
   const jobData = job.data as Record<string, unknown> | null;
   const parentId = jobData?.__flowParentId as string | undefined;
   const plainOpts = clonePlainOpts(pub.opts as Record<string, unknown>);
@@ -38,12 +32,15 @@ export function buildIpcJobRequest(
       data: job.data,
       queue: job.queue,
       queueName: pub.queueName,
+      prefix: pub.prefix,
+      queueQualifiedName: pub.queueQualifiedName,
       attempts: job.attempts,
       attemptsMade: pub.attemptsMade,
       attemptsStarted: pub.attemptsStarted ?? job.attempts,
       opts: plainOpts,
       ...(token ? { token } : {}),
       timestamp: pub.timestamp,
+      progress: pub.progress,
       delay: pub.delay,
       priority: pub.priority,
       ...(pub.parent ? { parent: pub.parent } : {}),
@@ -55,8 +52,10 @@ export function buildIpcJobRequest(
       ...(pub.deduplicationId ? { deduplicationId: pub.deduplicationId } : {}),
       ...(pub.repeatJobKey ? { repeatJobKey: pub.repeatJobKey } : {}),
       ...(pub.gid !== undefined ? { gid: pub.gid } : {}),
+      ...(pub.deferredFailure !== undefined ? { deferredFailure: pub.deferredFailure } : {}),
       stacktrace: pub.stacktrace,
       returnvalue: pub.returnvalue,
+      returnValue: pub.returnvalue,
       ...(pub.failedReason ? { failedReason: pub.failedReason } : {}),
     },
   };
@@ -247,19 +246,6 @@ export function failUndispatchedJob(params: {
         error: failure instanceof Error ? failure.message : String(failure),
       });
     });
-}
-
-/** Construct a failure Error with preserved UnrecoverableError class, name, and stack. */
-export function buildFailureError(error: string, details?: FailDetails): Error {
-  const failErr =
-    details?.unrecoverable === true || details?.errorName === 'UnrecoverableError'
-      ? new UnrecoverableError(error)
-      : new Error(error);
-  if (details?.errorName && !(failErr instanceof UnrecoverableError)) {
-    failErr.name = details.errorName;
-  }
-  if (details?.stack) failErr.stack = details.stack;
-  return failErr;
 }
 
 /** Chain an ordered IPC task onto `worker.pendingIpc`, guarded by delivery/abort fencing. */

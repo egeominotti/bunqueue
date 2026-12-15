@@ -76,7 +76,12 @@ export function readOsRssBytesAsync(pid: number, cp: ChildProcessModule): Promis
   return Promise.resolve(null);
 }
 
-const STRIP_NEXT_ARG_FLAGS = new Set(['--input-type', '--inspect-port', '--debug-port']);
+const STRIP_NEXT_ARG_FLAGS = new Set([
+  '--input-type',
+  '--inspect-port',
+  '--debug-port',
+  '--inspect-brk-port',
+]);
 
 function isStrippedExecArg(arg: string): boolean {
   return (
@@ -84,25 +89,33 @@ function isStrippedExecArg(arg: string): boolean {
     arg.startsWith('--input-type=') ||
     arg === '--inspect' ||
     arg.startsWith('--inspect=') ||
-    arg === '--inspect-brk' ||
-    arg.startsWith('--inspect-brk=') ||
-    arg === '--inspect-wait' ||
-    arg.startsWith('--inspect-wait=') ||
-    arg.startsWith('--inspect-port=') ||
-    arg.startsWith('--debug-port=')
+    arg.startsWith('--inspect-') ||
+    arg === '--debug' ||
+    arg.startsWith('--debug=') ||
+    arg.startsWith('--debug-')
   );
 }
 
-export function buildExecArgv(smol: boolean, maxMemory: number): string[] {
+export function sanitizeExecArgv(source: readonly unknown[]): string[] {
   const filtered: string[] = [];
-  for (let i = 0; i < process.execArgv.length; i++) {
-    const arg = process.execArgv[i];
+  for (let i = 0; i < source.length; i++) {
+    const arg = source[i];
+    if (typeof arg !== 'string') continue;
     if (isStrippedExecArg(arg)) {
       if (STRIP_NEXT_ARG_FLAGS.has(arg)) i++;
       continue;
     }
     filtered.push(arg);
   }
+  return filtered;
+}
+
+export function buildExecArgv(
+  smol: boolean,
+  maxMemory: number,
+  customExecArgv?: readonly unknown[]
+): string[] {
+  const filtered = sanitizeExecArgv(customExecArgv ?? process.execArgv);
   const isBun = Boolean((process.versions as Record<string, string | undefined>).bun);
   if (isBun) {
     if (smol && !filtered.includes('--smol')) filtered.push('--smol');
@@ -114,4 +127,41 @@ export function buildExecArgv(smol: boolean, maxMemory: number): string[] {
     filtered.push(`--max-old-space-size=${Math.max(16, Math.ceil(maxMemory))}`);
   }
   return filtered;
+}
+
+const FORBIDDEN_OPTION_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+export function buildForkOptions(opts: {
+  readonly smol: boolean;
+  readonly maxMemory: number;
+  readonly workerForkOptions?: Record<string, unknown>;
+}): ForkOptions {
+  const user: Record<string, unknown> = {};
+  if (opts.workerForkOptions) {
+    for (const [key, value] of Object.entries(opts.workerForkOptions)) {
+      if (FORBIDDEN_OPTION_KEYS.has(key) || value === undefined) continue;
+      user[key] = value;
+    }
+  }
+  const customExecArgv = Array.isArray(user.execArgv) ? user.execArgv : undefined;
+  delete user.execArgv;
+  delete user.serialization;
+  let stdio: ForkOptions['stdio'] = ['ignore', 'inherit', 'inherit', 'ipc'];
+  if (user.stdio !== undefined) {
+    const rawStdio = user.stdio;
+    if (Array.isArray(rawStdio)) {
+      const copy = [...rawStdio];
+      if (!copy.includes('ipc')) copy.push('ipc');
+      stdio = copy as ForkOptions['stdio'];
+    }
+    delete user.stdio;
+  } else if (user.silent === true) {
+    stdio = undefined;
+  }
+  return {
+    ...(user as ForkOptions),
+    ...(stdio !== undefined ? { stdio } : {}),
+    serialization: 'advanced',
+    execArgv: buildExecArgv(opts.smol, opts.maxMemory, customExecArgv),
+  };
 }

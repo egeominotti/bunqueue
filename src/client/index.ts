@@ -32,6 +32,13 @@ export { Job } from './job';
 export type { JobQueueLike, JobQueueMethods } from './job';
 export { Queue } from './queue';
 export type { QueueEventMap } from './queue/types/events';
+export type { QueueMeta } from './queue/operations/control';
+export type { JobRangeType } from './queue/runtime/queries';
+export { JobScheduler, isJobScheduler } from './jobScheduler';
+export { AsyncFifoQueue } from './asyncFifoQueue';
+export { LockManager } from './lockManager';
+export type { LockManagerOptions, LockManagerWorkerContext } from './lockManager';
+export * from './relay';
 export { Worker } from './worker';
 export { ConcurrencyPool } from './concurrencyPool';
 export type { ConcurrencyPoolOptions } from './concurrencyPool';
@@ -91,6 +98,7 @@ export {
   CommandTimeoutError,
   ConnectionClosedError,
   DelayedError,
+  ErrorCode,
   GroupMaxSizeExceededError,
   isUnrecoverableError,
   RateLimitError,
@@ -100,6 +108,7 @@ export {
   WaitingChildrenError,
   WaitingError,
 } from './errors';
+export type { BunqueueErrorOptions } from './errors';
 export { shutdownManager } from './manager';
 export { closeSharedTcpClient } from './tcpClient';
 export type { ConnectionHealth } from './tcpClient';
@@ -109,6 +118,9 @@ export type {
   AdvancedWorkerOptions,
   BackoffOptions,
   BackoffStrategy,
+  DeduplicationOptions,
+  DependenciesOpts,
+  FlowEntry,
   JobOptions,
   GroupJobOptions,
   GroupWorkerOptions,
@@ -117,7 +129,12 @@ export type {
   JobJson,
   JobJsonRaw,
   JobJsonSandbox,
+  MetricsOptions,
+  MoveToDelayedOpts,
   QueueOptions,
+  QueueSettings,
+  QueueStreamOptions,
+  RetryJobOpts,
   WorkerOptions,
   Processor,
   ProcessorContext,
@@ -149,14 +166,24 @@ export type {
   StreamJobOptions,
 } from './types';
 export type { FlowStep, FlowResult, FlowJob, JobNode, FlowProducerOptions, FlowOpts } from './flow';
-export type { RepeatOpts, JobTemplate, SchedulerInfo } from './queue/scheduler';
+export type {
+  RepeatOpts,
+  RepeatStrategy,
+  JobTemplate,
+  SchedulerInfo,
+  JobSchedulerJson,
+  JobSchedulerTemplateJson,
+} from './queue/scheduler';
 export { SpanKind } from './telemetry';
+export { MetricNames, TelemetryAttributes } from './telemetryConstants';
+export { withDetachedContext, trace } from './telemetryTrace';
 export type {
   Attributes,
   AttributeValue,
   ContextManager,
   Counter,
   Exception,
+  Gauge,
   Histogram,
   Meter,
   Span,

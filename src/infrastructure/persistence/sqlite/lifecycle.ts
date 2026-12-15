@@ -1,8 +1,8 @@
 import { storageLog } from '../../../shared/logger';
-import { SqliteTelemetry } from './telemetry';
+import { SqliteRelay } from './relay';
 
 /** Storage shutdown and file-size inspection. */
-export class SqliteLifecycle extends SqliteTelemetry {
+export class SqliteLifecycle extends SqliteRelay {
   close(): void {
     this.writeBuffer.stop();
 

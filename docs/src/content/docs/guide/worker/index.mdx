@@ -67,7 +67,7 @@ worker.run()?;
 </TabItem>
 </Tabs>
 
-TypeScript and Python start pulling automatically (`autorun: true`); Go and Rust start when you call `Run()` / `run()`. The optional second TypeScript argument `{ signal }` aborts on job timeout or `worker.cancelJob()`. BullMQ Pro aliases (`WorkerPro`, `QueuePro`, `QueueEventsPro`, `JobPro`) export the same classes.
+TypeScript and Python start pulling automatically (`autorun: true`); Go and Rust start when you call `Run()` / `run()`. The optional second TypeScript argument `{ signal }` aborts on job timeout or `worker.cancelJob()`. Compatibility aliases (`WorkerPro`, `QueuePro`, `QueueEventsPro`, `JobPro`) export the same native classes.
 
 <DocIsoDiagram id="guide/worker" />
 
@@ -234,19 +234,31 @@ const worker = new Worker<{ url: string }>('reports', async (job) => {
 
 | Member category | Properties / methods |
 | --- | --- |
-| **Identity & payload** | `id`, `name`, `data`, `queueName`, `opts`, `gid`, `priority`, `delay`, `deduplicationId`, `repeatJobKey`, `parent`, `parentKey` |
+| **Identity & payload** | `id`, `name`, `data`, `queueName`, `prefix`, `queueQualifiedName`, `opts`, `gid`, `priority`, `delay`, `deduplicationId`, `repeatJobKey`, `deferredFailure`, `parent`, `parentKey` |
 | **Execution & result** | `timestamp`, `processedOn`, `finishedOn`, `progress`, `returnvalue`, `failedReason`, `stacktrace`, `attemptsMade`, `attemptsStarted`, `stalledCounter`, `token`, `processedBy` |
-| **Serialization & cloning** | `toJSON()`, `asJSON()`, `asJSONSandbox()`, `Job.fromJob(queue, job)`, `Job.fromJSON(queue, json, jobId?)` |
+| **Serialization & cloning** | `toJSON()`, `asJSON()`, `asJSONSandbox()`, `toFlowEntry(parentKeyOpts?)`, `addJob()`, `Job.optsFromJSON()`, `Job.fromJob(queue, job)`, `Job.fromJSON(queue, json, jobId?)` |
 | **Streaming, progress & logs** | `stream(data, opts?)` ([Streaming](/guide/streaming/)), `updateProgress(pct, msg?)`, `log(msg)`, `clearLogs(keep?)` |
-| **State & transitions** | `getState()`, `isWaiting()`, `isActive()`, `isDelayed()`, `isCompleted()`, `isFailed()`, `isWaitingChildren()`, `updateData(data)`, `promote()`, `changeDelay(ms)`, `changePriority(opts)`, `extendLock(token, ms)`, `remove()`, `retry()`, `discard()`, `moveToCompleted()`, `moveToFailed()`, `moveToWait()`, `moveToDelayed()`, `moveToWaitingChildren()`, `waitUntilFinished()` |
-| **Flows & batches** | `getChildrenValues()`, `getFailedChildrenValues()`, `getIgnoredChildrenFailures()`, `getDependencies()`, `removeChildDependency()`, `removeUnprocessedChildren()`, `getBatch()`, `setBatch(jobs)`, `setAsFailed?()` |
+| **State & transitions** | `getState()`, `isWaiting()`, `isActive()`, `isDelayed()`, `isCompleted()`, `isFailed()`, `isWaitingChildren()`, `updateData(data)`, `promote()`, `changeDelay(ms)`, `changePriority(opts)`, `extendLock(token, ms)`, `remove()`, `retry(state?, opts?)`, `discard()`, `moveToCompleted()`, `moveToFailed()`, `moveToWait()`, `moveToDelayed(ts, token?, opts?)`, `moveToWaitingChildren()`, `waitUntilFinished()` |
+| **Flows & batches** | `getChildrenValues()`, `getFailedChildrenValues()`, `getIgnoredChildrenFailures()`, `getDependencies(opts?)`, `getDependenciesCount(opts?)`, `removeChildDependency()`, `removeUnprocessedChildren()`, `getBatch()`, `setBatch(jobs)`, `setAsFailed?()` |
 
-To drive your own polling loop while retaining automatic lease renewal, set `autorun: false`:
+To drive your own polling loop while retaining automatic lease renewal, set `autorun: false` (or compose custom pipelines with `AsyncFifoQueue` and `LockManager`):
 
 ```typescript
+import { AsyncFifoQueue, LockManager, Worker } from 'bunqueue/client';
+
 const manual = new Worker<{ n: number }, number>('calc', async (job) => job.data.n * 2, { autorun: false });
 const next = await manual.getNextJob();
 if (next) await manual.processJobManually(next);
+
+// AsyncFifoQueue yields settled promises strictly in completion order
+const fifo = new AsyncFifoQueue<number>();
+fifo.add(Promise.resolve(1));
+const first = await fifo.fetch(); // 1
+
+// LockManager automates periodic lock renewal and per-job AbortControllers for custom loops
+const locks = new LockManager(manual, { lockDuration: 30_000, lockRenewTime: 10_000, workerId: manual.id });
+locks.start();
+await locks.close();
 ```
 
 ## Worker options
@@ -266,12 +278,17 @@ Shared TypeScript `WorkerOptions`; Python, Go, and Rust options are listed in [S
 | `useLocks` / `lockDuration` | `boolean` / `number` | `true` / `30000` | Enforce lease tokens and lock TTL in ms |
 | `heartbeatInterval` | `number` | `10000` | Per-job lease renewal interval in ms (`<= 0` disables; alias: `lockRenewTime`) |
 | `skipLockRenewal` / `skipStalledCheck` | `boolean` | `false` | Suppress heartbeats / suppress local `stalled` event listener |
+| `maxStartedAttempts` | `number` | - | Positive safe integer; jobs exceeding this start count fail unrecoverably |
+| `maximumRateLimitDelay` | `number` | - | Upper bound in ms for rate-limit poll wake delay (`>= 1` ms) |
+| `stalledInterval` | `number` | - | Validated BullMQ v6 compatibility option (`>= 1` ms); broker-side stall detection interval is configured via `Queue.setStallConfig({ stallInterval })` |
+| `metrics` | `{ maxDataPoints: number }` | - | Validated BullMQ v6 compatibility option (`maxDataPoints > 0`); queue metrics retention is managed server-side via broker queue metrics |
+| `useWorkerThreads` / `workerForkOptions` / `workerThreadsOptions` | `boolean` / object | `true` / - | Controls file-path processor backend (`useWorkerThreads: false` uses child processes); `workerForkOptions` is forwarded to `child_process.fork()` (preserving `serialization: 'advanced'` and stripped inspector flags) and `workerThreadsOptions` is forwarded to `new Worker(...)` |
 | `ttl` | `number \| JobTtlMap` | - | Worker-side execution TTL in ms (global or per job name) with cooperative `AbortSignal` and checkpoint flush |
-| `telemetry` | `Telemetry` | - | Optional zero-dependency OpenTelemetry adapter for consumer spans and meter metrics ([Monitoring](/guide/monitoring/#pluggable-opentelemetry)) |
+| `telemetry` | `Telemetry` | - | Optional zero-dependency OpenTelemetry adapter for consumer spans, `worker.trace()`, and meter metrics ([Monitoring](/guide/monitoring/#pluggable-opentelemetry)) |
 | `limiter` | `{ max, duration, groupKey? }` | - | Per-worker start/weight limiter (or local per-group concurrency with `groupKey`) |
 | `tags` / `minWaitMs` / `minWaiting` | `string[]` / `number` | `[]` / `0` / `0` | Capability ALL filter and overflow burst predicates |
 | `group` | `{ concurrency?, limit? }` | unlimited | Broker-enforced [Job Group](/guide/queue/groups/) defaults (live-scalable via `worker.groupConcurrency`) |
 | `removeOnComplete` / `removeOnFail` | `boolean \| number \| KeepJobs` | `false` | Retention policy on automatic settlement (`true`/`0` = immediate delete, `N` = keep newest `N`, or `{ age?, count?, limit? }`) |
-| `connection` / `prefixKey` | object / `string` | `localhost:6789` / `''` | TCP connection settings (`poolSize` defaults to `min(concurrency, 8)`) and namespace prefix |
+| `connection` / `prefixKey` / `prefix` | object / `string` | `localhost:6789` / `''` | TCP connection settings (`poolSize` defaults to `min(concurrency, 8)`) and namespace prefix (`prefix` aliases `prefixKey`) |
 
 **Next:** [Errors & Events](/guide/worker/errors/) · [Reliability & Stalls](/guide/worker/reliability/) · [CPU-Intensive Workers](/guide/cpu-intensive-workers/) · [Bun Background Processes](/guide/bun-background-jobs/)

@@ -5,8 +5,9 @@ import { POSTGRES_GROUP_SCHEMA } from './groupSchema';
 import { POSTGRES_JOB_LOG_SCHEMA } from './jobLogSchema';
 import { POSTGRES_JOB_STREAM_SCHEMA } from './jobStreamSchema';
 import { POSTGRES_METRIC_PENDING_SCHEMA } from './metricSchema';
+import { POSTGRES_RELAY_SCHEMA } from './relaySchema';
 
-export const POSTGRES_SCHEMA_VERSION = 30;
+export const POSTGRES_SCHEMA_VERSION = 31;
 /** Minimum broker schema version compatible with this schema during expand-and-contract rolling upgrades. */
 export const POSTGRES_MIN_COMPATIBLE_SCHEMA_VERSION = POSTGRES_SCHEMA_VERSION;
 
@@ -286,6 +287,7 @@ CREATE UNIQUE INDEX bunqueue_jobs_live_unique_key_idx
   ON bunqueue_jobs(namespace, queue, unique_key)
   WHERE unique_key IS NOT NULL
     AND state IN ('waiting', 'prioritized', 'delayed', 'waiting-children', 'active');
+${POSTGRES_RELAY_SCHEMA}
 `;
 
 export const POSTGRES_EVENT_CHANNEL = 'bunqueue_jobs_changed';

@@ -66,6 +66,21 @@ export async function certJob(env: Env): Promise<Record<string, unknown>> {
       'Job.fromJob mismatch'
     );
 
+    tracker.call('Job', 'optsFromJSON', () => {
+      const parsed = Job.optsFromJSON('{"attempts":3,"fpof":true,"kl":5}');
+      ensure(parsed.attempts === 3 && parsed.failParentOnFailure && parsed.keepLogs === 5, 'opts');
+    });
+    const staticAdd = await Job.addJob(queue, 'static-add', { value: 7 }, { durable: true });
+    const flowEntry = tracker.call('Job', 'toFlowEntry', () =>
+      staticAdd.toFlowEntry({ id: 'p-1', queue: 'bull:p' })
+    );
+    ensure(flowEntry.jobId === staticAdd.id && flowEntry.queueName === queue.name, 'toFlowEntry');
+    await staticAdd.remove();
+    const bound = new Job(queue, 'bound-add', { value: 8 }, { durable: true });
+    const boundId = await tracker.invoke('Job', 'addJob', () => bound.addJob());
+    ensure(boundId.length > 0 && bound.id === boundId, 'Job.addJob');
+    await bound.remove();
+
     tracker.call('Job', 'setBatch', () => created.setBatch([created, bulk[1]]));
     const batch = tracker.call('Job', 'getBatch', () => created.getBatch());
     ensure(

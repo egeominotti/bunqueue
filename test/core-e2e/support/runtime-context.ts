@@ -1,17 +1,26 @@
 import type {
+  AsyncFifoQueue,
   Bunqueue,
   ConcurrencyPool,
   FlowProducer,
   Forwarder,
   GroupStatus,
+  Job,
+  JobScheduler,
+  LockManager,
   Queue,
   QueueEvents,
   QueueEventsProducer,
   QueueGroup,
+  Relay,
+  RelayError,
+  RelayErrorCode,
   SandboxedWorker,
+  SpanKind,
   TcpConnectionPool,
   Worker,
   closeAllSharedPools,
+  isJobScheduler,
   shutdownManager,
 } from '../../../src/client';
 import type { QueueManager } from '../../../src/application/queueManager';
@@ -19,19 +28,28 @@ import type { SharedManagerTimers } from '../../../src/client/manager';
 import type { Engine } from '../../../src/client/workflow';
 
 export interface ClientModule {
+  AsyncFifoQueue: typeof AsyncFifoQueue;
   Queue: typeof Queue;
   Worker: typeof Worker;
   ConcurrencyPool: typeof ConcurrencyPool;
   GroupStatus: typeof GroupStatus;
+  Job: typeof Job;
+  JobScheduler: typeof JobScheduler;
+  LockManager: typeof LockManager;
   FlowProducer: typeof FlowProducer;
   Bunqueue: typeof Bunqueue;
   QueueEvents: typeof QueueEvents;
   QueueEventsProducer: typeof QueueEventsProducer;
   QueueGroup: typeof QueueGroup;
+  Relay: typeof Relay;
+  RelayError: typeof RelayError;
+  RelayErrorCode: typeof RelayErrorCode;
   SandboxedWorker: typeof SandboxedWorker;
+  SpanKind: typeof SpanKind;
   Forwarder: typeof Forwarder;
   TcpConnectionPool: typeof TcpConnectionPool;
   closeAllSharedPools: typeof closeAllSharedPools;
+  isJobScheduler: typeof isJobScheduler;
   shutdownManager: typeof shutdownManager;
 }
 

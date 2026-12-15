@@ -8,13 +8,29 @@ import { SqliteJobLifecycle } from './jobLifecycle';
 /** DLQ persistence layered on buffered job lifecycle writes. */
 export abstract class SqliteJobs extends SqliteJobLifecycle {
   private updateCheckpointStmt: ReturnType<SqliteJobLifecycle['db']['prepare']> | null = null;
+  private updateJobOptionsStmt: ReturnType<SqliteJobLifecycle['db']['prepare']> | null = null;
 
   updateJobOptions(job: Job): void {
     this.flushIfBuffered(job.id);
+    this.writeBuffer.updatePending(job.id, (buffered) => {
+      const mutable = buffered as {
+        maxAttempts: number;
+        backoff: number;
+        backoffConfig: Job['backoffConfig'];
+      };
+      mutable.maxAttempts = job.maxAttempts;
+      mutable.backoff = job.backoff;
+      mutable.backoffConfig = job.backoffConfig;
+      if (job.deferredFailure !== undefined) buffered.deferredFailure = job.deferredFailure;
+      else delete buffered.deferredFailure;
+      if (job.attemptsStarted !== undefined) buffered.attemptsStarted = job.attemptsStarted;
+      else delete buffered.attemptsStarted;
+    });
     this.safeWrite(() => {
-      this.db
-        .query('UPDATE jobs SET extended_options = ? WHERE id = ?')
-        .run(encodeJobOptions(job), job.id);
+      const stmt = (this.updateJobOptionsStmt ??= this.db.prepare(
+        'UPDATE jobs SET max_attempts = ?, backoff = ?, extended_options = ? WHERE id = ?'
+      ));
+      return stmt.run(job.maxAttempts, job.backoff, encodeJobOptions(job), job.id).changes > 0;
     });
   }
 

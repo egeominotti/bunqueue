@@ -1,13 +1,68 @@
-import { cronJobInput, isAtLimit, type CronJob } from '../../../domain/types/cron';
+import {
+  assertValidCronWindow,
+  createCronJob,
+  cronJobInput,
+  isAtLimit,
+  type CronJob,
+  type CronJobInput,
+} from '../../../domain/types/cron';
 import { cronLog } from '../../../shared/logger';
-import { expandCronShortcut, getNextCronRun, getNextIntervalRun } from '../cronParser';
+import { expandCronShortcut, getNextCronRun } from '../cronParser';
 import type { CronHeapEntry, PushJobCallback } from '../types/cronScheduler';
 import { CronRuntime } from './runtime';
+import { assertValidCronInput } from './validation';
+import { computeBoundedInitialNextRun, computeBoundedNextRun, isPastEndDate } from './window';
 
 const PERSIST_RETRY_BACKOFF_MS = 1_000;
 
 /** Due-job execution and scheduler statistics. */
 export class CronExecution extends CronRuntime {
+  override add(input: CronJobInput): CronJob {
+    assertValidCronInput(input);
+    assertValidCronWindow(input);
+    const now = Date.now();
+    const existing = this.cronJobs.get(input.name);
+    const nextRun = computeBoundedInitialNextRun(input, now, Boolean(existing));
+    const cron = createCronJob(input, nextRun);
+    if (existing) cron.executions = existing.cron.executions;
+    this.lastFiredAt.delete(cron.name);
+
+    const generation = this.generation++;
+    this.cronJobs.set(cron.name, { cron, generation });
+    if (cron.nextRun > 0) this.cronHeap.push({ cron, generation });
+    this.maybeCompactHeap();
+    if (this.started) this.scheduleNext();
+    return cron;
+  }
+
+  override load(crons: CronJob[]): void {
+    const now = Date.now();
+    for (const cron of crons) {
+      if (isPastEndDate(cron, now)) {
+        if (cron.nextRun !== 0) {
+          cron.nextRun = 0;
+          this.persistCron?.(cron.name, cron.executions, 0);
+        }
+      } else if (cron.nextRun > 0 && cron.startDate != null && cron.nextRun < cron.startDate) {
+        const prevSlot = cron.startDate - (cron.repeatEvery ?? 0);
+        cron.nextRun = computeBoundedNextRun(cron, cron.startDate - 1, prevSlot);
+        this.persistCron?.(cron.name, cron.executions, cron.nextRun);
+      }
+    }
+    super.load(crons);
+    let clamped = false;
+    for (const { cron } of this.cronJobs.values()) {
+      if (cron.nextRun > 0 && isPastEndDate(cron, now)) {
+        cron.nextRun = 0;
+        this.persistCron?.(cron.name, cron.executions, 0);
+        clamped = true;
+      }
+    }
+    if (clamped) {
+      this.rebuildHeap();
+      if (this.started) this.scheduleNext();
+    }
+  }
   protected async tick(): Promise<void> {
     if (!this.pushJob) return;
     if (this.ticking) {
@@ -52,23 +107,22 @@ export class CronExecution extends CronRuntime {
         if (this.repairNextRun(cron, now)) toReinsert.push(entry);
         continue;
       }
+      if (cron.nextRun <= 0) continue;
+      if (isPastEndDate(cron, now)) {
+        cron.nextRun = 0;
+        this.persistBestEffort(cron);
+        continue;
+      }
+      if (cron.startDate != null && now < cron.startDate) {
+        cron.nextRun = computeBoundedNextRun(cron, now, cron.startDate - (cron.repeatEvery ?? 0));
+        this.persistBestEffort(cron);
+        if (cron.nextRun > 0) toReinsert.push(entry);
+        continue;
+      }
 
       try {
         const newExecutions = cron.executions + 1;
-        const executionTime = Date.now();
-        const scheduledRun = cron.nextRun;
-        let newNextRun: number;
-        if (cron.schedule) {
-          newNextRun = getNextCronRun(
-            expandCronShortcut(cron.schedule),
-            executionTime,
-            cron.timezone ?? undefined
-          );
-        } else if (cron.repeatEvery) {
-          newNextRun = getNextIntervalRun(cron.repeatEvery, scheduledRun);
-        } else {
-          newNextRun = executionTime;
-        }
+        const newNextRun = computeBoundedNextRun(cron, Date.now(), cron.nextRun);
         const hasFutureRun = Number.isFinite(newNextRun) && newNextRun > 0;
 
         const skipReason = this.getSkipReason(cron, now);
@@ -116,11 +170,8 @@ export class CronExecution extends CronRuntime {
         cron.executions = newExecutions;
         cron.nextRun = newNextRun;
         await this.fireCronJob(cron, entry.generation, now);
-        if (isAtLimit(cron)) {
-          toRemove.push({ name: cron.name, generation: entry.generation });
-        } else if (hasFutureRun) {
-          toReinsert.push(entry);
-        }
+        if (isAtLimit(cron)) toRemove.push({ name: cron.name, generation: entry.generation });
+        else if (hasFutureRun) toReinsert.push(entry);
       } catch (error) {
         cronLog.error('Failed to push cron job (state already persisted)', {
           name: cron.name,
@@ -132,14 +183,9 @@ export class CronExecution extends CronRuntime {
             queue: cron.queue,
             error: String(error),
           });
-        } catch {
-          // Never allow dashboard serialization errors to abort the cron tick loop.
-        }
-        if (isAtLimit(cron)) {
-          toRemove.push({ name: cron.name, generation: entry.generation });
-        } else if (Number.isFinite(cron.nextRun) && cron.nextRun > 0) {
-          toReinsert.push(entry);
-        }
+        } catch {}
+        if (isAtLimit(cron)) toRemove.push({ name: cron.name, generation: entry.generation });
+        else if (Number.isFinite(cron.nextRun) && cron.nextRun > 0) toReinsert.push(entry);
       }
     }
 
@@ -160,6 +206,12 @@ export class CronExecution extends CronRuntime {
       }
     }
     this.scheduleNext();
+  }
+
+  private persistBestEffort(cron: CronJob): void {
+    try {
+      this.persistCron?.(cron.name, cron.executions, cron.nextRun);
+    } catch {}
   }
 
   private getSkipReason(cron: CronJob, now: number): 'no-worker' | 'overlap' | null {

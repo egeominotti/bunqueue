@@ -152,10 +152,8 @@ export abstract class CronRuntime {
     if (this.started) this.scheduleNext();
   }
 
-  protected maybeCompactHeap(): void {
-    if (this.ticking) return;
+  protected rebuildHeap(): void {
     const live = this.cronJobs.size;
-    if (this.cronHeap.size <= Math.max(HEAP_COMPACT_MIN_SIZE, live * 2)) return;
     if (live === 0) {
       this.cronHeap.clear();
       return;
@@ -167,6 +165,13 @@ export abstract class CronRuntime {
       }
     }
     this.cronHeap.buildFrom(entries);
+  }
+
+  protected maybeCompactHeap(): void {
+    if (this.ticking) return;
+    const live = this.cronJobs.size;
+    if (this.cronHeap.size <= Math.max(HEAP_COMPACT_MIN_SIZE, live * 2)) return;
+    this.rebuildHeap();
   }
 
   protected scheduleNext(): void {
@@ -186,6 +191,10 @@ export abstract class CronRuntime {
       if (!Number.isFinite(entry.cron.nextRun)) {
         this.cronHeap.pop();
         if (this.repairNextRun(entry.cron, Date.now())) this.cronHeap.push(entry);
+        continue;
+      }
+      if (entry.cron.nextRun <= 0) {
+        this.cronHeap.pop();
         continue;
       }
 

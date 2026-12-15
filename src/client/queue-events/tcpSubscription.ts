@@ -11,6 +11,8 @@ interface TcpEventSubscriptionOptions {
    * and sends every type, so `onEvent` must still check the type it handles.
    */
   eventTypes?: readonly EventType[];
+  /** Optional initial stream cursor (`'0-0'`, `<ts>-<seq>`, or `'$'`) sent on `SubscribeEvents`. */
+  lastEventId?: string;
   onError: (error: Error) => void;
   onEvent: (event: JobEvent) => void;
   /** Called each time the stream subscribes again after a lost connection. */
@@ -23,6 +25,8 @@ export class TcpEventSubscription {
   private readonly client: TcpClient;
   private readonly queue: string;
   private readonly eventTypes: readonly EventType[] | undefined;
+  private readonly initialLastEventId: string | undefined;
+  private latestEventId: string | undefined;
   private readonly onError: (error: Error) => void;
   private readonly onResubscribed: (() => void) | undefined;
   private closed = false;
@@ -37,6 +41,7 @@ export class TcpEventSubscription {
   constructor(options: TcpEventSubscriptionOptions) {
     this.queue = options.queue;
     this.eventTypes = options.eventTypes;
+    this.initialLastEventId = options.lastEventId;
     this.onError = options.onError;
     this.onResubscribed = options.onResubscribed;
     const connection = options.connection ?? {};
@@ -60,7 +65,11 @@ export class TcpEventSubscription {
     });
 
     this.client.on('queueEvent', (event) => {
-      if (!this.closed && event.queue === this.queue) options.onEvent(event);
+      if (this.closed || event.queue !== this.queue) return;
+      if (typeof event.eventId === 'string' && event.eventId.length > 0) {
+        this.latestEventId = event.eventId;
+      }
+      options.onEvent(event);
     });
     this.client.on('error', (error) => {
       if (!this.closed) this.onError(error);
@@ -127,12 +136,14 @@ export class TcpEventSubscription {
     if (this.subscriptionPromise) return this.subscriptionPromise;
 
     const generation = this.generation;
+    const replayFrom = this.subscribedBefore ? this.latestEventId : this.initialLastEventId;
     const operation = (this.client.isConnected() ? Promise.resolve() : this.client.connect())
       .then(() =>
         this.client.send({
           cmd: 'SubscribeEvents',
           queue: this.queue,
           ...(this.eventTypes ? { eventTypes: this.eventTypes } : {}),
+          ...(replayFrom !== undefined ? { lastEventId: replayFrom } : {}),
         })
       )
       .then((reply) => {

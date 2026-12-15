@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
 import type { Job as InternalJob } from '../../../domain/types/job';
 import type { SafeTimer } from '../../../shared/timers';
+import { resolvePrefixKey } from '../../jobPrefix';
 import type { Processor, WorkerOptions } from '../../types';
 import { getSharedManager } from '../../manager';
 import type { TcpConnectionPool } from '../../tcpPool';
@@ -123,18 +124,17 @@ export abstract class WorkerState<
   ) {
     super();
     this.name = name;
-    this.queueKey = (options.prefixKey ?? '') + name;
-    const resolved = resolveWorkerProcessor(this.queueKey, processor);
-    this.processor = resolved.processor;
-    this.sandboxCleanup = resolved.cleanup;
+    this.queueKey = resolvePrefixKey(options) + name;
     this.embedded = options.embedded ?? FORCE_EMBEDDED;
     this.startedAt = Date.now();
     this.workerId = `worker-${this.queueKey}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
     this.opts = resolveWorkerOptions(options, this.embedded);
+    const resolved = resolveWorkerProcessor(this.queueKey, processor, this.opts);
+    this.processor = resolved.processor;
+    this.sandboxCleanup = resolved.cleanup;
     this.workerName = this.opts.name ?? this.queueKey;
-    this.rateLimiter = new WorkerRateLimiter(
-      options.limiter?.groupKey ? null : (options.limiter ?? null)
-    );
+    const limiter = options.limiter?.groupKey ? null : (options.limiter ?? null);
+    this.rateLimiter = new WorkerRateLimiter(limiter, this.opts.maximumRateLimitDelay);
     this.groupLimiter = GroupConcurrencyLimiter.fromOptions(options.limiter);
     this.poolLease =
       this.processor && this.opts.concurrencyPool
@@ -257,11 +257,9 @@ export abstract class WorkerState<
   protected createAbortController(jobId: string): AbortHandleLike {
     return this.abortControllers.create(jobId);
   }
-
   protected releaseAbortController(jobId: string, controller: AbortHandleLike): void {
     this.abortControllers.release(jobId, controller);
   }
-
   protected abortJob(jobId: string, reason: string): boolean {
     return this.abortControllers.abortJob(jobId, reason);
   }
