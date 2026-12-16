@@ -24,7 +24,7 @@ head:
 
 <p class="bq-release-byline"><img src="https://github.com/egeominotti.png?size=64" alt="" width="28" height="28" loading="lazy" /> <a class="bq-release-author" href="https://github.com/egeominotti">egeominotti</a></p>
 
-bunqueue v2.10.0 ships 11 commits since v2.9.32 (paired with `bunqueue-client@0.3.0`), advancing SQLite to schema `v41`, PostgreSQL to schema `v31`, and the TCP wire protocol to `146` commands (`34` new commands) with zero runtime dependencies. Every schema migration, server-first TCP upgrade requirement, and observable behavior change is listed in [Before you upgrade](#before-you-upgrade).
+bunqueue v2.10.0 ships 12 commits since v2.9.32 (paired with `bunqueue-client@0.3.0`), advancing SQLite to schema `v41`, PostgreSQL to schema `v31`, and the TCP wire protocol to `146` commands (`34` new commands) with zero runtime dependencies. Every schema migration, server-first TCP upgrade requirement, and observable behavior change is listed in [Before you upgrade](#before-you-upgrade).
 
 #### To install bunqueue v2.10.0
 

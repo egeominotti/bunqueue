@@ -549,6 +549,15 @@
       "issue": null
     },
     {
+      "id": "go-sdk-keep-jobs-retention-count-ci-flake",
+      "name": "CI Official SDKs / Go 1.26.10 TestKeepJobsRetentionBrokerE2E count retention timing flake",
+      "description": "Reproduce first under 2-vCPU GitHub Actions runner CPU load: observed on 2026-12-16 in CI run 49686158283 attempt 1 (Official SDKs / Go 1.26.10, release-only commit 372d5e24 with zero sdk/go changes): TestKeepJobsRetentionBrokerE2E/worker_RemoveOnComplete_count_keeps_newest_2_completed_jobs failed in 0.11s while ACKB / post-completion retention pruning was still settling asynchronously on the broker; passed on attempt 2 rerun (ci-watch.sh exit 3) and in sdk-release.yml run 49687811816 attempt 1. Reproduce with a stress loop under CPU contention before fixing.",
+      "dependencies": [],
+      "status": "not-started",
+      "evidence": "Observed 2026-12-16 in CI run https://github.com/egeominotti/bunqueue/actions/runs/49686158283 attempt 1 (Official SDKs / Go 1.26.10, commit 372d5e24); passed on attempt 2 rerun (ci-watch.sh exit 3).",
+      "issue": null
+    },
+    {
       "id": "go-sdk-postgres-conformance-c01-timeout-flake",
       "name": "CI Official SDKs / Go 1.26.10 PostgreSQL conformance C01 timeout flake",
       "description": "Reproduce first against PostgreSQL 19.0 under CI runner load: observed on 2026-12-05 in CI run 47557675034 attempt 1 (Official SDKs / Go 1.26.10, commit 9d1a4cec): after SQLite conformance passed 18/18, the PostgreSQL conformance phase failed C01 ('Hello protocol v3 and separate-job-name match the server: verification call timed out') followed by connection refused on C02-C17. Passed on attempt 2 rerun (ci-watch.sh exit 3). Reproduce the broker readiness / verification call timeout under load before fixing.",
@@ -1115,12 +1124,30 @@
       "issue": null
     },
     {
+      "id": "postgres-v7-concurrency-ttl-prune-expired-ci-flake",
+      "name": "CI PostgreSQL 19.0 parallel timing flake in test/postgres-v7-concurrency-ttl.test.ts expired row prune check",
+      "description": "Reproduce first against PostgreSQL 19.0 under parallel=4 2-vCPU CI contention: observed on 2026-12-16 in CI workflow_dispatch run 49687816394 attempt 1 (PostgreSQL 19.0 parallel, commit 372d5e24): 'PostgreSQL v29 ConcurrencyOptions.ttlSeconds > validates ttlSeconds on PostgresQueueManager and prunes expired group concurrency rows' failed in 756.09ms under 20-runner concurrent load, and passed on attempt 2 and attempt 3 reruns (and passed in push CI run 49686158283). Reproduce with a parallel stress loop before adjusting the test's TTL/prune observation window.",
+      "dependencies": [],
+      "status": "not-started",
+      "evidence": "Observed 2026-12-16 in CI run https://github.com/egeominotti/bunqueue/actions/runs/49687816394 attempt 1 (PostgreSQL 19.0 parallel, commit 372d5e24); passed on attempt 2 and attempt 3.",
+      "issue": null
+    },
+    {
+      "id": "postgres-v7-group-batch-nonblocking-600ms-timeout-ci-flake",
+      "name": "CI PostgreSQL 19.0 parallel 600ms wall-clock budget flake in test/postgres-v7-group-batch-nonblocking.test.ts",
+      "description": "Reproduce first against PostgreSQL 19.0 under parallel=4 2-vCPU CI contention: observed on 2026-12-16 in CI workflow_dispatch run 49687816394 attempts 1 and 2 (PostgreSQL 19.0 parallel, commit 372d5e24): test/postgres-v7-group-batch-nonblocking.test.ts:101 ('skips below-minSize Group A to claim Group B immediately and wakes via onWakeDelay on Group A timeout despite pollIntervalMs: 5000') and 'minWaitMs > 0 composes with group.batch and wakes via onWakeDelay despite pollIntervalMs: 5000' exceeded the 600ms group.batch.timeoutMs across 6 sequential push() + pullBatch() round-trips (816.18ms > 600ms), so the immediate pullBatch() at line 101 legitimately returned [a1, a2] after timeout expiry instead of []. Passed 711/711 in push CI run 49686158283 and on attempt 3 of 49687816394. Reproduce under parallel PG contention, then use pushBatch/higher timeoutMs (e.g. 1500ms vs pollIntervalMs: 5000) without weakening non-blocking group batching or wake-on-timeout assertions.",
+      "dependencies": [],
+      "status": "not-started",
+      "evidence": "Observed 2026-12-16 in CI run https://github.com/egeominotti/bunqueue/actions/runs/49687816394 attempts 1 & 2 (PostgreSQL 19.0 parallel, commit 372d5e24, 816.18ms > 600ms timeoutMs); passed on attempt 3 and in push CI run 49686158283.",
+      "issue": null
+    },
+    {
       "id": "postgres-v7-observable-checkpoint-80ms-lease-ci-flake",
       "name": "CI PostgreSQL 19.0 parallel 80ms lease-expiry timing flake in test/postgres-v7-observable-checkpoint.test.ts",
       "description": "Reproduce first against PostgreSQL 19.0 under parallel=4 CI contention: observed on 2026-12-15 in CI run 49499722080 attempt 1 (PostgreSQL 19.0 parallel, commit 8daaaf8c): test/postgres-v7-observable-checkpoint.test.ts:164 ('Review Focus #2: PostgreSQL fenced checkpointResult rejects missing, stale, expired, and post-completion tokens') received false (expected true) because pullWithLock() at line 160 requested an 80ms lease that expired under contended CI runner scheduling before the initial valid checkpointResult() call reached PostgreSQL. Passed on PostgreSQL 17 and 18.6 in attempt 1 and on PostgreSQL 19.0 attempt 2 rerun (ci-watch.sh exit 3). Reproduce under CPU/DB contention, then give the initial valid-token phase a comfortable lease margin (or test expired-token fencing with a dedicated short lease / SQL lease_until backdate) without weakening lease-expiry fencing.",
       "dependencies": [],
       "status": "not-started",
-      "evidence": "Observed 2026-12-15 in CI run https://github.com/egeominotti/bunqueue/actions/runs/49499722080 attempt 1 (PostgreSQL 19.0 parallel, commit 8daaaf8c, test/postgres-v7-observable-checkpoint.test.ts:164); passed on attempt 2 rerun (ci-watch.sh exit 3).",
+      "evidence": "Observed 2026-12-15 in CI run https://github.com/egeominotti/bunqueue/actions/runs/49499722080 attempt 1 (PostgreSQL 19.0 parallel, commit 8daaaf8c, test/postgres-v7-observable-checkpoint.test.ts:164) and 2026-12-16 in CI run https://github.com/egeominotti/bunqueue/actions/runs/49686158283 attempt 1 (PostgreSQL 18.6 parallel, commit 372d5e24); passed on attempt 2 rerun in both runs (ci-watch.sh exit 3).",
       "issue": null
     },
     {
@@ -1170,9 +1197,9 @@
         "client-api-convenience-accessors",
         "fix-pg-worker-pool-relay-perf-and-ci-flakes"
       ],
-      "status": "in-progress",
+      "status": "done",
       "branch": "release-2.10.0",
-      "evidence": "PARTIAL 2026-12-16, base e3bdeece794f55023def7773e4fd0b36c6d6e382, branch release-2.10.0, gated release candidate tree 9c4ea331211f1ea1d7a52b4d7d8f3e2acfeca79a: User explicitly authorized full end-to-end release of bunqueue@2.10.0 and bunqueue-client@0.3.0 (version bump, commit, push, CI release, npm OIDC dispatch, and post-publish --refresh). Steps 1-5 completed: bumped package.json -> 2.10.0 and sdk/typescript/{package.json,src/index.ts,src/legacy.ts} -> 0.3.0; updated typedoc.json intentionallyNotExported and regenerated docs/public/reference/v2.10 + docs/src/data/apiVersions.json from full clone (BROKEN_DIFF=0, BROKEN_V210=0, GOOD_V210=2893); audited git diff v2.9.32..HEAD -- src/ sdk/ (11 commits) and dated changelog.md (## [2.10.0] - 2026-12-16) + sdk/typescript/CHANGELOG.md (## [0.3.0] - 2026-12-16); aligned pinned Docker tags across README.md, 5 guides, HomeHero.astro, HomeKubernetes.astro, llms.txt, and polyglot-sdks.md (test/docs-docker-tags-version.test.ts 2/2); hand-wrote docs/src/content/docs/blog/bunqueue-v2-10-0.md (0 em/en dashes, 100% traced numbers, all 3 fenced TS blocks strict bun check --no-script 0 errors after Pre-Commit Release Skeptic R1 fix job.getBatch(), generate-release-posts --check 270 posts OK, check:docs-data 141 assets OK, Astro docs build 377 pages + validate:discovery OK, docs/pack tests 114/0, sdk/typescript 0.3.0 build + pack + audit OK, npm registry 404 & git tags absent verified). All Step 5 mandatory candidate gates PASS on exact frozen tree 9c4ea331211f1ea1d7a52b4d7d8f3e2acfeca79a: (1) bun run test:sandbox PASS in 5.56 min (unit 13,425 pass / 0 fail / 708 skip peak RAM 1.75 GiB, tcp 553 / 0 / 0 peak RAM 331.0 MiB, embedded 349 / 0 / 0 peak RAM 140.6 MiB, anomalies none across all 3 suites; artifacts/test-sandbox/2026-12-16T00-12-29.044Z/summary.md); (2) bun run test:sandbox:sdk PASS in 7.88 min (typescript 1,263 / 0 / 0 peak 1.64 GiB incl. packed 0.3.0 node-tcp 478/478 & workerd 406/406 & 26/26 CONFORMANT SQLite+PG, python 366 / 0 / 0 peak 223.0 MiB, go 249 / 0 / 1 peak 1.64 GiB, rust 218 / 0 / 1 peak 1.65 GiB, anomalies none across all 4 suites, survivors none; artifacts/test-sandbox-sdk/2026-12-16T00-19-26.288Z/summary.md); (3) Proxmox Debian 13 KVM VM proxmox-gate.sh PASS (exit 0, 10m42s, vmid=240 destroyed+purged rc=0, Debian 13 x86_64 --cpu host Bun 1.4.5: unit 13,711 pass / 0 fail / 708 skip across 1,408 files, tcp 69/69 suites 553/553, embedded 43/43 suites 349/349, typecheck+format 0, tinyfs 9/0; artifacts/machines/20261216T001229Z/manifest.md); bun run test:model not triggered on release-prep delta (zero src/ edits since e3bdeece); post-gate docs/state-only delta verified via gate-delta.sh --gated 9c4ea331211f1ea1d7a52b4d7d8f3e2acfeca79a exit 3 (3 paths: bunqueue-v2-10-0.md, feature_list.json, progress.md; focused docs/harness tests 182/0 PASS, ./init.sh green). Pending: Pre-Commit Release Skeptic R2 & Pre-Push Release Skeptic PASS, commit, FF-merge + push to origin/main, CI release watch & live verification, npm OIDC workflow dispatches, and Step 7 --refresh.",
+      "evidence": "Published 2026-12-16 at commit 372d5e249602fd7c4f27c20d6f6f43a79cf464fd (tag refs/tags/v2.10.0 -> 372d5e24): (1) CI release push run 49686158283 attempt 2 GREEN (https://github.com/egeominotti/bunqueue/actions/runs/49686158283, ci-watch.sh exit 3; Version gate, 8 Build targets, 8 Docker tests, 4 multi-arch Docker pushes + SBOM + attestations, Release, and Update Homebrew Tap all success; attempt-1 flakes tracked as postgres-v7-observable-checkpoint-80ms-lease-ci-flake and go-sdk-keep-jobs-retention-count-ci-flake); (2) GitHub Release v2.10.0 live (publishedAt 2026-12-16T00:52:39Z, isDraft=false, 11 assets); (3) GHCR & Docker Hub multi-arch (linux/amd64 + linux/arm64) live at ghcr.io/egeominotti/bunqueue:2.10.0 & docker.io/egeominotti/bunqueue:2.10.0 (digest sha256:e4fb963a29a80d49be817ee93d9592b0844c615850c2190555dc99f47d26aa82); (4) CI npm workflow_dispatch run 49687816394 GREEN (https://github.com/egeominotti/bunqueue/actions/runs/49687816394; Pack bunqueue for npm & Publish bunqueue to npm success; PG19 parallel timing flakes tracked as postgres-v7-concurrency-ttl-prune-expired-ci-flake and postgres-v7-group-batch-nonblocking-600ms-timeout-ci-flake), verified live at https://registry.npmjs.org/bunqueue/2.10.0 (HTTP 200 OK, dist-tags.latest=2.10.0, dependencies=null, 405 files, 3,854,970 B unpacked, shasum 717235523ae0cc07378d395bac1e7b5da3011fe4, SLSA OIDC Sigstore https://search.sigstore.dev/?logIndex=4433049754); (5) Pre-release candidate gates PASS on frozen tree 9c4ea331211f1ea1d7a52b4d7d8f3e2acfeca79a (bun run test:sandbox 13,425/0/708 unit + 553/0 tcp + 349/0 embedded artifacts/test-sandbox/2026-12-16T00-12-29.044Z/summary.md; bun run test:sandbox:sdk ts 1,263/0 + py 366/0 + go 249/0/1 + rust 218/0/1 artifacts/test-sandbox-sdk/2026-12-16T00-19-26.288Z/summary.md; Proxmox Debian 13 KVM VM proxmox-gate.sh exit 0 vmid=240 purged unit 13,711/0/708 artifacts/machines/20261216T001229Z/manifest.md; Pre-Commit Release Skeptic R2 de0edcdd PASS & Pre-Push Release Skeptic 8998e7e5 PASS); (6) Step 7 post-publish refresh (bun docs/scripts/generate-release-posts.ts --refresh -> docs/src/data/releaseMeta.json 270 versions, 201 tagged, 2.10.0 tag/release/npm/docker true) gated on frozen tree 210e378ae95beadc8a574b333b89d0bbe8222d31: bun run test:sandbox PASS in 5.51 min (unit 13,425/0/708, tcp 553/0/0, embedded 349/0/0, anomalies none; artifacts/test-sandbox/2026-12-16T08-45-24.994Z/summary.md), post-gate state-only delta gate-delta.sh exit 3, ./init.sh green.",
       "issue": null
     },
     {
@@ -1357,8 +1384,9 @@
         "client-api-convenience-accessors",
         "release-sdk-ts-0.2.8"
       ],
-      "status": "not-started",
-      "evidence": "Prepared alongside release-2.10.0 (version 0.3.0 bumped across sdk/typescript/{package.json,src/index.ts,src/legacy.ts} and dated ## [0.3.0] - 2026-12-16 in sdk/typescript/CHANGELOG.md; pre-flight dist/{index,legacy}.js __version__ === '0.3.0', bun pm pack, bun audit --prod, npm registry 404, and refs/tags/sdk-ts-v0.3.0 absent verified). Will dispatch sdk-release.yml (version=0.3.0) once release-2.10.0 lands on main.",
+      "status": "done",
+      "branch": "release-2.10.0",
+      "evidence": "Published 2026-12-16: commit 372d5e249602fd7c4f27c20d6f6f43a79cf464fd, tag refs/tags/sdk-ts-v0.3.0 (34688fa0 -> 372d5e24), sdk-release.yml run 49687811816 attempt 1 GREEN (ci-watch.sh exit 0, https://github.com/egeominotti/bunqueue/actions/runs/49687811816). Live verified https://registry.npmjs.org/bunqueue-client/0.3.0 HTTP 200 OK, dist-tags.latest=0.3.0, dependencies=null, 693 files, 2,939,691 B unpacked (726.3 kB packed), shasum 13b2f966a2d7d4b4475a88ed2bfec9459f009135, SLSA OIDC provenance https://search.sigstore.dev/?logIndex=4433049074. Pre-publish gates shared with release-2.10.0 on frozen tree 9c4ea331211f1ea1d7a52b4d7d8f3e2acfeca79a: bun run test:sandbox PASS (artifacts/test-sandbox/2026-12-16T00-12-29.044Z/summary.md) & bun run test:sandbox:sdk PASS (artifacts/test-sandbox-sdk/2026-12-16T00-19-26.288Z/summary.md).",
       "issue": null
     },
     {
