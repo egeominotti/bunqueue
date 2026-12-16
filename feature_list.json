@@ -249,6 +249,15 @@
       "issue": null
     },
     {
+      "id": "cli-invariants-runtime-i7-5s-timeout-ci-flake",
+      "name": "CI Unit Tests (4/4) 5s default timeout flake in test/cli-invariants-runtime.test.ts I7 (18 sequential CLI spawns)",
+      "description": "In CI run 49764172762 attempt 1 on commit 4ff58790714a35e7ddac645c0be0e0a32b5f91cf (job Unit Tests (4/4), bun test --parallel=4 --shard=4/4), test/cli-invariants-runtime.test.ts:126 ('CLI invariant register: live process contracts > I7: every read-only CLI command preserves state and persistence') failed at 5000.15ms (> Bun's 5000ms default test timeout) while spawning 18 sequential live CLI subprocesses (~278ms/spawn under 4-way CPU contention on a 2-vCPU runner), and passed on attempt 2. Reproduce first under a 4-way parallel CPU stress loop on a 2-vCPU Linux environment with a tight --timeout budget before raising the explicit per-test timeout or batching independent read-only probes.",
+      "dependencies": [],
+      "status": "not-started",
+      "evidence": "",
+      "issue": null
+    },
+    {
       "id": "cli-self-update-and-installer-ux",
       "name": "Add `bunqueue update` self-update CLI command and upgrade install.sh / install.ps1 UX",
       "description": "Implement zero-dependency `bunqueue update` (alias `upgrade`) in src/cli/commands/update{,Args,Detect,Download,Archive,Render}.ts with install-method detection (standalone, homebrew symlink, bun/npm global, docker, source-dev), --check/--version/--force/--verify-attestation/--json, streaming TTY progress bar, fail-closed SHA256SUMS + tar/zip-slip guards, and atomic swap with smoke-check rollback; upgrade docs/public/install.sh (strict POSIX sh) and docs/public/install.ps1 with cyber-gradient brand header, already-up-to-date fast path (+ --force), version diff, live curl progress bar, shell PATH reload hint, and Next steps.",
@@ -462,7 +471,7 @@
       "dependencies": [],
       "status": "done",
       "branch": "fix-docs-sdk-readme-hook-timeout",
-      "evidence": "2026-12-16, base ce81ed54, branch fix-docs-sdk-readme-hook-timeout; lands in the commit that closes this item. Reproduced RED with rm -rf sdk/typescript/dist && bun test --timeout 1000 test/docs-sdk-typescript-readme.test.ts ('a beforeEach/afterEach hook timed out for this test', exit 1, matching CI run 49759552820 attempts 1 & 2 at 5077.49ms / 5076.95ms); passed explicit 30_000ms timeout to beforeAll in test/docs-sdk-typescript-readme.test.ts:37 -> GREEN 2/2 even under --timeout 1000 with missing sdk/typescript/dist. bun run test:sandbox on staged tree 7302d8c551ea3be110d7695e4c5894e667fc47ca: unit 13425 pass / 0 fail / 708 skip (5.50m, peak RAM 2.56 GiB, RAM delta -132.0 MiB ending at 209.5 MiB, anomalies: peak-memory regression vs baseline +43.3% within normal 1.74-2.83 GiB v2.10.0 unit range), tcp 553 / 0 / 0 (1.55m, peak 369.6 MiB, anomalies none), embedded 349 / 0 / 0 (23.97s, peak 153.9 MiB, anomalies none), artifacts/test-sandbox/2026-12-16T09-09-09.146Z/summary.md; gate-delta.sh --gated 7302d8c551ea3be110d7695e4c5894e667fc47ca exit 3 (state-only post-gate delta on feature_list.json and progress.md); bun run typecheck, bun run format:check, git diff --check, ./init.sh green.",
+      "evidence": "2026-12-16, base ce81ed54, branch fix-docs-sdk-readme-hook-timeout, landed in commit 4ff58790714a35e7ddac645c0be0e0a32b5f91cf on main (candidate tree a67bfd880bd7c5e78cc70a8dedcb0e811b093789, Pre-Commit Skeptic 6f079218 PASS, Pre-Push Skeptic 81d272bc PASS). Reproduced RED with rm -rf sdk/typescript/dist && bun test --timeout 1000 test/docs-sdk-typescript-readme.test.ts ('a beforeEach/afterEach hook timed out for this test', exit 1, matching CI run 49759552820 attempts 1 & 2 at 5077.49ms / 5076.95ms); passed explicit 30_000ms timeout to beforeAll in test/docs-sdk-typescript-readme.test.ts:37 -> GREEN 2/2 even under --timeout 1000 with missing sdk/typescript/dist. bun run test:sandbox on staged tree 7302d8c551ea3be110d7695e4c5894e667fc47ca: unit 13425 pass / 0 fail / 708 skip (5.50m, peak RAM 2.56 GiB, RAM delta -132.0 MiB ending at 209.5 MiB, anomalies: peak-memory regression vs baseline +43.3% within normal 1.74-2.83 GiB v2.10.0 unit range), tcp 553 / 0 / 0 (1.55m, peak 369.6 MiB, anomalies none), embedded 349 / 0 / 0 (23.97s, peak 153.9 MiB, anomalies none), artifacts/test-sandbox/2026-12-16T09-09-09.146Z/summary.md; gate-delta.sh --gated 7302d8c551ea3be110d7695e4c5894e667fc47ca exit 3 (docs/state-only post-gate delta); bun run typecheck, bun run format:check, git diff --check, ./init.sh green. CI run 49764172762 (attempt 2) on 4ff58790714a35e7ddac645c0be0e0a32b5f91cf: GREEN (ci-watch.sh exit 3; Docs Build passed attempt 1; attempt-1 Unit Tests (4/4) 5000.15ms subprocess timeout flake tracked as cli-invariants-runtime-i7-5s-timeout-ci-flake), https://github.com/egeominotti/bunqueue/actions/runs/49764172762.",
       "issue": null
     },
     {
