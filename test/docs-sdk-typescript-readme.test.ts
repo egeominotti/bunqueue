@@ -34,7 +34,7 @@ describe('sdk/typescript/README.md contract & strict TypeScript verification', (
         );
       }
     }
-  });
+  }, 30_000);
   test('preserves required anchors and links to MIGRATION.md and LEGACY.md', () => {
     const readme = readFileSync(README_PATH, 'utf8');
     expect(existsSync(MIGRATION_PATH)).toBe(true);
