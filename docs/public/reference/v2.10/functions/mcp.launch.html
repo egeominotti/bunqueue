@@ -1,0 +1,71 @@
+<!DOCTYPE html><html class="default" lang="en" data-base="../"><head><meta charset="utf-8"/><meta http-equiv="x-ua-compatible" content="IE=edge"/><title>launch | bunqueue</title><meta name="description" content="Documentation for bunqueue"/><meta name="viewport" content="width=device-width, initial-scale=1"/><link rel="stylesheet" href="../assets/style.css"/><link rel="stylesheet" href="../assets/highlight.css"/><link rel="stylesheet" href="../assets/custom.css"/><script defer src="../assets/main.js"></script><script async src="../assets/icons.js" id="tsd-icons-script"></script><script async src="../assets/search.js" id="tsd-search-script"></script><script async src="../assets/navigation.js" id="tsd-nav-script"></script><script async src="../assets/hierarchy.js" id="tsd-hierarchy-script"></script></head><body><div class="bq-ref-banner"><span><a href="https://bunqueue.dev/">bunqueue</a> <span class="bq-ref-version">v2.10</span> API reference</span><span><a href="../../">all versions</a> · <a href="https://bunqueue.dev/guide/introduction/">guide</a></span></div><script>document.documentElement.dataset.theme = localStorage.getItem("tsd-theme") || "os";document.body.style.display="none";setTimeout(() => window.app?app.showPage():document.body.style.removeProperty("display"),500)</script><header class="tsd-page-toolbar">
+<div class="tsd-toolbar-contents container"><a href="../index.html" class="title">bunqueue</a>
+<div id="tsd-toolbar-links"><a href="https://bunqueue.dev/guide/introduction/">Guide</a><a href="https://github.com/egeominotti/bunqueue">GitHub</a></div><button id="tsd-search-trigger" class="tsd-widget" aria-label="Search"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><use href="../assets/icons.svg#icon-search"></use></svg></button><dialog id="tsd-search" aria-label="Search"><input role="combobox" id="tsd-search-input" aria-controls="tsd-search-results" aria-autocomplete="list" aria-expanded="true" autocapitalize="off" autocomplete="off" placeholder="Search the docs" maxLength="100"/>
+<ul role="listbox" id="tsd-search-results"></ul>
+<div id="tsd-search-status" aria-live="polite" aria-atomic="true">
+<div>Preparing search index...</div></div></dialog><a href="#" class="tsd-widget menu" id="tsd-toolbar-menu-trigger" data-toggle="menu" aria-label="Menu"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><use href="../assets/icons.svg#icon-menu"></use></svg></a></div></header>
+<div class="container container-main">
+<div class="col-content">
+<div class="tsd-page-title">
+<ul class="tsd-breadcrumb" aria-label="Breadcrumb">
+<li><a href="../modules/mcp.html">mcp</a></li>
+<li><a href="" aria-current="page">launch</a></li></ul>
+<h1>Function launch</h1></div>
+<section class="tsd-panel">
+<ul class="tsd-signatures">
+<li class="">
+<div class="tsd-signature tsd-anchor-link" id="launch"><span class="tsd-kind-call-signature">launch</span><span class="tsd-signature-symbol">()</span><span class="tsd-signature-symbol">:</span> <span class="tsd-signature-type">Promise</span><span class="tsd-signature-symbol">&lt;</span><span class="tsd-signature-type">void</span><span class="tsd-signature-symbol">&gt;</span><a href="#launch" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></div>
+<div class="tsd-description">
+<div class="tsd-comment tsd-typography"><p>bunqueue MCP Server</p>
+<p>Model Context Protocol server for bunqueue job queue management.
+Uses the official @modelcontextprotocol/sdk for protocol compliance.</p>
+<p>Supports two connection modes:</p>
+<ul>
+<li>embedded (default): In-memory or direct SQLite access via QueueManager</li>
+<li>tcp: Connect to a remote memory/SQLite or PostgreSQL-backed server</li>
+</ul>
+</div>
+<h4 class="tsd-returns-title">Returns <span class="tsd-signature-type">Promise</span><span class="tsd-signature-symbol">&lt;</span><span class="tsd-signature-type">void</span><span class="tsd-signature-symbol">&gt;</span></h4>
+<div class="tsd-comment tsd-typography">
+<div class="tsd-tag-example">
+<h4 class="tsd-anchor-link" id="example-embedded-mode-claude-desktop">Example: Embedded mode (Claude Desktop):<a href="#example-embedded-mode-claude-desktop" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h4><pre><code class="json"><span class="hl-1">{</span><br/><span class="hl-1">  </span><span class="hl-8">&quot;mcpServers&quot;</span><span class="hl-1">: {</span><br/><span class="hl-1">    </span><span class="hl-8">&quot;bunqueue&quot;</span><span class="hl-1">: {</span><br/><span class="hl-1">      </span><span class="hl-8">&quot;command&quot;</span><span class="hl-1">: </span><span class="hl-3">&quot;bunx&quot;</span><span class="hl-1">,</span><br/><span class="hl-1">      </span><span class="hl-8">&quot;args&quot;</span><span class="hl-1">: [</span><span class="hl-3">&quot;--package=bunqueue&quot;</span><span class="hl-1">, </span><span class="hl-3">&quot;bunqueue-mcp&quot;</span><span class="hl-1">],</span><br/><span class="hl-1">      </span><span class="hl-8">&quot;env&quot;</span><span class="hl-1">: { </span><span class="hl-8">&quot;DATA_PATH&quot;</span><span class="hl-1">: </span><span class="hl-3">&quot;./data/bunq.db&quot;</span><span class="hl-1"> }</span><br/><span class="hl-1">    }</span><br/><span class="hl-1">  }</span><br/><span class="hl-1">}</span>
+</code><button type="button">Copy</button></pre>
+
+</div>
+<div class="tsd-tag-example">
+<h4 class="tsd-anchor-link" id="example-tcp-mode-remote-server">Example: TCP mode (remote server):<a href="#example-tcp-mode-remote-server" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h4><pre><code class="json"><span class="hl-1">{</span><br/><span class="hl-1">  </span><span class="hl-8">&quot;mcpServers&quot;</span><span class="hl-1">: {</span><br/><span class="hl-1">    </span><span class="hl-8">&quot;bunqueue&quot;</span><span class="hl-1">: {</span><br/><span class="hl-1">      </span><span class="hl-8">&quot;command&quot;</span><span class="hl-1">: </span><span class="hl-3">&quot;bunx&quot;</span><span class="hl-1">,</span><br/><span class="hl-1">      </span><span class="hl-8">&quot;args&quot;</span><span class="hl-1">: [</span><span class="hl-3">&quot;--package=bunqueue&quot;</span><span class="hl-1">, </span><span class="hl-3">&quot;bunqueue-mcp&quot;</span><span class="hl-1">],</span><br/><span class="hl-1">      </span><span class="hl-8">&quot;env&quot;</span><span class="hl-1">: {</span><br/><span class="hl-1">        </span><span class="hl-8">&quot;BUNQUEUE_MODE&quot;</span><span class="hl-1">: </span><span class="hl-3">&quot;tcp&quot;</span><span class="hl-1">,</span><br/><span class="hl-1">        </span><span class="hl-8">&quot;BUNQUEUE_HOST&quot;</span><span class="hl-1">: </span><span class="hl-3">&quot;localhost&quot;</span><span class="hl-1">,</span><br/><span class="hl-1">        </span><span class="hl-8">&quot;BUNQUEUE_PORT&quot;</span><span class="hl-1">: </span><span class="hl-3">&quot;6789&quot;</span><span class="hl-1">,</span><br/><span class="hl-1">        </span><span class="hl-8">&quot;BUNQUEUE_TOKEN&quot;</span><span class="hl-1">: </span><span class="hl-3">&quot;secret&quot;</span><br/><span class="hl-1">      }</span><br/><span class="hl-1">    }</span><br/><span class="hl-1">  }</span><br/><span class="hl-1">}</span>
+</code><button type="button">Copy</button></pre>
+
+<p>Two transports, independent of the connection mode:</p>
+<ul>
+<li>stdio (default): one client over stdin/stdout, as in the examples above</li>
+<li>http (opt-in): MCP Streamable HTTP for several concurrent clients, one
+session each, sharing a single backend</li>
+</ul>
+</div>
+<div class="tsd-tag-example">
+<h4 class="tsd-anchor-link" id="example-streamable-http-transport-binds-1270016791-path-mcp">Example: Streamable HTTP transport (binds 127.0.0.1:6791, path /mcp):<a href="#example-streamable-http-transport-binds-1270016791-path-mcp" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h4><pre><code class="sh"><span class="hl-0">BUNQUEUE_MCP_TRANSPORT</span><span class="hl-1">=</span><span class="hl-3">http</span><span class="hl-1"> </span><span class="hl-0">BUNQUEUE_MCP_HTTP_TOKEN</span><span class="hl-1">=</span><span class="hl-3">secret</span><span class="hl-1"> </span><span class="hl-2">bunx</span><span class="hl-1"> </span><span class="hl-4">--package=bunqueue</span><span class="hl-1"> </span><span class="hl-3">bunqueue-mcp</span><br/><span class="hl-7"># stderr: bunqueue MCP server started (mode: embedded, transport: http,</span><br/><span class="hl-7">#         url: http://127.0.0.1:6791/mcp, version: X)</span>
+</code><button type="button">Copy</button></pre>
+
+<p>Clients send <code>Authorization: Bearer secret</code>. A non-loopback
+BUNQUEUE_MCP_HTTP_HOST requires BUNQUEUE_MCP_HTTP_TOKEN.</p>
+</div></div><aside class="tsd-sources">
+<ul>
+<li>Defined in <a href="https://github.com/egeominotti/bunqueue/blob/main/src/mcp/index.ts#L65">mcp/index.ts:65</a></li></ul></aside></div></li></ul></section></div>
+<div class="col-sidebar">
+<div class="page-menu">
+<div class="tsd-navigation settings">
+<details class="tsd-accordion"><summary class="tsd-accordion-summary"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true"><use href="../assets/icons.svg#icon-chevronDown"></use></svg>
+<h3>Settings</h3></summary>
+<div class="tsd-accordion-details">
+<div class="tsd-filter-visibility"><span class="settings-label">Member Visibility</span>
+<ul id="tsd-filter-options">
+<li class="tsd-filter-item"><label class="tsd-filter-input"><input type="checkbox" id="tsd-filter-inherited" name="inherited" checked/><svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"><rect class="tsd-checkbox-background" width="30" height="30" x="1" y="1" rx="6" fill="none"></rect><path class="tsd-checkbox-checkmark" d="M8.35422 16.8214L13.2143 21.75L24.6458 10.25" stroke="none" stroke-width="3.5" stroke-linejoin="round" fill="none"></path></svg><span>Inherited</span></label></li></ul></div>
+<div class="tsd-theme-toggle"><label class="settings-label" for="tsd-theme">Theme</label><select id="tsd-theme"><option value="os">OS</option><option value="light">Light</option><option value="dark">Dark</option></select></div></div></details></div></div>
+<div class="site-menu">
+<nav id="tsd-sidebar-links" class="tsd-navigation"><a href="https://bunqueue.dev/guide/introduction/" class="tsd-nav-link">Guide</a><a href="https://github.com/egeominotti/bunqueue" class="tsd-nav-link">GitHub</a></nav>
+<nav class="tsd-navigation"><a href="../index.html">bunqueue</a>
+<ul class="tsd-small-nested-navigation" id="tsd-nav-container">
+<li>Loading...</li></ul></nav></div></div></div><footer>
+<p class="tsd-generator">Generated using <a href="https://typedoc.org/" target="_blank">TypeDoc</a></p></footer>
+<div class="overlay"></div></body></html>
