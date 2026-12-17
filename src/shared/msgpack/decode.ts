@@ -4,18 +4,17 @@
  */
 
 import {
-  constructErrorFromTuple,
-  decodeBigIntExt,
-  decodeTimestampExtBytes,
-  decodeTypedArrayExt,
-  readBigInt64Be,
-  readBigUint64Be,
-  readFloat32Be,
-  readFloat64Be,
+  decodeDirectExt,
+  decodeTrailingExtValue,
+  readBeFloat32,
+  readBeFloat64,
+  readBeInt64,
+  readBeUint64,
 } from './ext';
 import { decodeCachedFixstrKey, decodeUtf8String } from './utf8';
 
 export const MAX_MSGPACK_DEPTH = 128;
+const MAX_ARRAY_PREALLOC = 1024;
 const HAS_BUFFER = typeof Buffer !== 'undefined';
 const EMPTY_BYTES = new Uint8Array(0);
 
@@ -24,14 +23,33 @@ export interface DecoderState {
   end: number;
   strictUtf8: boolean;
   pos: number;
+  pending: number;
 }
 
-const sharedDecoder: DecoderState = { buf: EMPTY_BYTES, end: 0, strictUtf8: false, pos: 0 };
+const sharedDecoder: DecoderState = {
+  buf: EMPTY_BYTES,
+  end: 0,
+  strictUtf8: false,
+  pos: 0,
+  pending: 0,
+};
 let decoderActive = false;
 
 const readU8 = (s: DecoderState, label: string): number => {
   if (1 > s.end - s.pos) throw new Error(`Truncated MessagePack ${label}`);
   return s.buf[s.pos++];
+};
+
+const readFixed = <T>(
+  s: DecoderState,
+  bytes: number,
+  label: string,
+  fn: (buf: Uint8Array, pos: number) => T
+): T => {
+  if (bytes > s.end - s.pos) throw new Error(`Truncated MessagePack ${label}`);
+  const v = fn(s.buf, s.pos);
+  s.pos += bytes;
+  return v;
 };
 
 export const readMsgpackU16 = (s: DecoderState, label: string): number => {
@@ -68,14 +86,19 @@ export function readMsgpackMapKey(s: DecoderState, depth: number): string {
 
 function readMap(s: DecoderState, count: number, depth: number): Record<string, unknown> {
   if (count === 0) return {};
-  if (count * 2 > s.end - s.pos) throw new Error('MessagePack map length exceeds frame bytes');
+  const needed = count * 2;
+  if (needed > s.end - s.pos || s.pending + needed > s.end - s.pos) {
+    throw new Error('MessagePack map length exceeds frame bytes');
+  }
   if (depth >= MAX_MSGPACK_DEPTH) throw new Error('MessagePack nesting depth exceeded');
+  s.pending += needed;
   const nextDepth = depth + 1;
   const buf = s.buf;
   const end = s.end;
   const strict = s.strictUtf8;
   const obj: Record<string, unknown> = {};
   for (let i = 0; i < count; i++) {
+    s.pending--;
     if (s.pos >= end) throw new Error('Truncated MessagePack payload');
     const b = buf[s.pos];
     let key: string;
@@ -86,6 +109,7 @@ function readMap(s: DecoderState, count: number, depth: number): Record<string, 
       key = decodeCachedFixstrKey(buf, s.pos, len, strict);
       s.pos += len;
     } else key = readMsgpackMapKey(s, nextDepth);
+    s.pending--;
     if (s.pos >= end) throw new Error('Truncated MessagePack payload');
     const vb = buf[s.pos];
     let val: unknown;
@@ -109,11 +133,20 @@ function readMap(s: DecoderState, count: number, depth: number): Record<string, 
 
 function readArray(s: DecoderState, count: number, depth: number): unknown[] {
   if (count === 0) return [];
-  if (count > s.end - s.pos) throw new Error('MessagePack array length exceeds frame bytes');
+  if (count > s.end - s.pos || s.pending + count > s.end - s.pos) {
+    throw new Error('MessagePack array length exceeds frame bytes');
+  }
   if (depth >= MAX_MSGPACK_DEPTH) throw new Error('MessagePack nesting depth exceeded');
+  s.pending += count;
   const nextDepth = depth + 1;
-  const arr = new Array<unknown>(count);
-  for (let i = 0; i < count; i++) arr[i] = readMsgpackValue(s, nextDepth);
+  const prealloc = count <= MAX_ARRAY_PREALLOC;
+  const arr = prealloc ? new Array<unknown>(count) : [];
+  for (let i = 0; i < count; i++) {
+    s.pending--;
+    const value = readMsgpackValue(s, nextDepth);
+    if (prealloc) arr[i] = value;
+    else arr.push(value);
+  }
   return arr;
 }
 
@@ -136,25 +169,11 @@ function readExt(s: DecoderState, extLen: number, depth: number): unknown {
   const extType = s.buf[s.pos++];
   const dataPos = s.pos;
   s.pos += extLen;
-  if (extType === 0x00) return undefined;
-  if (extType === 0xff) return decodeTimestampExtBytes(s.buf, dataPos, extLen, false);
-  if (extType === 0x42) return decodeBigIntExt(s.buf, dataPos, extLen);
-  if (extType === 0x74) return decodeTypedArrayExt(s.buf, dataPos, extLen);
   if (extType === 0x65 || extType === 0x73 || extType === 0x78) {
     if (depth >= MAX_MSGPACK_DEPTH) throw new Error('MessagePack nesting depth exceeded');
-    const payload = readMsgpackValue(s, depth + 1);
-    if (extType === 0x65) return constructErrorFromTuple(payload);
-    if (extType === 0x73) return new Set(Array.isArray(payload) ? payload : []);
-    if (!Array.isArray(payload)) throw new Error('Invalid MessagePack RegExp extension payload');
-    return new RegExp(
-      String(payload[0]),
-      payload[1] !== undefined ? String(payload[1]) : undefined
-    );
+    return decodeTrailingExtValue(extType, readMsgpackValue(s, depth + 1));
   }
-  if (extType === 0x62 || extType === 0x69 || extType === 0x70 || extType === 0x72) {
-    throw new Error(`Disallowed MessagePack extension 0x${extType.toString(16)}`);
-  }
-  throw new Error(`Unsupported MessagePack extension 0x${extType.toString(16)}`);
+  return decodeDirectExt(extType, s.buf, dataPos, extLen);
 }
 
 export function readMsgpackValue(s: DecoderState, depth: number): unknown {
@@ -195,32 +214,18 @@ export function readMsgpackValue(s: DecoderState, depth: number): unknown {
       return readExt(s, readMsgpackU16(s, 'ext16 header'), depth);
     case 0xc9:
       return readExt(s, readMsgpackU32(s, 'ext32 header'), depth);
-    case 0xca: {
-      if (4 > s.end - s.pos) throw new Error('Truncated MessagePack 32-bit number');
-      const v = HAS_BUFFER ? (s.buf as Buffer).readFloatBE(s.pos) : readFloat32Be(s.buf, s.pos);
-      s.pos += 4;
-      return v;
-    }
-    case 0xcb: {
-      if (8 > s.end - s.pos) throw new Error('Truncated MessagePack 64-bit number');
-      const v = HAS_BUFFER ? (s.buf as Buffer).readDoubleBE(s.pos) : readFloat64Be(s.buf, s.pos);
-      s.pos += 8;
-      return v;
-    }
+    case 0xca:
+      return readFixed(s, 4, '32-bit number', readBeFloat32);
+    case 0xcb:
+      return readFixed(s, 8, '64-bit number', readBeFloat64);
     case 0xcc:
       return readU8(s, '8-bit integer');
     case 0xcd:
       return readMsgpackU16(s, '16-bit integer');
     case 0xce:
       return readMsgpackU32(s, '32-bit number');
-    case 0xcf: {
-      if (8 > s.end - s.pos) throw new Error('Truncated MessagePack 64-bit number');
-      const v = HAS_BUFFER
-        ? (s.buf as Buffer).readBigUInt64BE(s.pos)
-        : readBigUint64Be(s.buf, s.pos);
-      s.pos += 8;
-      return v;
-    }
+    case 0xcf:
+      return readFixed(s, 8, '64-bit number', readBeUint64);
     case 0xd0: {
       const b = readU8(s, '8-bit integer');
       return b >= 0x80 ? b - 0x100 : b;
@@ -231,12 +236,8 @@ export function readMsgpackValue(s: DecoderState, depth: number): unknown {
     }
     case 0xd2:
       return readMsgpackU32(s, '32-bit number') | 0;
-    case 0xd3: {
-      if (8 > s.end - s.pos) throw new Error('Truncated MessagePack 64-bit number');
-      const v = HAS_BUFFER ? (s.buf as Buffer).readBigInt64BE(s.pos) : readBigInt64Be(s.buf, s.pos);
-      s.pos += 8;
-      return v;
-    }
+    case 0xd3:
+      return readFixed(s, 8, '64-bit number', readBeInt64);
     case 0xd9:
       return readStr(s, readU8(s, 'length'));
     case 0xda:
@@ -269,12 +270,13 @@ export function acquireDecoderState(
   const buf = wrap ? Buffer.from(buffer.buffer, buffer.byteOffset + start, end - start) : buffer;
   const pos = wrap ? 0 : start;
   const limit = wrap ? end - start : end;
-  if (decoderActive) return { buf, end: limit, strictUtf8, pos };
+  if (decoderActive) return { buf, end: limit, strictUtf8, pos, pending: 0 };
   decoderActive = true;
   sharedDecoder.buf = buf;
   sharedDecoder.end = limit;
   sharedDecoder.strictUtf8 = strictUtf8;
   sharedDecoder.pos = pos;
+  sharedDecoder.pending = 0;
   return sharedDecoder;
 }
 

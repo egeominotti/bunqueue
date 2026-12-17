@@ -23,10 +23,12 @@ Authorization: Bearer bq_xxx
 Content-Type: application/x-msgpack
 Content-Encoding: zstd
 X-Timestamp: 1773957266666
-X-Signature: <hex-hmac-sha256>   # optional; present when BUNQUEUE_CLOUD_SIGNING_SECRET is set
+X-Signature: <hex-hmac-sha256>      # optional; present when BUNQUEUE_CLOUD_SIGNING_SECRET is set
+X-Signature-V2: <hex-hmac-sha256>   # optional; timestamp-bound HMAC over "${X-Timestamp}." || body
 ```
 
-- **`X-Signature`**: Hex-encoded HMAC-SHA256 computed with Web Crypto over the zstd-compressed request body bytes using `BUNQUEUE_CLOUD_SIGNING_SECRET`.
+- **`X-Signature`**: Hex-encoded HMAC-SHA256 computed with Web Crypto over the zstd-compressed request body bytes using `BUNQUEUE_CLOUD_SIGNING_SECRET` (preserved for wire compatibility).
+- **`X-Signature-V2`**: Hex-encoded HMAC-SHA256 computed with Web Crypto over UTF-8 `${X-Timestamp}.` concatenated with the zstd-compressed request body bytes using `BUNQUEUE_CLOUD_SIGNING_SECRET`, binding the timestamp against replay.
 - **Timeout**: `AbortSignal.timeout(10_000)` (10 seconds per request).
 - **HTTP errors**: Any non-2xx status throws and triggers circuit-breaker accounting plus snapshot buffering. HTTP `401` and `403` responses also log `Cloud rejected connection` at `error` level with the status code and up to 200 characters of response text.
 
@@ -78,7 +80,7 @@ All fields below are defined in `src/infrastructure/cloud/types/snapshot.ts`, `s
 | `s3Backup` | `SnapshotS3Backup \| null` | Yes | `{ enabled, bucket, endpoint, intervalMs, retention, isRunning }` or `null`. |
 | `jobResults` | `Record<string, unknown>` | Yes | Map of job ID to stored completion result. |
 | `jobLogEntries` | `Record<string, SnapshotJobLogEntry[]>` | Yes | Map of job ID to `{ timestamp, level, message }[]`. |
-| `activeLocks` | `SnapshotActiveLock[]` | Yes | `{ jobId, owner, token, createdAt, expiresAt, lastRenewalAt, renewalCount, ttl }[]`. |
+| `activeLocks` | `SnapshotActiveLock[]` | Yes | `{ jobId, owner, createdAt, expiresAt, lastRenewalAt, renewalCount, ttl }[]` (`token` omitted from snapshots for security). |
 | `queueExtended` | `Record<string, SnapshotQueueExtended>` | Yes | Per-queue `{ uniqueKeys, activeGroups, waitingDeps, waitingChildren }`. |
 | `eventSubscribers` | `number` | Yes | Active `EventsManager` subscriber count. |
 | `pendingDepChecks` | `number` | Yes | Pending dependency check set size. |

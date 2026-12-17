@@ -172,6 +172,11 @@ describe('HTTP Handler Registry', () => {
   });
 
   describe('job processing via HTTP handler', () => {
+    beforeEach(() => {
+      registry.shutdown();
+      registry = new HttpHandlerRegistry(undefined, { validateUrls: false });
+    });
+
     test('worker auto-processes job with GET handler', async () => {
       // Start a local HTTP server to verify the call
       let receivedRequest = false;

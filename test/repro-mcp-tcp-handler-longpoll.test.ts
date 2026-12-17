@@ -15,7 +15,7 @@ afterEach(async () => {
   while (open.length) await open.pop()?.close();
 });
 async function mcp(mode: McpMode) {
-  const m = await startMcp({ mode });
+  const m = await startMcp({ mode, allowPrivateHandlerUrls: true });
   open.push(m);
   return m;
 }

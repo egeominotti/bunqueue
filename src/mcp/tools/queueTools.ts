@@ -85,7 +85,10 @@ export function registerQueueTools(server: McpServer, backend: McpBackend) {
     'List jobs in a queue with optional state filter and pagination. Waiting jobs that have a priority are in the prioritized state; the ready jobs of a paused queue are in the paused state.',
     GET_JOBS_SCHEMA,
     withErrorHandler('bunqueue_get_jobs', async ({ queue, state, start, end }) => {
-      const jobs = await backend.getJobs(queue, { state, start: start ?? 0, end: end ?? 20 });
+      const safeStart = start ?? 0;
+      const requestedEnd = end ?? 20;
+      const safeEnd = Math.min(requestedEnd, safeStart + 1000);
+      const jobs = await backend.getJobs(queue, { state, start: safeStart, end: safeEnd });
       return {
         content: [
           {

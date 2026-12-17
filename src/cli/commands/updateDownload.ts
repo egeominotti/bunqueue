@@ -11,6 +11,18 @@ export const DEFAULT_DOWNLOAD_BASE = `https://github.com/${DEFAULT_REPO}`;
 const LOCAL_HTTP_RE = /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/.*)?$/;
 const TAG_FROM_URL_RE = /\/releases\/tag\/(v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)(?:[/?#]|$)/;
 const MAX_REDIRECTS = 5;
+const MAX_ARCHIVE_BYTES = 256 * 1024 * 1024;
+const MAX_TEXT_BYTES = 1 * 1024 * 1024;
+
+function isPinnedGitHubHost(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return (
+    host === 'github.com' ||
+    host.endsWith('.github.com') ||
+    host === 'githubusercontent.com' ||
+    host.endsWith('.githubusercontent.com')
+  );
+}
 
 /** Enforce HTTPS except localhost/127.0.0.1 for local test servers. */
 export function validateDownloadBase(baseUrl: string): string {
@@ -21,8 +33,16 @@ export function validateDownloadBase(baseUrl: string): string {
   return trimmed;
 }
 
-function assertSafeHopUrl(url: string, allowLocalHttp: boolean): void {
-  if (url.startsWith('https://')) return;
+export function assertSafeHopUrl(url: string, allowLocalHttp: boolean, pinGitHub: boolean): void {
+  if (url.startsWith('https://')) {
+    if (pinGitHub) {
+      const hostname = new URL(url).hostname;
+      if (!isPinnedGitHubHost(hostname)) {
+        throw new Error(`Refusing redirect to unpinned host: ${hostname}`);
+      }
+    }
+    return;
+  }
   if (allowLocalHttp && LOCAL_HTTP_RE.test(url)) return;
   throw new Error(`Refusing insecure redirect target URL: ${url} (HTTPS required)`);
 }
@@ -32,7 +52,8 @@ async function fetchSafeRedirects(
   opts: { method?: 'GET' | 'HEAD'; timeoutMs: number }
 ): Promise<{ response: Response; finalUrl: string }> {
   const allowLocalHttp = LOCAL_HTTP_RE.test(startUrl);
-  assertSafeHopUrl(startUrl, allowLocalHttp);
+  const pinGitHub = startUrl.startsWith(`${DEFAULT_DOWNLOAD_BASE}/`);
+  assertSafeHopUrl(startUrl, allowLocalHttp, pinGitHub);
   let currentUrl = startUrl;
 
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
@@ -49,7 +70,7 @@ async function fetchSafeRedirects(
         throw new Error(`Redirect (${res.status}) without Location header from ${currentUrl}`);
       }
       const nextUrl = new URL(location, currentUrl).toString();
-      assertSafeHopUrl(nextUrl, allowLocalHttp);
+      assertSafeHopUrl(nextUrl, allowLocalHttp, pinGitHub);
       currentUrl = nextUrl;
       continue;
     }
@@ -140,6 +161,11 @@ export async function downloadFileWithProgress(
       if (done) break;
       if (streamError) throw streamError;
       received += value.byteLength;
+      if (received > MAX_ARCHIVE_BYTES) {
+        throw new Error(
+          `Downloaded archive exceeds maximum allowed size (${MAX_ARCHIVE_BYTES} bytes)`
+        );
+      }
       if (!writer.write(value)) {
         await new Promise<void>((resolveDrain, reject) => {
           if (streamError) {
@@ -185,9 +211,28 @@ export async function downloadFileWithProgress(
 
 export async function downloadText(url: string, timeoutMs = 30_000): Promise<string> {
   const { response: res } = await fetchSafeRedirects(url, { method: 'GET', timeoutMs });
-  if (!res.ok) {
+  if (!res.ok || !res.body) {
     await res.body?.cancel();
     throw new Error(`Download failed (${res.status}): ${url}`);
   }
-  return await res.text();
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > MAX_TEXT_BYTES) {
+        await reader.cancel().catch(() => {});
+        throw new Error(
+          `Downloaded metadata exceeds maximum allowed size (${MAX_TEXT_BYTES} bytes)`
+        );
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return new TextDecoder().decode(Buffer.concat(chunks, total));
 }

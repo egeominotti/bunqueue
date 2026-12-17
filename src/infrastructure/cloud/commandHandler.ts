@@ -23,21 +23,42 @@ export type { CloudCommand, CloudCommandResult, CommandContext } from './types/c
  * We check first char to skip already-camelCase objects (fast path).
  */
 const USER_DATA_KEYS = new Set(['data', 'result', 'backoffConfig', 'repeat']);
+const FORBIDDEN_CAMEL_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const MAX_CAMEL_DEPTH = 32;
 
-function camelKeys(obj: unknown, isUserData = false): unknown {
+function camelKeys(
+  obj: unknown,
+  isUserData = false,
+  depth = 0,
+  seen = new WeakSet<object>()
+): unknown {
+  if (depth >= MAX_CAMEL_DEPTH) return obj;
   if (Array.isArray(obj)) {
-    return obj.map((item) => camelKeys(item, isUserData));
+    if (seen.has(obj)) return obj;
+    seen.add(obj);
+    try {
+      return obj.map((item) => camelKeys(item, isUserData, depth + 1, seen));
+    } finally {
+      seen.delete(obj);
+    }
   }
   if (obj && typeof obj === 'object' && !(obj instanceof Date)) {
-    const entries = Object.entries(obj as Record<string, unknown>);
-    const mapped = entries.map(([k, v]) => {
-      const c = k.charCodeAt(0);
-      const newKey = !isUserData && c >= 65 && c <= 90 ? k[0].toLowerCase() + k.slice(1) : k;
-      const childIsUserData = USER_DATA_KEYS.has(newKey);
-      const newV = childIsUserData ? v : camelKeys(v, isUserData);
-      return [newKey, newV] as [string, unknown];
-    });
-    return Object.fromEntries(mapped);
+    if (seen.has(obj)) return obj;
+    seen.add(obj);
+    try {
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
+        if (FORBIDDEN_CAMEL_KEYS.has(k)) continue;
+        const c = k.charCodeAt(0);
+        const newKey = !isUserData && c >= 65 && c <= 90 ? k[0].toLowerCase() + k.slice(1) : k;
+        if (FORBIDDEN_CAMEL_KEYS.has(newKey)) continue;
+        const childIsUserData = USER_DATA_KEYS.has(newKey);
+        out[newKey] = childIsUserData ? v : camelKeys(v, isUserData, depth + 1, seen);
+      }
+      return out;
+    } finally {
+      seen.delete(obj);
+    }
   }
   return obj;
 }
@@ -69,9 +90,9 @@ export async function handleCommand(
     }
   }
 
-  const handler = COMMANDS[cmd.action];
+  const handler = Object.hasOwn(COMMANDS, cmd.action) ? COMMANDS[cmd.action] : undefined;
 
-  if (!handler) {
+  if (typeof handler !== 'function') {
     cloudLog.warn('Unknown remote command', { action: cmd.action, id: cmd.id });
     return {
       type: 'command_result',

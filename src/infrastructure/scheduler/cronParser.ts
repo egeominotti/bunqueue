@@ -216,7 +216,7 @@ export const CRON_SHORTCUTS: Record<string, string> = {
  */
 export function expandCronShortcut(expression: string): string {
   const trimmed = expression.trim().toLowerCase();
-  return CRON_SHORTCUTS[trimmed] ?? expression;
+  return Object.hasOwn(CRON_SHORTCUTS, trimmed) ? CRON_SHORTCUTS[trimmed] : expression;
 }
 
 /**

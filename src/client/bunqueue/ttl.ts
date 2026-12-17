@@ -6,15 +6,22 @@
 import type { JobTtlConfig } from './types';
 
 export class TtlChecker {
-  private readonly config: JobTtlConfig;
+  private defaultTtl: number;
+  private readonly perName: Record<string, number>;
 
   constructor(config: JobTtlConfig) {
-    this.config = config;
+    this.defaultTtl = config.defaultTtl ?? 0;
+    this.perName = Object.create(null) as Record<string, number>;
+    if (config.perName) {
+      for (const [name, ttlMs] of Object.entries(config.perName)) {
+        this.perName[name] = ttlMs;
+      }
+    }
   }
 
   /** Get TTL for a specific job name */
   getTtl(jobName: string): number {
-    return this.config.perName?.[jobName] ?? this.config.defaultTtl ?? 0;
+    return this.perName[jobName] ?? this.defaultTtl;
   }
 
   /** Check if a job has expired */
@@ -26,12 +33,11 @@ export class TtlChecker {
 
   /** Set default TTL */
   setDefaultTtl(ttlMs: number): void {
-    this.config.defaultTtl = ttlMs;
+    this.defaultTtl = ttlMs;
   }
 
   /** Set TTL for a specific job name */
   setNameTtl(jobName: string, ttlMs: number): void {
-    this.config.perName ??= {};
-    this.config.perName[jobName] = ttlMs;
+    this.perName[jobName] = ttlMs;
   }
 }

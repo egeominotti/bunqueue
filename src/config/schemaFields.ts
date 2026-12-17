@@ -66,15 +66,24 @@ export function checkOrigins(value: unknown, path: string, issues: ConfigIssues)
   return origins;
 }
 
-/** An array of non-empty tokens, trimmed; each bad entry is named. */
+function describeSecretType(value: unknown): string {
+  if (value === undefined) return 'undefined';
+  if (value === null) return 'null';
+  if (Array.isArray(value)) return 'an array';
+  return `a ${typeof value}`;
+}
+
+/** An array of non-empty tokens, trimmed; each bad entry is named without echoing raw secrets. */
 export function checkTokens(value: unknown, path: string, issues: ConfigIssues): Checked {
   if (!Array.isArray(value)) {
-    return fail(issues, `${path} must be an array of strings (got ${describe(value)})`);
+    return fail(issues, `${path} must be an array of strings (got ${describeSecretType(value)})`);
   }
   let valid = true;
   for (const [index, token] of value.entries()) {
     if (typeof token !== 'string') {
-      issues.error(`${path}[${index}] must be a non-empty string (got ${describe(token)})`);
+      issues.error(
+        `${path}[${index}] must be a non-empty string (got ${describeSecretType(token)})`
+      );
       valid = false;
     } else if (isBlankToken(token)) {
       issues.error(

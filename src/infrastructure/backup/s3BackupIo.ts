@@ -5,6 +5,7 @@
 import type { S3Client } from 'bun';
 import { backupLog } from '../../shared/logger';
 import { safeTimeout, type SafeTimer } from '../../shared/timers';
+import type { BackupMetadata } from './s3BackupConfig';
 
 export const DEFAULT_S3_TIMEOUT_MS = 30_000;
 
@@ -109,12 +110,77 @@ export async function gzipAsync(data: Uint8Array): Promise<Uint8Array> {
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 
-/** Async gzip decompression using Web Streams. */
-export async function gunzipAsync(data: Uint8Array): Promise<Uint8Array> {
+export const DEFAULT_MAX_RESTORE_BYTES = 4 * 1024 * 1024 * 1024; // 4 GiB ceiling
+
+/** Reject path traversal or control-character backup keys before touching S3. */
+export function validateBackupRestoreKey(key: string): void {
+  if (
+    typeof key !== 'string' ||
+    key.length === 0 ||
+    key.length > 1024 ||
+    key.startsWith('/') ||
+    key.includes('\\') ||
+    /[\0-\x1f\x7f]/.test(key) ||
+    key.split('/').includes('..')
+  ) {
+    throw new Error(`Invalid backup key (unsafe path traversal or characters): ${key}`);
+  }
+}
+
+/** Async gzip decompression with an optional hard decompressed byte ceiling (prevents gzip bombs). */
+export async function gunzipAsync(
+  data: Uint8Array,
+  maxBytes = DEFAULT_MAX_RESTORE_BYTES
+): Promise<Uint8Array> {
   const stream = new Blob([data as unknown as BlobPart])
     .stream()
     .pipeThrough(new DecompressionStream('gzip'));
-  return new Uint8Array(await new Response(stream).arrayBuffer());
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new Error(`Decompressed backup exceeds maximum allowed size (${maxBytes} bytes)`);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
+export function validateBackupMetadata(value: unknown, compressedSize: number): BackupMetadata {
+  if (!value || typeof value !== 'object') {
+    throw new Error('Backup metadata is invalid');
+  }
+  const metadata = value as Partial<BackupMetadata>;
+  if (
+    typeof metadata.timestamp !== 'string' ||
+    typeof metadata.version !== 'string' ||
+    !Number.isSafeInteger(metadata.size) ||
+    (metadata.size ?? -1) < 0 ||
+    (metadata.size ?? 0) > DEFAULT_MAX_RESTORE_BYTES ||
+    !Number.isSafeInteger(metadata.compressedSize) ||
+    metadata.compressedSize !== compressedSize ||
+    typeof metadata.checksum !== 'string' ||
+    !/^[a-f0-9]{64}$/i.test(metadata.checksum) ||
+    metadata.compressed !== true
+  ) {
+    throw new Error('Backup metadata is invalid or does not match the payload');
+  }
+  return metadata as BackupMetadata;
 }
 
 export function sha256(data: Uint8Array): string {

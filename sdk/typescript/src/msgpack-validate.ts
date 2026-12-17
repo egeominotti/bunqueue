@@ -69,18 +69,20 @@ function validateUtf8(buf: Uint8Array, start: number, len: number): void {
 
 function pushContainer(
   slots: number[],
+  pending: number,
   count: number,
   minBytes: number,
   rem: number,
   kind: string
-) {
+): number {
   if (count === 0) {
     popCompleted(slots);
-    return;
+    return pending;
   }
-  if (minBytes > rem) throw new Error(`MessagePack ${kind} length exceeds frame bytes`);
+  if (pending + minBytes > rem) throw new Error(`MessagePack ${kind} length exceeds frame bytes`);
   if (slots.length >= MAX_MSGPACK_DEPTH) throw new Error('MessagePack nesting depth exceeded');
   slots.push(minBytes);
+  return pending + minBytes;
 }
 
 function validateExt(extType: number, extLen: number): void {
@@ -108,11 +110,13 @@ export function validateMessagePackFrame(buf: Uint8Array): void {
   const end = buf.byteLength;
   if (end === 0) throw new Error('Empty MessagePack payload');
   const slots: number[] = [1];
+  let pending = 1;
   let pos = 0;
 
   while (slots.length > 0) {
     if (pos >= end) throw new Error('Truncated MessagePack payload');
     slots[slots.length - 1]--;
+    pending--;
     const byte = buf[pos++];
 
     if (byte <= 0x7f || byte >= 0xe0 || byte === 0xc0 || byte === 0xc2 || byte === 0xc3) {
@@ -123,12 +127,12 @@ export function validateMessagePackFrame(buf: Uint8Array): void {
 
     if (byte >= 0x80 && byte <= 0x8f) {
       const count = byte & 0x0f;
-      pushContainer(slots, count, count * 2, end - pos, 'map');
+      pending = pushContainer(slots, pending, count, count * 2, end - pos, 'map');
       continue;
     }
     if (byte >= 0x90 && byte <= 0x9f) {
       const count = byte & 0x0f;
-      pushContainer(slots, count, count, end - pos, 'array');
+      pending = pushContainer(slots, pending, count, count, end - pos, 'array');
       continue;
     }
     if (byte >= 0xa0 && byte <= 0xbf) {
@@ -190,7 +194,14 @@ export function validateMessagePackFrame(buf: Uint8Array): void {
       const count = hdr === 2 ? u16(buf, pos) : u32(buf, pos);
       pos += hdr;
       const isMap = byte === 0xde || byte === 0xdf;
-      pushContainer(slots, count, isMap ? count * 2 : count, end - pos, isMap ? 'map' : 'array');
+      pending = pushContainer(
+        slots,
+        pending,
+        count,
+        isMap ? count * 2 : count,
+        end - pos,
+        isMap ? 'map' : 'array'
+      );
       continue;
     }
 

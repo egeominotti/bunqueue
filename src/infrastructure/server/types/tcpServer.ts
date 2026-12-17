@@ -16,6 +16,10 @@ export interface TcpServerConfig {
   maxWriteQueueBytes?: number;
   /** PostgreSQL storage-degradation shed poll interval, finite ms >= 0 (0 disables); default 1000. */
   storageHealthPollMs?: number;
+  /** Maximum simultaneous TCP connections (default TCP_MAX_CONNECTIONS = 10000). */
+  maxConnections?: number;
+  /** Pre-auth handshake timeout in ms when authTokens are set (0 disables; default TCP_AUTH_TIMEOUT_MS = 15000). */
+  authTimeoutMs?: number;
   tls?: TlsServerOptions;
 }
 
@@ -27,6 +31,9 @@ export interface TcpConnectionData {
   semaphore: Semaphore;
   writeQueue: SocketWriteQueue;
   stallTimer: SafeTimer | null;
+  authTimer: SafeTimer | null;
+  frameCloseTimer: SafeTimer | null;
+  failedAuthAttempts: number;
   /** A dedicated event connection may own exactly one queue subscription. */
   eventQueue: string | null;
   /** That subscription's `eventTypes` filter; null or absent receives every type. */

@@ -227,11 +227,12 @@ export function handleSetStallConfig(
   context: HandlerContext,
   requestId?: string
 ): Response | Promise<Response> {
-  const config = sanitizeConfigNumbers(command.config, [
-    'stallInterval',
-    'maxStalls',
-    'gracePeriod',
-  ]);
+  const config = sanitizeConfigNumbers(
+    command.config,
+    ['stallInterval', 'maxStalls', 'gracePeriod'],
+    ['enabled', 'stallInterval', 'maxStalls', 'gracePeriod'],
+    ['enabled']
+  );
   const manager = context.queueManager as typeof context.queueManager & {
     setStallConfigDurable?: (queue: string, patch: Record<string, unknown>) => Promise<void>;
   };
@@ -263,12 +264,12 @@ export function handleSetDlqConfig(
   context: HandlerContext,
   requestId?: string
 ): Response | Promise<Response> {
-  const config = sanitizeConfigNumbers(command.config, [
-    'autoRetryInterval',
-    'maxAutoRetries',
-    'maxAge',
-    'maxEntries',
-  ]);
+  const config = sanitizeConfigNumbers(
+    command.config,
+    ['autoRetryInterval', 'maxAutoRetries', 'maxAge', 'maxEntries'],
+    ['autoRetry', 'autoRetryInterval', 'maxAutoRetries', 'maxAge', 'maxEntries'],
+    ['autoRetry']
+  );
   const manager = context.queueManager as typeof context.queueManager & {
     setDlqConfigDurable?: (queue: string, patch: Record<string, unknown>) => Promise<void>;
   };

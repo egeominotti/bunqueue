@@ -2,6 +2,7 @@ import { arch, cpus, hostname, platform } from 'os';
 import type { CloudSnapshot } from '../types';
 import type { CollectSnapshotParams } from '../types/collector';
 import type { CloudSnapshotSource } from '../queueAdapter/types';
+import { filterCloudPayload } from '../redact';
 
 /** Cached host and runtime metadata. */
 export const SNAPSHOT_HOST = hostname();
@@ -23,8 +24,11 @@ export function resolveRedaction(params: CollectSnapshotParams): {
   };
 }
 
-/** Map cron definitions to their snapshot shape. */
-export function mapSnapshotCrons(crons: CloudSnapshotSource['crons']): CloudSnapshot['crons'] {
+/** Map cron definitions to their snapshot shape (redacting/gating cron.data). */
+export function mapSnapshotCrons(
+  crons: CloudSnapshotSource['crons'],
+  redaction?: { readonly includeJobData: boolean; readonly redactFields: readonly string[] }
+): CloudSnapshot['crons'] {
   return crons.map((cron) => ({
     name: cron.name,
     queue: cron.queue,
@@ -36,7 +40,7 @@ export function mapSnapshotCrons(crons: CloudSnapshotSource['crons']): CloudSnap
     lastRun: cron.executions > 0 && cron.repeatEvery ? cron.nextRun - cron.repeatEvery : null,
     priority: cron.priority,
     timezone: cron.timezone ?? null,
-    data: cron.data,
+    data: redaction ? filterCloudPayload(cron.data, redaction) : cron.data,
     uniqueKey: cron.uniqueKey ?? null,
     dedup: cron.dedup ?? null,
   }));
@@ -102,13 +106,27 @@ export function mapSnapshotWorkers(
   });
 }
 
-/** Map results, logs, and active locks to their snapshot shape. */
+/** Map results, logs, and active locks to their snapshot shape (redacting results and omitting lease tokens). */
 export function mapSnapshotJobArtifacts(
-  source: CloudSnapshotSource
+  source: CloudSnapshotSource,
+  redaction?: { readonly includeJobData: boolean; readonly redactFields: readonly string[] }
 ): Pick<CloudSnapshot, 'jobResults' | 'jobLogEntries' | 'activeLocks'> {
+  const jobResults =
+    redaction?.includeJobData === false
+      ? {}
+      : Object.fromEntries(
+          [...source.jobResults].map(([id, value]) => [
+            id,
+            redaction ? filterCloudPayload(value, redaction) : value,
+          ])
+        );
+  const activeLocks = source.activeLocks.map((lock) => {
+    const { token: _omitted, ...safeLock } = lock;
+    return safeLock;
+  });
   return {
-    jobResults: Object.fromEntries(source.jobResults),
+    jobResults,
     jobLogEntries: Object.fromEntries([...source.jobLogs].map(([id, logs]) => [id, [...logs]])),
-    activeLocks: [...source.activeLocks],
+    activeLocks,
   };
 }

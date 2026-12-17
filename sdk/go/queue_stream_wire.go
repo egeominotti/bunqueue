@@ -55,6 +55,7 @@ func subscribeJobStream(
 		return nil, err
 	}
 	var pending []map[string]any
+	const maxPreAckBufferedFrames = 4096
 	for {
 		frame, err := readStreamFrame(ctx, conn, cancelMu, canceled, deadline)
 		if err != nil {
@@ -65,6 +66,9 @@ func subscribeJobStream(
 			continue
 		}
 		if frameType == "stream" || frameType == "streamEnd" {
+			if len(pending) >= maxPreAckBufferedFrames {
+				return nil, &ConnectionError{Message: "job stream pre-ACK buffer overflow"}
+			}
 			pending = append(pending, frame)
 			continue
 		}

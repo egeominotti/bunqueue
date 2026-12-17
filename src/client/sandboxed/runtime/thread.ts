@@ -67,6 +67,7 @@ export function watchThread(
     }
 
     thread.onmessage = (event) => {
+      if (!event?.data || typeof event.data !== 'object') return;
       if (event.data.type === 'ready') {
         slot.loading = false;
         settle();

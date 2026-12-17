@@ -43,6 +43,8 @@ export interface CloudCommandResult {
 export interface CommandContext {
   getSnapshot?: () => Promise<CloudSnapshot>;
   triggerBackup?: () => Promise<unknown>;
+  includeJobData?: boolean;
+  redactFields?: readonly string[];
 }
 
 export type CloudCommandHandler = (

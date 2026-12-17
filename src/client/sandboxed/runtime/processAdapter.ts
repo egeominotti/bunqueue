@@ -55,6 +55,7 @@ export class SandboxProcess implements SandboxThread {
   private readonly killGraceMs: number;
   private memTimer: SafeTimer | null = null;
   private lastIpcRssAt = Date.now();
+  private lastOsRssAt = 0;
   private osRssInFlight = false;
   private killedByWatchdog = false;
   private intentionalExit = false;
@@ -199,7 +200,9 @@ export class SandboxProcess implements SandboxThread {
           this.child.send({ type: '__mem_check__' }, undefined, undefined, () => undefined);
         } catch {}
       }
-      if (Date.now() - this.lastIpcRssAt >= intervalMs * 2) {
+      const now = Date.now();
+      if (now - this.lastIpcRssAt >= intervalMs * 2 || now - this.lastOsRssAt >= intervalMs * 2) {
+        this.lastOsRssAt = now;
         this.pollOsRss(pid);
       }
     }, intervalMs);

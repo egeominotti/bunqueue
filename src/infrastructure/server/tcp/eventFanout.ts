@@ -6,6 +6,12 @@
  * worker no longer decodes, the `pulled` and `completed` frames of every job it runs.
  */
 
+import type { Socket } from 'bun';
+import type { JobEvent } from '../../../domain/types/queue';
+import { encodeFramedMessagePack } from '../../../shared/msgpack';
+import type { TcpConnectionData } from '../types/tcpServer';
+import type { EventSubscriberIndex } from './eventSubscriberIndex';
+
 /** `null` (or absent): every event type. */
 export type EventTypeFilter = ReadonlySet<string> | null;
 
@@ -82,4 +88,67 @@ function concatFrames(frames: readonly Uint8Array[]): Uint8Array {
     offset += frame.length;
   }
   return out;
+}
+
+/** Fan out a single job event to matching queue subscribers. */
+export function fanoutJobEvent(
+  eventSubscribers: EventSubscriberIndex<Socket<TcpConnectionData>>,
+  event: JobEvent,
+  onAfterWrite: (socket: Socket<TcpConnectionData>) => void
+): void {
+  const subscribers = eventSubscribers.subscribers(event.queue);
+  if (!subscribers) return;
+  let frame: Uint8Array | null = null;
+  for (const socket of subscribers) {
+    if (!acceptsEventType(socket.data.eventTypes, event.eventType)) continue;
+    frame ??= encodeFramedMessagePack({ type: 'event', event });
+    socket.data.writeQueue.write(socket, frame);
+    onAfterWrite(socket);
+  }
+}
+
+/** Coalesced batch event fanout: per-queue grouping with per-subscriber event-type filtering. */
+export function fanoutJobEvents(
+  eventSubscribers: EventSubscriberIndex<Socket<TcpConnectionData>>,
+  events: readonly JobEvent[],
+  onAfterWrite: (socket: Socket<TcpConnectionData>) => void
+): void {
+  if (events.length === 1) {
+    fanoutJobEvent(eventSubscribers, events[0], onAfterWrite);
+    return;
+  }
+  const encodedByQueue = new Map<string, EncodedEvents>();
+  const wantedByQueue = new Map<string, EventTypeFilter>();
+  for (const event of events) {
+    const subscribers = eventSubscribers.subscribers(event.queue);
+    if (!subscribers) continue;
+    let wanted = wantedByQueue.get(event.queue);
+    if (wanted === undefined) {
+      wanted = wantedEventTypes(subscribers);
+      wantedByQueue.set(event.queue, wanted);
+    }
+    if (!acceptsEventType(wanted, event.eventType)) continue;
+    let frame: Uint8Array;
+    try {
+      frame = encodeFramedMessagePack({ type: 'event', event });
+    } catch {
+      continue;
+    }
+    let encoded = encodedByQueue.get(event.queue);
+    if (!encoded) encodedByQueue.set(event.queue, (encoded = { frames: [], types: [] }));
+    encoded.frames.push(frame);
+    encoded.types.push(event.eventType);
+  }
+  for (const [queue, encoded] of encodedByQueue) {
+    const subscribers = eventSubscribers.subscribers(queue);
+    if (!subscribers) continue;
+    let all: Uint8Array | null = null;
+    for (const socket of subscribers) {
+      const filter = socket.data.eventTypes;
+      const data = filter ? framesFor(encoded, filter) : (all ??= joinFrames(encoded.frames));
+      if (!data) continue;
+      socket.data.writeQueue.write(socket, data);
+      onAfterWrite(socket);
+    }
+  }
 }

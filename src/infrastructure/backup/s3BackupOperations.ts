@@ -11,11 +11,14 @@ import {
 } from './sqliteBackupFiles';
 import {
   cleanupFailedPayload,
+  DEFAULT_MAX_RESTORE_BYTES,
   DEFAULT_S3_TIMEOUT_MS,
   gunzipAsync,
   gzipAsync,
   retryWithTimeout,
   sha256,
+  validateBackupMetadata,
+  validateBackupRestoreKey,
 } from './s3BackupIo';
 import { isValidRetention } from './s3BackupConfig';
 import type { BackupItem, BackupMetadata, BackupResult, S3BackupConfig } from './s3BackupConfig';
@@ -35,27 +38,6 @@ function restoreCandidatePath(databasePath: string): string {
 
 function isGzip(data: Uint8Array): boolean {
   return data.byteLength >= 2 && data[0] === 0x1f && data[1] === 0x8b;
-}
-
-function validateMetadata(value: unknown, compressedSize: number): BackupMetadata {
-  if (!value || typeof value !== 'object') {
-    throw new Error('Backup metadata is invalid');
-  }
-  const metadata = value as Partial<BackupMetadata>;
-  if (
-    typeof metadata.timestamp !== 'string' ||
-    typeof metadata.version !== 'string' ||
-    !Number.isSafeInteger(metadata.size) ||
-    (metadata.size ?? -1) < 0 ||
-    !Number.isSafeInteger(metadata.compressedSize) ||
-    metadata.compressedSize !== compressedSize ||
-    typeof metadata.checksum !== 'string' ||
-    !/^[a-f0-9]{64}$/i.test(metadata.checksum) ||
-    metadata.compressed !== true
-  ) {
-    throw new Error('Backup metadata is invalid or does not match the payload');
-  }
-  return metadata as BackupMetadata;
 }
 
 async function cleanupLocalArtifacts(path: string | null, label: string): Promise<void> {
@@ -199,6 +181,7 @@ export async function restoreBackup(
   let candidatePath: string | null = null;
 
   try {
+    validateBackupRestoreKey(key);
     const s3File = client.file(key);
     const exists = await retryWithTimeout(
       () => s3File.exists(),
@@ -219,11 +202,12 @@ export async function restoreBackup(
 
     let data: Uint8Array;
     if (metadataExists) {
-      const metadata = validateMetadata(
+      const metadata = validateBackupMetadata(
         await retryWithTimeout(() => metadataFile.json(), timeoutMs, 'S3 metadata download'),
         downloaded.byteLength
       );
-      data = await gunzipAsync(downloaded);
+      const maxOut = Math.min(metadata.size, DEFAULT_MAX_RESTORE_BYTES);
+      data = await gunzipAsync(downloaded, maxOut);
       if (data.byteLength !== metadata.size) {
         throw new Error('Backup size mismatch - file may be corrupted');
       }

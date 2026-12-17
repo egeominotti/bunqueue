@@ -30,6 +30,27 @@ function popCompleted(slots: number[]): void {
   }
 }
 
+function pushContainerSlots(
+  slots: number[],
+  pending: number,
+  count: number,
+  needed: number,
+  rem: number,
+  baseDepth: number,
+  kind: 'map' | 'array'
+): number {
+  if (count === 0) {
+    popCompleted(slots);
+    return pending;
+  }
+  if (pending + needed > rem) throw new Error(`MessagePack ${kind} length exceeds frame bytes`);
+  if (baseDepth + slots.length >= MAX_MSGPACK_DEPTH) {
+    throw new Error('MessagePack nesting depth exceeded');
+  }
+  slots.push(needed);
+  return pending + needed;
+}
+
 /**
  * Validate UTF-8 / WTF-8 string bytes over `buf[start..start+len)` with an unrolled 4-byte
  * ASCII fast-path so malformed sequences (lone continuations, overlongs, bad continuations,
@@ -91,12 +112,14 @@ function validateStringBytes(buf: Uint8Array, start: number, len: number): void 
 function validateSpan(buf: Uint8Array, start: number, end: number, baseDepth: number): void {
   if (start >= end) throw new Error('Empty MessagePack payload');
   const slots: number[] = [1];
+  let pending = 1;
   let pos = start;
 
   while (slots.length > 0) {
     if (pos >= end) throw new Error('Truncated MessagePack payload');
 
     slots[slots.length - 1]--;
+    pending--;
 
     const byte = buf[pos++];
 
@@ -109,30 +132,14 @@ function validateSpan(buf: Uint8Array, start: number, end: number, baseDepth: nu
     // fixmap (0x80..0x8f)
     if (byte >= 0x80 && byte <= 0x8f) {
       const count = byte & 0x0f;
-      if (count > 0) {
-        if (count * 2 > end - pos) throw new Error('MessagePack map length exceeds frame bytes');
-        if (baseDepth + slots.length >= MAX_MSGPACK_DEPTH) {
-          throw new Error('MessagePack nesting depth exceeded');
-        }
-        slots.push(count * 2);
-      } else {
-        popCompleted(slots);
-      }
+      pending = pushContainerSlots(slots, pending, count, count * 2, end - pos, baseDepth, 'map');
       continue;
     }
 
     // fixarray (0x90..0x9f)
     if (byte >= 0x90 && byte <= 0x9f) {
       const count = byte & 0x0f;
-      if (count > 0) {
-        if (count > end - pos) throw new Error('MessagePack array length exceeds frame bytes');
-        if (baseDepth + slots.length >= MAX_MSGPACK_DEPTH) {
-          throw new Error('MessagePack nesting depth exceeded');
-        }
-        slots.push(count);
-      } else {
-        popCompleted(slots);
-      }
+      pending = pushContainerSlots(slots, pending, count, count, end - pos, baseDepth, 'array');
       continue;
     }
 
@@ -209,15 +216,7 @@ function validateSpan(buf: Uint8Array, start: number, end: number, baseDepth: nu
       if (hdr > end - pos) throw new Error('Truncated MessagePack array header');
       const count = hdr === 2 ? readUint16(buf, pos) : readUint32(buf, pos);
       pos += hdr;
-      if (count > 0) {
-        if (count > end - pos) throw new Error('MessagePack array length exceeds frame bytes');
-        if (baseDepth + slots.length >= MAX_MSGPACK_DEPTH) {
-          throw new Error('MessagePack nesting depth exceeded');
-        }
-        slots.push(count);
-      } else {
-        popCompleted(slots);
-      }
+      pending = pushContainerSlots(slots, pending, count, count, end - pos, baseDepth, 'array');
       continue;
     }
 
@@ -227,15 +226,7 @@ function validateSpan(buf: Uint8Array, start: number, end: number, baseDepth: nu
       if (hdr > end - pos) throw new Error('Truncated MessagePack map header');
       const count = hdr === 2 ? readUint16(buf, pos) : readUint32(buf, pos);
       pos += hdr;
-      if (count > 0) {
-        if (count * 2 > end - pos) throw new Error('MessagePack map length exceeds frame bytes');
-        if (baseDepth + slots.length >= MAX_MSGPACK_DEPTH) {
-          throw new Error('MessagePack nesting depth exceeded');
-        }
-        slots.push(count * 2);
-      } else {
-        popCompleted(slots);
-      }
+      pending = pushContainerSlots(slots, pending, count, count * 2, end - pos, baseDepth, 'map');
       continue;
     }
 
@@ -268,9 +259,11 @@ function validateSpan(buf: Uint8Array, start: number, end: number, baseDepth: nu
     }
     pos += extLen;
     if (TRAILING_VALUE_EXT_TYPES.has(extType)) {
+      if (pending + 1 > end - pos) throw new Error('Truncated MessagePack payload');
       if (baseDepth + slots.length >= MAX_MSGPACK_DEPTH) {
         throw new Error('MessagePack nesting depth exceeded');
       }
+      pending += 1;
       slots.push(1);
       continue;
     }

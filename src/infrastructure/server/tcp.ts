@@ -6,17 +6,19 @@ import { decodeTcpCommandSpan } from '../../shared/msgpack';
 import { withSemaphore } from '../../shared/semaphore';
 import { handleCommand } from './handler';
 import { sanitizeServerError } from './errors';
-import { FrameSizeError, MAX_FRAME_SIZE } from './protocol';
+import { FrameSizeError } from './protocol';
 import { getRateLimiter, rateLimiterEnvConfig } from './rateLimiter';
 import { TcpConnectionRegistry } from './tcp/connections';
-import {
-  MAX_REQ_ID_LENGTH,
-  resolveIdleTimeoutMs,
-  resolveMaxWriteQueueBytes,
-  SETTLEMENT_COMMANDS,
-} from './tcp/constants';
+import { resolveIdleTimeoutMs, resolveMaxWriteQueueBytes } from './tcp/constants';
 import { handleSubscriptionIfMatched } from './tcp/eventSubscriptions';
 import { serializeTcpResponse, tcpErrorResponse } from './tcp/responses';
+import {
+  closeAfterErrorFrame,
+  handleTcpAuthOutcome,
+  inspectTcpFrameAuth,
+  resolveMaxTcpConnections,
+  resolveTcpAuthTimeoutMs,
+} from './tcp/security';
 import {
   rejectIfPostgresDegraded,
   resolveStorageHealthPollMs,
@@ -43,6 +45,8 @@ export function createTcpServer(queueManager: QueueManager, config: TcpServerCon
   const idleTimeoutMs = resolveIdleTimeoutMs(config.idleTimeoutMs);
   const maxWriteQueueBytes = resolveMaxWriteQueueBytes(config.maxWriteQueueBytes);
   const storageHealthPollMs = resolveStorageHealthPollMs(config.storageHealthPollMs);
+  const maxConnections = resolveMaxTcpConnections(config.maxConnections);
+  const authTimeoutMs = resolveTcpAuthTimeoutMs(config.authTimeoutMs);
   rateLimiterEnvConfig();
   const authTokens = new Set(config.authTokens ?? []);
   // Aborted by `beginDrain()`: pulls on every connection, parked or new, deliver nothing.
@@ -52,7 +56,9 @@ export function createTcpServer(queueManager: QueueManager, config: TcpServerCon
     authTokens,
     idleTimeoutMs,
     maxWriteQueueBytes,
-    drainController.signal
+    drainController.signal,
+    maxConnections,
+    authTimeoutMs
   );
 
   const socketHandlers = {
@@ -61,7 +67,7 @@ export function createTcpServer(queueManager: QueueManager, config: TcpServerCon
     },
 
     async data(socket: Socket<TcpConnectionData>, data: Buffer) {
-      registry.init(socket);
+      if (!registry.init(socket)) return;
       const signal = socket.data.abortController.signal;
       if (signal.aborted) return;
       const { frameParser, ctx, state, semaphore, writeQueue } = socket.data;
@@ -96,11 +102,13 @@ export function createTcpServer(queueManager: QueueManager, config: TcpServerCon
             });
             const response =
               subResponse !== null ? await subResponse : await handleCommand(command, ctx);
-            if (command.cmd === 'Auth' && response.ok && ctx.authenticated) {
-              frameParser.setMaxFrameSize(MAX_FRAME_SIZE);
-            }
+            const lockout = command.cmd === 'Auth' ? handleTcpAuthOutcome(socket, response) : false;
             if (signal.aborted) return;
             writeQueue.write(socket, serializeTcpResponse(response));
+            if (lockout) {
+              closeAfterErrorFrame(socket);
+              return;
+            }
             if (!registry.dropForWriteOverflow(socket)) postWrite?.();
           });
         } catch (error) {
@@ -111,9 +119,11 @@ export function createTcpServer(queueManager: QueueManager, config: TcpServerCon
 
       let firstPromise: Promise<void> | undefined;
       let extraPromises: Promise<void>[] | undefined;
+      let completedAnyFrame = false;
       try {
         frameParser.forEachFrameSpan(data, (buf, start, end) => {
           if (signal.aborted) return false;
+          completedAnyFrame = true;
 
           let command: Command | undefined;
           try {
@@ -122,21 +132,12 @@ export function createTcpServer(queueManager: QueueManager, config: TcpServerCon
             // Invalid frames still consume protocol quota.
           }
 
-          const rawReqId = command?.reqId;
-          const requestId =
-            typeof rawReqId === 'string' && rawReqId.length <= MAX_REQ_ID_LENGTH
-              ? rawReqId
-              : undefined;
-          const isAuthenticated = ctx.authTokens.size === 0 || ctx.authenticated;
-          const isExemptSettlement =
-            isAuthenticated &&
-            command !== null &&
-            command !== undefined &&
-            typeof command === 'object' &&
-            typeof command.cmd === 'string' &&
-            SETTLEMENT_COMMANDS.has(command.cmd);
-          if (!isExemptSettlement && !rateLimiter.isAllowed(state.clientId)) {
-            ctx.queueManager.emitDashboardEvent('ratelimit:hit', { clientId: state.clientId });
+          const { requestId, isExemptSettlement, rateLimitKey } = inspectTcpFrameAuth(
+            socket,
+            command
+          );
+          if (!isExemptSettlement && !rateLimiter.isAllowed(rateLimitKey)) {
+            ctx.queueManager.emitDashboardEvent('ratelimit:hit', { clientId: rateLimitKey });
             safeWrite(() => tcpErrorResponse('Rate limit exceeded', requestId));
             return signal.aborted ? false : undefined;
           }
@@ -159,22 +160,18 @@ export function createTcpServer(queueManager: QueueManager, config: TcpServerCon
         });
       } catch (error) {
         if (error instanceof FrameSizeError) {
-          socket.data.abortController.abort();
-          registry.clearStallTimer(socket);
-          writeQueue.write(
+          closeAfterErrorFrame(
             socket,
             tcpErrorResponse(
               `Frame too large: ${error.requestedSize} bytes exceeds maximum ${error.maxSize}`
             )
           );
-          writeQueue.flush(socket);
-          socket.end();
           return;
         }
         throw error;
       }
 
-      if (!signal.aborted) registry.updateStallTimer(socket);
+      if (!signal.aborted) registry.updateStallTimer(socket, completedAnyFrame);
       if (extraPromises !== undefined) await Promise.all(extraPromises);
       else if (firstPromise !== undefined) await firstPromise;
     },

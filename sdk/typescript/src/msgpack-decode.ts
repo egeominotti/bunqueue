@@ -7,6 +7,7 @@
 import { decodeCachedKey, decodeStrictUtf8 } from './msgpack-utf8.js';
 
 const MAX_MSGPACK_DEPTH = 128;
+const MAX_ARRAY_PREALLOC = 1024;
 const MAX_EXT_BIGINT_BYTES = 32;
 const EMPTY_BYTES = Buffer.alloc(0);
 
@@ -14,9 +15,10 @@ interface State {
   buf: Buffer;
   end: number;
   pos: number;
+  pending: number;
 }
 
-const sharedState: State = { buf: EMPTY_BYTES, end: 0, pos: 0 };
+const sharedState: State = { buf: EMPTY_BYTES, end: 0, pos: 0, pending: 0 };
 let stateActive = false;
 
 const u32At = (b: Buffer, p: number): number =>
@@ -61,12 +63,17 @@ function readKey(s: State, depth: number): string {
 
 function readMap(s: State, count: number, depth: number): Record<string, unknown> {
   if (count === 0) return {};
-  if (count * 2 > s.end - s.pos) throw new Error('MessagePack map length exceeds frame bytes');
+  const needed = count * 2;
+  if (needed > s.end - s.pos || s.pending + needed > s.end - s.pos) {
+    throw new Error('MessagePack map length exceeds frame bytes');
+  }
   if (depth >= MAX_MSGPACK_DEPTH) throw new Error('MessagePack nesting depth exceeded');
+  s.pending += needed;
   const buf = s.buf;
   const end = s.end;
   const obj: Record<string, unknown> = {};
   for (let i = 0; i < count; i++) {
+    s.pending--;
     if (s.pos >= end) throw new Error('Truncated MessagePack payload');
     const b = buf[s.pos];
     let k: string;
@@ -77,6 +84,7 @@ function readMap(s: State, count: number, depth: number): Record<string, unknown
       k = decodeCachedKey(buf, s.pos, len);
       s.pos += len;
     } else k = readKey(s, depth + 1);
+    s.pending--;
     if (s.pos >= end) throw new Error('Truncated MessagePack payload');
     const vb = buf[s.pos];
     let v: unknown;
@@ -100,10 +108,24 @@ function readMap(s: State, count: number, depth: number): Record<string, unknown
 
 function readArray(s: State, count: number, depth: number): unknown[] {
   if (count === 0) return [];
-  if (count > s.end - s.pos) throw new Error('MessagePack array length exceeds frame bytes');
+  if (count > s.end - s.pos || s.pending + count > s.end - s.pos) {
+    throw new Error('MessagePack array length exceeds frame bytes');
+  }
   if (depth >= MAX_MSGPACK_DEPTH) throw new Error('MessagePack nesting depth exceeded');
-  const arr = new Array<unknown>(count);
-  for (let i = 0; i < count; i++) arr[i] = readVal(s, depth + 1);
+  s.pending += count;
+  if (count <= MAX_ARRAY_PREALLOC) {
+    const arr = new Array<unknown>(count);
+    for (let i = 0; i < count; i++) {
+      s.pending--;
+      arr[i] = readVal(s, depth + 1);
+    }
+    return arr;
+  }
+  const arr: unknown[] = [];
+  for (let i = 0; i < count; i++) {
+    s.pending--;
+    arr.push(readVal(s, depth + 1));
+  }
   return arr;
 }
 
@@ -232,8 +254,9 @@ export function decodeMessagePackFrame(payload: Uint8Array): unknown {
       (sharedState.buf = buf),
       (sharedState.end = len),
       (sharedState.pos = 0),
+      (sharedState.pending = 0),
       sharedState)
-    : { buf, end: len, pos: 0 };
+    : { buf, end: len, pos: 0, pending: 0 };
   try {
     const value = readVal(state, 0);
     if (state.pos !== len) throw new Error('Trailing bytes after MessagePack payload');

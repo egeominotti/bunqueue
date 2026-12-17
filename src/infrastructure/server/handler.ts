@@ -10,6 +10,74 @@ import { isBlankToken } from '../../config/auth';
 import { constantTimeEqual } from '../../shared/hash';
 import type { HandlerContext } from './types';
 import { sanitizeServerError } from './errors';
+import { validateQueueName } from './protocol/validation';
+
+const QUEUE_SCOPED_COMMANDS = new Set<string>([
+  'PUSH',
+  'PUSHB',
+  'PULL',
+  'PULLB',
+  'Pause',
+  'Resume',
+  'IsPaused',
+  'Drain',
+  'Obliterate',
+  'Clean',
+  'Count',
+  'GetJobCounts',
+  'GetCountsPerPriority',
+  'GetJobs',
+  'PromoteJobs',
+  'GetQueueLimits',
+  'GetDeduplicationJobId',
+  'RemoveDeduplicationKey',
+  'Dlq',
+  'GetDlqStats',
+  'RetryDlq',
+  'PurgeDlq',
+  'RemoveDlqJob',
+  'RetryCompleted',
+  'RateLimit',
+  'RateLimitClear',
+  'SetConcurrency',
+  'ClearConcurrency',
+  'SetStallConfig',
+  'GetStallConfig',
+  'SetDlqConfig',
+  'GetDlqConfig',
+  'Cron',
+  'TrimEvents',
+  'PublishEvent',
+  'DashboardQueue',
+  'GetGroupsJobsCount',
+  'GetGroupJobsCount',
+  'GetGroupActiveCount',
+  'SetGroupRateLimit',
+  'GetGroupRateLimit',
+  'RemoveGroupRateLimit',
+  'GetGroupRateLimitTtl',
+  'SetGroupConcurrency',
+  'GetGroupConcurrency',
+  'RemoveGroupConcurrency',
+  'PauseGroup',
+  'ResumeGroup',
+  'IsGroupPaused',
+  'RateLimitGroup',
+  'GetGroups',
+  'GetGroupsByStatus',
+  'GetGroupsCount',
+  'GetGroupsCountByStatus',
+  'GetGroupStatus',
+  'GetGroupJobs',
+  'GetCountsPerPriorityForGroup',
+  'DeleteGroup',
+  'DeleteGroups',
+  'GetGroupMeta',
+  'RemoveGroupMeta',
+  'RemoveOrphanedJobs',
+  'RepairMaxedGroup',
+  'RepairStalledKey',
+]);
 import {
   routeCoreCommand,
   routeQueryCommand,
@@ -75,8 +143,11 @@ export async function handleCommand(cmd: Command, ctx: HandlerContext): Promise<
       return resp.error('Not authenticated', reqId);
     }
 
-    // Reject non-string queue names across every queue-scoped command centrally.
-    if (
+    // Enforce queue-name validation centrally across every queue-scoped command.
+    if (QUEUE_SCOPED_COMMANDS.has(cmd.cmd)) {
+      const queueError = validateQueueName((cmd as { queue?: unknown }).queue as string);
+      if (queueError) return resp.error(queueError, reqId);
+    } else if (
       'queue' in cmd &&
       cmd.queue !== undefined &&
       (cmd.queue !== null || cmd.cmd !== 'AddWebhook') &&

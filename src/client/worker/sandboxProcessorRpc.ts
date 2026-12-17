@@ -45,6 +45,7 @@ export function waitSandboxSlotReady(
       }
     };
     thread.onmessage = (event) => {
+      if (!event?.data || typeof event.data !== 'object') return;
       if (event.data.type === 'ready') {
         slot.process.loading = false;
         settle();

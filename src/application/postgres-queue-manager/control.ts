@@ -7,7 +7,7 @@ import {
 import { DEFAULT_STALL_CONFIG, type StallConfig } from '../../domain/types/stall';
 import type { PostgresQueueState } from '../../infrastructure/persistence/postgres';
 import { normalizePostgresRateLimit } from '../../infrastructure/persistence/postgres/rateLimit';
-import { normalizePostgresDlqConfig } from './limitViews';
+import { normalizePostgresDlqConfig, normalizePostgresStallConfig } from './limitViews';
 import { PostgresQueueManagerMaintenance } from './maintenance';
 
 const PENDING_STATES = ['waiting', 'prioritized', 'delayed', 'waiting-children'] as const;
@@ -216,7 +216,7 @@ export class PostgresQueueManagerControl extends PostgresQueueManagerMaintenance
 
   override setStallConfig(queue: string, patch: Record<string, unknown>): void {
     this.operations.runSync(() => {
-      const config = { ...this.getStallConfig(queue), ...patch } as StallConfig;
+      const config = normalizePostgresStallConfig(this.getStallConfig(queue), patch);
       this.setLocalQueueState(queue, { stallConfig: config });
       this.enqueueWrite(() => this.postgresStore.setStallConfig(queue, config));
     });
@@ -230,7 +230,7 @@ export class PostgresQueueManagerControl extends PostgresQueueManagerMaintenance
     return await this.runPostgresOperation(async () => {
       await this.postgresReady;
       const state = await this.postgresStore.getQueueState(queue);
-      const config = { ...state.stallConfig, ...patch } as StallConfig;
+      const config = normalizePostgresStallConfig(state.stallConfig, patch);
       await this.postgresStore.setStallConfig(queue, config);
       await this.refreshQueueAfterCommit(queue);
     });

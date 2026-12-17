@@ -162,7 +162,12 @@ export function resolveServerConfig(
       storage?.removedResultRetentionMs
     ),
     maxRemovedResults: num(SETTINGS.maxRemovedResults, storage?.maxRemovedResults),
-    corsOrigins: fc?.cors?.origins ?? env.CORS_ALLOW_ORIGIN?.split(',').filter(Boolean) ?? [],
+    corsOrigins:
+      fc?.cors?.origins ??
+      env.CORS_ALLOW_ORIGIN?.split(',')
+        .map((origin) => origin.trim())
+        .filter(Boolean) ??
+      [],
     requireAuthForMetrics:
       fc?.auth?.requireAuthForMetrics ?? envBoolean('METRICS_AUTH', env, false, issues),
     maxPrometheusQueues: num(SETTINGS.maxPrometheusQueues, fc?.telemetry?.maxPrometheusQueues),

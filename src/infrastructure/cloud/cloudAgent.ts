@@ -101,6 +101,8 @@ export class CloudAgent {
             if (!trigger) throw new Error('S3 backup not configured');
             return trigger();
           },
+          includeJobData: this.config.includeJobData,
+          redactFields: this.config.redactFields,
         };
         this.wsSender.setCommandHandler((cmd) => {
           handleCommand(this.queueManager, cmd, commandContext)

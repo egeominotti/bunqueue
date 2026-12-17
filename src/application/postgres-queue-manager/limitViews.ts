@@ -1,4 +1,5 @@
 import type { DlqConfig } from '../../domain/types/dlq';
+import type { StallConfig } from '../../domain/types/stall';
 import type { JobId } from '../../domain/types/job';
 import type { normalizeJobInput } from '../../domain/job/options';
 import {
@@ -14,6 +15,24 @@ import type {
 import { validateRepeatJobInput } from '../repeatJobs';
 import { replacePostgresQueueSnapshot } from './batchSnapshot';
 import type { PostgresQueueSnapshot } from './snapshot';
+
+export function normalizePostgresStallConfig(
+  current: StallConfig,
+  patch: Record<string, unknown>
+): StallConfig {
+  const next = { ...current };
+  if (typeof patch.enabled === 'boolean') next.enabled = patch.enabled;
+  if (Number.isFinite(patch.stallInterval)) {
+    next.stallInterval = Math.max(0, Math.floor(patch.stallInterval as number));
+  }
+  if (Number.isFinite(patch.maxStalls)) {
+    next.maxStalls = Math.max(0, Math.floor(patch.maxStalls as number));
+  }
+  if (Number.isFinite(patch.gracePeriod)) {
+    next.gracePeriod = Math.max(0, Math.floor(patch.gracePeriod as number));
+  }
+  return next;
+}
 
 export function normalizePostgresDlqConfig(
   current: DlqConfig,

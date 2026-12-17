@@ -6,6 +6,7 @@ import type { QueueManager } from '../../application/queueManager';
 import { clientStorageStatus, isStorageDegraded } from '../../shared/storageHealth';
 import { throughputTracker } from '../../application/throughputTracker';
 import { jsonResponse } from './httpResponse';
+import { checkJsonContentType, resolveCorsHeaderValue } from './httpSecurity';
 
 export {
   dashboardOverviewEndpoint,
@@ -28,6 +29,8 @@ export async function parseJsonBody(
 ): Promise<Record<string, unknown> | Response> {
   try {
     const text = await req.text();
+    const ctDenied = checkJsonContentType(req, text);
+    if (ctDenied) return ctDenied;
     if (!text || text.trim() === '') {
       return allowEmpty ? {} : jsonResponse({ ok: false, error: 'Invalid JSON body' }, 400, cors);
     }
@@ -42,18 +45,16 @@ export async function parseJsonBody(
 }
 
 /** CORS preflight response */
-export function corsResponse(corsOrigins: Set<string>): Response {
-  return new Response(null, {
-    status: 204,
-    headers: {
-      'Access-Control-Allow-Origin': corsOrigins.has('*')
-        ? '*'
-        : Array.from(corsOrigins).join(', '),
-      'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization, Last-Event-ID',
-      'Access-Control-Max-Age': '86400',
-    },
-  });
+export function corsResponse(corsOrigins: Set<string>, requestOrigin?: string | null): Response {
+  const { allowOrigin, varyOrigin } = resolveCorsHeaderValue(corsOrigins, requestOrigin);
+  const headers: Record<string, string> = {
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, Last-Event-ID',
+    'Access-Control-Max-Age': '86400',
+  };
+  if (allowOrigin !== null) headers['Access-Control-Allow-Origin'] = allowOrigin;
+  if (varyOrigin) headers.Vary = 'Origin';
+  return new Response(null, { status: 204, headers });
 }
 
 type DurableStatsManager = QueueManager & {

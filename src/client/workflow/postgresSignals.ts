@@ -23,6 +23,7 @@ import { executionNeedsRollback, packExecutionMeta } from './storeExecutionCodec
 import { hasActiveSleep, hasSignal } from './storeSignals';
 import type { WaitExpiryOutcome } from './storeWaitExpiry';
 import type { Execution, ExecutionState, ParkOutcome, SignalOutcome } from './types';
+import { unusableEventName } from './workflowValidation';
 
 interface SignalRow {
   workflow_name: string;
@@ -85,6 +86,8 @@ export class PostgresSignalCoordinator {
       definitionHash?: string
     ) => boolean
   ): Promise<SignalOutcome> {
+    const bad = unusableEventName(event);
+    if (bad !== null) throw new Error(`Cannot signal an event ${bad}`);
     return await runWorkflowPgTx(this.sql, async (tx) => {
       const row = await this.lockSignalRow(tx, id, true);
       if (!row) return { found: false, resumed: false, workflowName: '', currentNodeIndex: 0 };

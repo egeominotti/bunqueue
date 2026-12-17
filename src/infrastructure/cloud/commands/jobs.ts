@@ -7,6 +7,7 @@ import {
   validateQueueName,
 } from '../../server/protocol/validation';
 import type { CloudCommand, CloudCommandHandler } from '../types/command';
+import { filterCloudPayload } from '../redact';
 import { mapCloudCommandJob } from './jobMapper';
 
 function pageInteger(value: number | undefined, fallback: number): number {
@@ -87,10 +88,13 @@ export const JOB_COMMANDS: Partial<Record<string, CloudCommandHandler>> = {
   'job:logs': async (adapter, command) => ({
     logs: await adapter.getLogs(jobId(command.jobId ?? '')),
   }),
-  'job:result': async (adapter, command) => ({
-    result: await adapter.getResult(jobId(command.jobId ?? '')),
+  'job:result': async (adapter, command, context) => ({
+    result:
+      context?.includeJobData === false
+        ? null
+        : filterCloudPayload(await adapter.getResult(jobId(command.jobId ?? '')), context),
   }),
-  'job:list': async (adapter, command) => {
+  'job:list': async (adapter, command, context) => {
     const limit = pageInteger(command.limit, 50);
     const offset = pageInteger(command.offset, 0);
     const end = Math.min(Number.MAX_SAFE_INTEGER, offset + limit);
@@ -105,25 +109,26 @@ export const JOB_COMMANDS: Partial<Record<string, CloudCommandHandler>> = {
     const source = await adapter.readSnapshotSource();
     const counts = source.queues.find(({ name }) => name === (command.queue ?? ''))?.counts;
     return {
-      jobs: jobs.map(mapCloudCommandJob),
+      jobs: jobs.map((job) => mapCloudCommandJob(job, context)),
       total: (counts?.waiting ?? 0) + (counts?.prioritized ?? 0) + (counts?.delayed ?? 0),
       offset,
       limit,
     };
   },
-  'job:get': async (adapter, command) => {
+  'job:get': async (adapter, command, context) => {
     const id = jobId(command.jobId ?? '');
     const job = await adapter.getJob(id);
     if (!job) return { job: null };
+    const rawResult = context?.includeJobData === false ? null : await adapter.getResult(id);
     return {
       job: {
-        ...mapCloudCommandJob(job),
+        ...mapCloudCommandJob(job, context),
         logs: await adapter.getLogs(id),
-        result: await adapter.getResult(id),
+        result: filterCloudPayload(rawResult, context),
       },
     };
   },
-  'job:listAll': async (adapter, command) => {
+  'job:listAll': async (adapter, command, context) => {
     const limit = pageInteger(command.limit, 50);
     const offset = pageInteger(command.offset, 0);
     const states = command.state
@@ -132,7 +137,7 @@ export const JOB_COMMANDS: Partial<Record<string, CloudCommandHandler>> = {
     const allJobs: ReturnType<typeof mapCloudCommandJob>[] = [];
     const source = await adapter.readSnapshotSource();
     for (const { job, state } of source.jobs) {
-      if (states.includes(state)) allJobs.push(mapCloudCommandJob(job));
+      if (states.includes(state)) allJobs.push(mapCloudCommandJob(job, context));
     }
     allJobs.sort((a, b) => b.timestamp - a.timestamp);
     return {

@@ -139,7 +139,11 @@ export function handleRelayPublish(
 ): Promise<Response> {
   return runRelay(reqId, () => {
     const retainMs = validateRetainMs(cmd.retainMs ?? 0);
-    const maxSize = validatePositiveInt(cmd.maxSize ?? DEFAULT_RELAY_MAX_MESSAGE_SIZE, 'maxSize');
+    const requestedMaxSize = validatePositiveInt(
+      cmd.maxSize ?? DEFAULT_RELAY_MAX_MESSAGE_SIZE,
+      'maxSize'
+    );
+    const maxSize = Math.min(requestedMaxSize, DEFAULT_RELAY_MAX_MESSAGE_SIZE);
     return ctx.queueManager.relayPublish(cmd.namespace, cmd.topic, cmd.data, {
       ts: Date.now(),
       retainMs,

@@ -49,12 +49,16 @@ function calculateShardCount(): number {
 export const SHARD_COUNT = calculateShardCount();
 export const SHARD_MASK = SHARD_COUNT - 1;
 export const MAX_SHARD_CACHE_SIZE = 4096;
+const MAX_SHARD_CACHE_KEY_LEN = 256;
 
 const shardCache = new Map<string, number>();
 
 export function shardIndex(key: string): number {
   if (typeof key !== 'string') {
     throw new TypeError('fnv1a input must be a string');
+  }
+  if (key.length > MAX_SHARD_CACHE_KEY_LEN) {
+    return fnv1a(key) & SHARD_MASK;
   }
   const cached = shardCache.get(key);
   if (cached !== undefined) return cached;

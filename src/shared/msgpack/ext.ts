@@ -228,3 +228,44 @@ export function typedArrayExtCode(value: ArrayBufferView | ArrayBuffer): number 
   const name = value.constructor?.name ?? '';
   return (TYPED_ARRAY_NAMES as readonly string[]).indexOf(name);
 }
+
+/** Reconstruct trailing-value extensions: Error (0x65), Set (0x73), RegExp (0x78). */
+export function decodeTrailingExtValue(extType: number, payload: unknown): unknown {
+  if (extType === 0x65) return constructErrorFromTuple(payload);
+  if (extType === 0x73) return new Set(Array.isArray(payload) ? payload : []);
+  if (!Array.isArray(payload)) throw new Error('Invalid MessagePack RegExp extension payload');
+  return new RegExp(String(payload[0]), payload[1] !== undefined ? String(payload[1]) : undefined);
+}
+
+export function readBeFloat32(buf: Uint8Array, pos: number): number {
+  return HAS_BUFFER ? (buf as Buffer).readFloatBE(pos) : readFloat32Be(buf, pos);
+}
+
+export function readBeFloat64(buf: Uint8Array, pos: number): number {
+  return HAS_BUFFER ? (buf as Buffer).readDoubleBE(pos) : readFloat64Be(buf, pos);
+}
+
+export function readBeUint64(buf: Uint8Array, pos: number): bigint {
+  return HAS_BUFFER ? (buf as Buffer).readBigUInt64BE(pos) : readBigUint64Be(buf, pos);
+}
+
+export function readBeInt64(buf: Uint8Array, pos: number): bigint {
+  return HAS_BUFFER ? (buf as Buffer).readBigInt64BE(pos) : readBigInt64Be(buf, pos);
+}
+
+/** Decode a non-trailing MessagePack extension payload or throw on disallowed/unknown types. */
+export function decodeDirectExt(
+  extType: number,
+  buf: Uint8Array,
+  dataPos: number,
+  extLen: number
+): unknown {
+  if (extType === 0x00) return undefined;
+  if (extType === 0xff) return decodeTimestampExtBytes(buf, dataPos, extLen, false);
+  if (extType === 0x42) return decodeBigIntExt(buf, dataPos, extLen);
+  if (extType === 0x74) return decodeTypedArrayExt(buf, dataPos, extLen);
+  if (extType === 0x62 || extType === 0x69 || extType === 0x70 || extType === 0x72) {
+    throw new Error(`Disallowed MessagePack extension 0x${extType.toString(16)}`);
+  }
+  throw new Error(`Unsupported MessagePack extension 0x${extType.toString(16)}`);
+}

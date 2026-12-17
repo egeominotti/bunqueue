@@ -99,7 +99,8 @@ client · cli · mcp   Facades: SDK (Queue/Worker/Flow/Workflow), CLI/TUI, MCP s
   `groupJobQueries.ts`, `groupMaintenance.ts`, `groupRepair.ts`, `delayMutations.ts`,
   `retryTerminalBatch.ts`, `relay.ts`, `relayAdmin.ts`, `relayHub.ts`, `relaySchema.ts`,
   `relaySchemaFingerprint.ts`; `application/postgres-queue-manager/` including `groups.ts`,
-  `limitViews.ts`, and `relay.ts`), TCP/HTTP listeners (`http*.ts`, `handlers/groupAdmin.ts`,
+  `limitViews.ts`, and `relay.ts`), TCP/HTTP listeners (`http*.ts`, `httpSecurity.ts`,
+  `ws/httpWebSocket.ts`, `tcp/security.ts`, `handlers/groupAdmin.ts`,
   `handlers/relay.ts`, `tcp/relaySubscriptions.ts`, `jobStreamSse*.ts`, `tlsReload.ts`,
   `shutdownCoordinator.ts`), `CronScheduler`, `S3BackupManager`,
   `CloudAgent` (with `cloud/queueAdapter/` Strategy), and `QueueCountsScheduler`.
@@ -114,7 +115,7 @@ client · cli · mcp   Facades: SDK (Queue/Worker/Flow/Workflow), CLI/TUI, MCP s
   event/stream/relay subscriptions.
 - **`shared/`:** `fnv1a`/`uuid`/`shardIndex`, `RWLock`/`AsyncLock` (`lockTimeoutMs`),
   `Semaphore`, `LRUMap`/`BoundedSet`/`BoundedMap`/`TtlMap`, `MinHeap`, `SkipList`,
-  `Histogram`, `Logger`, `storageHealth.ts`, `webhookValidation`, `timers.ts`
+  `Histogram`, `Logger`, `storageHealth.ts`, `webhookValidation`, `ssrfFetch.ts`, `timers.ts`
   (`safeTimeout`/`safeInterval`/`safeDeadline`/`clampTimerDelay`), and `durations.ts`.
 - **`cli/`:** `commandRegistry.ts`-driven CLI verbs, `globalOptions.ts`, `healthEndpoint.ts`,
   and zero-dep `top/` live TUI.

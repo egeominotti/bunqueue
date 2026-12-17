@@ -11,6 +11,7 @@ import {
 import { sanitizeServerError } from './errors';
 import { handleCommand } from './handler';
 import { jsonResponse } from './httpEndpoints';
+import { resolveCorsHeaderValue } from './httpSecurity';
 import {
   encodeChunkFrame,
   encodeDoneFrame,
@@ -92,7 +93,7 @@ export async function handleJobStreamHttpGet(
   }
 
   activeJobStreamSseClients++;
-  const corsOrigin = cors.has('*') ? '*' : Array.from(cors).join(', ');
+  const { allowOrigin, varyOrigin } = resolveCorsHeaderValue(cors, request.headers.get('origin'));
   let closed = false;
   let slotReleased = false;
   let ready = false;
@@ -292,7 +293,8 @@ export async function handleJobStreamHttpGet(
       'Cache-Control': 'no-cache, no-transform',
       Connection: 'keep-alive',
       'X-Accel-Buffering': 'no',
-      'Access-Control-Allow-Origin': corsOrigin,
+      ...(allowOrigin !== null ? { 'Access-Control-Allow-Origin': allowOrigin } : {}),
+      ...(varyOrigin ? { Vary: 'Origin' } : {}),
     },
   });
 }

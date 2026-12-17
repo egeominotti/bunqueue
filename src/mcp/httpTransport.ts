@@ -70,13 +70,12 @@ export function startHttpTransport(options: HttpTransportOptions): HttpTransport
     if (req.method !== 'GET' && req.method !== 'POST' && req.method !== 'DELETE') {
       return jsonRpcError(405, -32000, 'Method not allowed.', { Allow: ALLOWED_METHODS });
     }
-    // SSE streams and long tool calls may stay silent longer than Bun's idle timeout.
-    server.timeout(req, 0);
-
     const sessionId = req.headers.get('mcp-session-id');
     if (sessionId !== null) {
       const session = sessions.get(sessionId);
       if (!session) return jsonRpcError(404, -32001, 'Session not found');
+      // SSE streams and long tool calls may stay silent longer than Bun's idle timeout.
+      server.timeout(req, 0);
       return session.transport.handleRequest(req);
     }
     const missing = () =>
@@ -88,7 +87,9 @@ export function startHttpTransport(options: HttpTransportOptions): HttpTransport
     } catch {
       return jsonRpcError(400, -32700, 'Parse error: Invalid JSON');
     }
-    return containsInitialize(body) ? sessions.initialize(req, body) : missing();
+    if (!containsInitialize(body)) return missing();
+    server.timeout(req, 0);
+    return sessions.initialize(req, body);
   };
 
   const server = Bun.serve({

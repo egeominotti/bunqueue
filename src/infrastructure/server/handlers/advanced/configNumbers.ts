@@ -25,13 +25,22 @@ export function parseObliterateOptions(command: { force?: unknown; count?: unkno
 
 export function sanitizeConfigNumbers<T extends Record<string, unknown>>(
   config: T,
-  numericKeys: readonly string[]
+  numericKeys: readonly string[],
+  allowedKeys?: readonly string[],
+  booleanKeys?: readonly string[]
 ): T {
   if (!config || typeof config !== 'object' || Array.isArray(config)) return {} as T;
   const numeric = new Set<string>(numericKeys);
+  const allowed = allowedKeys ? new Set<string>(allowedKeys) : null;
+  const booleans = booleanKeys ? new Set<string>(booleanKeys) : null;
   const output: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(config)) {
     if (FORBIDDEN_CONFIG_KEYS.has(key)) continue;
+    if (allowed && !allowed.has(key)) continue;
+    if (booleans?.has(key)) {
+      if (typeof value === 'boolean') output[key] = value;
+      continue;
+    }
     if (!numeric.has(key)) {
       output[key] = value;
       continue;
@@ -41,7 +50,7 @@ export function sanitizeConfigNumbers<T extends Record<string, unknown>>(
       continue;
     }
     const number = toFiniteNumber(value);
-    if (number !== undefined) output[key] = number;
+    if (number !== undefined) output[key] = Math.max(0, Math.floor(number));
   }
   return output as T;
 }

@@ -1,6 +1,6 @@
 # HTTP / REST / SSE / WebSocket API
 
-> **Category:** Transport · **Source:** `src/infrastructure/server/{http,httpListener,httpAuth,httpRouter,httpHealth,httpEndpoints,httpDashboardEndpoints,httpRouteJobs,httpRouteQueues,httpRouteQueueConfig,httpRouteResources,sseHandler,jobStreamSse,wsHandler}.ts`, `src/infrastructure/server/ws/`
+> **Category:** Transport · **Source:** `src/infrastructure/server/{http,httpListener,httpAuth,httpSecurity,httpResponse,httpRouter,httpHealth,httpEndpoints,httpDashboardEndpoints,httpRouteJobs,httpRouteQueues,httpRouteQueueConfig,httpRouteResources,sseHandler,jobStreamSse,wsHandler}.ts`, `src/infrastructure/server/ws/`
 
 ## Purpose & Scope
 
@@ -18,7 +18,7 @@ Delegated: queue mutations ([Core Queue Engine](./core-queue-engine.md)), TLS/au
 
 ## Request Pipeline, Streaming & Drain
 
-1. **Pipeline order:** `OPTIONS` -> unauthenticated `/health*`/`/live`/`/ready` -> `ProtocolRateLimiter` keyed by `server.requestIP(req)` (or `X-Forwarded-For`/`X-Real-IP` only when `trustProxy`/`TRUST_PROXY=true`) -> `/gc`/`/heapstats` (auth) -> `/ws*` (auth + `MAX_WS_CLIENTS`) -> `/events*` (auth + `server.timeout(req, 0)`) -> `/prometheus` (conditional auth, `503` if required without tokens) -> general `checkAuth` -> REST router (sets `server.timeout(req, 0)` on `text/event-stream` responses; `URIError` -> `400`; non-object JSON -> `400`; `MAX_HTTP_BODY_BYTES = 16 MiB`; `idleTimeout = 120 s`).
+1. **Pipeline order:** `OPTIONS` -> `checkBrowserOrigin` (`403` on untrusted cross-origin `/ws` upgrades and `POST`/`PUT`/`PATCH`/`DELETE` requests) -> unauthenticated `/health*`/`/live`/`/ready` -> `ProtocolRateLimiter` keyed by `server.requestIP(req)` (or rightmost `TRUST_PROXY_HOPS` `X-Forwarded-For` entry / `X-Real-IP` only when `trustProxy`/`TRUST_PROXY=true`) -> `/gc`/`/heapstats` (auth) -> `/ws*` (auth + `MAX_WS_CLIENTS`) -> `/events*` (auth + `server.timeout(req, 0)`) -> `/prometheus` (conditional auth, `503` if required without tokens) -> general `checkAuth` -> REST router (`parseJsonBody` enforces `checkJsonContentType` returning `415` on form/multipart or browser non-JSON bodies; sets `server.timeout(req, 0)` on `text/event-stream` responses; `URIError` -> `400`; non-object JSON -> `400`; `MAX_HTTP_BODY_BYTES = 16 MiB`; `idleTimeout = 120 s`; `applyCorsHeaders` reflects only exact matched origins with `Vary: Origin`).
 2. **Settlement rate-limit exemption:** authenticated HTTP settlement routes (`/jobs/:id/{ack,fail,heartbeat,extend-lock}`, batch variants, `/workers/:id/heartbeat`) and authenticated WS settlement commands bypass `ProtocolRateLimiter` so shared kube-proxy SNAT IPs never drop heartbeats or ACKs.
 3. **WS & SSE lifecycle (`wsHandler.ts`, `sseHandler.ts`, `ws/broadcastTimers.ts`):**
    - `LazyBroadcastTimers` arms periodic snapshots (`stats:snapshot` 5 s, `health:status` 10 s, `storage:status` 30 s, plus 10 ms coalesced `QueueCountsScheduler` and 30 s SSE `:heartbeat`) only while at least one client is connected (zero-client early return). On PG, `stats:snapshot` awaits durable worker/cron registries.
@@ -29,7 +29,7 @@ Delegated: queue mutations ([Core Queue Engine](./core-queue-engine.md)), TLS/au
 
 ## Configuration
 
-Resolved via [Configuration](./configuration.md) (`HTTP_PORT` `6790`, `HOST` `0.0.0.0`, `HTTP_SOCKET_PATH`, `AUTH_TOKENS`, `CORS_ALLOW_ORIGIN` — note standalone bootstrap defaults to `[]`, whereas direct `createHttpServer` defaults to `['*']`, `METRICS_AUTH` `false`, `TRUST_PROXY` `false`, `TLS_CERT_FILE`/`TLS_KEY_FILE`, and [Rate Limiting Configuration](./rate-limiting-and-concurrency.md#configuration)).
+Resolved via [Configuration](./configuration.md) (`HTTP_PORT` `6790`, `HOST` `0.0.0.0`, `HTTP_SOCKET_PATH`, `AUTH_TOKENS`, `CORS_ALLOW_ORIGIN` — note standalone bootstrap defaults to `[]`, whereas direct `createHttpServer` defaults to `['*']`, `METRICS_AUTH` `false`, `TRUST_PROXY` `false`, `TRUST_PROXY_HOPS` `1`, `TLS_CERT_FILE`/`TLS_KEY_FILE`, and [Rate Limiting Configuration](./rate-limiting-and-concurrency.md#configuration)).
 
 ## Related Docs
 

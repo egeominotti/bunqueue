@@ -10,8 +10,8 @@ import {
   type WebhookPayload,
   createWebhook,
 } from '../domain/types/webhook';
-import { lookup } from 'node:dns/promises';
-import { validateWebhookIp, validateWebhookUrl } from '../shared/webhookValidation';
+import { scrubUrlCredentials, validateWebhookUrl } from '../shared/webhookValidation';
+import { pinnedSsrfRequest, SsrfBlockedError } from '../shared/ssrfFetch';
 import { webhookLog } from '../shared/logger';
 import { readWebhookDelivery, type WebhookDelivery } from '../config/componentEnv';
 import { assertWhole } from '../config/numbers';
@@ -34,7 +34,7 @@ export class WebhookManager {
   /** Retry policy: WEBHOOK_MAX_RETRIES / WEBHOOK_RETRY_DELAY_MS, or the server's config. */
   private delivery: WebhookDelivery;
   private readonly validateUrls: boolean;
-  private readonly resolveHost: (hostname: string) => Promise<Array<{ address: string }>>;
+  private readonly resolveHost?: (hostname: string) => Promise<Array<{ address: string }>>;
   private dashboardEmit: ((event: string, data: Record<string, unknown>) => void) | null = null;
 
   /** Running counter for enabled webhooks - avoids O(n) filter in getStats */
@@ -50,7 +50,7 @@ export class WebhookManager {
     resolveHost?: (hostname: string) => Promise<Array<{ address: string }>>;
   }) {
     this.validateUrls = options?.validateUrls !== false;
-    this.resolveHost = options?.resolveHost ?? ((host) => lookup(host, { all: true }));
+    this.resolveHost = options?.resolveHost;
     this.delivery = readWebhookDelivery();
   }
 
@@ -113,6 +113,9 @@ export class WebhookManager {
 
   /** Set webhook enabled state - properly maintains running counter */
   setEnabled(id: WebhookId, enabled: boolean): boolean {
+    if (typeof enabled !== 'boolean') {
+      throw new TypeError('Webhook enabled flag must be a boolean');
+    }
     const webhook = this.webhooks.get(id);
     if (!webhook) return false;
 
@@ -151,7 +154,10 @@ export class WebhookManager {
     // Fire and forget - don't block
     for (const webhook of matchingWebhooks) {
       this.sendWebhook(webhook, payload).catch((err: unknown) => {
-        webhookLog.error('Failed to send webhook', { url: webhook.url, error: String(err) });
+        webhookLog.error('Failed to send webhook', {
+          url: scrubUrlCredentials(webhook.url),
+          error: String(err),
+        });
       });
     }
   }
@@ -173,58 +179,35 @@ export class WebhookManager {
     // One policy per delivery, even if the policy is replaced meanwhile.
     const { maxRetries, retryDelayMs } = this.delivery;
     let lastError: Error | null = null;
+    const safeUrl = scrubUrlCredentials(webhook.url);
     for (let attempt = 0; attempt < maxRetries; attempt++) {
       let ssrfBlocked = false;
       try {
-        if (this.validateUrls) {
-          const urlError = validateWebhookUrl(webhook.url);
-          if (urlError) {
-            ssrfBlocked = true;
-            throw new Error(urlError);
-          }
-          const host = new URL(webhook.url).hostname;
-          if (!host.startsWith('[') && !/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) {
-            const resolved = await this.resolveHost(host);
-            for (const entry of resolved) {
-              const ipError = validateWebhookIp(entry.address);
-              if (ipError) {
-                ssrfBlocked = true;
-                throw new Error(ipError);
-              }
-            }
-          }
-        }
-
-        const response = await fetch(webhook.url, {
+        const response = await pinnedSsrfRequest({
+          url: webhook.url,
           method: 'POST',
           headers,
           body,
-          redirect: 'manual',
-          signal: AbortSignal.timeout(10000),
+          timeoutMs: 10_000,
+          validateUrls: this.validateUrls,
+          resolveHost: this.resolveHost,
+          maxResponseBytes: 0,
         });
 
-        if (response.status >= 300 && response.status < 400) {
-          void response.body?.cancel();
-          ssrfBlocked = true;
-          lastError = new Error('Webhook redirect blocked for SSRF protection');
-          break;
-        }
-
-        if (response.ok) {
-          void response.body?.cancel();
+        if (response.status >= 200 && response.status < 300) {
           webhook.lastTriggered = Date.now();
           webhook.successCount++;
           this.dashboardEmit?.('webhook:fired', {
             webhookId: webhook.id,
-            url: webhook.url,
+            url: safeUrl,
             event: payload.event,
           });
           return;
         }
 
-        void response.body?.cancel();
         lastError = new Error(`HTTP ${response.status}`);
       } catch (err) {
+        if (err instanceof SsrfBlockedError) ssrfBlocked = true;
         lastError = err instanceof Error ? err : new Error(String(err));
         if (ssrfBlocked) break;
       }
@@ -239,7 +222,7 @@ export class WebhookManager {
     webhook.failureCount++;
     this.dashboardEmit?.('webhook:failed', {
       webhookId: webhook.id,
-      url: webhook.url,
+      url: safeUrl,
       event: payload.event,
       error: lastError?.message ?? 'Webhook delivery failed after max retries',
     });

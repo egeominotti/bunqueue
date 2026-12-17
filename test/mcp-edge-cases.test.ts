@@ -303,11 +303,9 @@ describe('withErrorHandler Edge Cases', () => {
 
 // 10. HTTP handler edge cases
 describe('HTTP Handler Edge Cases', () => {
-  test('register with invalid URL does not throw', () => {
-    expect(() =>
-      handlerRegistry.register('bad', { url: 'not-valid', method: 'GET' })
-    ).not.toThrow();
-    expect(handlerRegistry.list()).toHaveLength(1);
+  test('register with invalid URL throws and does not register', () => {
+    expect(() => handlerRegistry.register('bad', { url: 'not-valid', method: 'GET' })).toThrow();
+    expect(handlerRegistry.list()).toHaveLength(0);
   });
   test('unregister non-existent returns false', () => {
     expect(handlerRegistry.unregister('ghost')).toBe(false);
@@ -318,8 +316,8 @@ describe('HTTP Handler Edge Cases', () => {
     r.shutdown();
   });
   test('shutdown clears all handlers', () => {
-    handlerRegistry.register('q1', { url: 'http://localhost/a', method: 'GET' });
-    handlerRegistry.register('q2', { url: 'http://localhost/b', method: 'POST' });
+    handlerRegistry.register('q1', { url: 'https://example.com/a', method: 'GET' });
+    handlerRegistry.register('q2', { url: 'https://example.com/b', method: 'POST' });
     expect(handlerRegistry.list()).toHaveLength(2);
     handlerRegistry.shutdown();
     expect(handlerRegistry.list()).toHaveLength(0);

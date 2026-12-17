@@ -1,6 +1,6 @@
 # Webhooks, Events & Job Logs
 
-> **Category:** Observability · **Source:** `src/application/{webhookManager,eventsManager,completionWaiters,jobLogsManager,clientTracking,clientOwnership}.ts`, `src/domain/types/webhook.ts`, `src/shared/webhookValidation.ts`, `src/infrastructure/server/tcp/{connections,eventFanout,eventSubscriberIndex,eventSubscriptions,clientRelease}.ts`
+> **Category:** Observability · **Source:** `src/application/{webhookManager,eventsManager,completionWaiters,jobLogsManager,clientTracking,clientOwnership}.ts`, `src/domain/types/webhook.ts`, `src/shared/{webhookValidation,ssrfFetch}.ts`, `src/infrastructure/server/tcp/{connections,eventFanout,eventSubscriberIndex,eventSubscriptions,clientRelease}.ts`
 
 ## Purpose & Scope
 
@@ -38,7 +38,7 @@ Delegated: event origin ([Job Lifecycle](./job-lifecycle.md)), SSE/WS routes ([H
 
 - POSTs JSON `{ event, timestamp, jobId, queue, data?, error?, progress? }` with headers `Content-Type`, `X-Webhook-Event`, `X-Webhook-Timestamp`, and optional `X-Webhook-Signature` (hex HMAC-SHA256 via `Bun.CryptoHasher`).
 - Retries up to `maxRetries` total attempts with linear backoff `retryDelayMs * (attempt + 1)` and a 10 s `AbortSignal.timeout(10000)` per request. Delivery is best-effort and fire-and-forget; definitions are in-memory only (not persisted across restarts).
-- **SSRF guard (`src/shared/webhookValidation.ts`, enabled by default via `validateWebhookUrls`):** rejects non-http(s), URLs > 2048 chars, localhost, private/loopback/link-local/CGNAT/reserved/multicast/RFC 6890 special-purpose IPv4 & IPv6 ranges (including embedded-IPv4 NAT64/6to4/Teredo), and cloud metadata hosts (`169.254.169.254`, `*.internal`, `metadata.google.internal`, `metadata.goog`). At delivery time, resolves non-literal hostnames via `dns.promises.lookup(..., { all: true })` and validates every returned IP, using `redirect: 'manual'` unconditionally to block 3xx redirects.
+- **SSRF guard (`src/shared/ssrfFetch.ts`, `src/shared/webhookValidation.ts`, enabled by default via `validateWebhookUrls`):** enforces `http:`/`https:` unconditionally, rejects URLs > 2048 chars, localhost, private/loopback/link-local/CGNAT/reserved/multicast/RFC 6890 special-purpose IPv4 & IPv6 ranges (including embedded-IPv4 NAT64/6to4/Teredo), cloud metadata hosts (`169.254.169.254`, `*.internal`, `metadata.google.internal`, `metadata.goog`), and invalid/empty IP strings (fail-closed). At delivery time, resolves hostnames via `dns.promises.lookup(..., { all: true })`, fails closed on empty results, validates every IP, pins the socket connection to the validated IP (preventing DNS rebinding TOCTOU), rejects 3xx redirects without retrying, caps response reading, and scrubs URL credentials from logs and dashboard events. `AddWebhook` validates queue names and `secret` (`<= 1,024` chars); `SetWebhookEnabled` requires a strict boolean.
 
 ### Job Logs
 

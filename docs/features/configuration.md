@@ -44,7 +44,7 @@ Component readers (`src/config/componentEnv.ts`, shared by embedded mode and `re
 ### Config File Discovery & Schema (`loader.ts`, `schema.ts`)
 
 - Explicit path: resolves to absolute and throws `ConfigError` (`Config file not found: <abs>`) if missing.
-- Auto-discovery: checks `bunqueue.config.ts`, `bunqueue.config.js`, `bunqueue.config.mjs` in `process.cwd()`, returning `mod.default ?? mod` or `null`.
+- Auto-discovery: checks `bunqueue.config.ts`, `bunqueue.config.js`, `bunqueue.config.mjs` in `process.cwd()`, verifying `assertSafeAutoDiscoveredConfig` (rejects symlinks, world-writable `0o002` files, and foreign non-root UIDs on POSIX) before importing and returning `mod.default ?? mod` or `null`.
 - `normalizeConfigFile` returns a validated copy: `null` sections/keys count as absent; finite numbers in range are floored; ports, `timeouts.shutdown`/`stats`, and `backup.interval`/`retention` also accept numeric strings; non-boolean values in boolean fields keep JS truthiness with a warning; `cors.origins` accepts an array or comma-separated string (dropping empty/nullish items with a warning); unknown keys warn without failing startup.
 - `timeouts.worker`, `timeouts.lock`, `webhooks.maxRetries`, and `webhooks.retryDelay` in config files are ignored with a warning naming the authoritative env var (`WORKER_TIMEOUT_MS`, `LOCK_TIMEOUT_MS`, `WEBHOOK_*`).
 
@@ -103,6 +103,8 @@ Resolved by `resolveServerConfig` from `SETTINGS` (`src/config/settings.ts`). "A
 | `WEBHOOK_MAX_RETRIES` / `WEBHOOK_RETRY_DELAY_MS` | env only (`webhooks.*` ignored) | `3` / `1000` | `>= 1` / `ms >= 0` |
 | `WORKER_TIMEOUT_MS` / `LOCK_TIMEOUT_MS` / `WORKER_CLEANUP_INTERVAL_MS` | env only (`timeouts.worker`/`lock` ignored) | `30000` / `5000` / `60000` | `ms >= 1` |
 | `TCP_IDLE_TIMEOUT_MS` / `TCP_MAX_WRITE_QUEUE_BYTES` | env only | `60000` / `67108864` | `>= 0` (`0` disables) |
+| `TCP_MAX_CONNECTIONS` / `TCP_AUTH_TIMEOUT_MS` | env only | `10000` / `15000` | `>= 1` / `ms >= 0` (`0` disables) |
+| `TRUST_PROXY` / `TRUST_PROXY_HOPS` | env only | `false` / `1` | boolean / integer `>= 1` |
 | `RATE_LIMIT_WINDOW_MS` / `_CLEANUP_MS` / `_MAX_REQUESTS` | env only | `60000` / `60000` / `10000` | `>= 1` (`0` disables window) / `>= 1` / `>= 1` |
 | `LOG_LEVEL` / `LOG_FORMAT` | `logging.level` / `logging.format` | `info` / `text` | `debug\|info\|warn\|error` (+ aliases) / `text\|json` |
 | `QUEUE_IDLE_THRESHOLD_MS` / `WORKER_OVERLOAD_THRESHOLD_MS` | env only | `30000` | `ms >= 0` (`0` disables) |

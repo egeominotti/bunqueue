@@ -36,6 +36,8 @@ export interface HarnessOptions {
   inspectionResources?: boolean;
   /** When set, the client declares form elicitation and answers with this callback. */
   elicit?: (message: string) => ElicitResult;
+  /** Opt in to localhost/private MCP HTTP handler targets in tests (default false). */
+  allowPrivateHandlerUrls?: boolean;
 }
 
 /** A real broker behind TCP: QueueManager on a fresh SQLite dir + TCP server on port 0. */
@@ -69,7 +71,8 @@ export async function startMcp(options: HarnessOptions = {}) {
   const server = new McpServer({ name: 'bunqueue-mcp', version: 'test' });
   // In TCP mode HTTP handlers must process jobs on the remote broker, not locally.
   const handlers = new HttpHandlerRegistry(
-    broker ? { host: '127.0.0.1', port: broker.port } : undefined
+    broker ? { host: '127.0.0.1', port: broker.port } : undefined,
+    options.allowPrivateHandlerUrls ? { validateUrls: false } : undefined
   );
   setupTools(server, backend, handlers, {
     env: options.env ?? {},

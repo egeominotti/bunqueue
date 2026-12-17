@@ -4,18 +4,21 @@
  * smoke-check rollback for `bunqueue update`.
  */
 
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import {
   accessSync,
   chmodSync,
+  closeSync,
   constants as fsConstants,
-  copyFileSync,
   existsSync,
+  fchmodSync,
   lstatSync,
-  readFileSync,
+  openSync,
+  readSync,
   renameSync,
   rmSync,
   writeFileSync,
+  writeSync,
 } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import type { ReleaseAsset } from './updateDetect';
@@ -40,14 +43,25 @@ export function parseSha256Sums(sumsText: string, archiveName: string): string {
   throw new Error(`Missing entry for ${archiveName} in SHA256SUMS`);
 }
 
-/** Fail-closed SHA-256 verification of a downloaded archive against `SHA256SUMS`. */
+/** Fail-closed streaming SHA-256 verification of a downloaded archive against `SHA256SUMS`. */
 export function verifyArchiveSha256(
   archivePath: string,
   sumsText: string,
   archiveName: string
 ): string {
   const expected = parseSha256Sums(sumsText, archiveName);
-  const actual = createHash('sha256').update(readFileSync(archivePath)).digest('hex').toLowerCase();
+  const hash = createHash('sha256');
+  const fd = openSync(archivePath, fsConstants.O_RDONLY);
+  try {
+    const chunk = Buffer.allocUnsafe(1024 * 1024);
+    let read = 0;
+    while ((read = readSync(fd, chunk, 0, chunk.byteLength, null)) > 0) {
+      hash.update(chunk.subarray(0, read));
+    }
+  } finally {
+    closeSync(fd);
+  }
+  const actual = hash.digest('hex').toLowerCase();
   if (actual !== expected) {
     throw new Error(
       `SHA-256 checksum mismatch for ${archiveName} (expected ${expected}, got ${actual})`
@@ -106,15 +120,17 @@ function extractTarGzSafely(archivePath: string, binName: string, workDir: strin
 
 function extractZipSafelyWindows(archivePath: string, binName: string, workDir: string): string {
   const scriptPath = join(workDir, 'extract.ps1');
-  const extractDir = resolve(workDir, 'extract').replace(/'/g, "''");
+  const extractDir = resolve(workDir, 'extract');
+  // Pass all paths as positional PowerShell parameters to eliminate quote-escaping bugs.
   const script = [
+    'param([string]$ArchivePath, [string]$ExtractDir, [string]$BinName)',
     "$ErrorActionPreference = 'Stop'",
     'Add-Type -AssemblyName System.IO.Compression.FileSystem',
-    `New-Item -ItemType Directory -Path '${extractDir}' -Force | Out-Null`,
-    `$extractFull = [System.IO.Path]::GetFullPath('${extractDir}')`,
-    `$zip = [System.IO.Compression.ZipFile]::OpenRead('${archivePath.replace(/'/g, "''")}')`,
+    'New-Item -ItemType Directory -Path $ExtractDir -Force | Out-Null',
+    '$extractFull = [System.IO.Path]::GetFullPath($ExtractDir)',
+    '$zip = [System.IO.Compression.ZipFile]::OpenRead($ArchivePath)',
     'try {',
-    `  if ($zip.Entries.Count -ne 1 -or $zip.Entries[0].FullName -ne '${binName}') { throw "Unexpected archive entry" }`,
+    '  if ($zip.Entries.Count -ne 1 -or $zip.Entries[0].FullName -ne $BinName) { throw "Unexpected archive entry" }',
     '  $dest = [System.IO.Path]::GetFullPath((Join-Path $extractFull $zip.Entries[0].FullName))',
     '  if (-not $dest.StartsWith($extractFull + [System.IO.Path]::DirectorySeparatorChar)) { throw "Unsafe zip path" }',
     '  [System.IO.Compression.ZipFileExtensions]::ExtractToFile($zip.Entries[0], $dest, $true)',
@@ -122,11 +138,20 @@ function extractZipSafelyWindows(archivePath: string, binName: string, workDir: 
   ].join('\n');
   writeFileSync(scriptPath, script, 'utf8');
   const shell = Bun.which('pwsh') ?? 'powershell';
-  const res = Bun.spawnSync([shell, '-NoProfile', '-NonInteractive', '-File', scriptPath]);
+  const res = Bun.spawnSync([
+    shell,
+    '-NoProfile',
+    '-NonInteractive',
+    '-File',
+    scriptPath,
+    archivePath,
+    extractDir,
+    binName,
+  ]);
   if (res.exitCode !== 0) {
     throw new Error(`Failed to extract zip archive: ${res.stderr.toString().trim()}`);
   }
-  const stagedPath = join(resolve(workDir, 'extract'), binName);
+  const stagedPath = join(extractDir, binName);
   const st = lstatSync(stagedPath);
   if (st.isSymbolicLink() || !st.isFile()) {
     throw new Error(`Extracted entry is missing or not a regular file: ${binName}`);
@@ -171,31 +196,50 @@ export function ensureTargetWritable(targetBin: string, platform: string): void 
   }
 }
 
-/** Atomically swap staged binary into `targetBin` with smoke-check rollback. */
+/** Copy a file exclusively without following symlinks (O_CREAT|O_EXCL|O_NOFOLLOW). */
+function copyFileExclusively(srcPath: string, destPath: string, mode: number | null): void {
+  const noFollow = fsConstants.O_NOFOLLOW ?? 0;
+  const srcFd = openSync(srcPath, fsConstants.O_RDONLY);
+  let dstFd = -1;
+  try {
+    dstFd = openSync(
+      destPath,
+      fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | noFollow,
+      0o600
+    );
+    const buf = Buffer.allocUnsafe(256 * 1024);
+    let read = 0;
+    while ((read = readSync(srcFd, buf, 0, buf.byteLength, null)) > 0) {
+      let written = 0;
+      while (written < read) {
+        written += writeSync(dstFd, buf, written, read - written);
+      }
+    }
+    if (mode !== null) fchmodSync(dstFd, mode);
+  } finally {
+    if (dstFd >= 0) closeSync(dstFd);
+    closeSync(srcFd);
+  }
+}
+
+/** Atomically swap staged binary into `targetBin` with symlink-safe staging and smoke-check rollback. */
 export function swapBinaryAtomically(
   stagedBin: string,
   targetBin: string,
   isWindows: boolean
 ): string {
-  const tmpTarget = `${targetBin}.tmp.${process.pid}`;
-  let backup = isWindows ? `${targetBin}.old` : `${targetBin}.prev`;
+  const suffix = randomBytes(12).toString('hex');
+  const tmpTarget = `${targetBin}.tmp.${suffix}`;
+  const backup = isWindows ? `${targetBin}.old.${suffix}` : `${targetBin}.prev.${suffix}`;
   const hadPrev = existsSync(targetBin);
   let backupCreated = false;
   let swapped = false;
   let smokePhase = false;
 
   try {
-    copyFileSync(stagedBin, tmpTarget);
-    if (!isWindows) chmodSync(tmpTarget, 0o755);
+    copyFileExclusively(stagedBin, tmpTarget, isWindows ? null : 0o755);
 
     if (isWindows) {
-      if (existsSync(backup)) {
-        try {
-          rmSync(backup, { force: true });
-        } catch {
-          backup = `${targetBin}.old.${process.pid}`;
-        }
-      }
       if (hadPrev) {
         renameSync(targetBin, backup);
         backupCreated = true;
@@ -205,7 +249,7 @@ export function swapBinaryAtomically(
       swapped = true;
     } else {
       if (hadPrev) {
-        copyFileSync(targetBin, backup);
+        copyFileExclusively(targetBin, backup, 0o755);
         backupCreated = true;
       }
       renameSync(tmpTarget, targetBin);

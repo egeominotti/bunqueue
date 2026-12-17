@@ -63,7 +63,8 @@ export async function collectSnapshot(params: CollectSnapshotParams): Promise<Cl
   const mem = process.memoryUsage();
 
   const queues = source.queues.map(({ name, counts, paused }) => ({ name, ...counts, paused }));
-  const crons = mapSnapshotCrons(source.crons);
+  const redaction = { redactFields, includeJobData };
+  const crons = mapSnapshotCrons(source.crons, redaction);
 
   // ─── Full data (every snapshot) ───
   const allQueueNames = queues.map((q) => q.name);
@@ -85,7 +86,7 @@ export async function collectSnapshot(params: CollectSnapshotParams): Promise<Cl
   const s3Backup = serverHandles?.getBackupStatus?.() ?? null;
   const telemetry = queueManager.getCloudTelemetry(allQueueNames);
 
-  const { jobResults, jobLogEntries, activeLocks } = mapSnapshotJobArtifacts(source);
+  const { jobResults, jobLogEntries, activeLocks } = mapSnapshotJobArtifacts(source, redaction);
 
   const result: CloudSnapshot = {
     instanceId,

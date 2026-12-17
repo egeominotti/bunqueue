@@ -37,8 +37,12 @@ export async function run(): Promise<void> {
   const backend = await createBackend();
   const mode = process.env.BUNQUEUE_MODE ?? 'embedded';
 
-  // In TCP mode HTTP handlers process jobs on the remote broker, never in a local database
-  const handlerRegistry = new HttpHandlerRegistry(handlerConnectionFromEnv());
+  // In TCP mode HTTP handlers process jobs on the remote broker, never in a local database.
+  // SSRF validation is enabled by default; operators may opt out only explicitly.
+  const allowPrivateUrls = process.env.BUNQUEUE_MCP_ALLOW_PRIVATE_URLS === 'true';
+  const handlerRegistry = new HttpHandlerRegistry(handlerConnectionFromEnv(), {
+    validateUrls: !allowPrivateUrls,
+  });
   // The Cloud agent's settings are validated before any transport starts: an invalid
   // value must stop the process before it binds a port, not after.
   let cloudConfig: CloudConfig | null = null;

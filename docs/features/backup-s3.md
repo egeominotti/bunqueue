@@ -52,8 +52,8 @@ Parsed uniformly by `src/config/backup.ts` (config file `backup.*` > `S3_*` > `A
 ### Restore (`bunqueue backup restore <key> --force`)
 
 Requires `--force` and a stopped server:
-1. Download payload + `<key>.meta.json` (retried with per-attempt timeout).
-2. Current format: validate metadata, gunzip, verify compressed/uncompressed sizes and SHA-256. Without metadata: accept only legacy **uncompressed** SQLite (reject unauthenticated gzip).
+1. Validate restore key via `validateBackupRestoreKey` (rejecting path traversal `..`, leading `/`, backslashes, and control characters) and download payload + `<key>.meta.json` (retried with per-attempt timeout).
+2. Current format: validate metadata (enforcing `size <= DEFAULT_MAX_RESTORE_BYTES` 4 GiB), stream-decompress with bounded `gunzipAsync(downloaded, Math.min(metadata.size, DEFAULT_MAX_RESTORE_BYTES))` to block gzip bombs, and verify compressed/uncompressed sizes and SHA-256. Without metadata: accept only legacy **uncompressed** SQLite (reject unauthenticated gzip).
 3. Verify `SQLite format 3` header (blocks empty payloads), write temp candidate, run `PRAGMA integrity_check`.
 4. If an existing DB has a WAL/journal, open read/write and run `PRAGMA wal_checkpoint(TRUNCATE)` (busy/failed checkpoint aborts before touching sidecars).
 5. Quarantine live `-wal`, `-shm`, `-journal` sidecars (rolled back on pre-swap error).

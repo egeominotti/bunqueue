@@ -16,15 +16,14 @@ import {
   MAX_QUEUED_PER_CONNECTION,
   PRE_AUTH_MAX_FRAME_SIZE,
 } from './constants';
-import {
-  acceptsEventType,
-  type EncodedEvents,
-  type EventTypeFilter,
-  framesFor,
-  joinFrames,
-  wantedEventTypes,
-} from './eventFanout';
+import { fanoutJobEvent, fanoutJobEvents } from './eventFanout';
 import { EventSubscriberIndex } from './eventSubscriberIndex';
+import {
+  armAuthTimeout,
+  clearSocketTimers,
+  DEFAULT_MAX_TCP_CONNECTIONS,
+  DEFAULT_TCP_AUTH_TIMEOUT_MS,
+} from './security';
 import { abortAndTerminateSocket, safeTerminateSocket, shedDegradedSockets } from './storageGuard';
 
 /** Owns per-client state, slowloris timers, backpressure, and disconnect cleanup. */
@@ -41,11 +40,21 @@ export class TcpConnectionRegistry {
     private readonly authTokens: Set<string>,
     private readonly idleTimeoutMs: number,
     private readonly maxWriteQueueBytes: number,
-    private readonly drainSignal?: AbortSignal
+    private readonly drainSignal?: AbortSignal,
+    private readonly maxConnections = DEFAULT_MAX_TCP_CONNECTIONS,
+    private readonly authTimeoutMs = DEFAULT_TCP_AUTH_TIMEOUT_MS
   ) {}
 
-  init(socket: Socket<TcpConnectionData>): void {
-    if (socket.data) return;
+  init(socket: Socket<TcpConnectionData>): boolean {
+    if (socket.data) return true;
+    if (this.connections.size >= this.maxConnections) {
+      tcpLog.warn('Rejecting TCP connection: maxConnections reached', {
+        active: this.connections.size,
+        maxConnections: this.maxConnections,
+      });
+      safeTerminateSocket(socket);
+      return false;
+    }
     const clientId = uuid();
     const abortController = new AbortController();
     socket.data = {
@@ -59,12 +68,10 @@ export class TcpConnectionRegistry {
         authTokens: this.authTokens,
         authenticated: this.authTokens.size === 0,
         clientId,
-        // Pulls stop when this client disconnects or when the server starts draining.
         signal: this.drainSignal
           ? AbortSignal.any([abortController.signal, this.drainSignal])
           : abortController.signal,
         drainSignal: this.drainSignal,
-        // `close()` aborts it, including when `stop()` terminates the connection.
         connectionSignal: abortController.signal,
       },
       semaphore: new Semaphore(MAX_CONCURRENT_PER_CONNECTION, MAX_QUEUED_PER_CONNECTION),
@@ -73,25 +80,43 @@ export class TcpConnectionRegistry {
         onFlushError: () => abortAndTerminateSocket(socket, (s) => this.clearStallTimer(s)),
       }),
       stallTimer: null,
+      authTimer: null,
+      frameCloseTimer: null,
+      failedAuthAttempts: 0,
       eventQueue: null,
       eventTypes: null,
     };
+    if (this.authTokens.size > 0 && this.authTimeoutMs > 0) {
+      socket.data.authTimer = armAuthTimeout(socket, clientId, this.authTimeoutMs, (s) =>
+        this.clearStallTimer(s)
+      );
+    }
     this.connections.set(clientId, socket);
     this.eventSubscribers.track(socket);
     this.queueManager.emitDashboardEvent('client:connected', { clientId, transport: 'tcp' });
+    return true;
   }
 
   clearStallTimer(socket: Socket<TcpConnectionData>): void {
-    if (socket.data.stallTimer !== null) {
+    if (socket.data?.stallTimer) {
       socket.data.stallTimer.clear();
       socket.data.stallTimer = null;
     }
   }
 
-  updateStallTimer(socket: Socket<TcpConnectionData>): void {
+  updateStallTimer(socket: Socket<TcpConnectionData>, completedAnyFrame = false): void {
     if (this.idleTimeoutMs <= 0) return;
-    this.clearStallTimer(socket);
-    if (!socket.data.frameParser.hasPartialFrame) return;
+    if (!socket.data.frameParser.hasPartialFrame) {
+      this.clearStallTimer(socket);
+      return;
+    }
+    // Reset only when a complete frame finished (healthy split-chunk pipelining);
+    // keep the deadline non-resettable during 0-frame slowloris trickle drips.
+    if (completedAnyFrame) {
+      this.clearStallTimer(socket);
+    } else if (socket.data.stallTimer !== null) {
+      return;
+    }
     socket.data.stallTimer = safeTimeout(() => {
       socket.data.stallTimer = null;
       tcpLog.warn('Closing stalled connection (incomplete frame)', {
@@ -119,7 +144,7 @@ export class TcpConnectionRegistry {
     if (!socket.data) return;
     socket.data.abortController.abort();
     const clientId = socket.data.state.clientId;
-    this.clearStallTimer(socket);
+    clearSocketTimers(socket);
     socket.data.writeQueue.clear();
     if (socket.data.eventQueue !== null) {
       this.eventSubscribers.remove(socket, socket.data.eventQueue);
@@ -204,68 +229,11 @@ export class TcpConnectionRegistry {
   }
 
   private broadcastEvent(event: JobEvent): void {
-    const subscribers = this.eventSubscribers.subscribers(event.queue);
-    if (!subscribers) return;
-    let frame: Uint8Array | null = null;
-    for (const socket of subscribers) {
-      if (!acceptsEventType(socket.data.eventTypes, event.eventType)) continue;
-      frame ??= encodeFramedMessagePack({ type: 'event', event });
-      socket.data.writeQueue.write(socket, frame);
-      this.dropForWriteOverflow(socket);
-    }
+    fanoutJobEvent(this.eventSubscribers, event, (s) => this.dropForWriteOverflow(s));
   }
 
-  /**
-   * Batch path of the event bridge: a pull or ack batch emits one event per job, and
-   * every TCP worker subscribes to its queue's events (for `stalled`). Each subscriber
-   * gets one write carrying all of the batch's frames for its queue, in batch order,
-   * instead of one write per event: the same bytes on the wire with a fraction of the
-   * syscalls, which dominated the server's CPU with several worker processes. A
-   * connection subscribes to one queue, so per-queue grouping keeps each socket's
-   * frame order, and a socket still drops as soon as its write queue is over budget.
-   * An event no subscriber of its queue accepts (`eventTypes`) is not encoded at all; a
-   * filtered subscriber gets its accepted frames, and no write when there are none.
-   */
   private broadcastEvents(events: readonly JobEvent[]): void {
-    if (events.length === 1) {
-      this.broadcastEvent(events[0]);
-      return;
-    }
-    const encodedByQueue = new Map<string, EncodedEvents>();
-    const wantedByQueue = new Map<string, EventTypeFilter>();
-    for (const event of events) {
-      const subscribers = this.eventSubscribers.subscribers(event.queue);
-      if (!subscribers) continue;
-      let wanted = wantedByQueue.get(event.queue);
-      if (wanted === undefined) {
-        wanted = wantedEventTypes(subscribers);
-        wantedByQueue.set(event.queue, wanted);
-      }
-      if (!acceptsEventType(wanted, event.eventType)) continue;
-      // An event that cannot be encoded is skipped alone, as the per-event path does.
-      let frame: Uint8Array;
-      try {
-        frame = encodeFramedMessagePack({ type: 'event', event });
-      } catch {
-        continue;
-      }
-      let encoded = encodedByQueue.get(event.queue);
-      if (!encoded) encodedByQueue.set(event.queue, (encoded = { frames: [], types: [] }));
-      encoded.frames.push(frame);
-      encoded.types.push(event.eventType);
-    }
-    for (const [queue, encoded] of encodedByQueue) {
-      const subscribers = this.eventSubscribers.subscribers(queue);
-      if (!subscribers) continue;
-      let all: Uint8Array | null = null;
-      for (const socket of subscribers) {
-        const filter = socket.data.eventTypes;
-        const data = filter ? framesFor(encoded, filter) : (all ??= joinFrames(encoded.frames));
-        if (!data) continue;
-        socket.data.writeQueue.write(socket, data);
-        this.dropForWriteOverflow(socket);
-      }
-    }
+    fanoutJobEvents(this.eventSubscribers, events, (s) => this.dropForWriteOverflow(s));
   }
 
   private releaseEventBridgeIfIdle(): void {
@@ -288,7 +256,7 @@ export class TcpConnectionRegistry {
     this.eventUnsubscribe = null;
     this.eventSubscribers.clear();
     for (const socket of this.connections.values()) {
-      this.clearStallTimer(socket);
+      clearSocketTimers(socket);
       socket.data.eventQueue = null;
       socket.data.writeQueue.clear();
       safeTerminateSocket(socket);

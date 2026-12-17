@@ -124,7 +124,8 @@ export interface SnapshotJobLogEntry {
 export interface SnapshotActiveLock {
   jobId: string;
   owner: string;
-  token: string;
+  /** Omitted in snapshots so live bearer lease tokens never leave the broker. */
+  token?: string;
   createdAt: number;
   expiresAt: number;
   lastRenewalAt: number;

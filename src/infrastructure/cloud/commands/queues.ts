@@ -1,5 +1,6 @@
 import { DEFAULT_DLQ_CONFIG } from '../../../domain/types/dlq';
 import { DEFAULT_STALL_CONFIG } from '../../../domain/types/stall';
+import { sanitizeConfigNumbers } from '../../server/handlers/advanced/configNumbers';
 import type { CloudCommandHandler } from '../types/command';
 import { mapCloudCommandJob } from './jobMapper';
 
@@ -30,7 +31,11 @@ export const QUEUE_COMMANDS: Partial<Record<string, CloudCommandHandler>> = {
     return { queue: command.queue, obliterated: true };
   },
   'queue:promoteAll': async (adapter, command) => {
-    const limit = command.limit ?? 1000;
+    const rawLimit = command.limit;
+    const limit =
+      typeof rawLimit === 'number' && Number.isFinite(rawLimit)
+        ? Math.min(10_000, Math.max(0, Math.floor(rawLimit)))
+        : 1000;
     const promoted = await adapter.promoteAll(command.queue ?? '', limit);
     return { queue: command.queue, promoted };
   },
@@ -55,14 +60,26 @@ export const QUEUE_COMMANDS: Partial<Record<string, CloudCommandHandler>> = {
     return { queue: command.queue, concurrency: null };
   },
   'queue:stallConfig': async (adapter, command) => {
-    await adapter.setStallConfig(command.queue ?? '', command.config ?? {});
-    return { queue: command.queue, stallConfig: command.config };
+    const config = sanitizeConfigNumbers(
+      (command.config ?? {}) as Record<string, unknown>,
+      ['stallInterval', 'maxStalls', 'gracePeriod'],
+      ['enabled', 'stallInterval', 'maxStalls', 'gracePeriod'],
+      ['enabled']
+    );
+    await adapter.setStallConfig(command.queue ?? '', config);
+    return { queue: command.queue, stallConfig: config };
   },
   'queue:dlqConfig': async (adapter, command) => {
-    await adapter.setDlqConfig(command.queue ?? '', command.config ?? {});
-    return { queue: command.queue, dlqConfig: command.config };
+    const config = sanitizeConfigNumbers(
+      (command.config ?? {}) as Record<string, unknown>,
+      ['autoRetryInterval', 'maxAutoRetries', 'maxAge', 'maxEntries'],
+      ['autoRetry', 'autoRetryInterval', 'maxAutoRetries', 'maxAge', 'maxEntries'],
+      ['autoRetry']
+    );
+    await adapter.setDlqConfig(command.queue ?? '', config);
+    return { queue: command.queue, dlqConfig: config };
   },
-  'queue:detail': async (adapter, command) => {
+  'queue:detail': async (adapter, command, context) => {
     const queue = command.queue ?? '';
     const source = await adapter.readSnapshotSource([queue]);
     const view = source.queues.find(({ name }) => name === queue);
@@ -103,7 +120,7 @@ export const QUEUE_COMMANDS: Partial<Record<string, CloudCommandHandler>> = {
         enteredAt: entry.enteredAt,
         retryCount: entry.retryCount,
       })),
-      jobs: jobs.map(mapCloudCommandJob),
+      jobs: jobs.map((job) => mapCloudCommandJob(job, context)),
     };
   },
   'queue:list': async (adapter) => {

@@ -93,16 +93,24 @@ function readRawOrDecodedData(s: DecoderState, depth: number): unknown {
   return readMsgpackValue(s, depth);
 }
 
+const MAX_BATCH_PREALLOC = 1024;
+
 function readPushBatchItem(s: DecoderState, depth: number): unknown {
   const count = readMapCount(s);
   if (count < 0) return readMsgpackValue(s, depth);
   if (count === 0) return {};
-  if (count * 2 > s.end - s.pos) throw new Error('MessagePack map length exceeds frame bytes');
+  const needed = count * 2;
+  if (needed > s.end - s.pos || s.pending + needed > s.end - s.pos) {
+    throw new Error('MessagePack map length exceeds frame bytes');
+  }
   if (depth >= MAX_MSGPACK_DEPTH) throw new Error('MessagePack nesting depth exceeded');
+  s.pending += needed;
   const nextDepth = depth + 1;
   const obj: Record<string, unknown> = {};
   for (let i = 0; i < count; i++) {
+    s.pending--;
     const key = readMsgpackMapKey(s, nextDepth);
+    s.pending--;
     const val =
       key === 'data' ? readRawOrDecodedData(s, nextDepth) : readMsgpackValue(s, nextDepth);
     setSafeMapProperty(obj, key, val);
@@ -114,26 +122,44 @@ function readPushBatchJobs(s: DecoderState, depth: number): unknown {
   const count = readArrayCount(s);
   if (count < 0) return readMsgpackValue(s, depth);
   if (count === 0) return [];
-  if (count > s.end - s.pos) throw new Error('MessagePack array length exceeds frame bytes');
+  if (count > s.end - s.pos || s.pending + count > s.end - s.pos) {
+    throw new Error('MessagePack array length exceeds frame bytes');
+  }
   if (depth >= MAX_MSGPACK_DEPTH) throw new Error('MessagePack nesting depth exceeded');
+  s.pending += count;
   const nextDepth = depth + 1;
-  const arr = new Array<unknown>(count);
+  if (count <= MAX_BATCH_PREALLOC) {
+    const arr = new Array<unknown>(count);
+    for (let i = 0; i < count; i++) {
+      s.pending--;
+      arr[i] = readPushBatchItem(s, nextDepth);
+    }
+    return arr;
+  }
+  const arr: unknown[] = [];
   for (let i = 0; i < count; i++) {
-    arr[i] = readPushBatchItem(s, nextDepth);
+    s.pending--;
+    arr.push(readPushBatchItem(s, nextDepth));
   }
   return arr;
 }
 
 function readCommandMap(s: DecoderState, count: number): Record<string, unknown> {
   if (count === 0) return {};
-  if (count * 2 > s.end - s.pos) throw new Error('MessagePack map length exceeds frame bytes');
+  const needed = count * 2;
+  if (needed > s.end - s.pos || s.pending + needed > s.end - s.pos) {
+    throw new Error('MessagePack map length exceeds frame bytes');
+  }
+  s.pending += needed;
   const obj: Record<string, unknown> = {};
   // 0 = other, 1 = PUSH, 2 = PUSHB
   let mode = 0;
   let hasRawData = false;
   let hasRawBatch = false;
   for (let i = 0; i < count; i++) {
+    s.pending--;
     const key = readMsgpackMapKey(s, 1);
+    s.pending--;
     let val: unknown;
     if (key === 'cmd') {
       val = readMsgpackValue(s, 1);

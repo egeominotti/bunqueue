@@ -1,14 +1,14 @@
 /** HTTP Server - REST API, SSE, and WebSocket support */
 
-import type { Server, ServerWebSocket } from 'bun';
+import type { Server } from 'bun';
 import type { QueueManager } from '../../application/queueManager';
 import type { HandlerContext } from './types';
 import { uuid } from '../../shared/hash';
 import type { JobEvent } from '../../domain/types/queue';
-import { httpLog } from '../../shared/logger';
 import { getRateLimiter, rateLimiterEnvConfig } from './rateLimiter';
 import { SseHandler } from './sseHandler';
 import { WsHandler, type WsData } from './wsHandler';
+import { createHttpWebSocketHandlers } from './ws/httpWebSocket';
 import {
   jsonResponse,
   corsResponse,
@@ -24,6 +24,13 @@ import { createHttpListener } from './httpListener';
 import { routeHttpRequest } from './httpRouter';
 import { sanitizeServerError } from './errors';
 import { checkAuth, resolveClientIp } from './httpAuth';
+import {
+  applyCorsHeaders,
+  checkBrowserOrigin,
+  normalizeCorsOrigins,
+  resolveCorsHeaderValue,
+  resolveTrustProxyHops,
+} from './httpSecurity';
 
 /** HTTP Server configuration */
 export interface HttpServerConfig {
@@ -35,6 +42,8 @@ export interface HttpServerConfig {
   requireAuthForMetrics?: boolean;
   /** Trust X-Forwarded-For / X-Real-IP headers for rate-limit client attribution (default false). */
   trustProxy?: boolean;
+  /** Number of trusted reverse-proxy hops when reading X-Forwarded-For from the right (default 1). */
+  trustProxyHops?: number;
   /** Current TCP client count, supplied by the TCP server when available. */
   getTcpConnectionCount?: () => number;
   /** Native TLS termination (https/wss). Protocol and routes are unchanged. */
@@ -45,8 +54,10 @@ export interface HttpServerConfig {
 export function createHttpServer(queueManager: QueueManager, config: HttpServerConfig) {
   rateLimiterEnvConfig(); // A malformed RATE_LIMIT_* fails startup, not every request.
   const authTokens = new Set(config.authTokens ?? []);
-  const corsOrigins = new Set(config.corsOrigins ?? ['*']);
+  const explicitCors = config.corsOrigins !== undefined;
+  const corsOrigins = normalizeCorsOrigins(config.corsOrigins);
   const trustProxy = config.trustProxy ?? Bun.env.TRUST_PROXY === 'true';
+  const trustProxyHops = resolveTrustProxyHops(config.trustProxyHops);
   const wsHandler = new WsHandler(authTokens.size > 0);
   const sseHandler = new SseHandler();
   // Aborted by `beginDrain()`: HTTP and WebSocket pulls, parked or new, deliver nothing.
@@ -68,23 +79,27 @@ export function createHttpServer(queueManager: QueueManager, config: HttpServerC
     sseHandler.emitEvent(event, data);
   });
 
-  const getCorsOrigin = () => (corsOrigins.has('*') ? '*' : Array.from(corsOrigins).join(', '));
-  const withCors = async (r: Response | Promise<Response>): Promise<Response> => {
-    const res = await r;
-    if (!res.headers.has('Access-Control-Allow-Origin')) {
-      res.headers.set('Access-Control-Allow-Origin', getCorsOrigin());
-    }
-    return res;
-  };
+  const applyCors = (res: Response, reqOrigin: string | null): Response =>
+    applyCorsHeaders(res, corsOrigins, reqOrigin);
+  const withCors = async (
+    r: Response | Promise<Response>,
+    reqOrigin: string | null
+  ): Promise<Response> => applyCorsHeaders(await r, corsOrigins, reqOrigin);
 
   const fetch = async (req: Request, server: Server<WsData>) => {
     const url = new URL(req.url);
     const path = url.pathname;
+    const reqOrigin = req.headers.get('origin');
 
     // CORS preflight
     if (req.method === 'OPTIONS') {
-      return corsResponse(corsOrigins);
+      return corsResponse(corsOrigins, reqOrigin);
     }
+
+    // Browser cross-origin defense (CSRF / CSWSH)
+    const isWsUpgrade = path === '/ws' || path.startsWith('/ws/');
+    const originDenied = checkBrowserOrigin(req, corsOrigins, explicitCors, isWsUpgrade);
+    if (originDenied) return originDenied;
 
     // Health endpoints (no auth, no rate limit)
     if (path === '/health') {
@@ -94,41 +109,48 @@ export function createHttpServer(queueManager: QueueManager, config: HttpServerC
           wsHandler.size,
           sseHandler.size,
           config.getTcpConnectionCount?.() ?? 0
-        )
+        ),
+        reqOrigin
       );
     }
     if (path === '/healthz' || path === '/live') {
-      return withCors(new Response('OK', { status: 200 }));
+      return withCors(new Response('OK', { status: 200 }), reqOrigin);
     }
     if (path === '/ready') {
-      return readinessEndpoint(queueManager, corsOrigins, drainController.signal.aborted);
+      return applyCors(
+        readinessEndpoint(queueManager, corsOrigins, drainController.signal.aborted),
+        reqOrigin
+      );
     }
 
     const denyIfUnauth = (request: Request): Response | null => {
       const denied = checkAuth(request, authTokens, corsOrigins);
-      if (denied) queueManager.emitDashboardEvent('auth:failed', { transport: 'http' });
-      return denied;
+      if (denied) {
+        queueManager.emitDashboardEvent('auth:failed', { transport: 'http' });
+        return applyCors(denied, reqOrigin);
+      }
+      return null;
     };
 
     // Rate limiting (authenticated settlement/heartbeat routes bypass to avoid lease expiry under SNAT)
-    const clientIp = resolveClientIp(req, server, trustProxy);
+    const clientIp = resolveClientIp(req, server, trustProxy, trustProxyHops);
     const settlementBypass =
       isHttpSettlementRoute(req.method, path) && checkAuth(req, authTokens, corsOrigins) === null;
     if (!settlementBypass && !getRateLimiter().isAllowed(clientIp)) {
       queueManager.emitDashboardEvent('ratelimit:hit', { clientId: clientIp });
-      return jsonResponse({ ok: false, error: 'Rate limit exceeded' }, 429, corsOrigins);
+      return jsonResponse({ ok: false, error: 'Rate limit exceeded' }, 429, corsOrigins, reqOrigin);
     }
 
     // Debug endpoints (rate-limited and require auth)
     if (path === '/gc' && req.method === 'POST') {
       const denied = denyIfUnauth(req);
       if (denied) return denied;
-      return withCors(gcEndpoint(queueManager));
+      return withCors(gcEndpoint(queueManager), reqOrigin);
     }
     if (path === '/heapstats' && req.method === 'GET') {
       const denied = denyIfUnauth(req);
       if (denied) return denied;
-      return withCors(heapStatsEndpoint(queueManager));
+      return withCors(heapStatsEndpoint(queueManager), reqOrigin);
     }
 
     // WebSocket upgrade
@@ -139,7 +161,8 @@ export function createHttpServer(queueManager: QueueManager, config: HttpServerC
         return jsonResponse(
           { ok: false, error: 'Too many WebSocket connections' },
           503,
-          corsOrigins
+          corsOrigins,
+          reqOrigin
         );
       }
       const queueFilter = path.startsWith('/ws/queues/') ? path.slice('/ws/queues/'.length) : null;
@@ -166,9 +189,10 @@ export function createHttpServer(queueManager: QueueManager, config: HttpServerC
         ? path.slice('/events/queues/'.length)
         : null;
       const lastEventId = req.headers.get('Last-Event-ID') ?? undefined;
-      const res = sseHandler.createResponse(queueFilter, getCorsOrigin(), lastEventId);
+      const { allowOrigin } = resolveCorsHeaderValue(corsOrigins, reqOrigin);
+      const res = sseHandler.createResponse(queueFilter, allowOrigin ?? '', lastEventId);
       if (res.status === 200) server.timeout?.(req, 0);
-      return res;
+      return applyCors(res, reqOrigin);
     }
 
     // Prometheus metrics
@@ -178,18 +202,19 @@ export function createHttpServer(queueManager: QueueManager, config: HttpServerC
           return jsonResponse(
             { ok: false, error: 'Metrics authentication is enabled but no tokens are configured' },
             503,
-            corsOrigins
+            corsOrigins,
+            reqOrigin
           );
         }
         const denied = denyIfUnauth(req);
         if (denied) return denied;
       }
-      return new Response(queueManager.getPrometheusMetrics(), {
-        headers: {
-          'Content-Type': 'text/plain; version=0.0.4; charset=utf-8',
-          'Access-Control-Allow-Origin': getCorsOrigin(),
-        },
-      });
+      return applyCors(
+        new Response(queueManager.getPrometheusMetrics(), {
+          headers: { 'Content-Type': 'text/plain; version=0.0.4; charset=utf-8' },
+        }),
+        reqOrigin
+      );
     }
 
     // Check authentication for other endpoints
@@ -212,58 +237,31 @@ export function createHttpServer(queueManager: QueueManager, config: HttpServerC
       if (res.headers.get('Content-Type')?.startsWith('text/event-stream')) {
         server.timeout?.(req, 0);
       }
-      return res;
+      return applyCors(res, reqOrigin);
     } catch (err) {
       if (err instanceof URIError) {
-        return jsonResponse({ ok: false, error: 'Malformed URL encoding' }, 400, corsOrigins);
+        return jsonResponse(
+          { ok: false, error: 'Malformed URL encoding' },
+          400,
+          corsOrigins,
+          reqOrigin
+        );
       }
-      return jsonResponse({ ok: false, error: sanitizeServerError(err) }, 500, corsOrigins);
+      return jsonResponse(
+        { ok: false, error: sanitizeServerError(err) },
+        500,
+        corsOrigins,
+        reqOrigin
+      );
     }
   };
 
-  const websocket = {
-    // Idle timeout (120s) + max 1 MiB message payload
-    idleTimeout: 120,
-    maxPayloadLength: 1024 * 1024,
-    open(ws: ServerWebSocket<WsData>) {
-      wsHandler.onOpen(ws);
-    },
-    async message(ws: ServerWebSocket<WsData>, message: string | Buffer) {
-      const ctx: HandlerContext = {
-        queueManager,
-        authTokens,
-        authenticated: ws.data.authenticated,
-        clientId: ws.data.id,
-        signal: ws.data.connectionSignal
-          ? AbortSignal.any([drainController.signal, ws.data.connectionSignal])
-          : drainController.signal,
-        drainSignal: drainController.signal,
-        connectionSignal: ws.data.connectionSignal,
-      };
-      try {
-        await wsHandler.onMessage(ws, message, ctx);
-      } catch (err) {
-        httpLog.error('WebSocket message error', {
-          clientId: ws.data.id,
-          error: sanitizeServerError(err),
-        });
-      }
-    },
-    close(ws: ServerWebSocket<WsData>) {
-      const clientId = ws.data.id;
-      ws.data.closed?.abort();
-      wsHandler.onClose(ws);
-      getRateLimiter().removeClient(clientId);
-      try {
-        queueManager.unregisterWorkersByClientId(clientId);
-      } catch {
-        // Ignore cleanup errors on closing sockets.
-      }
-      void queueManager.releaseClientJobs(clientId).catch((err: unknown) => {
-        httpLog.error('Failed to release WebSocket client jobs', { clientId, error: String(err) });
-      });
-    },
-  };
+  const websocket = createHttpWebSocketHandlers({
+    queueManager,
+    authTokens,
+    drainSignal: drainController.signal,
+    wsHandler,
+  });
 
   // Bind (validates the TLS files first). With TLS the listener is replaceable.
   const listener = createHttpListener(config, { fetch, websocket });

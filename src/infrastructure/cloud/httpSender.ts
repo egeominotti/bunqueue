@@ -89,11 +89,12 @@ export class HttpSender {
       packMs,
       zstdMs,
     });
+    const timestamp = String(Date.now());
     const headers: Record<string, string> = {
       'Content-Type': 'application/x-msgpack',
       'Content-Encoding': 'zstd',
       Authorization: `Bearer ${this.config.apiKey}`,
-      'X-Timestamp': String(Date.now()),
+      'X-Timestamp': timestamp,
     };
 
     if (this.config.signingSecret) {
@@ -104,8 +105,14 @@ export class HttpSender {
         false,
         ['sign']
       );
-      const sig = await crypto.subtle.sign('HMAC', this.hmacKey, compressed);
-      headers['X-Signature'] = Buffer.from(sig).toString('hex');
+      const sigV1 = await crypto.subtle.sign('HMAC', this.hmacKey, compressed);
+      headers['X-Signature'] = Buffer.from(sigV1).toString('hex');
+      const prefix = new TextEncoder().encode(`${timestamp}.`);
+      const signedInput = new Uint8Array(prefix.byteLength + compressed.byteLength);
+      signedInput.set(prefix, 0);
+      signedInput.set(compressed, prefix.byteLength);
+      const sigV2 = await crypto.subtle.sign('HMAC', this.hmacKey, signedInput);
+      headers['X-Signature-V2'] = Buffer.from(sigV2).toString('hex');
     }
 
     const res = await fetch(url, {

@@ -1,6 +1,12 @@
 import type { Job } from '../../../domain/types/job';
 import { hasActiveKeepJobs } from '../../../domain/types/jobs/retention';
+import { filterCloudPayload } from '../redact';
 import { cloudTimestamp, optionalCloudTimestamp } from '../timestamps';
+
+export interface CloudJobRedaction {
+  readonly includeJobData?: boolean;
+  readonly redactFields?: readonly string[];
+}
 
 /** Derive the dashboard state from persisted job timestamps. */
 function deriveState(job: {
@@ -15,8 +21,8 @@ function deriveState(job: {
 }
 
 /** Map a domain job to the field names expected by the dashboard. */
-export function mapCloudCommandJob(job: Job) {
-  const data = job.data as Record<string, unknown> | undefined;
+export function mapCloudCommandJob(job: Job, redaction?: CloudJobRedaction) {
+  const data = filterCloudPayload(job.data, redaction);
   const state = deriveState(job);
   const processTime =
     job.completedAt && job.startedAt ? job.completedAt - job.startedAt : undefined;

@@ -66,6 +66,7 @@ describe('bunqueue-mcp bin in TCP mode', () => {
         BUNQUEUE_MODE: 'tcp',
         BUNQUEUE_HOST: '127.0.0.1',
         BUNQUEUE_PORT: String(tcp.server.port),
+        BUNQUEUE_MCP_ALLOW_PRIVATE_URLS: 'true',
         DATA_PATH: localDb,
       }),
       stderr: 'ignore',

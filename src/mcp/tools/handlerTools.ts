@@ -5,15 +5,36 @@
 
 import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import type { HttpHandlerRegistry } from '../httpHandler';
+import type { HttpHandler, HttpHandlerRegistry } from '../httpHandler';
+import { scrubUrlCredentials } from '../../shared/webhookValidation';
 import { queueField } from './schemas';
 import { withErrorHandler } from './withErrorHandler';
 
 const REGISTER_HANDLER_SCHEMA = {
   queue: queueField('Queue name to attach the handler to'),
-  url: z.string().url().describe('HTTP endpoint URL to call when a job is processed'),
+  url: z
+    .string()
+    .url()
+    .refine(
+      (value) => {
+        try {
+          const protocol = new URL(value).protocol;
+          return protocol === 'http:' || protocol === 'https:';
+        } catch {
+          return false;
+        }
+      },
+      { message: 'URL must use http or https protocol' }
+    )
+    .describe('HTTP/HTTPS endpoint URL to call when a job is processed'),
   method: z.enum(['GET', 'POST', 'PUT', 'DELETE']).describe('HTTP method (GET, POST, PUT, DELETE)'),
-  headers: z.record(z.string(), z.string()).optional().describe('Custom HTTP headers'),
+  headers: z
+    .record(z.string().max(256), z.string().max(4096))
+    .refine((record) => Object.keys(record).length <= 32, {
+      message: 'At most 32 custom headers are allowed',
+    })
+    .optional()
+    .describe('Custom HTTP headers'),
   body: z
     .unknown()
     .optional()
@@ -25,6 +46,21 @@ const REGISTER_HANDLER_SCHEMA = {
     .optional()
     .describe('Request timeout in ms (default: 30000)'),
 };
+
+function sanitizeHandlerForOutput(handler: HttpHandler) {
+  return {
+    url: scrubUrlCredentials(handler.url),
+    method: handler.method,
+    ...(handler.headers
+      ? {
+          headers: Object.fromEntries(
+            Object.keys(handler.headers).map((name) => [name, '[REDACTED]'])
+          ),
+        }
+      : {}),
+    ...(handler.timeoutMs !== undefined ? { timeoutMs: handler.timeoutMs } : {}),
+  };
+}
 
 const UNREGISTER_HANDLER_SCHEMA = {
   queue: queueField('Queue name to remove the handler from'),
@@ -41,6 +77,7 @@ export function registerHandlerTools(server: McpServer, registry: HttpHandlerReg
       'bunqueue_register_handler',
       async ({ queue, url, method, headers, body, timeoutMs }) => {
         registry.register(queue, { url, method, headers, body, timeoutMs });
+        const safeUrl = scrubUrlCredentials(url);
         return {
           content: [
             {
@@ -49,8 +86,8 @@ export function registerHandlerTools(server: McpServer, registry: HttpHandlerReg
                 {
                   success: true,
                   queue,
-                  handler: { url, method, timeoutMs: timeoutMs ?? 30000 },
-                  message: `Worker started. Jobs in "${queue}" will be processed via ${method} ${url}`,
+                  handler: { url: safeUrl, method, timeoutMs: timeoutMs ?? 30000 },
+                  message: `Worker started. Jobs in "${queue}" will be processed via ${method} ${safeUrl}`,
                 },
                 null,
                 2
@@ -84,7 +121,11 @@ export function registerHandlerTools(server: McpServer, registry: HttpHandlerReg
     'List all active HTTP handlers and their workers.',
     EMPTY_SCHEMA,
     withErrorHandler('bunqueue_list_handlers', async () => {
-      const handlers = registry.list();
+      const handlers = registry.list().map((entry) => ({
+        queue: entry.queue,
+        handler: sanitizeHandlerForOutput(entry.handler),
+        active: entry.active,
+      }));
       return {
         content: [
           {

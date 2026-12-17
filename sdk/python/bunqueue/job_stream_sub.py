@@ -116,7 +116,7 @@ def _rpc(
     command: Dict[str, Any],
     req_id: str,
     timeout: Optional[float],
-    early: Deque[Dict[str, Any]],
+    early: Optional[Deque[Dict[str, Any]]],
     job_id: str,
 ) -> Dict[str, Any]:
     wait = _finite_timeout(timeout)
@@ -131,7 +131,9 @@ def _rpc(
             return msg
         msg_type = msg.get("type")
         if msg_type in ("stream", "streamEnd"):
-            if str(msg.get("jobId", "")) == job_id:
+            if early is not None and str(msg.get("jobId", "")) == job_id:
+                if len(early) >= 4096:
+                    raise ConnectionClosedError("job stream pre-ACK buffer overflow")
                 early.append(msg)
             continue
         if msg_type == "event":
@@ -168,7 +170,7 @@ def _stream_job_iter(conn: "Connection", job_id: str, after_seq: int) -> Iterato
         reader = _FrameReader(sock)
         if getattr(conn, "token", None):
             auth_resp = _rpc(
-                sock, reader, {"cmd": "Auth", "token": conn.token}, "1", cmd_timeout, early, job_id
+                sock, reader, {"cmd": "Auth", "token": conn.token}, "1", cmd_timeout, None, job_id
             )
             if not auth_resp.get("ok"):
                 raise AuthError(str(auth_resp.get("error", "authentication failed")))

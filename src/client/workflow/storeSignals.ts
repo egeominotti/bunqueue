@@ -24,6 +24,7 @@ import type { Database } from 'bun:sqlite';
 import { pack, unpack } from './storeCodec';
 import type { Execution, ParkOutcome, SignalOutcome } from './types';
 import { clock } from './clock';
+import { unusableEventName } from './workflowValidation';
 
 export interface ParkOptions {
   nodeIndex?: number;
@@ -133,6 +134,8 @@ export class SignalCoordinator {
       definitionHash?: string
     ) => boolean
   ): SignalOutcome {
+    const bad = unusableEventName(event);
+    if (bad !== null) throw new Error(`Cannot signal an event ${bad}`);
     const tx = this.db.transaction((): SignalOutcome => {
       const row = this.read.get(id) as Record<string, unknown> | null;
       if (!row) return { found: false, resumed: false, workflowName: '', currentNodeIndex: 0 };

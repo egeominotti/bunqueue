@@ -42,17 +42,35 @@ export function checkAuth(
   return null;
 }
 
-/** Resolve client IP for rate limiting: peer socket address by default, proxy headers only if trusted. */
+/**
+ * Resolve client IP for rate limiting: peer socket address by default, proxy headers
+ * only if trusted. Parses X-Forwarded-For from the RIGHT using `trustProxyHops`
+ * (standard reverse proxies append the real peer IP on the right) and refuses to fall
+ * back to client-spoofable X-Real-IP when a malformed X-Forwarded-For header is sent.
+ */
 export function resolveClientIp(
   req: Request,
   server: { requestIP?: (request: Request) => { address: string } | null },
-  trustProxy: boolean
+  trustProxy: boolean,
+  trustProxyHops = 1
 ): string {
-  const xff = trustProxy ? (req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ?? '') : '';
-  const realIp = trustProxy ? (req.headers.get('x-real-ip')?.trim() ?? '') : '';
   const peerIp = server.requestIP?.(req)?.address?.trim() ?? '';
-  const resolved = xff || realIp || peerIp || 'unknown';
-  return resolved.length > MAX_CLIENT_IP_LENGTH
-    ? resolved.slice(0, MAX_CLIENT_IP_LENGTH)
-    : resolved;
+  let resolved = peerIp;
+  if (trustProxy) {
+    const rawXff = req.headers.get('x-forwarded-for');
+    if (rawXff !== null && rawXff.trim() !== '') {
+      const hops =
+        Number.isFinite(trustProxyHops) && trustProxyHops >= 1 ? Math.floor(trustProxyHops) : 1;
+      const parts = rawXff.split(',').map((segment) => segment.trim());
+      if (parts.every((segment) => segment.length > 0)) {
+        resolved = parts[Math.max(0, parts.length - hops)];
+      }
+      // Malformed XFF (empty/leading-comma segment) falls back directly to peerIp.
+    } else {
+      const realIp = req.headers.get('x-real-ip')?.trim() ?? '';
+      if (realIp) resolved = realIp;
+    }
+  }
+  const finalIp = resolved || 'unknown';
+  return finalIp.length > MAX_CLIENT_IP_LENGTH ? finalIp.slice(0, MAX_CLIENT_IP_LENGTH) : finalIp;
 }

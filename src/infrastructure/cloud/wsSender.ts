@@ -9,10 +9,43 @@
  * - Keepalive: server sends ping every 25s, bunqueue responds pong
  */
 
+import { createZstdDecompress } from 'node:zlib';
 import type { CloudConfig } from './types';
 import type { CloudCommand } from './commandHandler';
 import { cloudLog } from './logger';
 import { decodeMessagePack, encodeMessagePack } from '../../shared/msgpack';
+
+const MAX_CLOUD_WS_DECOMPRESSED_BYTES = 16 * 1024 * 1024;
+
+function decompressZstdBounded(buf: Buffer, maxBytes: number): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const stream = createZstdDecompress();
+    const chunks: Buffer[] = [];
+    let total = 0;
+    let settled = false;
+    const fail = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      stream.destroy();
+      reject(err);
+    };
+    stream.on('data', (chunk: Buffer) => {
+      total += chunk.byteLength;
+      if (total > maxBytes) {
+        fail(new Error(`Cloud WS frame exceeds maximum decompressed size (${maxBytes} bytes)`));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    stream.once('error', (err) => fail(err instanceof Error ? err : new Error(String(err))));
+    stream.once('end', () => {
+      if (settled) return;
+      settled = true;
+      resolve(Buffer.concat(chunks, total));
+    });
+    stream.end(buf);
+  });
+}
 
 export class WsSender {
   private ws: WebSocket | null = null;
@@ -172,7 +205,8 @@ export class WsSender {
       buf[2] === 0x2f &&
       buf[3] === 0xfd
     ) {
-      return decodeMessagePack<Record<string, unknown>>(Buffer.from(await Bun.zstdDecompress(buf)));
+      const decompressed = await decompressZstdBounded(buf, MAX_CLOUD_WS_DECOMPRESSED_BYTES);
+      return decodeMessagePack<Record<string, unknown>>(decompressed);
     }
     return decodeMessagePack<Record<string, unknown>>(buf);
   }

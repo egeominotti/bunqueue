@@ -178,11 +178,33 @@ function isCloudMetadata(hostname: string): boolean {
   );
 }
 
-/** Validate a resolved IP address (IPv4 or IPv6) against SSRF blocklists. */
+const IPV4_RE = /^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/;
+
+/** Validate a resolved IP address (IPv4 or IPv6) against SSRF blocklists. Fails closed on invalid IPs. */
 export function validateWebhookIp(ip: string): string | null {
+  if (typeof ip !== 'string') return 'Invalid IP address';
   const trimmed = ip.trim().toLowerCase();
-  if (trimmed.includes(':')) return checkBlockedIpv6(trimmed);
+  if (!trimmed) return 'Invalid IP address';
+  if (trimmed.includes(':')) {
+    if (!parseIpv6Hextets(trimmed)) return 'Invalid IPv6 address';
+    return checkBlockedIpv6(trimmed);
+  }
+  if (!IPV4_RE.test(trimmed)) return 'Invalid IPv4 address';
   return checkPrivateIpv4(trimmed);
+}
+
+/** Strip userinfo and query parameters from a URL before logging or emitting telemetry. */
+export function scrubUrlCredentials(url: string): string {
+  try {
+    const parsed = new URL(url);
+    parsed.username = '';
+    parsed.password = '';
+    parsed.search = '';
+    parsed.hash = '';
+    return parsed.toString();
+  } catch {
+    return '[invalid-url]';
+  }
 }
 
 /** Validate webhook URL to prevent SSRF. Returns error message or null if valid. */

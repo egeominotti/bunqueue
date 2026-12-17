@@ -7,8 +7,11 @@ import type {
 import type { Response } from '../../../../domain/types/response';
 import * as response from '../../../../domain/types/response';
 import { WEBHOOK_EVENTS } from '../../../../domain/types/webhook';
-import { validateWebhookUrl } from '../../protocol';
+import { scrubUrlCredentials } from '../../../../shared/webhookValidation';
+import { validateQueueName, validateWebhookUrl } from '../../protocol';
 import type { HandlerContext } from '../../types';
+
+const MAX_WEBHOOK_SECRET_LENGTH = 1024;
 
 export function handleAddWebhook(
   command: AddWebhookCommand,
@@ -17,6 +20,22 @@ export function handleAddWebhook(
 ): Response {
   const urlError = validateWebhookUrl(command.url);
   if (urlError) return response.error(urlError, requestId);
+
+  if (command.queue !== undefined && command.queue !== null) {
+    const queueError = validateQueueName(command.queue);
+    if (queueError) return response.error(queueError, requestId);
+  }
+  if (command.secret !== undefined) {
+    if (typeof command.secret !== 'string') {
+      return response.error('secret must be a string', requestId);
+    }
+    if (command.secret.length > MAX_WEBHOOK_SECRET_LENGTH) {
+      return response.error(
+        `secret exceeds maximum length of ${MAX_WEBHOOK_SECRET_LENGTH}`,
+        requestId
+      );
+    }
+  }
 
   if (!Array.isArray(command.events)) {
     return response.error('events must be an array', requestId);
@@ -39,7 +58,7 @@ export function handleAddWebhook(
   );
   context.queueManager.emitDashboardEvent('webhook:added', {
     id: webhook.id,
-    url: webhook.url,
+    url: scrubUrlCredentials(webhook.url),
     events: webhook.events,
   });
   return response.data(
@@ -97,6 +116,9 @@ export function handleSetWebhookEnabled(
   context: HandlerContext,
   requestId?: string
 ): Response {
+  if (typeof command.enabled !== 'boolean') {
+    return response.error('enabled must be a boolean', requestId);
+  }
   const success = context.queueManager.webhookManager.setEnabled(command.id, command.enabled);
   return success
     ? response.ok(undefined, requestId)
