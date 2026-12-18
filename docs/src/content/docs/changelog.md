@@ -21,6 +21,7 @@ head:
 
 ### Other improvements
 
+- **Post-push security hardening CI evidence (`4c328689`):** Recorded CI run `50172534626` green (`33/33`, `3m28s`) verification evidence for the post-`v2.10.0` security hardening commit in the harness state files.
 - **Explicit `30_000 ms` `beforeAll` build budget for docs-only CI in `test/docs-sdk-typescript-readme.test.ts`:** Raised the `beforeAll` hook timeout from Bun's `5,000 ms` default to `30,000 ms` when building portable `sdk/typescript/dist` declarations (`600` shared modules) on cold docs-only CI runners, and recorded post-release CI evidence in the harness state files.
 - **`v2.10.0` release metadata refresh (`docs/src/data/releaseMeta.json`):** Refreshed `docs/src/data/releaseMeta.json` (`270` versions, `201` tagged) after `bunqueue@2.10.0` and `bunqueue-client@0.3.0` publication across GitHub Releases, GHCR, Docker Hub, Homebrew Tap, and npm.
 
