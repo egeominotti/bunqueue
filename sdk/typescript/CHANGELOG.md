@@ -5,6 +5,16 @@ All notable changes to `bunqueue-client` (TypeScript SDK) are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.1] - 2026-12-18
+
+### Security
+
+- **MessagePack pre-auth amplification defense (`sdk/typescript/src/msgpack-decode.ts`, `sdk/typescript/src/msgpack-validate.ts`, shared `src/shared/msgpack/*`):** Added cumulative `pending` slot accounting (`pending + needed <= remainingBytes`) and bounded upfront array pre-allocation (`MAX_ARRAY_PREALLOC = 1,024`) across both the portable legacy and canonical MessagePack decoders/validators so nested array/map allocation bombs inside small frames fail fast with `MessagePack map/array length exceeds frame bytes` while larger valid arrays grow dynamically.
+
+### Fixed
+
+- **Prototype-safe `TtlChecker`, bounded `shardCache`, and `SandboxedWorker` IPC/RSS hardening (canonical portable client):** Isolated `TtlChecker` `perName` entries in a null-prototype map (`Object.create(null)`) without mutating caller config objects, skipped `shardCache` insertion for queue names longer than `256` chars, ignored `null` and non-object `SandboxedWorker` IPC `event.data` payloads instead of throwing `TypeError`, and added periodic parent-side OS RSS cross-checking (`intervalMs * 2`) on non-Linux platforms (macOS and Windows) so child processes cannot spoof low IPC memory reports.
+
 ## [0.3.0] - 2026-12-16
 
 ### Added

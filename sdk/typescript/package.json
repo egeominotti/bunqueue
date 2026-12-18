@@ -1,6 +1,6 @@
 {
   "name": "bunqueue-client",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Zero-dependency cross-runtime TypeScript client for bunqueue: Node.js, Bun, Deno, and Cloudflare Workers",
   "license": "MIT",
   "type": "module",

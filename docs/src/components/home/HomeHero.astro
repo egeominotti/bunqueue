@@ -15,7 +15,9 @@ const latestRelease = releases.sort((a, b) => {
 })[0];
 
 const releaseLabel = latestRelease
-  ? latestRelease.id === 'blog/bunqueue-v2-10-0'
+  ? latestRelease.id === 'blog/bunqueue-v2-10-1'
+    ? 'v2.10.1 · Full-Surface Security Hardening & bunqueue-client 0.3.1'
+    : latestRelease.id === 'blog/bunqueue-v2-10-0'
     ? 'v2.10.0 · Native Relay, ConcurrencyPool, Job Groups & PG v31'
     : latestRelease.id === 'blog/bunqueue-v2-9-32'
       ? 'v2.9.32 · 7-Runtime SDK Certification & -22.1% Client CPU'
