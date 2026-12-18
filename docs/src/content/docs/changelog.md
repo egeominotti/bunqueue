@@ -11,6 +11,10 @@ head:
 
 ## [Unreleased]
 
+### Other improvements
+
+- **`v2.10.1` release metadata refresh (`docs/src/data/releaseMeta.json`):** Refreshed `docs/src/data/releaseMeta.json` (`271` versions, `202` tagged) after `bunqueue@2.10.1` and `bunqueue-client@0.3.1` publication across GitHub Releases (including `bunqueue.rb`), GHCR, Docker Hub, and npm.
+
 ## [2.10.1] - 2026-12-18
 
 ### Upgrade notes
