@@ -138,7 +138,7 @@ describe.skipIf(!postgresUrl)(
         const afterClose = await sql<Array<{ id: string }>>`
         SELECT id FROM bunqueue_workers WHERE namespace = ${ns} AND id = ${worker.id}
       `;
-        expect(afterClose).toEqual([]);
+        expect([...afterClose]).toEqual([]);
       } finally {
         await worker.close(true);
         await queue.disconnect();
@@ -233,7 +233,7 @@ describe.skipIf(!postgresUrl)(
         const afterStop = await sql<Array<{ id: string }>>`
         SELECT id FROM bunqueue_workers WHERE namespace = ${ns}
       `;
-        expect(afterStop).toEqual([]);
+        expect([...afterStop]).toEqual([]);
       } finally {
         await worker.stop(true);
         await queue.disconnect();

@@ -185,7 +185,7 @@ export function runBash(script: string, args: string[], env: Record<string, stri
     stderr: 'pipe',
   });
   return {
-    code: result.exitCode,
+    code: result.exitCode ?? -1,
     stdout: result.stdout.toString(),
     stderr: result.stderr.toString(),
   };

@@ -44,6 +44,8 @@ test.skipIf(!url)(
     const trace = new PublicDeliveryTrace();
     let lock: Promise<unknown> | undefined;
     let primaryError: unknown;
+    let hasPrimaryError = false;
+    let cleanupErrors: unknown[] = [];
     try {
       const name = harness.unique('progress-lock-retry');
       const queue = harness.queue<{ value: number }>(name, 0);
@@ -169,8 +171,8 @@ test.skipIf(!url)(
       });
       await trace.assert(url!, harness.namespace, name, new Map([[job.id, 14]]));
     } catch (error) {
+      hasPrimaryError = true;
       primaryError = error;
-      throw error;
     } finally {
       issueProgress.resolve();
       unlock.resolve();
@@ -188,15 +190,16 @@ test.skipIf(!url)(
         sql.close({ timeout: 5 }),
         blocker.close({ timeout: 5 }),
       ]);
-      const errors = [...lockCleanup, ...resources].flatMap((result) =>
+      cleanupErrors = [...lockCleanup, ...resources].flatMap((result) =>
         result.status === 'rejected' ? [result.reason] : []
       );
-      if (errors.length)
-        throw new AggregateError(
-          primaryError ? [primaryError, ...errors] : errors,
-          'Progress retry cleanup failed'
-        );
     }
+    if (cleanupErrors.length)
+      throw new AggregateError(
+        hasPrimaryError ? [primaryError, ...cleanupErrors] : cleanupErrors,
+        'Progress retry cleanup failed'
+      );
+    if (hasPrimaryError) throw primaryError;
   },
   POSTGRES_PUBLIC_API_TEARDOWN_TIMEOUT_MS + 30_000
 );

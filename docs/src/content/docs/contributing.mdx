@@ -14,7 +14,7 @@ Contributions of all sizes are welcome. Fork the repo, add a test for your chang
 
 ## First PR in 5 minutes
 
-Requires [Bun](https://bun.sh) v1.4.0+ (CI uses `1.4.5`):
+Requires [Bun](https://bun.sh) v1.4.0+ (CI uses `1.5.0`):
 
 ```bash
 git clone https://github.com/YOUR_USERNAME/bunqueue.git
@@ -24,8 +24,9 @@ git checkout -b fix/my-change
 # 1. For bug fixes, add a failing regression test first
 bun test test/queueManager.test.ts
 
-# 2. Verify types, formatting, and docs checks
+# 2. Verify types, linting, formatting, and docs checks
 bun run typecheck
+bun run lint --quiet
 bun run format:check
 bun run check:docs-data
 ```
@@ -34,7 +35,7 @@ bun run check:docs-data
 
 ## Tooling and test suites
 
-bunqueue uses **Bun's built-in tools exclusively** for TypeScript (`bun check` and `bun fmt` via `bunfig.toml`). Do not add ESLint, Prettier, Biome, or `tsc --noEmit`. Official SDKs keep their own language toolchains (`gofmt`, `go vet`, `cargo fmt`, `cargo clippy`).
+bunqueue uses **Bun's built-in tools exclusively** for TypeScript (`bun check`, `bun lint`, and `bun fmt` via `bunfig.toml`). Do not add ESLint, Prettier, Biome, or `tsc --noEmit`. Official SDKs keep their own language toolchains (`gofmt`, `go vet`, `cargo fmt`, `cargo clippy`).
 
 | Command | Purpose |
 | --- | --- |

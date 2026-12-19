@@ -1333,7 +1333,7 @@ describe('Control Operations', () => {
 
     it('rateLimit() rejects non-positive or non-finite expireTimeMs', async () => {
       for (const bad of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
-        expect(queue.rateLimit(bad)).rejects.toThrow('expireTimeMs');
+        await expect(queue.rateLimit(bad)).rejects.toThrow('expireTimeMs');
       }
     });
 

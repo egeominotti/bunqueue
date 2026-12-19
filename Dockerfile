@@ -1,8 +1,12 @@
 # syntax=docker/dockerfile:1
 ARG VARIANT=alpine
-FROM --platform=$BUILDPLATFORM oven/bun:1.4.5 AS builder
-ARG TARGETARCH
-ARG VARIANT
+
+FROM oven/bun:1.5.0-alpine AS builder-base-alpine
+FROM oven/bun:1.5.0 AS builder-base-debian
+FROM oven/bun:1.5.0 AS builder-base-slim
+FROM oven/bun:1.5.0 AS builder-base-distroless
+
+FROM builder-base-${VARIANT} AS builder
 WORKDIR /app
 COPY package.json bun.lock ./
 # Development tools exist only in this build stage.
@@ -11,9 +15,10 @@ COPY src/ ./src/
 COPY tsconfig.json ./
 # The image holds src/ only: type-check it (bun run typecheck also checks the test tree).
 RUN bun check --no-script
-RUN case "$TARGETARCH" in amd64) arch=x64 ;; arm64) arch=arm64 ;; *) exit 1 ;; esac; \
-    case "$VARIANT" in alpine) libc=-musl ;; debian|slim|distroless) libc= ;; *) exit 1 ;; esac; \
-    bun build --compile --minify --target="bun-linux-${arch}${libc}" src/main.ts --outfile bunqueue
+# Native AOT build (CI builds amd64 and arm64 natively; --aot cannot cross-compile).
+# --aot-allow-code-from-disk keeps dynamic bunqueue.config.* imports working;
+# --compile-autoload-dotenv preserves pre-AOT .env autoloading behavior.
+RUN bun compile --no-script --aot-allow-code-from-disk --compile-autoload-dotenv src/main.ts --outfile bunqueue
 RUN mkdir /app/data
 
 FROM alpine:3.22 AS alpine-base

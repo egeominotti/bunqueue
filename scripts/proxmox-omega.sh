@@ -26,7 +26,7 @@ CORES="${BUNQUEUE_PROXMOX_CORES:-16}"
 MEMORY="${BUNQUEUE_PROXMOX_MEMORY:-16384}"
 DISK_GB="${BUNQUEUE_PROXMOX_DISK_GB:-60}"
 BUN_VERSION="${BUNQUEUE_BUN_VERSION:-$(sed -nE "s/.*BUN_VERSION: *'?([0-9.]+)'?.*/\1/p" "$REPO/.github/workflows/ci.yml" | head -n1)}"
-BUN_VERSION="${BUN_VERSION:-1.4.5}"
+BUN_VERSION="${BUN_VERSION:-1.5.0}"
 
 # Fail fast BEFORE touching Proxmox if ref, Bun version, or whitespace check is invalid.
 git -C "$REPO" rev-parse --verify "${REF}^{tree}" >/dev/null 2>&1 || {

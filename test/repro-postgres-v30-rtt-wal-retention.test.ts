@@ -221,7 +221,7 @@ describe.skipIf(!postgresUrl)(
           FROM bunqueue_completion_retention_state
           ORDER BY namespace
         `;
-        expect(stateRows).toEqual([
+        expect([...stateRows]).toEqual([
           { namespace: 'ns-alpha', total_count: '3' },
           { namespace: 'ns-beta', total_count: '1' },
         ]);
@@ -237,7 +237,7 @@ describe.skipIf(!postgresUrl)(
             AND column_name IN ('last_heartbeat', 'state_meta')
           ORDER BY column_name
         `;
-        expect(cols).toEqual([
+        expect([...cols]).toEqual([
           { column_name: 'last_heartbeat', data_type: 'bigint', is_nullable: 'YES' },
           { column_name: 'state_meta', data_type: 'bytea', is_nullable: 'YES' },
         ]);

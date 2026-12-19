@@ -203,11 +203,17 @@ describe('AUDIT H8 - flow failure maps leak on parent completion', () => {
     // shutdown rather than racing parent completion.
     const manager = getSharedManager();
     const expectedChildren = new Set([resA.children![0].job.id, resB.children![0].job.id]);
+    // Pull both children before failing either so a promoted parent cannot be
+    // pulled ahead of the remaining child from the shared queue.
+    const pulledChildren = [];
     for (let index = 0; index < 2; index++) {
       const child = await manager.pull(queueName);
       expect(child).not.toBeNull();
       expect(expectedChildren.delete(String(child!.id))).toBe(true);
-      await manager.fail(child!.id, 'shutdown-child boom', undefined, true);
+      pulledChildren.push(child!);
+    }
+    for (const child of pulledChildren) {
+      await manager.fail(child.id, 'shutdown-child boom', undefined, true);
     }
     expect(expectedChildren.size).toBe(0);
 

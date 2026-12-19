@@ -247,7 +247,7 @@ describe('Queue/Worker SDK over TLS', () => {
       autoBatch: { enabled: false },
     });
     open.push(q);
-    expect(q.add('job', { x: 1 })).rejects.toThrow();
+    await expect(q.add('job', { x: 1 })).rejects.toThrow();
   });
 });
 
@@ -263,7 +263,7 @@ describe('HTTP server with TLS', () => {
   });
 
   test('plain http against TLS HTTP server fails', async () => {
-    expect(
+    await expect(
       fetch(`http://127.0.0.1:${TLS_HTTP_PORT}/health`, { signal: AbortSignal.timeout(1500) })
     ).rejects.toThrow();
   });

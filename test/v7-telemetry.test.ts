@@ -1143,10 +1143,11 @@ describe('Bunqueue Simple Mode, TCP AutoBatch, SQLite Restart, BullMQ compat & R
         withFn: ((_ctx: unknown, fn: () => unknown) =>
           (async () => {
             try {
-              return await fn();
-            } finally {
-              throw new Error('async-with-cleanup-boom');
+              await fn();
+            } catch {
+              // Simulate a finally block throwing over either completion or rejection.
             }
+            throw new Error('async-with-cleanup-boom');
           })()) as ContextManager['with'],
       },
       {

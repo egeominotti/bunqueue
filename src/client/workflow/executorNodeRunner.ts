@@ -95,23 +95,32 @@ export async function executeWorkflowStepJob(
       const forwardLeaseAbort = (): void => localAbort.abort(claimed.lease.signal?.reason);
       if (claimed.lease.signal?.aborted) forwardLeaseAbort();
       else claimed.lease.signal?.addEventListener('abort', forwardLeaseAbort, { once: true });
+      let bodyResult: Awaited<ReturnType<typeof runClaimedWorkflowNode>> | null = null;
+      let bodyFailed = false;
+      let bodyError: unknown;
       try {
-        if (!deps.isActive() || localAbort.signal.aborted) return null;
-        return await runClaimedWorkflowNode(
-          deps,
-          data,
-          claimed.exec,
-          claimed.lease,
-          localAbort.signal
-        );
+        if (deps.isActive() && !localAbort.signal.aborted) {
+          bodyResult = await runClaimedWorkflowNode(
+            deps,
+            data,
+            claimed.exec,
+            claimed.lease,
+            localAbort.signal
+          );
+        }
+      } catch (err) {
+        bodyFailed = true;
+        bodyError = err;
       } finally {
         claimed.lease.signal?.removeEventListener('abort', forwardLeaseAbort);
-        try {
-          await claimed.lease.release();
-        } catch (releaseErr) {
-          if (!isTransientWorkflowPgError(releaseErr)) throw releaseErr;
-        }
       }
+      try {
+        await claimed.lease.release();
+      } catch (releaseErr) {
+        if (!bodyFailed && !isTransientWorkflowPgError(releaseErr)) throw releaseErr;
+      }
+      if (bodyFailed) throw bodyError;
+      return bodyResult;
     } catch (err) {
       if (!deps.isActive() || isWorkflowExecutionInterrupted(err) || localAbort.signal.aborted) {
         return null;

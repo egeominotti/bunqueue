@@ -217,7 +217,8 @@ BUNQUEUE_EMBEDDED=1 bun test \
 
 1. **Static checks (`bun run check`):** runs `bun run typecheck` (`typecheck:prepare` ->
    `bun check --no-script` on `tsconfig.json` and `tsconfig.test.json`, with zero excluded
-   test files enforced by `test/tsconfig-test-exclusions.test.ts`), `bun run format:check`
+   test files enforced by `test/tsconfig-test-exclusions.test.ts`), `bun run lint --quiet`
+   (`bun lint --no-script --quiet`), `bun run format:check`
    (`bun fmt --check --no-script`), and `bun run check:docs-data` (ensures every docs
    import is git-tracked and `apiVersions.json` matches its generator; see
    [Generated API Reference](./generated-api-reference.md#the-guard-bun-run-checkdocs-data)).
@@ -416,7 +417,7 @@ BUNQUEUE_MODEL_RUNS=500 BUNQUEUE_MODEL_COMMANDS=150 BUNQUEUE_MODEL_SIZE=max \
 
 ## Test image & runtime containment
 
-- **`Dockerfile.test`** (pinned Bun `1.4.5`, UTC, non-root `bun`, OpenSSL,
+- **`Dockerfile.test`** (pinned Bun `1.5.0`, UTC, non-root `bun`, OpenSSL,
   `bun install --frozen-lockfile --ignore-scripts`) copies `src/`, `test/`, `scripts/`,
   `bench/`, workflows, Compose manifests, `docs/` content & discovery validators,
   `Dockerfile`, `Dockerfile.test`, `sdk/typescript` sources/README, installer scripts,
@@ -486,7 +487,7 @@ flush window).
 
 ## CI
 
-GitHub Actions uses fresh VMs with pinned Bun (`1.4.5`) and frozen lockfiles:
+GitHub Actions uses fresh VMs with pinned Bun (`1.5.0`) and frozen lockfiles:
 
 - **Change detection (`changes` job, `test/ci-change-detection.test.ts`):** routes into
   (1) docs/harness-only (`docs` + docs/harness/skill tests), (2) docs TS/JS/config (adds

@@ -22,7 +22,7 @@ concurrency:
 
 env:
   # Keep local sandbox, CI, and release builds reproducible.
-  BUN_VERSION: '1.4.5'
+  BUN_VERSION: '1.5.0'
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository }}
 
@@ -138,6 +138,9 @@ jobs:
       # `bunqueue/client` imports, and the docs dependencies).
       - name: Run type check
         run: bun run typecheck
+
+      - name: Run lint
+        run: bun run lint --quiet
 
   # ============================================
   # Tests (heavy/sharded jobs declared first so GitHub's 20-runner cap starts

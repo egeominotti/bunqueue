@@ -65,7 +65,12 @@ async function runChild(script: string, args: string[]): Promise<ChildResult> {
     new Response(proc.stderr).text(),
   ]);
   await proc.exited;
-  return { exitCode: proc.exitCode, signalCode: proc.signalCode, stdout, stderr };
+  return {
+    exitCode: proc.exitCode,
+    signalCode: proc.signalCode === null ? null : String(proc.signalCode),
+    stdout,
+    stderr,
+  };
 }
 
 /** The append-only external side-effect ledger produced by the child processes. */

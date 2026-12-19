@@ -145,7 +145,7 @@ export async function expectDatabaseCompleted(
     WHERE namespace = ${namespace} AND queue = ${queue}
     GROUP BY state
   `;
-  expect(rows).toEqual([{ state: 'completed', count: expected, distinct_ids: expected }]);
+  expect([...rows]).toEqual([{ state: 'completed', count: expected, distinct_ids: expected }]);
 }
 
 export async function waitFor(

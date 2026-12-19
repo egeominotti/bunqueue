@@ -244,7 +244,7 @@ describe('PostgreSQL admission generation regressions', () => {
           WHERE namespace = ${value} AND event_type IN ('pushed', 'removed')
           ORDER BY id
         `;
-        expect(events).toEqual([
+        expect([...events]).toEqual([
           { event_type: 'pushed', job_id: String(firstId) },
           { event_type: 'removed', job_id: String(firstId) },
           { event_type: 'pushed', job_id: String(replacementId) },

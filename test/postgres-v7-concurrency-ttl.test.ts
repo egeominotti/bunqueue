@@ -109,7 +109,7 @@ describe.skipIf(!postgresUrl)('PostgreSQL v29 ConcurrencyOptions.ttlSeconds', ()
           )
         ORDER BY table_name, column_name
       `;
-      expect(cols).toEqual([
+      expect([...cols]).toEqual([
         {
           table_name: 'bunqueue_group_state',
           column_name: 'concurrency_expires_at',
@@ -305,7 +305,7 @@ describe.skipIf(!postgresUrl)('PostgreSQL v29 ConcurrencyOptions.ttlSeconds', ()
         SELECT group_id FROM bunqueue_group_state
         WHERE namespace = ${ns} AND queue = ${q} AND group_id = 'g-exp'
       `;
-      expect(remaining).toEqual([]);
+      expect([...remaining]).toEqual([]);
 
       // Also verify store.getQueueState lazily drops expired global concurrency
       await store.setConcurrency(q, 1, 100);

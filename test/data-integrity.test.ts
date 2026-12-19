@@ -269,7 +269,9 @@ describe('Data Integrity - Embedded', () => {
 
     // Negative zero may lose its sign in serialization
     const negZeroResult = results.get('neg-zero');
-    expect(negZeroResult === 0 || negZeroResult === -0 || negZeroResult === null).toBe(true);
+    expect(negZeroResult === 0 || Object.is(negZeroResult, -0) || negZeroResult === null).toBe(
+      true
+    );
 
     queue.close();
   }, 30000);

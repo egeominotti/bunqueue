@@ -45,7 +45,7 @@ describe('inlineRawCodeImports', () => {
   test('fails closed when a raw import has no Code destination', async () => {
     const body = "import source from './sample.ts?raw';\n\nNothing renders it.";
 
-    expect(inlineRawCodeImports(body, () => 'const hidden = true;')).rejects.toThrow(
+    await expect(inlineRawCodeImports(body, () => 'const hidden = true;')).rejects.toThrow(
       'source is not rendered by a Code component'
     );
   });

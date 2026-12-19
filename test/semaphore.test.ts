@@ -464,7 +464,7 @@ describe('withSemaphore', () => {
   test('should propagate the error from fn', async () => {
     const sem = new Semaphore(1);
 
-    expect(
+    await expect(
       withSemaphore(sem, async () => {
         throw new Error('specific error');
       })

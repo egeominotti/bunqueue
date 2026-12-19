@@ -18,7 +18,7 @@ Security problems follow [SECURITY.md](SECURITY.md), never a public issue.
 
 ## Development setup
 
-Requirements: Bun at the version pinned in CI (`1.4.5`), Git, and Docker
+Requirements: Bun at the version pinned in CI (`1.5.0`), Git, and Docker
 for the isolated test gates (plus SSH access to Proxmox for clean Debian 13 VM gates).
 
 ```bash
@@ -26,16 +26,19 @@ git clone https://github.com/egeominotti/bunqueue.git
 cd bunqueue
 bun install --frozen-lockfile
 bun run typecheck   # first rebuilds what the test tree imports (typecheck:prepare)
+bun run lint --quiet
 bun run format:check
 ```
 
-`typecheck` runs Bun's built-in type checker (`bun check`) and `format:check`
-runs Bun's built-in formatter (`bun fmt --check`, configured in the `[fmt]`
-section of `bunfig.toml`). The pre-commit hook and CI run both. They cover
-`src`, `test`, `scripts`, `bench`, `examples` and `sdk/conformance`; the
-TypeScript SDK runs the same commands from `sdk/typescript`. These are the only
-type-check and format tools: do not add `tsc --noEmit`, ESLint, Prettier,
-Biome, oxlint or oxfmt, or lint-suppression comments. There is no linter.
+`typecheck` runs Bun's built-in type checker (`bun check`), `lint` runs Bun's
+built-in linter (`bun lint`, configured in the `[lint]` section of
+`bunfig.toml`), and `format:check` runs Bun's built-in formatter
+(`bun fmt --check`, configured in the `[fmt]` section of `bunfig.toml`). The
+pre-commit hook and CI run them across `src`, `test`, `scripts`, `bench`,
+`examples` and `sdk/conformance`; the TypeScript SDK runs the same type-check
+and format commands from `sdk/typescript`. These are the only type-check, lint
+and format tools: do not add `tsc --noEmit`, ESLint, Prettier, Biome, oxlint or
+oxfmt, or lint-suppression comments.
 
 ## Code guidelines
 

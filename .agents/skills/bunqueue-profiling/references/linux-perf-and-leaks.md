@@ -151,7 +151,7 @@ When profiling on a fresh disposable Linux VM (e.g., a clean Proxmox Debian 13 K
      linux-tools-common linux-tools-generic "linux-tools-$(uname -r)"
    sudo sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
    git clone --depth 1 https://github.com/brendangregg/FlameGraph.git "$HOME/FlameGraph"
-   curl -fsSL https://bun.sh/install | bash -s "bun-v1.4.5"
+   curl -fsSL https://bun.sh/install | bash -s "bun-v1.5.0"
    ```
 4. Copy the resulting `out/` directory back to gitignored local `artifacts/profiling-<tag>/` and never commit raw profiles or snapshots.
 

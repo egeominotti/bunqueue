@@ -195,7 +195,7 @@ describe('PostgreSQL removeUnprocessedChildren', () => {
           WHERE namespace = ${value}
           ORDER BY job_id, dependency_id
         `;
-        expect(edges).toEqual([
+        expect([...edges]).toEqual([
           { job_id: String(consumer.id), dependency_id: String(leaf.id) },
           { job_id: String(external.id), dependency_id: String(consumer.id) },
         ]);

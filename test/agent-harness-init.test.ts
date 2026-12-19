@@ -56,7 +56,7 @@ function printWorkspace(dir: string): { code: number; stdout: string } {
     stdout: 'pipe',
     stderr: 'pipe',
   });
-  return { code: result.exitCode, stdout: result.stdout.toString() };
+  return { code: result.exitCode ?? -1, stdout: result.stdout.toString() };
 }
 
 describe('agent harness: init.sh workspace detection', () => {

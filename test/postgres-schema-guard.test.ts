@@ -287,7 +287,7 @@ describe('PostgreSQL schema guard', () => {
           )
           ORDER BY constraint_state.conname
         `;
-      expect(constraints).toEqual([
+      expect([...constraints]).toEqual([
         {
           columns: ['namespace', 'queue', 'transaction_id'],
           condeferrable: false,

@@ -294,5 +294,5 @@ async function expectRegisteredBrokers(
   const rows = await sql<{ count: number }[]>`
     SELECT COUNT(*)::int AS count FROM bunqueue_brokers WHERE namespace = ${namespace}
   `;
-  expect(rows).toEqual([{ count: expected }]);
+  expect([...rows]).toEqual([{ count: expected }]);
 }

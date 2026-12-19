@@ -159,10 +159,12 @@ export async function events(fixture: Fixture, id: JobId, type: string): Promise
 }
 
 export async function records(fixture: Fixture) {
-  return await fixture.sql<Array<{ parent_id: string; child_id: string; mode: string }>>`
-    SELECT parent_id, child_id, mode FROM bunqueue_flow_failures
-    WHERE namespace = ${fixture.namespace} ORDER BY parent_id, child_id
-  `;
+  return Array.from(
+    await fixture.sql<Array<{ parent_id: string; child_id: string; mode: string }>>`
+      SELECT parent_id, child_id, mode FROM bunqueue_flow_failures
+      WHERE namespace = ${fixture.namespace} ORDER BY parent_id, child_id
+    `
+  );
 }
 
 export async function expectResolved(
