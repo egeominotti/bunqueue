@@ -86,7 +86,7 @@ docker run -d --name bunqueue \
   -p 127.0.0.1:6789:6789 \
   -p 127.0.0.1:6790:6790 \
   -v bunqueue-data:/app/data \
-  egeominotti/bunqueue:2.10.1-alpine
+  egeominotti/bunqueue:2.10.2-alpine
 
 curl --fail http://127.0.0.1:6790/health
 ```
@@ -197,21 +197,21 @@ bunx bunqueue-dashboard          # web UI (beta): https://egeominotti.github.io/
 
 ## Performance
 
-Dedicated AMD Ryzen 9 9950X (fresh Debian 13 Proxmox KVM VM with isolated broker and client CPUs, 5 measured runs + 1 warm-up, exact-once delivery verified, December 11, 2026; [interactive report & raw data ->](https://bunqueue.dev/guide/bullmq-benchmark/)):
+Dedicated AMD Ryzen 9 9950X (fresh Debian 13 Proxmox KVM VM with isolated broker and client CPUs, 5 measured runs + 1 warm-up, exact-once delivery verified, December 19, 2026; [interactive report & raw data ->](https://bunqueue.dev/guide/bullmq-benchmark/)):
 
-| Scenario (In-Memory, 5 reps) | bunqueue 2.9.28 | BullMQ 6.7.12 (best Node/Bun) | Advantage |
+| Scenario (In-Memory, 5 reps) | bunqueue 2.10.2 (Bun 1.5.0) | BullMQ 6.7.12 (best Node/Bun) | Advantage |
 | --- | ---: | ---: | ---: |
-| Bulk add (`100/call`) | **308,864 jobs/s** | 63,309 jobs/s (Bun) | **4.88x faster** |
-| Concurrent add (`64 in flight`) | **291,331 jobs/s** | 87,719 jobs/s (Node.js) | **3.32x faster** |
-| Serial add (`1 at a time`) | **13,023 jobs/s** | 9,949 jobs/s (Bun) | **1.31x faster** |
-| Backlog drain (`1 / 4 / 8 workers`) | **76,458 / 68,726 / 64,195 jobs/s** | 43,419 / 46,347 / 44,306 jobs/s | **1.76x / 1.48x / 1.45x faster** |
-| Pickup latency `p50` (`1K / 10K jobs/s`) | **0.69 / 0.93 ms** | 0.87 / 1.47 ms (Bun) | **1.26x-1.58x lower** |
-| Delayed job lateness (`p50 / p99`) | **2.88 / 9.66 ms** | 41.0 / 84.4 ms (Bun) | **14.23x / 8.74x tighter** |
-| Retries (`fail 2x -> pass`) | **15,280 jobs/s** | 3,628 jobs/s (Bun) | **4.21x faster** |
+| Bulk add (`100/call`) | **348,008 jobs/s** | 69,345 jobs/s (Bun) | **5.02x faster** |
+| Concurrent add (`64 in flight`) | **317,812 jobs/s** | 88,150 jobs/s (Node.js) | **3.61x faster** |
+| Serial add (`1 at a time`) | **13,771 jobs/s** | 10,225 jobs/s (Bun) | **1.35x faster** |
+| Backlog drain (`1 / 4 / 8 workers`, defaults) | **82,743 / 73,758 / 68,723 jobs/s** | 43,410 / 46,390 / 46,341 jobs/s | **1.91x / 1.59x / 1.48x faster** (`2.08x` long-poll 1w) |
+| Pickup latency `p50` (`1K / 10K jobs/s`) | **0.68 / 0.90 ms** | 0.85 / 1.45 ms (Bun) | **1.25x-1.62x lower** |
+| Delayed job lateness (`p50 / p99`) | **2.56 / 9.21 ms** | 41.2 / 84.5 ms (Node/Bun) | **16.09x / 9.17x tighter** |
+| Retries (`fail 2x -> pass`) | **15,282 jobs/s** | 3,628 jobs/s (Bun) | **4.21x faster** |
 
-- **Durable disk (SQLite WAL vs Redis AOF `everysec`):** bunqueue leads bulk add **1.91x** (`101,142` vs `52,935 jobs/s`), 64-in-flight concurrent add **1.47x** (`104,740` vs `71,178 jobs/s`), serial add **1.14x** (`10,493` vs `9,166 jobs/s`), `1K/s` pickup `p50` **1.11x** (`0.80` vs `0.89 ms`), and delayed accuracy **5.29x** (`7.35` vs `38.9 ms` p50), while Redis AOF drains single-node backlogs faster (`37.0K-39.1K` vs `8.9K-10.2K jobs/s`, `3.6x-4.3x`) by syncing sequentially once per second ([full breakdown ->](https://bunqueue.dev/guide/bullmq-benchmark/)).
-- **Tail latency & 1M-job RAM:** bunqueue leads in-memory `p99` at `1K/s` (`1.24` vs `1.44 ms`) and `10K/s` (`4.19` vs `4.95 ms`), while BullMQ + Redis holds tighter `5K/s` RAM `p99` (`1.73` vs `2.68 ms`), lower durable `5K-10K/s` pickup latency, and ~2x less RAM at 1M queued jobs (`580-596 MiB` vs `1,106-1,204 MiB` on Linux; `784 B/job` on native macOS).
-- **Embedded, SQLite, PostgreSQL & Workflows:** native Ryzen 9 9950X3D medians reach **186,384 jobs/s** embedded SQLite `addBulk`, **158,779 jobs/s** TCP `PUSHB`, and **3,187 wf/s** TCP linear workflows ([all benchmarks ->](https://bunqueue.dev/guide/benchmarks/)).
+- **Durable disk (SQLite WAL vs Redis AOF `everysec`):** bunqueue leads bulk add **2.04x** (`117,161` vs `57,367 jobs/s`), 64-in-flight concurrent add **1.62x** (`114,636` vs `70,616 jobs/s`), serial add **1.17x** (`11,184` vs `9,596 jobs/s`), `1K/s` pickup `p50` **1.13x** (`0.78` vs `0.88 ms`), and delayed accuracy **9.05x** (`4.36` vs `39.5 ms` p50), while draining `16.1K-18.1K jobs/s` (`+83%` vs `v2.9.28`) compared to Redis AOF's `37.0K-39.1K jobs/s` (`2.0x-2.3x`) ([full breakdown ->](https://bunqueue.dev/guide/bullmq-benchmark/)).
+- **Tail latency, 1M-job RAM & native AOT:** bunqueue leads in-memory `p99` at `1K/s` (`1.23` vs `1.43 ms`) and `10K/s` (`3.29` vs `4.65 ms`), cuts 1M-job broker RSS to **`855 MiB`** in memory and **`973 MiB`** durable SQLite (down `22.7%` and `19.2%` vs `v2.9.28`, against Redis `624-627 MiB`), and with native Bun 1.5 AOT cuts peak server RSS by **`-30.0%`**, idle CPU by **`-66.7%`**, and boot latency **`4.2x`** (`11.7 ms`).
+- **Embedded, SQLite, PostgreSQL & Workflows:** 1M in-memory batch push reaches **`1,024,590 jobs/s`** (`324,570 jobs/s` full worker drain, `1M/1M` verified) and Ryzen 9 9950X3D medians reach **186,384 jobs/s** embedded SQLite `addBulk`, **158,779 jobs/s** TCP `PUSHB`, and **3,187 wf/s** TCP linear workflows ([all benchmarks ->](https://bunqueue.dev/guide/benchmarks/)).
 
 ---
 

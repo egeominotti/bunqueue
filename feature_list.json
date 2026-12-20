@@ -1263,6 +1263,18 @@
       "issue": null
     },
     {
+      "id": "release-2.10.2",
+      "name": "Release bunqueue 2.10.2",
+      "description": "User-authorized end-to-end release of bunqueue 2.10.2 per docs/agents/release.md: upgrade pinned Bun runtime to 1.5.0, adopt native Bun 1.5 AOT compilation in Dockerfile and build, enable native bun lint, fix workflow lease-release and error-precedence bug, refresh full Ryzen 9 9950X Debian 13 KVM benchmarks (bench/vs-bullmq, core queue, workflow engine, 1M-job RAM), regenerate TypeDoc v2.10 API reference from full clone, date changelog.md with audited Upgrade notes, align pinned Docker tags to 2.10.2, hand-write docs/src/content/docs/blog/bunqueue-v2-10-2.md, run test:sandbox + Proxmox Debian 13 KVM VM proxmox-gate.sh + Pre-Commit/Pre-Push Skeptics, push to main, verify GitHub Release + tag v2.10.2 + GHCR/Docker Hub multi-arch images, and dispatch ci.yml npm_version=2.10.2.",
+      "dependencies": [
+        "release-2.10.1"
+      ],
+      "status": "in-progress",
+      "branch": "release-2.10.2",
+      "evidence": "PARTIAL (Round 2 pre-push gates green on frozen candidate tree 316a74dffaa4f95bb6f9e4b3c4b2260682151b04 after remediating Pre-Commit Release Skeptic R1 88db0324): (1) bun run test:sandbox PASS (5.46 min, unit 13,447/0/706 508,775 expects peak 1.71 GiB delta -68.8 MiB, tcp 553/0/0 peak 264.3 MiB, embedded 349/0/0 peak 107.8 MiB, anomalies none; artifacts/test-sandbox/2026-12-20T00-19-43.154Z/summary.md); (2) Proxmox Debian 13 KVM VM proxmox-gate.sh PASS (exit 0, 9m53s, vmid=240 destroyed rc=0, Bun 1.5.0+9749a871a, unit 13,733/0/706, tcp 553/553, embedded 349/349, typecheck 1,174+2,774, format 2,969, tinyfs 9/0; artifacts/machines/20261220T001943Z/manifest.md); (3) bun run test:sandbox:sdk PASS on base commit b2bcde5b (sdk/ unchanged since v2.10.1; ts 1,263/0, py 366/0, go 249/0/1, rust 218/0/1; artifacts/test-sandbox-sdk/2026-12-19T22-09-41.016Z/summary.md); (4) Ryzen 9 9950X Debian 13 KVM full benchmarks refreshed (bench/vs-bullmq/results/2026-12-19T22-39-57-668Z/, docs/src/data/benchmark-vs-bullmq.json, docs/src/content/docs/guide/{bullmq-benchmark,benchmarks,comparison}.mdx, README.md, faq.mdx, HomeHero.astro, HomeKubernetes.astro, llms.txt); (5) TypeDoc docs:api regenerated from full clone (0 broken Defined in links), bun run check OK (0 type/lint/format/docs-data errors), generate-release-posts.ts --check OK (272 posts), docs/harness tests 25/0, Astro docs build 379 pages + validate:discovery OK (85 pages, 122 sitemap URLs). Proceeding to Pre-Commit Release Skeptic R2, authorized commit, Pre-Push Skeptic, push to main, CI watch, and npm_version=2.10.2 dispatch.",
+      "issue": null
+    },
+    {
       "id": "release-2.9.22",
       "name": "Release bunqueue 2.9.22",
       "description": "Release checklist (docs/agents/release.md), every step only on the user's explicit request: set the package.json version to 2.9.22 and run bun run docs:api; date the 2.9.22 changelog section; align the Docker image references in README.md and the deployment, env-vars, installation and server guides as commit 2d617fd3 did for 2.9.21; generate and hand-write the release post per the release-post rules; gates: bun run test:sandbox, bun run test:sandbox:sdk (sdk/ changed since v2.9.21), fresh Ubuntu 24.04 and Debian 13 OrbStack Machines per docs/testing.md, skeptic PASS; push to main with explicit authorization (CI's version gate tags, releases and publishes); after publication run bun docs/scripts/generate-release-posts.ts --refresh and update the post.",

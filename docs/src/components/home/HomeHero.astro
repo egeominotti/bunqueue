@@ -15,7 +15,9 @@ const latestRelease = releases.sort((a, b) => {
 })[0];
 
 const releaseLabel = latestRelease
-  ? latestRelease.id === 'blog/bunqueue-v2-10-1'
+  ? latestRelease.id === 'blog/bunqueue-v2-10-2'
+    ? 'v2.10.2 · Bun 1.5.0, Native AOT & 5.02x Bulk Enqueue'
+    : latestRelease.id === 'blog/bunqueue-v2-10-1'
     ? 'v2.10.1 · Full-Surface Security Hardening & bunqueue-client 0.3.1'
     : latestRelease.id === 'blog/bunqueue-v2-10-0'
     ? 'v2.10.0 · Native Relay, ConcurrencyPool, Job Groups & PG v31'
@@ -356,10 +358,10 @@ const delayed = metricOf('delayed-p50');
                 : isSaga
                   ? `COMPLETED run#${jobHex} -> refund issued · 4 durable checkpoints`
                   : isRust
-                    ? `ACK job#${jobHex} -> "done" · event: done · ${root.dataset.tcpMs ?? '0.69'} ms (TCP)`
+                    ? `ACK job#${jobHex} -> "done" · event: done · ${root.dataset.tcpMs ?? '0.68'} ms (TCP)`
                     : isEmbedded
                       ? `ACK job#${jobHex} -> { ok: true } · 0.14 ms`
-                      : `ACK job#${jobHex} -> { model: "llama-3.3-70b" } · event: done · ${root.dataset.tcpMs ?? '0.69'} ms (TCP)`;
+                      : `ACK job#${jobHex} -> { model: "llama-3.3-70b" } · event: done · ${root.dataset.tcpMs ?? '0.68'} ms (TCP)`;
           }
           if (runBtn) {
             runBtn.disabled = false;

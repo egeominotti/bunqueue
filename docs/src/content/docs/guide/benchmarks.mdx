@@ -42,6 +42,47 @@ Every benchmark below separates its exact operation, persistence boundary, topol
 
 At full host scale (12 concurrent instances on Ryzen 9 9950X3D): 12 Embedded instances hit **2,008,704 jobs/s** aggregate lifecycle (36M/36M verified), and 12 TCP broker/client pairs hit **46,937 jobs/s** aggregate drain (1.8M/1.8M verified).
 
+## v2.10.2 on Bun 1.5.0 & Native AOT (Ryzen 9 9950X, Debian 13 KVM)
+
+Measured December 19, 2026 on a fresh disposable Debian 13 Proxmox KVM VM (`AMD Ryzen 9 9950X`, `--cpu host --balloon 0`, `local-zfs` NVMe, zero Docker/competing workloads during native runs; see [v2.10.2 release notes](/blog/bunqueue-v2-10-2/) and [bunqueue vs BullMQ](/guide/bullmq-benchmark/)):
+
+<MetricBars
+  eyebrow="bun 1.5.0 native aot · ryzen 9 9950x · medians (5 rounds x 50K jobs)"
+  title="Standalone server binary: Bun 1.4.5 JIT vs Bun 1.5.0 JIT vs Bun 1.5.0 AOT"
+  caption="Same TCP + SQLite WAL 50,000-job workload (addBulk batch 100, Worker c=32 batch 50) against binaries compiled natively on Debian 13 x86_64."
+  unit="MiB peak RSS (lower is better)"
+  rows={[
+    { label: 'Peak RSS (Bun 1.4.5 JIT)', sub: '106 MB binary · 49.3 ms boot · 140,864 addBulk/s', value: 283.1, display: '283.1 MiB', tone: 'rose' },
+    { label: 'Peak RSS (Bun 1.5.0 JIT)', sub: '156 MB binary · 43.4 ms boot · 141,662 addBulk/s', value: 266.5, display: '266.5 MiB (-5.9%)', tone: 'amber' },
+    { label: 'Peak RSS (Bun 1.5.0 AOT)', sub: '88 MB binary · 11.7 ms boot (4.2x) · 153,397 addBulk/s (+8.9%)', value: 198.3, display: '198.3 MiB (-30.0%)', highlight: true, tone: 'emerald' },
+  ]}
+/>
+
+| Metric (Ryzen 9 9950X KVM, 5 rounds x 50K TCP+SQLite WAL) | Bun 1.4.5 (JIT) | Bun 1.5.0 (JIT) | Bun 1.5.0 AOT (`bun compile`) | Delta AOT vs 1.4.5 |
+| --- | ---: | ---: | ---: | ---: |
+| Binary size (`x86_64` Linux) | `106 MB` | `156 MB` | **`88 MB`** | **`-17.0%`** (`-43.6%` vs 1.5 JIT) |
+| CLI `--version` startup (20 runs/round) | `39.84 ms` | `34.19 ms` | **`4.67 ms`** | **`8.5x` faster** |
+| Server boot to `/health` | `49.3 ms` | `43.4 ms` | **`11.7 ms`** | **`4.2x` faster** |
+| Idle RSS / Idle CPU (3s sample) | `52.7 MiB` / `10.00 ms/s` | `42.7 MiB` / `13.33 ms/s` | **`41.5 MiB` / `3.33 ms/s`** | **`-21.3%` / `-66.7%`** |
+| HTTP `/health` (1,000 sequential req) | `8,916 req/s` | `9,102 req/s` | **`9,110 req/s`** | **`+2.2%`** |
+| TCP `addBulk` (50K jobs, batch 100) | `140,864 jobs/s` | `141,662 jobs/s` | **`153,397 jobs/s`** | **`+8.9%`** |
+| TCP `Worker` drain (50K, `c=32`, batch 50) | `27,232 jobs/s` | `27,390 jobs/s` | **`28,058 jobs/s`** | **`+3.0%`** |
+| Post-bench RSS / Peak RSS (`VmHWM`) | `281.2` / `283.1 MiB` | `265.8` / `266.5 MiB` | **`198.3` / `198.3 MiB`** | **`-29.5%` / `-30.0%`** |
+| S3 backup `gzipAsync` (`50 MB` payload, 3 runs) | `91.4 ms` (`1,069 KB`) | **`23.8 ms` (`381 KB`)** | **`23.8 ms` (`381 KB`)** | **`3.84x` faster (`-64.4%` size)** |
+
+Additional `v2.10.2` (Bun `1.5.0`) measurements on the same 22-vCPU Ryzen 9 9950X Debian 13 KVM VM (zero Docker running):
+
+| Suite / Workload (`v2.10.2`, Bun `1.5.0`) | Throughput median | Latency / Integrity |
+| --- | ---: | --- |
+| 1M in-memory batch push (`16` queues, `million-jobs.bench.ts`) | **`1,024,590 jobs/s`** (`976 ms`) | `1,000,000/1,000,000` verified at PULL & COMPLETED |
+| 1M in-memory worker drain (`16` workers) | **`324,570 jobs/s`** (`3,081 ms`) | `246,488 jobs/s` overall (`4.06 s`) |
+| TCP `PUSHB` / pipelined push (`bench/tcp-bench.ts`, 5 runs) | **`148,392`** / **`38,202 ops/s`** | RTT `p50 87 us` / `p99 411 us` |
+| Embedded SQLite `addBulk` (`50K` jobs, 5 runs) | **`138,004 jobs/s`** | fresh process + DB per run |
+| Embedded `durable: true` sequential (`2K`, 5 runs) | **`23,053 ops/s`** | `p50 21.4` / `p95 68.3` / `p99 584.2 us` |
+| TCP native AOT `durable: true` sequential (`2K`, 5 runs) | **`7,706 ops/s`** | `p50 125.6` / `p95 145.1` / `p99 167.8 us` |
+| Workflow Engine TCP (`c=64`, 5 runs: linear / parallel / comp / signal) | **`2,414` / `1,797` / `1,244` / `1,274 wf/s`** | `p95 301.3 / 230.2 / 130.2 / 52.4 ms`, `integrity: pass` |
+| Workflow Engine Embedded (`c=64`, 5 runs: linear / parallel / comp / signal) | **`1,576` / `1,263` / `860` / `845 wf/s`** | `p95 540.2 / 341.7 / 206.0 / 71.7 ms`, `integrity: pass` |
+
 ## v2.9.27 RAM, SQLite WAL, TCP, Workflow & MCP HTTP gains
 
 Measured before vs after on native macOS (Apple M5 Max, Bun `1.4.5`, zero Docker/VM; [memory deep dive](/blog/cutting-memory-footprint-60-percent/) and [v2.9.27 release notes](/blog/bunqueue-v2-9-27/)):

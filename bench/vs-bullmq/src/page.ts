@@ -60,6 +60,8 @@ const fpMemBq = fp.memory.bunqueue?.backlogMiB ?? 0;
 const fpDurBq = fp.durable.bunqueue?.backlogMiB ?? 0;
 const fpMemRd = fp.memory.redis?.backlogMiB ?? 0;
 const fpDurRd = fp.durable.redis?.backlogMiB ?? 0;
+const fpMemRatio = fpMemRd > 0 ? (fpMemBq / fpMemRd).toFixed(2) : '0';
+const fpDurRatio = fpDurRd > 0 ? (fpDurBq / fpDurRd).toFixed(2) : '0';
 const cpuShort = data.machine.cpu.split(',')[0].trim();
 
 const page = `---
@@ -143,7 +145,7 @@ bunqueue leads durable bulk add (\`${num(dBulk.bunqueue!.median)}\` vs \`${num(d
 ${fpRow('memory')}
 ${fpRow('durable')}
 
-Redis C structures use ~2x less RSS per million queued jobs than a JS heap. For multi-million-job durable backlogs across multiple hosts, deploy bunqueue with [PostgreSQL 17-19](/guide/databases/).
+Redis C structures use \`${fpMemRatio}x\` less RSS in memory (\`${num(fpMemRd)}\` vs \`${num(fpMemBq)} MiB\`) and \`${fpDurRatio}x\` less in durable mode (\`${num(fpDurRd)}\` vs \`${num(fpDurBq)} MiB\`) per million queued jobs than a JS heap. For multi-million-job durable backlogs across multiple hosts, deploy bunqueue with [PostgreSQL 17-19](/guide/databases/).
 
 ## Summary: when to pick each
 
