@@ -11,6 +11,10 @@ head:
 
 ## [Unreleased]
 
+### Other improvements
+
+- **`v2.10.2` release metadata refresh (`docs/src/data/releaseMeta.json`):** Refreshed `docs/src/data/releaseMeta.json` (`272` versions, `203` tagged; `2.10.2` `tag`/`release`/`npm`/`docker` all `true`) after `bunqueue@2.10.2` publication across GitHub Releases, GHCR, Docker Hub, and npm.
+
 ## [2.10.2] - 2026-12-20
 
 ### Upgrade notes

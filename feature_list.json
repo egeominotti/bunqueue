@@ -465,6 +465,15 @@
       "issue": null
     },
     {
+      "id": "docs-queue-guide-adding-jobs-timeout-ci-flake",
+      "name": "CI Official SDKs / TypeScript (bun) test/docs-queue-guide/adding-jobs.test.ts timeout deadline flake",
+      "description": "Reproduce first under loaded 2-vCPU CI timing: observed on 2026-12-20 in CI workflow_dispatch run 50561567009 attempt 1 (Official SDKs / TypeScript (bun), commit e74e3ac4): test/docs-queue-guide/adding-jobs.test.ts:157 ('queue guide · adding jobs [embedded] > timeout fails near the processing deadline with the timeout reason') failed with Received: 63 while passing on the same commit in 50560435861 and 50561567009 attempt 2. Stress-reproduce before adjusting timing bounds or deadline enforcement.",
+      "dependencies": [],
+      "status": "not-started",
+      "evidence": "Observed 2026-12-20 in CI run https://github.com/egeominotti/bunqueue/actions/runs/50561567009 attempt 1 (Official SDKs / TypeScript (bun)); passed on attempt 2 rerun (ci-watch.sh exit 3).",
+      "issue": null
+    },
+    {
       "id": "docs-sdk-readme-beforeall-build-timeout",
       "name": "Raise beforeAll hook timeout for on-demand portable client build in test/docs-sdk-typescript-readme.test.ts",
       "description": "In docs-only CI runs (CODE_CHANGED=false), typecheck and build:client are skipped, so test/docs-sdk-typescript-readme.test.ts builds sdk/typescript/dist declarations on demand in beforeAll via scripts/build-portable-client.ts. With 600 shared modules in v2.10.0, cold 2-vCPU GitHub Actions runners take ~5,077ms (> Bun's 5,000ms default hook timeout), failing Docs Build in CI run 49759552820 attempts 1 & 2. Pass an explicit 30,000ms timeout to beforeAll.",
@@ -592,6 +601,15 @@
       "dependencies": [],
       "status": "not-started",
       "evidence": "Observed 2026-12-18 in CI run https://github.com/egeominotti/bunqueue/actions/runs/50281855137 attempt 1 (Official SDKs / Go 1.26.10); passed on attempt 2 rerun (ci-watch.sh exit 3).",
+      "issue": null
+    },
+    {
+      "id": "go-sdk-worker-async-ack-pipeline-150ms-ci-flake",
+      "name": "CI Official SDKs / Go 1.26.10 TestWorkerAsyncAckPipelinesPullAndAckUnderLatency 150ms ceiling flake",
+      "description": "Reproduce first under loaded 2-vCPU CI runner jitter: observed on 2026-12-20 in CI push run 50560435861 attempt 1 (Official SDKs / Go 1.26.10, commit e74e3ac4): sdk/go/worker_async_ack_test.go:100 TestWorkerAsyncAckPipelinesPullAndAckUnderLatency failed with elapsed=163.93ms (>= 150ms) even though async ACK batching overlapped (ackb=2, ack=0, maxBatch=28, maxProc=4) and go test -race plus SQLite/PG 26/26 conformance all passed; passed on attempt 2 rerun and in 50561567009. Stress-reproduce under CPU contention before widening or restructuring the latency assertion.",
+      "dependencies": [],
+      "status": "not-started",
+      "evidence": "Observed 2026-12-20 in CI run https://github.com/egeominotti/bunqueue/actions/runs/50560435861 attempt 1 (Official SDKs / Go 1.26.10); passed on attempt 2 rerun (ci-watch.sh exit 3).",
       "issue": null
     },
     {
@@ -1269,9 +1287,9 @@
       "dependencies": [
         "release-2.10.1"
       ],
-      "status": "in-progress",
+      "status": "done",
       "branch": "release-2.10.2",
-      "evidence": "PARTIAL (Round 2 pre-push gates green on frozen candidate tree 316a74dffaa4f95bb6f9e4b3c4b2260682151b04 after remediating Pre-Commit Release Skeptic R1 88db0324): (1) bun run test:sandbox PASS (5.46 min, unit 13,447/0/706 508,775 expects peak 1.71 GiB delta -68.8 MiB, tcp 553/0/0 peak 264.3 MiB, embedded 349/0/0 peak 107.8 MiB, anomalies none; artifacts/test-sandbox/2026-12-20T00-19-43.154Z/summary.md); (2) Proxmox Debian 13 KVM VM proxmox-gate.sh PASS (exit 0, 9m53s, vmid=240 destroyed rc=0, Bun 1.5.0+9749a871a, unit 13,733/0/706, tcp 553/553, embedded 349/349, typecheck 1,174+2,774, format 2,969, tinyfs 9/0; artifacts/machines/20261220T001943Z/manifest.md); (3) bun run test:sandbox:sdk PASS on base commit b2bcde5b (sdk/ unchanged since v2.10.1; ts 1,263/0, py 366/0, go 249/0/1, rust 218/0/1; artifacts/test-sandbox-sdk/2026-12-19T22-09-41.016Z/summary.md); (4) Ryzen 9 9950X Debian 13 KVM full benchmarks refreshed (bench/vs-bullmq/results/2026-12-19T22-39-57-668Z/, docs/src/data/benchmark-vs-bullmq.json, docs/src/content/docs/guide/{bullmq-benchmark,benchmarks,comparison}.mdx, README.md, faq.mdx, HomeHero.astro, HomeKubernetes.astro, llms.txt); (5) TypeDoc docs:api regenerated from full clone (0 broken Defined in links), bun run check OK (0 type/lint/format/docs-data errors), generate-release-posts.ts --check OK (272 posts), docs/harness tests 25/0, Astro docs build 379 pages + validate:discovery OK (85 pages, 122 sitemap URLs). Proceeding to Pre-Commit Release Skeptic R2, authorized commit, Pre-Push Skeptic, push to main, CI watch, and npm_version=2.10.2 dispatch.",
+      "evidence": "Published 2026-12-20 at commit e74e3ac40ac2859b031325865604c90bedc49b94 (tag refs/tags/v2.10.2 -> e74e3ac4, base runtime commit b2bcde5b, sdk/ unchanged since v2.10.1): (1) CI release push run 50560435861 attempt 2 GREEN (https://github.com/egeominotti/bunqueue/actions/runs/50560435861, ci-watch.sh exit 3; 63/65 success, 0 failed, 2 npm-only skipped; Version gate, 8 Build targets, all 8 native Bun 1.5 AOT Docker tests across alpine/debian/slim/distroless x amd64/arm64, 4 multi-arch Docker pushes + SBOM + attestations, Release, and Update Homebrew Tap all success; attempt-1 flakes tracked as postgres-public-api-extreme-collision-storm-ci-flake and go-sdk-worker-async-ack-pipeline-150ms-ci-flake); (2) GitHub Release v2.10.2 live (publishedAt 2026-12-20T00:49:23Z, isDraft=false, 11 assets, https://github.com/egeominotti/bunqueue/releases/tag/v2.10.2); (3) GHCR & Docker Hub multi-arch (linux/amd64 + linux/arm64) live at ghcr.io/egeominotti/bunqueue:2.10.2 & docker.io/egeominotti/bunqueue:2.10.2 (initial push digest sha256:833a39f0a684a3e8773f8ba86607a2fbf68ee0fd6f3e5e3eb66440b3f1950e03, final rebuilt digest sha256:31102273f2936667434f948c7180ef475ebb89e66d1b213617985f2202890a9f); (4) CI npm workflow_dispatch run 50561567009 (npm_version=2.10.2, rebuild_docker=true workaround for ci-npm-publish-transitive-skip-when-rebuild-docker-false) attempt 2 GREEN (https://github.com/egeominotti/bunqueue/actions/runs/50561567009, ci-watch.sh exit 3; attempt-1 flakes tracked as repro-option-drop-class-port-pair-flake, postgres-process-diagnostics-pushb-lock-timeout-flake, and docs-queue-guide-adding-jobs-timeout-ci-flake; Pack bunqueue for npm & Publish bunqueue to npm success after manual npm environment approval), verified live at https://registry.npmjs.org/bunqueue/2.10.2 (HTTP 200 OK, dist-tags.latest=2.10.2, dependencies=null, 405 files, 3,883,375 B unpacked / 910.2 kB packed, shasum 261b9f0e062f5a0b04aa5a3f3f34150781e384d8, SLSA v1 OIDC Sigstore https://search.sigstore.dev/?logIndex=4499862652); (5) Pre-release candidate gates PASS on frozen tree 316a74dffaa4f95bb6f9e4b3c4b2260682151b04 (bun run test:sandbox 5.46 min, unit 13,447/0/706 508,775 expects, tcp 553/0/0, embedded 349/0/0, anomalies none, artifacts/test-sandbox/2026-12-20T00-19-43.154Z/summary.md; Proxmox Debian 13 KVM VM proxmox-gate.sh exit 0, 9m53s, vmid=240 destroyed rc=0, Bun 1.5.0+9749a871a, unit 13,733/0/706, tcp 553/553, embedded 349/349, typecheck 1,174+2,774, format 2,969, tinyfs 9/0, artifacts/machines/20261220T001943Z/manifest.md; bun run test:sandbox:sdk PASS on b2bcde5b, artifacts/test-sandbox-sdk/2026-12-19T22-09-41.016Z/summary.md; Pre-Commit Release Skeptic R2 5323a84d PASS & Pre-Push Release Skeptic 05369e6b PASS); (6) Step 7 post-publish refresh (bun docs/scripts/generate-release-posts.ts --refresh -> docs/src/data/releaseMeta.json 272 versions, 203 tagged, 2.10.2 tag/release/npm/docker true) gated on frozen tree be27731666bdc4598bbcc71c5d7ce9671d3f711a: bun run test:sandbox PASS in 5.46 min (unit 13,447/0/706 peak 1.48 GiB anomalies none, tcp 553/0/0 peak 254.8 MiB anomalies none, embedded 349/0/0 peak 109.0 MiB anomalies none; artifacts/test-sandbox/2026-12-20T01-08-55.565Z/summary.md), post-gate state-only delta gate-delta.sh exit 3, ./init.sh green.",
       "issue": null
     },
     {
