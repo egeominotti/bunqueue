@@ -21,7 +21,7 @@ RUN bun check --no-script
 RUN bun compile --no-script --aot-allow-code-from-disk --compile-autoload-dotenv src/main.ts --outfile bunqueue
 RUN mkdir /app/data
 
-FROM alpine:3.22 AS alpine-base
+FROM alpine:3.25 AS alpine-base
 RUN apk add --no-cache ca-certificates libgcc libstdc++
 
 FROM debian:trixie AS debian-base
